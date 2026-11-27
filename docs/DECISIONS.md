@@ -10225,3 +10225,25 @@ switch behaves identically to today.
   at different providers and voice IDs are vendor-scoped, `BotVoice (botId, provider, voiceId)`
   keeps one voice choice per provider so switching providers never loses a pick and never sends
   an ElevenLabs voice ID to Fish (or vice versa).
+- **Fish call status updates: spike result (2026-11-27).** Ran against a temporary agent
+  (`conversation.max_duration_seconds: 1800`) with `@fishaudio/agent-client` 1.1.0 in headless
+  Chrome, sending `Work status: …` as `sendUserMessage(text, { audio: false })` and the answer as
+  `{ audio: true }`. Output volume was sampled to judge what was actually voiced.
+  - **Sent while the agent is speaking, a status update interrupts it.** The voice was cut
+    mid-sentence ("…Add a next follow-up") about six seconds later, when the agent took the
+    typed message as a new turn.
+  - **Sent while the agent is listening, it does no harm.** Each status got a text-only "ok"
+    (no audio, speaking for about 1 ms), was never handed to `ask_bot`, and didn't disturb the
+    next spoken line. The answer sent afterwards was voiced in full (2.9 s, peak output 0.26).
+  - **Decision:** the Fish line holds status updates. `sendContextualUpdate` keeps only the
+    latest one and sends it after the agent has been `listening` for a short pause (audio
+    playout lags the mode change). It drops the agent's text-only reply to it from captions.
+    The custom-LLM fallback isn't needed.
+  - **Setup:** `ask_bot` can be created as a client tool over REST: `POST /v1/agent/tools`
+    with `{ name, description, tool_type: "client", expects_response: true,
+    parameter_mode: "strict", parameters }`, then attached with the agent's
+    `config.tools.tool_ids`. The agent must list
+    `overrides_allowed: ["first_message", "system_prompt", "voice_id", "language"]` and be
+    published before `POST /v1/agent/sessions` accepts those overrides. `POST
+    /v1/agent/sessions/{id}/end` answers 204 even after the session ended. `GET
+    /v1/agent/sessions/{id}` reports `status: "completed"` and `end_reason`.
