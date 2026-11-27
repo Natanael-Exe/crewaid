@@ -1146,7 +1146,7 @@ const pairs: Record<string, Pair> = {
   ProviderKindSchema: {
     schema: shared.ProviderKindSchema,
     valid: 'custom',
-    validEach: ['crewaid'],
+    validEach: ['crewaid', 'fish'],
     invalid: 'bedrock',
   },
   CreatableProviderKindSchema: {
@@ -2022,10 +2022,18 @@ const pairs: Record<string, Pair> = {
     validEach: [{ voices: [], defaultVoiceId: 'CwhRBWXzGAHq8TQ4Fs17' }],
     invalid: { voices: [{ id: 'JBFqnCBsd6RMkjVDRZzb' }] },
   },
+  VoiceProviderSchema: {
+    schema: shared.VoiceProviderSchema,
+    valid: 'fish',
+    validEach: ['elevenlabs'],
+    invalid: 'deepgram',
+  },
   VoiceStatusResponseSchema: {
     schema: shared.VoiceStatusResponseSchema,
-    valid: { configured: true },
-    invalid: { configured: 'yes' },
+    valid: { configured: true, provider: 'fish' },
+    validEach: [{ configured: false }],
+    invalid: { configured: true, provider: 'deepgram' },
+    invalidEach: [{ configured: 'yes' }],
   },
   CallOverridesSchema: {
     schema: shared.CallOverridesSchema,
@@ -3866,6 +3874,13 @@ describe('contract invariants', () => {
     const parsed = shared.ProviderConnectionSchema.parse(providerConnectionFixture);
     expect(typeof parsed.hasCredential).toBe('boolean');
     expect(Object.keys(parsed).sort()).toEqual([...declared].sort());
+  });
+
+  it('reads an old server’s status as ElevenLabs', () => {
+    expect(shared.VoiceStatusResponseSchema.parse({ configured: true })).toEqual({
+      configured: true,
+      provider: 'elevenlabs',
+    });
   });
 
   it('never exposes credential material in a REST response schema', () => {

@@ -1,7 +1,12 @@
 import type { VoiceEngineFactory } from './voice-engine.js';
 
-export type VoiceProviderId = 'elevenlabs';
-export type SpeechConnectionKind = 'ELEVENLABS';
+export type VoiceProviderId = 'elevenlabs' | 'fish';
+export type SpeechConnectionKind = 'ELEVENLABS' | 'FISH';
+
+export const VOICE_KIND: Readonly<Record<VoiceProviderId, SpeechConnectionKind>> = {
+  elevenlabs: 'ELEVENLABS',
+  fish: 'FISH',
+};
 
 /**
  * Everything the server needs to know about its configured speech vendor.

@@ -203,9 +203,9 @@ export class ProviderConnectionsService {
     input: CreateProviderModelBody,
   ): Promise<WireModel> {
     const connection = await this.findUserManaged(userId, connectionId);
-    if (connection.kind === 'ELEVENLABS') {
+    if (SPEECH_KINDS.has(connection.kind)) {
       // A model here would be offered to bots and fail every turn.
-      throw new BadRequestException('an ElevenLabs connection is a voice key — it has no models');
+      throw new BadRequestException('a speech connection is a voice key — it has no models');
     }
     const duplicate = await this.prisma.providerModel.findFirst({
       where: {
@@ -301,14 +301,8 @@ export class ProviderConnectionsService {
     }
     // Every field follows the same rule: absent leaves it alone, null clears
     // it. Spread per field so a body naming one setting cannot reset another.
-    const {
-      defaultModelId,
-      codingModelId,
-      language,
-      timezone,
-      systemLanguage,
-      systemTimezone,
-    } = input;
+    const { defaultModelId, codingModelId, language, timezone, systemLanguage, systemTimezone } =
+      input;
     const changes = {
       ...(defaultModelId !== undefined && { defaultModelId }),
       ...(codingModelId !== undefined && { codingModelId }),
@@ -482,6 +476,8 @@ function modelToWire(row: ProviderModel): WireModel {
  * string, so a kind added on one side and not the other would fail at runtime
  * on a row nobody tested. These fail to compile.
  */
+const SPEECH_KINDS: ReadonlySet<DbProviderKind> = new Set(['ELEVENLABS', 'FISH']);
+
 const DB_KIND: Record<ProviderKind, DbProviderKind> = {
   openai: 'OPENAI',
   anthropic: 'ANTHROPIC',
@@ -489,6 +485,7 @@ const DB_KIND: Record<ProviderKind, DbProviderKind> = {
   custom: 'CUSTOM',
   crewaid: 'CREWAID',
   elevenlabs: 'ELEVENLABS',
+  fish: 'FISH',
 };
 
 const WIRE_KIND: Record<DbProviderKind, ProviderKind> = {
@@ -498,6 +495,7 @@ const WIRE_KIND: Record<DbProviderKind, ProviderKind> = {
   CUSTOM: 'custom',
   CREWAID: 'crewaid',
   ELEVENLABS: 'elevenlabs',
+  FISH: 'fish',
 };
 
 export function toDbKind(kind: ProviderKind): DbProviderKind {

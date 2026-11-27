@@ -505,11 +505,20 @@ export const VoiceListResponseSchema = z.object({
 });
 export type VoiceListResponse = z.infer<typeof VoiceListResponseSchema>;
 
+/** Which speech vendor the server is configured to run. */
+export const VoiceProviderSchema = z.enum(['elevenlabs', 'fish']);
+export type VoiceProvider = z.infer<typeof VoiceProviderSchema>;
+
 /**
  * `GET /voice/status`. `configured` says whether this account can speak and
- * listen at all: the hosted key on a plan, or an ElevenLabs key of its own.
+ * listen at all: the hosted key on a plan, or a speech key of its own.
+ * `provider` defaults to `'elevenlabs'` so a newer desktop reading an older
+ * server still treats it as ElevenLabs.
  */
-export const VoiceStatusResponseSchema = z.object({ configured: z.boolean() });
+export const VoiceStatusResponseSchema = z.object({
+  configured: z.boolean(),
+  provider: VoiceProviderSchema.default('elevenlabs'),
+});
 export type VoiceStatusResponse = z.infer<typeof VoiceStatusResponseSchema>;
 
 // Calls (, cloud edition only)

@@ -49,6 +49,7 @@ const KIND_LABELS: Record<ProviderKind, () => string> = {
   custom: () => t('settings.provider.custom'),
   crewaid: () => 'Crewaid',
   elevenlabs: () => t('settings.provider.elevenlabs'),
+  fish: () => 'Fish Audio',
 };
 
 export function providerLabel(kind: ProviderKind): string {

@@ -1465,6 +1465,9 @@ enum ProviderKind {
   /// D-221: a speech key, not a model provider. It holds no models and never
   /// serves a turn; voice reads its credential through the same vault.
   ELEVENLABS
+  /// D-243: a Fish Audio speech key, not a model provider. It holds no models
+  /// and never serves a turn; voice reads its credential through the same vault.
+  FISH
 }
 
 /// D-221: what an attachment is for.

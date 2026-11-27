@@ -930,7 +930,8 @@ const EXPECTED_ENUMS: Record<string, readonly string[]> = {
   // D-157: CREWAID, the models a hosted plan includes — made by the server.
   //
   // D-221: ELEVENLABS, a self-hosted account's voice key. It has no models.
-  ProviderKind: ['OPENAI', 'ANTHROPIC', 'OPENROUTER', 'CUSTOM', 'CREWAID', 'ELEVENLABS'],
+  // D-243: FISH, a Fish Audio account's voice key. It has no models.
+  ProviderKind: ['OPENAI', 'ANTHROPIC', 'OPENROUTER', 'CUSTOM', 'CREWAID', 'ELEVENLABS', 'FISH'],
   // D-221: `Attachment.kind`. A VOICE_NOTE on a USER message makes the reply spoken.
   AttachmentKind: ['FILE', 'VOICE_NOTE'],
   // D-223: `VoiceCharge.kind`.

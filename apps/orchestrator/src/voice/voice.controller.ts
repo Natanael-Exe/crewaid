@@ -48,7 +48,10 @@ export class VoiceController {
 
   @Get('status')
   async status(@CurrentUser() principal: Principal): Promise<VoiceStatusResponse> {
-    return { configured: await this.voice.configured(principal.userId) };
+    return {
+      configured: await this.voice.configured(principal.userId),
+      provider: this.provider.id,
+    };
   }
 
   @Get('voices')

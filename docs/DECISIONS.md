@@ -10195,3 +10195,33 @@ zero database, zero Docker):
   into an in-app modal (plus a native OS notification if unfocused) and fail closed on cancel/close.
 - **CLI preserved as a secondary flow.** The standalone `npx crewaid-connect` flow remains
   available under "Connect another machine (CLI)" for headless Linux boxes and remote machines.
+
+## D-243 — Voice providers: one per server, ElevenLabs or Fish Audio (2026-11-27)
+
+**Status:** accepted (Phase A speech switches; calls and `BotVoice` follow) · **Amends:** D-221, D-222
+
+Voice moves behind a provider switch so an operator can run Crewaid on either ElevenLabs (the
+default) or Fish Audio without changing how dictation, voice messages, spoken replies, or calls
+behave. Both vendors are never live at once on the same server, and an install that sets neither
+switch behaves identically to today.
+
+- **Two environment switches (`CREWAID_SPEECH_PROVIDER` and `CREWAID_CALL_PROVIDER`).**
+  Both accept `'elevenlabs' | 'fish'` (trimmed and lower-cased; empty defaults to `'elevenlabs'`).
+  Unknown values fail boot rather than silently falling back to the default vendor. Keeping the
+  two switches separate lets speech move to Fish independently while Fish live calls pass their
+  spike and roll out. `VoiceConfigModule` exposes `VOICE_CONFIG` globally across core and `ee/`
+  without violating D-238.
+- **Speech through custom TanStack adapters (R3 holds).** `@tanstack/ai-fish*` does not exist on
+  npm, and the third-party `fish-audio` npm package is not used. `models/voice/fish-adapters.ts`
+  implements `FishSpeechAdapter` (`BaseTTSAdapter`) and `FishTranscriptionAdapter`
+  (`BaseTranscriptionAdapter`) from `@tanstack/ai/adapters` so `fish-voice.ts` drives Fish Audio
+  through `generateSpeech`, `generateTranscription`, and `listVoices`, keeping vendor HTTP details
+  inside `models/voice/` behind `VoiceEngine` and `VoiceProvider`.
+- **Live Fish model catalog path.** Confirmed live against `https://api.fish.audio` that
+  `GET https://api.fish.audio/model` returns HTTP 200 while `/v1/model` returns HTTP 404.
+  `FishSpeechAdapter.listVoices` uses `/model?self=true&page_size=100` and `/model/{id}` for the
+  public house voice.
+- **Per-provider bot voices (`BotVoice`, planned in Task 4).** Because speech and calls can point
+  at different providers and voice IDs are vendor-scoped, `BotVoice (botId, provider, voiceId)`
+  keeps one voice choice per provider so switching providers never loses a pick and never sends
+  an ElevenLabs voice ID to Fish (or vice versa).

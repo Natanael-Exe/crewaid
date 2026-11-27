@@ -12,6 +12,8 @@ import {
   type VoiceEngine,
   type VoiceEngineFactory,
 } from '../src/models/voice/voice-engine.js';
+import { VOICE_PROVIDER } from '../src/models/voice/voice-provider.js';
+import { VOICE_CONFIG } from '../src/voice/voice.config.js';
 import { SpokenReplyService } from '../src/voice/spoken-reply.service.js';
 import { SPOKEN_NOTE } from '../src/agent/execution/provider-context.js';
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
@@ -110,7 +112,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-221 voice'
   // Ordered: the first cases run before this account has a key.
   it('is not configured, and refuses 409, until the account has a key', async () => {
     const status = await auth(server().get('/api/v1/voice/status'));
-    expect(status.body).toEqual({ configured: false });
+    expect(status.body).toEqual({ configured: false, provider: 'elevenlabs' });
     const refused = await clip('transcriptions');
     expect(refused.status).toBe(409);
     expect(refused.body.message).toContain('ElevenLabs key');
@@ -128,7 +130,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-221 voice'
   it('listens on the account’s own key once one is saved', async () => {
     await connectKey('sk_el_test_own');
     const status = await auth(server().get('/api/v1/voice/status'));
-    expect(status.body).toEqual({ configured: true });
+    expect(status.body).toEqual({ configured: true, provider: 'elevenlabs' });
 
     const res = await clip('transcriptions');
     expect(res.status).toBe(200);
@@ -339,3 +341,129 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-221 voice'
     expect(SPOKEN_NOTE).toContain('voice message');
   });
 });
+
+describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
+  'D-243 voice on Fish Audio',
+  () => {
+    let app: INestApplication;
+    let prisma: PrismaService;
+    let token: string;
+    let userId: string;
+    const calls: Call[] = [];
+
+    const fakeFactory: VoiceEngineFactory = (key): VoiceEngine => ({
+      async transcribe(audio) {
+        calls.push({ kind: 'transcribe', key, mimeType: audio.mimeType });
+        return { text: 'Check the leads sheet please', languageCode: 'en', durationSeconds: 4.2 };
+      },
+      async speak(text, voiceId) {
+        calls.push({ kind: 'speak', key, text, voiceId });
+        return new Uint8Array(MP3);
+      },
+      async listVoices() {
+        calls.push({ kind: 'voices', key });
+        return [{ id: 'voice-fish-a', name: 'Fish Ada' }];
+      },
+    });
+
+    const previousKeyring = process.env['CREWAID_CREDENTIAL_KEYRING'];
+
+    beforeAll(async () => {
+      process.env['ARTIFACT_DIR'] ??= mkdtempSync(join(tmpdir(), 'crewaid-voice-fish-'));
+      process.env['CREWAID_CREDENTIAL_KEYRING'] = JSON.stringify({ 1: 'ab'.repeat(32) });
+      const { Test } = await import('@nestjs/testing');
+      const { AppModule } = await import('../src/app.module.js');
+      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+        .overrideProvider(VOICE_CONFIG)
+        .useValue({ speech: 'fish', calls: 'elevenlabs' })
+        .overrideProvider(VOICE_ENGINE_FACTORY)
+        .useValue(fakeFactory)
+        .compile();
+      app = moduleRef.createNestApplication();
+      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
+      app.setGlobalPrefix('api/v1');
+      await app.init();
+      prisma = app.get(PrismaService);
+      ({ token, userId } = await signIn(prisma, { label: 'voice-fish' }));
+      expect(app.get(VOICE_PROVIDER).id).toBe('fish');
+    });
+
+    afterAll(async () => {
+      if (prisma !== undefined && userId !== undefined) await signOutAndDelete(prisma, userId);
+      await app?.close();
+      if (previousKeyring === undefined) delete process.env['CREWAID_CREDENTIAL_KEYRING'];
+      else process.env['CREWAID_CREDENTIAL_KEYRING'] = previousKeyring;
+    });
+
+    beforeEach(() => {
+      calls.length = 0;
+    });
+
+    const auth = (req: request.Test): request.Test => req.set('authorization', `Bearer ${token}`);
+    const server = () => request(app.getHttpServer());
+    const clip = (path: string, contentType = 'audio/webm;codecs=opus') =>
+      auth(
+        server()
+          .post(`/api/v1/voice/${path}`)
+          .attach('file', CLIP, { filename: 'clip.webm', contentType }),
+      );
+
+    // Ordered: the first test creates only an ElevenLabs key; the second adds a Fish key.
+    it('on a Fish server, an ElevenLabs key does not configure voice', async () => {
+      const create = await auth(server().post('/api/v1/providers/connections')).send({
+        kind: 'elevenlabs',
+        name: 'ElevenLabs',
+        apiKey: 'sk_el_only',
+      });
+      expect(create.status).toBe(201);
+
+      const status = await auth(server().get('/api/v1/voice/status'));
+      expect(status.status).toBe(200);
+      expect(status.body).toEqual({ configured: false, provider: 'fish' });
+
+      const refused = await clip('transcriptions');
+      expect(refused.status).toBe(409);
+      expect(refused.body.message).toBe(
+        'Voice needs a Fish Audio key: add one under Settings → Models',
+      );
+      expect(calls).toEqual([]);
+    });
+
+    it('a Fish key configures voice on a Fish server', async () => {
+      const create = await auth(server().post('/api/v1/providers/connections')).send({
+        kind: 'fish',
+        name: 'Fish Audio',
+        apiKey: 'fish_test_own',
+      });
+      expect(create.status).toBe(201);
+
+      const status = await auth(server().get('/api/v1/voice/status'));
+      expect(status.status).toBe(200);
+      expect(status.body).toEqual({ configured: true, provider: 'fish' });
+
+      const res = await clip('transcriptions');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ text: 'Check the leads sheet please', languageCode: 'en' });
+      expect(calls).toEqual([{ kind: 'transcribe', key: 'fish_test_own', mimeType: 'audio/webm' }]);
+    });
+
+    it('a Fish connection refuses models', async () => {
+      const list = await auth(server().get('/api/v1/providers/connections'));
+      const connection = (list.body.connections as Array<{ id: string; kind: string }>).find(
+        (row) => row.kind === 'fish',
+      );
+      expect(connection).toBeDefined();
+      const res = await auth(
+        server().post(`/api/v1/providers/connections/${connection!.id}/models`),
+      ).send({
+        upstreamModelId: 's2.1-pro',
+        label: 'Fish S2.1 Pro',
+        contextWindow: 8192,
+        capabilities: { tools: false, vision: false, reasoning: false },
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe('a speech connection is a voice key — it has no models');
+    });
+  },
+);

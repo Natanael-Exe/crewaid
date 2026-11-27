@@ -75,15 +75,12 @@ export function fishVoiceEngine(apiKey: string, fetchFn?: typeof fetch): VoiceEn
   };
 }
 
-export const fishVoiceProvider = {
+export const fishVoiceProvider: VoiceProvider = {
   id: 'fish',
   connectionKind: 'FISH',
   missingKeyMessage: 'Voice needs a Fish Audio key: add one under Settings → Models',
   houseVoiceId: FISH_HOUSE_VOICE_ID,
   engine: fishVoiceEngine,
-} satisfies Omit<VoiceProvider, 'id' | 'connectionKind'> & {
-  id: 'fish';
-  connectionKind: 'FISH';
 };
 
 function toVoiceOptions(voices: readonly CatalogVoice[]): VoiceOption[] {
