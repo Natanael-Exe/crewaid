@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { conversationalVoices } from '../src/models/voice/elevenlabs-voice.js';
-import { HOUSE_VOICE_ID } from '../src/models/voice/voice-engine.js';
+import { conversationalVoices, HOUSE_VOICE_ID } from '../src/models/voice/elevenlabs-voice.js';
 
 describe('the conversational voice catalog', () => {
   it('offers conversational voices and their samples, excluding performers even when their names sound friendly', () => {

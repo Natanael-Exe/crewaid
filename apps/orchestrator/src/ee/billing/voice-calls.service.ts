@@ -24,7 +24,7 @@ import {
   SIGNED_URL_TTL_MS,
   type SignedConversation,
 } from '../voice/elevenlabs-agent.js';
-import { HOUSE_VOICE_ID } from '../../models/voice/voice-engine.js';
+import { HOUSE_VOICE_ID } from '../../models/voice/elevenlabs-voice.js';
 import {
   languageName,
   USER_PREFERENCES_SELECT,

@@ -6,8 +6,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { HOUSE_VOICE_ID } from '../src/models/voice/elevenlabs-voice.js';
 import {
-  HOUSE_VOICE_ID,
   VOICE_ENGINE_FACTORY,
   type VoiceEngine,
   type VoiceEngineFactory,
@@ -115,6 +115,14 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-221 voice'
     expect(refused.status).toBe(409);
     expect(refused.body.message).toContain('ElevenLabs key');
     expect(calls).toEqual([]);
+  });
+
+  it('answers 409 with the provider’s own missing-key text when nobody has a key', async () => {
+    const refused = await clip('transcriptions');
+    expect(refused.status).toBe(409);
+    expect(refused.body.message).toBe(
+      'Voice needs an ElevenLabs key: add one under Settings → Models',
+    );
   });
 
   it('listens on the account’s own key once one is saved', async () => {

@@ -12,7 +12,7 @@ import {
   relayPrompt,
 } from '../../src/ee/billing/voice-calls.service.js';
 import { CallAgentError, type CallAgent } from '../../src/ee/voice/elevenlabs-agent.js';
-import { HOUSE_VOICE_ID } from '../../src/models/voice/voice-engine.js';
+import { HOUSE_VOICE_ID } from '../../src/models/voice/elevenlabs-voice.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
 

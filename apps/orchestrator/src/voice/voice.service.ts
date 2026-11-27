@@ -29,7 +29,6 @@ import {
   type VoiceUsage,
 } from '../models/voice/hosted-voice.port.js';
 import {
-  HOUSE_VOICE_ID,
   VOICE_ENGINE_FACTORY,
   estimatedSeconds,
   estimatedSpokenSeconds,
@@ -38,6 +37,7 @@ import {
   type VoiceEngine,
   type VoiceEngineFactory,
 } from '../models/voice/voice-engine.js';
+import { VOICE_PROVIDER, type VoiceProvider } from '../models/voice/voice-provider.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 /**
@@ -78,6 +78,7 @@ export class VoiceService {
     @Inject(CredentialService) private readonly credentials: CredentialService,
     @Inject(AttachmentsService) private readonly attachments: AttachmentsService,
     @Inject(VOICE_ENGINE_FACTORY) private readonly engines: VoiceEngineFactory,
+    @Inject(VOICE_PROVIDER) private readonly provider: VoiceProvider,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
     @Optional() @Inject(HOSTED_VOICE) private readonly hosted?: HostedVoice,
   ) {}
@@ -149,7 +150,7 @@ export class VoiceService {
     return access.meter('speak', estimatedSpokenSeconds(text), async () => {
       let value: Uint8Array;
       try {
-        value = await access.engine.speak(text, voiceId ?? HOUSE_VOICE_ID);
+        value = await access.engine.speak(text, voiceId ?? this.provider.houseVoiceId);
       } catch (error) {
         throw this.unreachable('voice.speak.failed', error);
       }
@@ -208,7 +209,7 @@ export class VoiceService {
     const key =
       connectionId === null ? null : await this.credentials.credentialFor(userId, connectionId);
     if (key === null) {
-      throw new ConflictException('Voice needs an ElevenLabs key: add one under Settings → Models');
+      throw new ConflictException(this.provider.missingKeyMessage);
     }
     return {
       engine: this.engines(key),
@@ -218,7 +219,7 @@ export class VoiceService {
 
   private async ownConnectionId(userId: string): Promise<string | null> {
     const row = await this.prisma.providerConnection.findFirst({
-      where: { userId, kind: 'ELEVENLABS', state: 'ACTIVE' },
+      where: { userId, kind: this.provider.connectionKind, state: 'ACTIVE' },
       select: { id: true },
     });
     return row?.id ?? null;
