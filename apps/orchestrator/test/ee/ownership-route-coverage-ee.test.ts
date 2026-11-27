@@ -30,9 +30,15 @@ const EVERYTHING_ON: BillingConfig = {
   openrouterKey: 'sk-or-route-coverage',
   elevenlabsKey: 'sk_el_route_coverage',
   elevenlabsAgentId: 'agent_route_coverage',
+  fishKey: 'sk_fish_route_coverage',
+  fishAgentId: 'fish_agent_route_coverage',
 };
 
-const discoverRoutes = () => routesOf(BillingModule.register(EVERYTHING_ON).controllers ?? []);
+const discoverRoutes = () =>
+  routesOf(
+    BillingModule.register(EVERYTHING_ON, { speech: 'elevenlabs', calls: 'elevenlabs' })
+      .controllers ?? [],
+  );
 
 /** None yet: every parameterised cloud route carries a marker. */
 const EXEMPT: readonly Exemption[] = [];

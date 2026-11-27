@@ -29,6 +29,8 @@ const CONFIG: BillingConfig = {
   openrouterKey: null,
   elevenlabsKey: 'sk_el_hosted',
   elevenlabsAgentId: 'agent_relay',
+  fishKey: null,
+  fishAgentId: null,
 };
 
 /**

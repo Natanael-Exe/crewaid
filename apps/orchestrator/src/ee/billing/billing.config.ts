@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { Edition } from '@crewaid/shared';
+import type { VoiceProviderId } from '../../models/voice/voice-provider.js';
 
 /** What a billing server needs from its environment. */
 export type BillingConfig = {
@@ -25,15 +26,26 @@ export type BillingConfig = {
   readonly openrouterKey: string | null;
   /**
    * Crewaid's own ElevenLabs key, which dictation, voice messages and
-   * spoken replies run on, metered like the included models. Optional:
-   * without it every account speaks on an ElevenLabs key of its own.
+   * spoken replies run on when speech is on ElevenLabs, metered like the
+   * included models. Optional: without it every account brings its own key.
    */
   readonly elevenlabsKey: string | null;
   /**
-   * The ElevenLabs agent that is the voice on a call. Calls exist only
-   * with it and the key above; an agent with no key refuses to boot.
+   * The ElevenLabs agent that is the voice on a call. Calls on ElevenLabs
+   * exist only with it and the key above; an agent with no key refuses to boot.
    */
   readonly elevenlabsAgentId: string | null;
+  /**
+   * Crewaid's own Fish Audio key, which dictation, voice messages and spoken
+   * replies run on when speech is on Fish, metered like the included models.
+   * Optional: without it every account brings its own key.
+   */
+  readonly fishKey: string | null;
+  /**
+   * The Fish Audio agent that is the voice on a call. Calls on Fish exist
+   * only with it and the key above; an agent with no key refuses to boot.
+   */
+  readonly fishAgentId: string | null;
 };
 
 const DEFAULT_RETURN_URL = 'https://crewaid.io/billing/done';
@@ -42,6 +54,21 @@ const PRICE_VARS = {
   starter: 'STRIPE_PRICE_STARTER',
   pro: 'STRIPE_PRICE_PRO',
 } as const;
+
+function readVoicePair(
+  value: (name: string) => string,
+  keyVar: string,
+  agentIdVar: string,
+): { readonly key: string | null; readonly agentId: string | null } {
+  const key = value(keyVar) || null;
+  const agentId = value(agentIdVar) || null;
+  if (agentId !== null && key === null) {
+    throw new Error(
+      `${agentIdVar} is set, so calls are on and ${keyVar} is required (see infra/compose/.env.example)`,
+    );
+  }
+  return { key, agentId };
+}
 
 /**
  * Whether this server bills, read once at boot.
@@ -81,14 +108,12 @@ export function readBillingConfig(
     );
   }
 
-  const elevenlabsKey = value('CREWAID_ELEVENLABS_API_KEY') || null;
-  const elevenlabsAgentId = value('CREWAID_ELEVENLABS_AGENT_ID') || null;
-  if (elevenlabsAgentId !== null && elevenlabsKey === null) {
-    throw new Error(
-      'CREWAID_ELEVENLABS_AGENT_ID is set, so calls are on and CREWAID_ELEVENLABS_API_KEY ' +
-        'is required (see infra/compose/.env.example)',
-    );
-  }
+  const elevenlabs = readVoicePair(
+    value,
+    'CREWAID_ELEVENLABS_API_KEY',
+    'CREWAID_ELEVENLABS_AGENT_ID',
+  );
+  const fish = readVoicePair(value, 'CREWAID_FISH_API_KEY', 'CREWAID_FISH_AGENT_ID');
 
   return {
     secretKey,
@@ -100,9 +125,37 @@ export function readBillingConfig(
     automaticTax: value('STRIPE_AUTOMATIC_TAX') === 'true',
     returnUrl: value('BILLING_RETURN_URL') || DEFAULT_RETURN_URL,
     openrouterKey: value('CREWAID_OPENROUTER_API_KEY') || null,
-    elevenlabsKey,
-    elevenlabsAgentId,
+    elevenlabsKey: elevenlabs.key,
+    elevenlabsAgentId: elevenlabs.agentId,
+    fishKey: fish.key,
+    fishAgentId: fish.agentId,
   };
+}
+
+function voicePair(
+  config: BillingConfig,
+  provider: VoiceProviderId,
+): { readonly key: string | null; readonly agentId: string | null } {
+  switch (provider) {
+    case 'elevenlabs':
+      return { key: config.elevenlabsKey, agentId: config.elevenlabsAgentId };
+    case 'fish':
+      return { key: config.fishKey, agentId: config.fishAgentId };
+  }
+}
+
+/** Crewaid's own key for the active speech provider, or null when unconfigured. */
+export function hostedSpeechKey(config: BillingConfig, speech: VoiceProviderId): string | null {
+  return voicePair(config, speech).key;
+}
+
+/** Crewaid's own key and agent for the active call provider, or null when either is absent. */
+export function hostedCallAgent(
+  config: BillingConfig,
+  calls: VoiceProviderId,
+): { key: string; agentId: string } | null {
+  const { key, agentId } = voicePair(config, calls);
+  return key !== null && agentId !== null ? { key, agentId } : null;
 }
 
 let processConfig: { readonly value: BillingConfig | null } | undefined;

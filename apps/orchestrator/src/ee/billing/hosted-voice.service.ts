@@ -1,11 +1,12 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   type HostedVoice,
   VoiceAllowanceExhaustedError,
   type VoiceUsage,
 } from '../../models/voice/hosted-voice.port.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
-import type { BillingConfig } from './billing.config.js';
+import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
+import { hostedSpeechKey, type BillingConfig } from './billing.config.js';
 import { BillingService } from './billing.service.js';
 import { BILLING_CONFIG } from './billing.tokens.js';
 
@@ -15,9 +16,9 @@ const COLUMN = { listen: 'listenSeconds', speak: 'speakSeconds' } as const;
 const KIND = { listen: 'LISTEN', speak: 'SPEAK' } as const;
 
 /**
- * Speech on Crewaid's ElevenLabs key, counted against the plan's voice
- * allowance, in seconds of audio: heard for dictation and voice messages,
- * made for spoken replies.
+ * Speech on Crewaid's voice key for the active speech provider, counted against
+ * the plan's voice allowance, in seconds of audio: heard for dictation and
+ * voice messages, made for spoken replies.
  *
  * Its own allowance rather than the model allowance D-221 first drew on: a
  * person who talks to their bots a lot must not use up the budget the bots
@@ -37,12 +38,16 @@ export class HostedVoiceService implements HostedVoice {
     @Inject(BILLING_CONFIG) config: BillingConfig,
     @Inject(BillingService) private readonly billing: BillingService,
     @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Optional()
+    @Inject(VOICE_CONFIG)
+    voice: VoiceConfig = processVoiceConfig(),
   ) {
+    const apiKey = hostedSpeechKey(config, voice.speech);
     /* c8 ignore next 3 -- the module provides this service only with a key. */
-    if (config.elevenlabsKey === null) {
-      throw new Error('HostedVoiceService needs CREWAID_ELEVENLABS_API_KEY');
+    if (apiKey === null) {
+      throw new Error(`HostedVoiceService needs a hosted key for speech provider ${voice.speech}`);
     }
-    this.apiKey = config.elevenlabsKey;
+    this.apiKey = apiKey;
   }
 
   async meter<T>(

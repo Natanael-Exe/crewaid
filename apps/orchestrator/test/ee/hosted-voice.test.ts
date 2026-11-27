@@ -20,6 +20,8 @@ const CONFIG: BillingConfig = {
   openrouterKey: null,
   elevenlabsKey: 'sk_el_hosted',
   elevenlabsAgentId: null,
+  fishKey: 'sk_fish_hosted',
+  fishAgentId: null,
 };
 
 /**
@@ -57,7 +59,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       await prisma.user.create({
         data: { id: user, name: 'voice', email: `${user}@test.invalid` },
       });
-      service = new HostedVoiceService(CONFIG, billing, prisma);
+      service = new HostedVoiceService(CONFIG, billing, prisma, {
+        speech: 'elevenlabs',
+        calls: 'elevenlabs',
+      });
     });
 
     beforeEach(async () => {
@@ -149,6 +154,22 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       );
       expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
       expect(outcomes.filter((o) => o.status === 'rejected')).toHaveLength(1);
+    });
+
+    it('meters speech on the Fish key when speech is on Fish', async () => {
+      const fishService = new HostedVoiceService(CONFIG, billing, prisma, {
+        speech: 'fish',
+        calls: 'elevenlabs',
+      });
+      expect(fishService.apiKey).toBe('sk_fish_hosted');
+      const heard = await fishService.meter(user, 'listen', 10, async () => ({
+        value: 'fish transcript',
+        seconds: 4.2,
+      }));
+      expect(heard).toBe('fish transcript');
+      expect(await ledger()).toEqual({ listenSeconds: 5, speakSeconds: 0, modelMicroUsd: 0n });
+      const charge = await prisma.voiceCharge.findFirst({ where: { userId: user } });
+      expect(charge).toMatchObject({ kind: 'LISTEN', seconds: 5 });
     });
   },
 );

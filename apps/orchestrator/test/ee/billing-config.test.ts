@@ -1,5 +1,13 @@
+import 'reflect-metadata';
 import { describe, expect, it } from 'vitest';
-import { readBillingConfig } from '../../src/ee/billing/billing.config.js';
+import {
+  hostedCallAgent,
+  hostedSpeechKey,
+  readBillingConfig,
+} from '../../src/ee/billing/billing.config.js';
+import { BillingModule } from '../../src/ee/billing/billing.module.js';
+import { VoiceCallsController } from '../../src/ee/billing/voice-calls.controller.js';
+import { HOSTED_VOICE } from '../../src/models/voice/hosted-voice.port.js';
 
 /** D-156 — when a server bills, and what it refuses to boot without. */
 const STRIPE = {
@@ -35,6 +43,78 @@ describe('D-156 — readBillingConfig', () => {
       openrouterKey: null,
       elevenlabsKey: null,
       elevenlabsAgentId: null,
+      fishKey: null,
+      fishAgentId: null,
+    });
+  });
+
+  it('reads Crewaid’s own Fish key and agent (D-243)', () => {
+    const config = readBillingConfig('cloud', {
+      ...STRIPE,
+      CREWAID_FISH_API_KEY: 'sk_fish_1',
+      CREWAID_FISH_AGENT_ID: 'fish_agent_1',
+    });
+    expect(config).toMatchObject({
+      fishKey: 'sk_fish_1',
+      fishAgentId: 'fish_agent_1',
+    });
+    expect(
+      readBillingConfig('cloud', { ...STRIPE, CREWAID_FISH_API_KEY: 'sk_fish_1' }),
+    ).toMatchObject({
+      fishKey: 'sk_fish_1',
+      fishAgentId: null,
+    });
+  });
+
+  it('refuses to boot with a Fish agent and no Fish key', () => {
+    expect(() =>
+      readBillingConfig('cloud', { ...STRIPE, CREWAID_FISH_AGENT_ID: 'fish_agent_1' }),
+    ).toThrow(
+      'CREWAID_FISH_AGENT_ID is set, so calls are on and CREWAID_FISH_API_KEY is required (see infra/compose/.env.example)',
+    );
+  });
+
+  it('hosted speech uses the key of the active speech provider', () => {
+    const both = readBillingConfig('cloud', {
+      ...STRIPE,
+      CREWAID_ELEVENLABS_API_KEY: 'sk_el_1',
+      CREWAID_FISH_API_KEY: 'sk_fish_1',
+    })!;
+    expect(hostedSpeechKey(both, 'fish')).toBe('sk_fish_1');
+    expect(hostedSpeechKey(both, 'elevenlabs')).toBe('sk_el_1');
+
+    const elOnly = readBillingConfig('cloud', {
+      ...STRIPE,
+      CREWAID_ELEVENLABS_API_KEY: 'sk_el_1',
+    })!;
+    expect(hostedSpeechKey(elOnly, 'fish')).toBeNull();
+    expect(hostedSpeechKey(elOnly, 'elevenlabs')).toBe('sk_el_1');
+  });
+
+  it('hosted call agent resolves only when the active call provider has both key and agent', () => {
+    const both = readBillingConfig('cloud', {
+      ...STRIPE,
+      CREWAID_ELEVENLABS_API_KEY: 'sk_el_1',
+      CREWAID_ELEVENLABS_AGENT_ID: 'agent_el_1',
+      CREWAID_FISH_API_KEY: 'sk_fish_1',
+      CREWAID_FISH_AGENT_ID: 'agent_fish_1',
+    })!;
+    expect(hostedCallAgent(both, 'fish')).toEqual({ key: 'sk_fish_1', agentId: 'agent_fish_1' });
+    expect(hostedCallAgent(both, 'elevenlabs')).toEqual({
+      key: 'sk_el_1',
+      agentId: 'agent_el_1',
+    });
+
+    const elOnly = readBillingConfig('cloud', {
+      ...STRIPE,
+      CREWAID_ELEVENLABS_API_KEY: 'sk_el_1',
+      CREWAID_ELEVENLABS_AGENT_ID: 'agent_el_1',
+      CREWAID_FISH_API_KEY: 'sk_fish_1',
+    })!;
+    expect(hostedCallAgent(elOnly, 'fish')).toBeNull();
+    expect(hostedCallAgent(elOnly, 'elevenlabs')).toEqual({
+      key: 'sk_el_1',
+      agentId: 'agent_el_1',
     });
   });
 
@@ -85,5 +165,37 @@ describe('D-156 — readBillingConfig', () => {
     });
     expect(config?.automaticTax).toBe(true);
     expect(config?.returnUrl).toBe('https://example.test/done');
+  });
+});
+
+describe('D-243 — BillingModule registers hosted voice and calls for the active provider', () => {
+  it('provides HOSTED_VOICE and call routes only when the active provider is configured', () => {
+    const elConfig = readBillingConfig('cloud', {
+      ...STRIPE,
+      CREWAID_ELEVENLABS_API_KEY: 'sk_el_1',
+      CREWAID_ELEVENLABS_AGENT_ID: 'agent_el_1',
+    })!;
+    const fishSpeechOnly = BillingModule.register(elConfig, {
+      speech: 'fish',
+      calls: 'elevenlabs',
+    });
+    expect(fishSpeechOnly.exports).not.toContain(HOSTED_VOICE);
+    expect(fishSpeechOnly.controllers).toContain(VoiceCallsController);
+
+    const fishConfig = readBillingConfig('cloud', {
+      ...STRIPE,
+      CREWAID_FISH_API_KEY: 'sk_fish_1',
+      CREWAID_FISH_AGENT_ID: 'agent_fish_1',
+    })!;
+    const fishAll = BillingModule.register(fishConfig, { speech: 'fish', calls: 'fish' });
+    expect(fishAll.exports).toContain(HOSTED_VOICE);
+    expect(fishAll.controllers).toContain(VoiceCallsController);
+
+    const fishCallsOnElConfig = BillingModule.register(elConfig, {
+      speech: 'elevenlabs',
+      calls: 'fish',
+    });
+    expect(fishCallsOnElConfig.exports).toContain(HOSTED_VOICE);
+    expect(fishCallsOnElConfig.controllers).not.toContain(VoiceCallsController);
   });
 });

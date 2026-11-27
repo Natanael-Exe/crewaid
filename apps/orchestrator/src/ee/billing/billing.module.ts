@@ -2,7 +2,7 @@ import { type DynamicModule, Module } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module.js';
 import { TurnEventsModule } from '../../agent/turn-events.module.js';
 import { SandboxModule } from '../../sandbox/sandbox.module.js';
-import type { BillingConfig } from './billing.config.js';
+import { hostedCallAgent, hostedSpeechKey, type BillingConfig } from './billing.config.js';
 import { BillingController } from './billing.controller.js';
 import { BillingService } from './billing.service.js';
 import { SubscriptionSyncService } from './subscription-sync.service.js';
@@ -19,6 +19,7 @@ import { BILLING_CONFIG, STRIPE_CLIENT } from './billing.tokens.js';
 import { createStripeClient } from './stripe-client.js';
 import { SandboxMeterService } from './sandbox-meter.service.js';
 import { VoiceConfigModule } from '../../voice/voice-config.module.js';
+import { processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
 
 /**
  * The hosted service's plans.
@@ -28,19 +29,25 @@ import { VoiceConfigModule } from '../../voice/voice-config.module.js';
  * Anywhere else its routes do not exist and answer 404, so a self-hosted
  * server has no billing surface to misconfigure or probe.
  *
- * Global, for two exports the rest of the server asks for optionally:
- * `COMPUTE_POLICY` for the sandbox lifecycle, and `INCLUDED_MODELS` for the
- * model layer when Crewaid's own OpenRouter key is configured, and `HOSTED_VOICE` when its ElevenLabs key is. Global rather than imported by `SandboxModule`, because the
- * lifecycle must not depend on billing — where this module is absent the
- * token is simply unregistered and nothing is limited.
+ * Global, for exports the rest of the server asks for optionally:
+ * `COMPUTE_POLICY` for the sandbox lifecycle, `INCLUDED_MODELS` for the
+ * model layer when Crewaid's own OpenRouter key is configured, and `HOSTED_VOICE`
+ * when a key for the active speech provider is. Global rather than imported by
+ * `SandboxModule`, because the lifecycle must not depend on billing — where
+ * this module is absent the token is simply unregistered and nothing is limited.
  */
-function callsOn(config: BillingConfig): boolean {
-  return config.elevenlabsKey !== null && config.elevenlabsAgentId !== null;
+function callsOn(config: BillingConfig, voice: VoiceConfig): boolean {
+  return hostedCallAgent(config, voice.calls) !== null;
 }
 
 @Module({})
 export class BillingModule {
-  static register(config: BillingConfig): DynamicModule {
+  static register(
+    config: BillingConfig,
+    voice: VoiceConfig = processVoiceConfig(),
+  ): DynamicModule {
+    const speechOn = hostedSpeechKey(config, voice.speech) !== null;
+    const callsActive = callsOn(config, voice);
     return {
       module: BillingModule,
       global: true,
@@ -48,8 +55,8 @@ export class BillingModule {
       // of hours. No cycle: the sandbox lifecycle asks for COMPUTE_POLICY only
       // optionally, through this module being global.
       imports: [PrismaModule, TurnEventsModule, SandboxModule, VoiceConfigModule],
-      // Calls, only with Crewaid's ElevenLabs key and its voice agent.
-      controllers: [BillingController, ...(callsOn(config) ? [VoiceCallsController] : [])],
+      // Calls, only with the active call provider's key and voice agent.
+      controllers: [BillingController, ...(callsActive ? [VoiceCallsController] : [])],
       providers: [
         { provide: BILLING_CONFIG, useValue: config },
         { provide: STRIPE_CLIENT, useValue: createStripeClient(config) },
@@ -66,11 +73,11 @@ export class BillingModule {
               IncludedModelsService,
               { provide: INCLUDED_MODELS, useExisting: IncludedModelsService },
             ]),
-        // Speech on Crewaid's own key, only with that key.
-        ...(config.elevenlabsKey === null
-          ? []
-          : [HostedVoiceService, { provide: HOSTED_VOICE, useExisting: HostedVoiceService }]),
-        ...(callsOn(config)
+        // Speech on Crewaid's own key, only with a key for the active speech provider.
+        ...(speechOn
+          ? [HostedVoiceService, { provide: HOSTED_VOICE, useExisting: HostedVoiceService }]
+          : []),
+        ...(callsActive
           ? [{ provide: CALL_AGENT_FACTORY, useValue: elevenLabsCallAgent }, VoiceCallsService]
           : []),
       ],
@@ -78,7 +85,7 @@ export class BillingModule {
         BillingService,
         COMPUTE_POLICY,
         ...(config.openrouterKey === null ? [] : [INCLUDED_MODELS]),
-        ...(config.elevenlabsKey === null ? [] : [HOSTED_VOICE]),
+        ...(speechOn ? [HOSTED_VOICE] : []),
       ],
     };
   }
