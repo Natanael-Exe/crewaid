@@ -1,7 +1,7 @@
 import { Alert, Button, Input, Skeleton } from '@heroui/react';
 import { IconPlugConnected, IconPlus } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ProviderConnectionWithModels, ProviderModel } from '@crewaid/shared';
+import type { ProviderConnectionWithModels, ProviderModel, VoiceProvider } from '@crewaid/shared';
 import {
   clearCredential,
   createConnection,
@@ -14,6 +14,7 @@ import {
   setCredential,
   updateConnection,
   useApiClient,
+  voiceStatus,
   type ApiClient,
 } from '../api';
 import { EmptyState } from '../components/ui';
@@ -135,10 +136,20 @@ type ListState =
 /** The shape of an endpoint, shown in the empty field; not a word, so not in the catalog. */
 const ENDPOINT_EXAMPLE = 'https://api.example.com/v1';
 
+/** Ask the server which speech provider is active, defaulting to ElevenLabs if unavailable. */
+export async function resolveSpeechKind(client: ApiClient): Promise<VoiceProvider> {
+  try {
+    return (await voiceStatus(client)).provider;
+  } catch {
+    return 'elevenlabs';
+  }
+}
+
 export function ConnectionsPane({ load, act, onChanged }: ConnectionsPaneProps) {
   const t = useT();
   const client = useApiClient();
   const [state, setState] = useState<ListState>({ status: 'loading' });
+  const [speechKind, setSpeechKind] = useState<VoiceProvider>('elevenlabs');
   const [busy, setBusy] = useState(false);
   /** Keyed by connection id, plus `''` for the add form. */
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({});
@@ -166,6 +177,16 @@ export function ConnectionsPane({ load, act, onChanged }: ConnectionsPaneProps) 
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  useEffect(() => {
+    let live = true;
+    void resolveSpeechKind(client).then((provider) => {
+      if (live) setSpeechKind(provider);
+    });
+    return () => {
+      live = false;
+    };
+  }, [client]);
 
   /**
    * Run one write, then re-read.
@@ -198,7 +219,7 @@ export function ConnectionsPane({ load, act, onChanged }: ConnectionsPaneProps) 
     [client, reload],
   );
 
-  const kinds = state.status === 'ready' ? addableKinds(state.connections) : [];
+  const kinds = state.status === 'ready' ? addableKinds(state.connections, speechKind) : [];
   const addProblem = problems[''];
   const draftProblem = addOpen ? connectionDraftIssue(draft) : null;
 

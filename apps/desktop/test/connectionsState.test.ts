@@ -61,7 +61,7 @@ describe('V1-12 — which connections can still be added', () => {
   it('lists a taken built-in as blocked rather than dropping it', () => {
     // Dropping it makes "where did OpenAI go" the question, and the honest
     // answer is the one the blocked row gives.
-    const kinds = addableKinds([connection({ kind: 'openai' })]);
+    const kinds = addableKinds([connection({ kind: 'openai' })], 'elevenlabs');
     const openai = kinds.find((kind) => kind.kind === 'openai');
 
     expect(openai).toBeDefined();
@@ -72,16 +72,43 @@ describe('V1-12 — which connections can still be added', () => {
     // D-082: one connection per BUILT-IN kind; custom is unbounded, because
     // two custom endpoints are two different providers that happen to share a
     // protocol.
-    const kinds = addableKinds([
-      connection({ kind: 'custom', id: 'a' }),
-      connection({ kind: 'custom', id: 'b' }),
-      connection({ kind: 'custom', id: 'c' }),
-    ]);
+    const kinds = addableKinds(
+      [
+        connection({ kind: 'custom', id: 'a' }),
+        connection({ kind: 'custom', id: 'b' }),
+        connection({ kind: 'custom', id: 'c' }),
+      ],
+      'elevenlabs',
+    );
     expect(kinds.find((kind) => kind.kind === 'custom')?.blocked).toBeNull();
   });
 
   it('offers every built-in on a fresh account', () => {
-    expect(addableKinds([]).filter((kind) => kind.blocked !== null)).toEqual([]);
+    expect(addableKinds([], 'elevenlabs').filter((kind) => kind.blocked !== null)).toEqual([]);
+  });
+
+  it('offers the Fish speech key, not ElevenLabs, on a Fish server', () => {
+    const fresh = addableKinds([], 'fish');
+    expect(fresh).toContainEqual({ kind: 'fish', label: 'Fish Audio (voice)', blocked: null });
+    expect(fresh.find((kind) => kind.kind === 'elevenlabs')).toBeUndefined();
+
+    const withFish = addableKinds([connection({ kind: 'fish' })], 'fish');
+    expect(withFish.find((kind) => kind.kind === 'fish')?.blocked).toContain('Already connected');
+  });
+
+  it('offers the ElevenLabs speech key, not Fish, on an ElevenLabs server', () => {
+    const fresh = addableKinds([], 'elevenlabs');
+    expect(fresh).toContainEqual({
+      kind: 'elevenlabs',
+      label: 'ElevenLabs (voice)',
+      blocked: null,
+    });
+    expect(fresh.find((kind) => kind.kind === 'fish')).toBeUndefined();
+
+    const withElevenLabs = addableKinds([connection({ kind: 'elevenlabs' })], 'elevenlabs');
+    expect(withElevenLabs.find((kind) => kind.kind === 'elevenlabs')?.blocked).toContain(
+      'Already connected',
+    );
   });
 });
 
