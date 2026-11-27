@@ -10198,7 +10198,7 @@ zero database, zero Docker):
 
 ## D-243 — Voice providers: one per server, ElevenLabs or Fish Audio (2026-11-27)
 
-**Status:** accepted (Phase A speech switches; calls and `BotVoice` follow) · **Amends:** D-221, D-222
+**Status:** accepted · **Amends:** D-221, D-222
 
 Voice moves behind a provider switch so an operator can run Crewaid on either ElevenLabs (the
 default) or Fish Audio without changing how dictation, voice messages, spoken replies, or calls
@@ -10221,10 +10221,25 @@ switch behaves identically to today.
   `GET https://api.fish.audio/model` returns HTTP 200 while `/v1/model` returns HTTP 404.
   `FishSpeechAdapter.listVoices` uses `/model?self=true&page_size=100` and `/model/{id}` for the
   public house voice.
-- **Per-provider bot voices (`BotVoice`, planned in Task 4).** Because speech and calls can point
-  at different providers and voice IDs are vendor-scoped, `BotVoice (botId, provider, voiceId)`
-  keeps one voice choice per provider so switching providers never loses a pick and never sends
-  an ElevenLabs voice ID to Fish (or vice versa).
+- **Per-provider bot voices (`BotVoice`).** Because speech and calls can point at different
+  providers and voice IDs are vendor-scoped, `BotVoice (botId, provider, voiceId)` keeps one voice
+  choice per provider so switching providers never loses a pick and never sends an ElevenLabs
+  voice ID to Fish (or vice versa). The migration moves each `Bot.voiceId` into an `ELEVENLABS`
+  row; a bot with no row for the active provider speaks in that provider's house voice.
+- **`VoiceCall.provider`.** Each call row records the vendor that served it (default
+  `ELEVENLABS`), so settlement asks that vendor's agent for the duration even after the switch
+  moves. A row whose vendor is no longer configured settles to its reservation.
+- **Fish's agent over REST, under D-222's exception.** As with ElevenLabs' agent, TanStack has no
+  call surface, so `ee/voice/fish-agent.ts` calls Fish's agent REST API directly behind the
+  vendor-neutral `CallAgent` port: `POST /v1/agent/sessions` (with the prompt, first message,
+  voice and language as overrides, set on the server, never by the desktop), `GET
+  /v1/agent/sessions/{id}` for the duration, and `POST /v1/agent/sessions/{id}/end`. The
+  orchestrator imports no `@fishaudio/*` package. No response body reaches an error or a log.
+- **Fish cap enforcement.** Fish enforces only the agent's own 1800 s ceiling and has no per-call
+  override for it. A call reserved for less is ended by the server `END_GRACE_SECONDS` (15 s) past
+  its reservation, in case the desktop never hangs up, and settles to
+  `min(Fish's duration_seconds, reserved)`. The timer is in memory: a restart in between loses it,
+  and the reservation still bounds the charge.
 - **Fish call status updates: spike result (2026-11-27).** Ran against a temporary agent
   (`conversation.max_duration_seconds: 1800`) with `@fishaudio/agent-client` 1.1.0 in headless
   Chrome, sending `Work status: …` as `sendUserMessage(text, { audio: false })` and the answer as
@@ -10247,3 +10262,27 @@ switch behaves identically to today.
     published before `POST /v1/agent/sessions` accepts those overrides. `POST
     /v1/agent/sessions/{id}/end` answers 204 even after the session ended. `GET
     /v1/agent/sessions/{id}` reports `status: "completed"` and `end_reason`.
+- **The held status, as built.** `renderer/voice/fishLine.ts` implements `sendContextualUpdate`
+  by holding the status: only the latest pending one is kept, and it goes out as
+  `sendUserMessage(text, { audio: false })` once the agent has been `listening` for
+  `STATUS_SETTLE_MS` (1.2 s), counted from when listening began. Leaving `listening`, the person
+  speaking (a user transcript that is not the echo of a typed message, whose segment ids start
+  `typed_`), or the desktop sending a spoken message restarts the wait. Until the next spoken
+  message or the person's next finished sentence, the agent's replies (its text-only "ok") are
+  not shown as captions. The relay prompt on Fish asks for that "ok". There are no voice-activity
+  events on Fish; the session already works without them.
+- **Seam, probes and pin.** `@fishaudio/agent-client` is pinned at 1.1.0 in `check-pins.mjs`; its
+  transitive `livekit-client` follows the lockfile. `restrictedImports()` bans `@fishaudio/*`
+  everywhere unless `fishSeam` is set, and only `crewaid/d243-fish-line-seam` (for `fishLine.ts`)
+  sets it, composed like `crewaid/d222-call-session-seam`. Probes `d243-fish-renderer` and
+  `d243-fish-orchestrator` show the ban firing in the renderer and the orchestrator.
+- **Version skew.** The server ships first, then the desktop. `VoiceStatusResponse.provider` is
+  optional and reads as `elevenlabs` when absent, and the desktop drops connection rows of a
+  kind it does not know instead of rejecting the list. `StartCallResponse` carries `line`, and an
+  ElevenLabs line also carries the legacy top-level `signedUrl` and `overrides` so an older
+  desktop keeps calling; a new desktop reads `line`, or the legacy fields when `line` is absent.
+  An operator sets `CREWAID_CALL_PROVIDER=fish` only after a desktop with `fishLine.ts` is out;
+  an older desktop shows "the call couldn't start" on a Fish line rather than crashing.
+- **Dropping the legacy call fields.** `StartCallResponse.signedUrl` and `.overrides` are removed
+  in the first release after the one that ships `line`, together with `callLineOf`'s fallback
+  to them.

@@ -24,10 +24,10 @@ import { t } from '../i18n/i18n';
  * the runs it happens to be reading.
  *
  * While the bot works, what it is doing reaches the voice as contextual
- * updates, which ElevenLabs never answers aloud. A `user_message` is the only
- * way the platform documents to make the voice speak on the desktop's
- * initiative, so the session sends one for the answer and for a check-in
- * after a long quiet stretch, and for nothing else.
+ * updates, which the voice never answers aloud (each line decides how its
+ * vendor carries them). A spoken user message is the only way to make the
+ * voice speak on the desktop's initiative, so the session sends one for the
+ * answer and for a check-in after a long quiet stretch, and for nothing else.
  *
  * The renderer holds no orchestration: it relays what was said in both
  * directions, and the bot's run, its tools and its approvals stay where they
@@ -110,7 +110,7 @@ export type CallDeps = {
 /** How often a waiting call looks at the line. */
 export const WAIT_TICK_MS = 1_000;
 /**
- * How long the line has been quiet before the session tells ElevenLabs the
+ * How long the line has been quiet before the session tells the voice the
  * person is still there, and how often after that. Under the agent's
  * take-turn-after-silence timeout, so the voice does not fill a wait with
  * "anything else?"; long enough after speech that the activity's two seconds

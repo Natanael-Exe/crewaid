@@ -295,7 +295,7 @@ function rendererTanstackBans() {
  * Build a `no-restricted-imports` option that ALWAYS carries the repo-wide
  * architectural bans, plus any scope-specific additions.
  *
- * @param {{acpSeam?: boolean, composioSeam?: boolean, elevenlabsSeam?: boolean, eeSeam?: boolean, paths?: Array<{name: string, message: string}>, patterns?: Array<{group: string[], message: string}>}} [extra]
+ * @param {{acpSeam?: boolean, composioSeam?: boolean, elevenlabsSeam?: boolean, fishSeam?: boolean, eeSeam?: boolean, paths?: Array<{name: string, message: string}>, patterns?: Array<{group: string[], message: string}>}} [extra]
  */
 function restrictedImports(extra = {}) {
   return [
@@ -322,6 +322,17 @@ function restrictedImports(extra = {}) {
                 group: ['@elevenlabs/*', '@elevenlabs/*/**'],
                 message:
                   'D-222: @elevenlabs/* is imported only by apps/desktop/src/renderer/voice/elevenLabsLine.ts.',
+              },
+            ]),
+        // D-243: the Fish Audio call line is one renderer file too. The
+        // orchestrator reaches Fish's agent and speech APIs over REST.
+        ...(extra.fishSeam
+          ? []
+          : [
+              {
+                group: ['@fishaudio/*', '@fishaudio/*/**'],
+                message:
+                  'D-243: @fishaudio/* is imported only by apps/desktop/src/renderer/voice/fishLine.ts.',
               },
             ]),
         // D-238: code under an `ee/` directory is licensed separately from the
@@ -493,6 +504,8 @@ export default tseslint.config(
       'tools/guard-probes/d200-*.probe.ts',
       // D-013: the D-222 orchestrator probe, for the same reason.
       'tools/guard-probes/d222-*.probe.ts',
+      // D-013: the D-243 orchestrator probe, for the same reason.
+      'tools/guard-probes/d243-fish-orchestrator.probe.ts',
       // D-013: the D-238 ee/ boundary probe, for the same reason.
       'tools/guard-probes/ee-*.probe.ts',
     ],
@@ -743,6 +756,7 @@ export default tseslint.config(
       'apps/desktop/**/*.ts',
       'apps/desktop/**/*.tsx',
       'tools/guard-probes/r1-*.probe.ts',
+      'tools/guard-probes/d243-fish-renderer.probe.ts',
       'tools/guard-probes/d025-*.probe.tsx',
       'tools/guard-probes/d234-*.probe.tsx',
       'tools/guard-probes/v1-11-*.probe.ts',
@@ -800,6 +814,28 @@ export default tseslint.config(
     rules: {
       'no-restricted-imports': restrictedImports({
         elevenlabsSeam: true,
+        paths: DESKTOP_PATH_BANS,
+        patterns: [
+          {
+            group: ['@prisma/client', '@nestjs/*', '@ai-sdk/*', 'bullmq', 'ioredis', 'pg'],
+            message: 'R1: orchestration remains server-side.',
+          },
+          ...rendererTanstackBans(),
+        ],
+      }),
+    },
+  },
+
+  /**
+   * D-243: the one renderer file that may speak to Fish Audio. Composed like
+   * the D-222 seam: R1, D-205 and the ElevenLabs ban still apply to it.
+   */
+  {
+    name: 'crewaid/d243-fish-line-seam',
+    files: ['apps/desktop/src/renderer/voice/fishLine.ts'],
+    rules: {
+      'no-restricted-imports': restrictedImports({
+        fishSeam: true,
         paths: DESKTOP_PATH_BANS,
         patterns: [
           {

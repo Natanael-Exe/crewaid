@@ -99,6 +99,9 @@ const LOAD_BEARING = {
   '@tanstack/ai-elevenlabs': '0.6.7',
   // D-222: the call's voice, imported only by renderer/voice/elevenLabsLine.ts.
   '@elevenlabs/client': '1.28.0',
+  // D-243: the Fish Audio call line, imported only by renderer/voice/fishLine.ts.
+  // Its transitive livekit-client follows the lockfile.
+  '@fishaudio/agent-client': '1.1.0',
   '@ag-ui/core': '1.0.0',
   '@ag-ui/client': '1.0.1',
   // D-160: the transcript renderer MOD-MD-01 adopts. Its HTML handling
