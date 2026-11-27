@@ -14,6 +14,7 @@ import { HOSTED_VOICE } from '../../models/voice/hosted-voice.port.js';
 import { HostedVoiceService } from './hosted-voice.service.js';
 import { CALL_AGENT_FACTORIES, type CallAgentFactories } from '../voice/call-agent.js';
 import { elevenLabsCallAgent } from '../voice/elevenlabs-agent.js';
+import { fishCallAgent } from '../voice/fish-agent.js';
 import { VoiceCallsController } from './voice-calls.controller.js';
 import { VoiceCallsService } from './voice-calls.service.js';
 import { BILLING_CONFIG, STRIPE_CLIENT } from './billing.tokens.js';
@@ -81,7 +82,10 @@ export class BillingModule {
           ? [
               {
                 provide: CALL_AGENT_FACTORIES,
-                useValue: { elevenlabs: elevenLabsCallAgent } satisfies CallAgentFactories,
+                useValue: {
+                  elevenlabs: elevenLabsCallAgent,
+                  fish: fishCallAgent,
+                } satisfies CallAgentFactories,
               },
               VoiceCallsService,
             ]

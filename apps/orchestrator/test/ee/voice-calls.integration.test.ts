@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { HttpException } from '@nestjs/common';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HttpException, Logger } from '@nestjs/common';
 import {
   CALL_ALLOWANCE_USED_CODE,
   CALL_PLAN_REQUIRED_CODE,
@@ -13,6 +13,7 @@ import type { BillingService } from '../../src/ee/billing/billing.service.js';
 import type { Entitlement } from '../../src/ee/billing/entitlement.js';
 import {
   CALL_CEILING_SECONDS,
+  END_GRACE_SECONDS,
   VoiceCallsService,
   relayPrompt,
 } from '../../src/ee/billing/voice-calls.service.js';
@@ -23,6 +24,7 @@ import {
   type CallLineInput,
 } from '../../src/ee/voice/call-agent.js';
 import { SIGNED_URL_TTL_MS } from '../../src/ee/voice/elevenlabs-agent.js';
+import { VOICE_PROVIDERS } from '../../src/models/voice/voice-providers.js';
 import { HOUSE_VOICE_ID } from '../../src/models/voice/elevenlabs-voice.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
@@ -457,5 +459,170 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
     });
     expect((await calls.allowance(owner, at(60))).usedSeconds).toBe(0);
     expect((await calls.allowance(other, at(60))).usedSeconds).toBe(60);
+  });
+
+  describe('on a Fish call line', () => {
+    const FISH_CONFIG: BillingConfig = {
+      ...CONFIG,
+      fishKey: 'fk_hosted',
+      fishAgentId: 'agent_fish',
+    };
+    const fishEnded: string[] = [];
+    const fishInputs: CallLineInput[] = [];
+    let fishIssued = 0;
+    let fishConversation = '';
+    /** What a Fish session's own ceiling is, in the fake's response. */
+    let fishCeiling = 1800;
+    const fishAgent: CallAgent = {
+      provider: 'fish',
+      lineTtlMs: 15 * 60 * 1000,
+      startLine: async (input: CallLineInput) => {
+        fishInputs.push(input);
+        fishIssued += 1;
+        fishConversation = `sess_f${fishIssued}`;
+        return {
+          conversationId: fishConversation,
+          line: {
+            provider: 'fish',
+            session: {
+              session_id: fishConversation,
+              livekit_url: 'wss://fish.livekit.cloud',
+              token: 'lk-token',
+              expires_at: '2026-10-14T12:15:00Z',
+              max_duration_seconds: fishCeiling,
+              transport: 'livekit',
+            },
+          },
+        };
+      },
+      conversationSeconds: async (id) => {
+        const known = durations.get(id);
+        return typeof known === 'number' ? known : null;
+      },
+      end: async (id) => {
+        fishEnded.push(id);
+      },
+    };
+    let fishCalls: VoiceCallsService;
+
+    beforeAll(() => {
+      fishCalls = new VoiceCallsService(
+        FISH_CONFIG,
+        { elevenlabs: () => agent, fish: () => fishAgent },
+        prisma,
+        billing,
+        { speech: 'elevenlabs', calls: 'fish' },
+      );
+    });
+
+    beforeEach(() => {
+      fishEnded.length = 0;
+      fishInputs.length = 0;
+      fishCeiling = 1800;
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('starts a Fish call with the prompt and voice on the server, not the client', async () => {
+      const started = await fishCalls.start(owner, botId, NOW);
+      expect(started.line.provider).toBe('fish');
+      expect(started.signedUrl).toBeUndefined();
+      expect(started.overrides).toBeUndefined();
+      expect(started.line).toMatchObject({
+        provider: 'fish',
+        session: { session_id: fishConversation, transport: 'livekit' },
+      });
+      expect(JSON.stringify(started)).not.toContain('Work status');
+      expect(fishInputs).toHaveLength(1);
+      expect(fishInputs[0]).toMatchObject({
+        prompt: relayPrompt('Quill', undefined, 'fish'),
+        voiceId: VOICE_PROVIDERS.fish.houseVoiceId,
+        userId: owner,
+        maxDurationSeconds: 1800,
+      });
+      expect(fishInputs[0]?.prompt).toContain(
+        'Messages starting "Work status:" arrive as text only: answer each with just "ok".',
+      );
+      const row = await prisma.voiceCall.findFirst({
+        where: { id: started.callId, userId: owner },
+      });
+      expect(row).toMatchObject({ provider: 'FISH', conversationId: fishConversation });
+    });
+
+    it('asks Fish for a language it lists, and for none for one it does not', async () => {
+      for (const [locale, expected] of [
+        ['nb', 'no'],
+        ['sw', undefined],
+      ] as const) {
+        await prisma.userSettings.upsert({
+          where: { userId: owner },
+          create: { userId: owner, language: locale },
+          update: { language: locale },
+        });
+        try {
+          fishInputs.length = 0;
+          await fishCalls.start(owner, botId, NOW);
+          expect(fishInputs[0]?.language).toBe(expected);
+        } finally {
+          await prisma.userSettings.deleteMany({ where: { userId: owner } });
+          await prisma.voiceCall.deleteMany({ where: { userId: owner } });
+        }
+      }
+    });
+
+    it('leaves the Work status line out of an ElevenLabs prompt', () => {
+      expect(relayPrompt('Quill', undefined, 'elevenlabs')).toBe(relayPrompt('Quill'));
+      expect(relayPrompt('Quill')).not.toContain('arrive as text only');
+    });
+
+    it('ends a Fish call the desktop never hung up, at its reservation', async () => {
+      vi.useFakeTimers({ now: NOW, toFake: ['setTimeout'] });
+      limitSeconds = 600;
+      const started = await fishCalls.start(owner, botId, NOW);
+      expect(started.maxDurationSeconds).toBe(600);
+      const id = fishConversation;
+
+      await vi.advanceTimersByTimeAsync((600 + END_GRACE_SECONDS) * 1000 - 1);
+      expect(fishEnded).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fishEnded).toEqual([id]);
+
+      // Fish may count past the reservation; the call settles to its reservation.
+      durations.set(id, 600 + 120);
+      expect((await fishCalls.allowance(owner, at(700))).usedSeconds).toBe(600);
+    });
+
+    it('does not schedule an end when the allowance covers the agent’s own ceiling', async () => {
+      vi.useFakeTimers({ now: NOW, toFake: ['setTimeout'] });
+      limitSeconds = 1800;
+      await fishCalls.start(owner, botId, NOW);
+      await vi.advanceTimersByTimeAsync((1800 + END_GRACE_SECONDS) * 1000 * 2);
+      expect(fishEnded).toEqual([]);
+    });
+
+    it('logs only the kind when the end fails', async () => {
+      vi.useFakeTimers({ now: NOW, toFake: ['setTimeout'] });
+      limitSeconds = 300;
+      const failing: CallAgent = {
+        ...fishAgent,
+        end: async () => {
+          throw new CallAgentError('unreachable');
+        },
+      };
+      const service = new VoiceCallsService(FISH_CONFIG, { fish: () => failing }, prisma, billing, {
+        speech: 'elevenlabs',
+        calls: 'fish',
+      });
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        await service.start(owner, botId, NOW);
+        await vi.advanceTimersByTimeAsync((300 + END_GRACE_SECONDS) * 1000);
+        expect(warn).toHaveBeenCalledWith('call end failed (unreachable)');
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 });

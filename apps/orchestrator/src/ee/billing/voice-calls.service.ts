@@ -34,13 +34,19 @@ import {
   USER_PREFERENCES_SELECT,
   userPreferences,
 } from '../../providers/user-preferences.js';
-import { callAgentLanguage, callGreeting } from './call-language.js';
+import { callAgentLanguage, callGreeting, fishAgentLanguage } from './call-language.js';
 import { hostedCallAgent, type BillingConfig } from './billing.config.js';
 import { BillingService } from './billing.service.js';
 import { BILLING_CONFIG } from './billing.tokens.js';
 
 /** The agent's own ceiling on one conversation, and so on one call. */
 export const CALL_CEILING_SECONDS = 1800;
+/**
+ * How long past a call's reservation the server waits before ending a Fish
+ * session itself. Fish only knows its own ceiling, so a call reserved for less
+ * than that is cut here instead, and the desktop's own hang-up normally comes first.
+ */
+export const END_GRACE_SECONDS = 15;
 /** Grace past a minted line's TTL before concluding nobody connected. */
 const CONNECT_WINDOW_GRACE_MS = 60 * 1000;
 /** How long past the ceiling the vendor may take to report a call done. */
@@ -62,7 +68,11 @@ const KIND_PROVIDER: Partial<Record<DbProviderKind, VoiceProviderId>> = {
  * never answers aloud, so knowing the state costs no turn. Only the answer
  * and a rare check-in are spoken on the desktop's initiative.
  */
-export function relayPrompt(botName: string, language?: string): string {
+export function relayPrompt(
+  botName: string,
+  language?: string,
+  provider?: VoiceProviderId,
+): string {
   return [
     // The instructions stay English, and so do the desktop's relay phrases
     // they key on; only what the voice says changes language.
@@ -78,6 +88,11 @@ export function relayPrompt(botName: string, language?: string): string {
     'When a message starts with "Read this answer to the user", read the answer that follows aloud, naturally, without adding facts of your own or offering more help. If you were talking about something else, say briefly that you are coming back to the earlier request. Never send it to ask_bot.',
     `Never mention a bot, a tool or a relay: to the user, you are ${botName}.`,
     'Never ask for passwords, keys or codes aloud. Keep every turn short.',
+    // Fish has no silent context channel, so the desktop sends status updates
+    // as typed messages; the agent must absorb them without a spoken turn.
+    ...(provider === 'fish'
+      ? ['Messages starting "Work status:" arrive as text only: answer each with just "ok".']
+      : []),
   ].join('\n');
 }
 
@@ -206,13 +221,14 @@ export class VoiceCallsService {
     const maxDurationSeconds = Math.min(remaining ?? CALL_CEILING_SECONDS, CALL_CEILING_SECONDS);
     const { language } = userPreferences(bot.user.settings);
     const spokenLanguage = language === null ? undefined : languageName(language);
-    const agentLanguage = callAgentLanguage(language);
+    const agentLanguage =
+      this.active.provider === 'fish' ? fishAgentLanguage(language) : callAgentLanguage(language);
     const voiceId = await botVoiceId(this.prisma, userId, botId, this.active.provider);
 
     let started: StartedLine;
     try {
       started = await this.active.startLine({
-        prompt: relayPrompt(bot.name, spokenLanguage),
+        prompt: relayPrompt(bot.name, spokenLanguage, this.active.provider),
         firstMessage: callGreeting(language, bot.name),
         voiceId: voiceId ?? VOICE_PROVIDERS[this.active.provider].houseVoiceId,
         maxDurationSeconds,
@@ -237,6 +253,7 @@ export class VoiceCallsService {
       },
       select: { id: true },
     });
+    this.scheduleEnd(this.active, started, maxDurationSeconds);
     return {
       callId: call.id,
       remainingSeconds: remaining,
@@ -248,6 +265,27 @@ export class VoiceCallsService {
         overrides: started.line.overrides,
       }),
     };
+  }
+
+  /**
+   * Fish enforces only the agent's own ceiling, so a call reserved for less is
+   * ended here, just after its reservation. Ending is idempotent on Fish's side,
+   * so a call the desktop already hung up is unharmed. The timer does not hold
+   * the process open, and a restart in between loses it: the reservation still
+   * bounds what the call is charged.
+   */
+  private scheduleEnd(agent: CallAgent, started: StartedLine, maxDurationSeconds: number): void {
+    if (started.line.provider !== 'fish') return;
+    if (maxDurationSeconds >= started.line.session.max_duration_seconds) return;
+    const { conversationId } = started;
+    setTimeout(
+      () => {
+        agent.end(conversationId).catch((error: unknown) => {
+          this.logger.warn(`call end failed (${errorKind(error)})`);
+        });
+      },
+      (maxDurationSeconds + END_GRACE_SECONDS) * 1000,
+    ).unref();
   }
 
   /** `PATCH /calls/:callId`. */
