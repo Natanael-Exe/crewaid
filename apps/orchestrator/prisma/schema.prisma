@@ -1825,20 +1825,21 @@ model VoiceCharge {
 }
 
 /// D-222: one live call with a bot, and the minutes it took from the period.
-/// `durationSeconds` is ElevenLabs' own count, read once the call ends; until
+/// `durationSeconds` is the vendor's own count, read once the call ends; until
 /// then the call counts as its elapsed time, capped at `reservedSeconds`.
 model VoiceCall {
-  id              String    @id @default(cuid())
+  id              String       @id @default(cuid())
   userId          String
-  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   botId           String
-  bot             Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
-  /// ElevenLabs' conversation id, once the call connects.
-  conversationId  String?   @unique
+  bot             Bot          @relation(fields: [botId], references: [id], onDelete: Cascade)
+  provider        ProviderKind @default(ELEVENLABS)
+  /// The vendor's conversation id.
+  conversationId  String?      @unique
   periodStart     DateTime
   /// What was left of the period's minutes when the call started.
   reservedSeconds Int
-  startedAt       DateTime  @default(now())
+  startedAt       DateTime     @default(now())
   endedAt         DateTime?
   durationSeconds Int?
   settledAt       DateTime?

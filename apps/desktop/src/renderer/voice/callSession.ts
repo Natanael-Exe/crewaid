@@ -2,6 +2,7 @@ import { Conversation, type Language } from '@elevenlabs/client';
 import {
   speakable,
   type BotStatus,
+  type CallOverrides,
   type RunSettledPayload,
   type StartCallResponse,
   type UpdateCallBody,
@@ -89,7 +90,7 @@ export type CallDeps = {
   readonly update: (callId: string, body: UpdateCallBody) => Promise<unknown>;
   readonly connect: (options: {
     readonly signedUrl: string;
-    readonly overrides: StartCallResponse['overrides'];
+    readonly overrides: CallOverrides;
     readonly askBot: (request: string) => string;
     readonly events: CallEvents;
     /** The chosen microphone while it is plugged in; absent is the system default. */
@@ -208,12 +209,23 @@ export class CallSession {
       return;
     }
     this.callId = call.callId;
-    this.set({ maxDurationSeconds: call.overrides.maxDurationSeconds });
+    const elevenLabs =
+      call.line?.provider === 'elevenlabs'
+        ? call.line
+        : call.signedUrl !== undefined && call.overrides !== undefined
+          ? { signedUrl: call.signedUrl, overrides: call.overrides }
+          : null;
+    if (elevenLabs === null) {
+      await this.report({ ended: true });
+      this.set({ ...IDLE_CALL, error: t('voice.callSession.theCallCouldntConnect') });
+      return;
+    }
+    this.set({ maxDurationSeconds: elevenLabs.overrides.maxDurationSeconds });
     try {
       const inputDeviceId = await this.deps.microphone?.();
       this.connection = await this.deps.connect({
-        signedUrl: call.signedUrl,
-        overrides: call.overrides,
+        signedUrl: elevenLabs.signedUrl,
+        overrides: elevenLabs.overrides,
         ...(inputDeviceId !== undefined && { inputDeviceId }),
         askBot: (request) => this.ask(request),
         events: {

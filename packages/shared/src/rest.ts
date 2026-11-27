@@ -543,17 +543,53 @@ export const CallOverridesSchema = z.object({
 });
 export type CallOverrides = z.infer<typeof CallOverridesSchema>;
 
-/**
- * `POST /bots/:id/calls`. The signed URL starts one conversation with the
- * shared voice agent and expires unused; `remainingSeconds` is null on a plan
- * with no limit.
- */
-export const StartCallResponseSchema = z.object({
-  callId: CuidSchema,
+export const ElevenLabsCallLineSchema = z.object({
+  provider: z.literal('elevenlabs'),
   signedUrl: z.url({ protocol: /^wss$/ }),
-  remainingSeconds: z.number().int().nonnegative().nullable(),
   overrides: CallOverridesSchema,
 });
+export type ElevenLabsCallLine = z.infer<typeof ElevenLabsCallLineSchema>;
+
+export const FishCallSessionSchema = z.object({
+  session_id: z.string().min(1).max(128),
+  livekit_url: z.url({ protocol: /^wss$/ }),
+  token: z.string().min(1).max(8192),
+  expires_at: z.string().min(1).max(64),
+  max_duration_seconds: z.number().int().positive(),
+  transport: z.literal('livekit'),
+});
+export type FishCallSession = z.infer<typeof FishCallSessionSchema>;
+
+export const FishCallLineSchema = z.object({
+  provider: z.literal('fish'),
+  session: FishCallSessionSchema,
+});
+export type FishCallLine = z.infer<typeof FishCallLineSchema>;
+
+export const CallLineSchema = z.discriminatedUnion('provider', [
+  ElevenLabsCallLineSchema,
+  FishCallLineSchema,
+]);
+export type CallLine = z.infer<typeof CallLineSchema>;
+
+/**
+ * `POST /bots/:id/calls`. Starts one conversation on the active call vendor's
+ * line and returns the connection credentials; `remainingSeconds` is null on a
+ * plan with no limit.
+ */
+export const StartCallResponseSchema = z
+  .object({
+    callId: CuidSchema,
+    remainingSeconds: z.number().int().nonnegative().nullable(),
+    maxDurationSeconds: z.number().int().positive().optional(),
+    line: CallLineSchema.optional(),
+    /** Legacy (one release, D-243): present on ElevenLabs lines for desktops that predate `line`. */
+    signedUrl: z.url({ protocol: /^wss$/ }).optional(),
+    overrides: CallOverridesSchema.optional(),
+  })
+  .refine((r) => r.line !== undefined || (r.signedUrl !== undefined && r.overrides !== undefined), {
+    message: 'No call line',
+  });
 export type StartCallResponse = z.infer<typeof StartCallResponseSchema>;
 
 /**

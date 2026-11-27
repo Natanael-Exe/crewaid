@@ -12,7 +12,13 @@ import {
   CALL_PLAN_REQUIRED_CODE,
   StartCallResponseSchema,
 } from '@crewaid/shared';
-import { CALL_AGENT_FACTORY, type CallAgent } from '../../src/ee/voice/elevenlabs-agent.js';
+import {
+  CALL_AGENT_FACTORIES,
+  type CallAgent,
+  type CallAgentFactories,
+  type CallLineInput,
+} from '../../src/ee/voice/call-agent.js';
+import { SIGNED_URL_TTL_MS } from '../../src/ee/voice/elevenlabs-agent.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { STRIPE_CLIENT } from '../../src/ee/billing/billing.tokens.js';
 import { COMPUTE_POLICY, type ComputePolicy } from '../../src/sandbox/compute-policy.js';
@@ -111,15 +117,29 @@ const callDurations = new Map<string, number>();
 /** The conversation the last signed URL starts. */
 let issuedConversation = '';
 const callAgent: CallAgent = {
-  signedUrl: () => {
+  provider: 'elevenlabs',
+  lineTtlMs: SIGNED_URL_TTL_MS,
+  startLine: (input: CallLineInput) => {
     issuedConversation = `conv_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     return Promise.resolve({
-      url: `wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&conversation_signature=s&conversation_id=${issuedConversation}`,
       conversationId: issuedConversation,
+      line: {
+        provider: 'elevenlabs',
+        signedUrl: `wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&conversation_signature=s&conversation_id=${issuedConversation}`,
+        overrides: {
+          prompt: input.prompt,
+          firstMessage: input.firstMessage,
+          voiceId: input.voiceId,
+          maxDurationSeconds: input.maxDurationSeconds,
+          ...(input.language !== undefined && { language: input.language }),
+        },
+      },
     });
   },
   conversationSeconds: (id) => Promise.resolve(callDurations.get(id) ?? null),
+  end: () => Promise.resolve(),
 };
+const callAgentFactories: CallAgentFactories = { elevenlabs: () => callAgent };
 
 const fakeStripe = {
   customers: {
@@ -376,8 +396,8 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         .useValue(fakeStripe)
         .overrideProvider(SANDBOX_PROVIDER)
         .useValue(provider)
-        .overrideProvider(CALL_AGENT_FACTORY)
-        .useValue(() => callAgent)
+        .overrideProvider(CALL_AGENT_FACTORIES)
+        .useValue(callAgentFactories)
         .compile();
       // As `bootstrap.ts` boots it: rawBody preserves Stripe signatures and
       // routeConflictPolicy checks CloudAppModule + BillingModule routes.

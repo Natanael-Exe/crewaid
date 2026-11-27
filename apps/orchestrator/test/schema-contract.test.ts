@@ -774,11 +774,12 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
   ],
   // D-223: one request's voice seconds, reserved then settled.
   VoiceCharge: ['id', 'userId', 'periodStart', 'kind', 'seconds', 'settledAt', 'createdAt'],
-  // D-222: a call's minutes, settled from ElevenLabs' own count.
+  // D-222: a call's minutes, settled from the vendor's own count.
   VoiceCall: [
     'id',
     'userId',
     'botId',
+    'provider',
     'conversationId',
     'periodStart',
     'reservedSeconds',

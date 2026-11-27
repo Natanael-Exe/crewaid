@@ -12,7 +12,8 @@ import { INCLUDED_MODELS } from '../../models/included-models.port.js';
 import { IncludedModelsService } from './included-models.service.js';
 import { HOSTED_VOICE } from '../../models/voice/hosted-voice.port.js';
 import { HostedVoiceService } from './hosted-voice.service.js';
-import { CALL_AGENT_FACTORY, elevenLabsCallAgent } from '../voice/elevenlabs-agent.js';
+import { CALL_AGENT_FACTORIES, type CallAgentFactories } from '../voice/call-agent.js';
+import { elevenLabsCallAgent } from '../voice/elevenlabs-agent.js';
 import { VoiceCallsController } from './voice-calls.controller.js';
 import { VoiceCallsService } from './voice-calls.service.js';
 import { BILLING_CONFIG, STRIPE_CLIENT } from './billing.tokens.js';
@@ -41,10 +42,7 @@ function callsOn(config: BillingConfig, voice: VoiceConfig): boolean {
 
 @Module({})
 export class BillingModule {
-  static register(
-    config: BillingConfig,
-    voice: VoiceConfig = processVoiceConfig(),
-  ): DynamicModule {
+  static register(config: BillingConfig, voice: VoiceConfig = processVoiceConfig()): DynamicModule {
     const speechOn = hostedSpeechKey(config, voice.speech) !== null;
     const callsActive = callsOn(config, voice);
     return {
@@ -80,7 +78,13 @@ export class BillingModule {
           ? [HostedVoiceService, { provide: HOSTED_VOICE, useExisting: HostedVoiceService }]
           : []),
         ...(callsActive
-          ? [{ provide: CALL_AGENT_FACTORY, useValue: elevenLabsCallAgent }, VoiceCallsService]
+          ? [
+              {
+                provide: CALL_AGENT_FACTORIES,
+                useValue: { elevenlabs: elevenLabsCallAgent } satisfies CallAgentFactories,
+              },
+              VoiceCallsService,
+            ]
           : []),
       ],
       exports: [

@@ -2063,13 +2063,132 @@ const pairs: Record<string, Pair> = {
       },
     ],
   },
+  ElevenLabsCallLineSchema: {
+    schema: shared.ElevenLabsCallLineSchema,
+    valid: {
+      provider: 'elevenlabs',
+      signedUrl:
+        'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&conversation_signature=s',
+      overrides: {
+        prompt: 'You are the voice of Quill.',
+        firstMessage: "Hi, it's Quill.",
+        voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+        maxDurationSeconds: 1800,
+      },
+    },
+    invalid: {
+      provider: 'elevenlabs',
+      signedUrl: 'https://example.com/call',
+      overrides: {
+        prompt: 'You are the voice of Quill.',
+        firstMessage: "Hi, it's Quill.",
+        voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+        maxDurationSeconds: 1800,
+      },
+    },
+  },
+  FishCallSessionSchema: {
+    schema: shared.FishCallSessionSchema,
+    valid: {
+      session_id: 'fish_sess_01',
+      livekit_url: 'wss://livekit.fish.audio/rtc',
+      token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test',
+      expires_at: '2026-10-14T12:15:00.000Z',
+      max_duration_seconds: 1800,
+      transport: 'livekit',
+    },
+    invalid: {
+      session_id: 'fish_sess_01',
+      livekit_url: 'wss://livekit.fish.audio/rtc',
+      token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test',
+      expires_at: '2026-10-14T12:15:00.000Z',
+      max_duration_seconds: 1800,
+      transport: 'webrtc',
+    },
+    invalidEach: [
+      {
+        session_id: 'fish_sess_01',
+        livekit_url: 'https://livekit.fish.audio/rtc',
+        token: 'tok',
+        expires_at: '2026-10-14T12:15:00.000Z',
+        max_duration_seconds: 1800,
+        transport: 'livekit',
+      },
+    ],
+  },
+  FishCallLineSchema: {
+    schema: shared.FishCallLineSchema,
+    valid: {
+      provider: 'fish',
+      session: {
+        session_id: 'fish_sess_01',
+        livekit_url: 'wss://livekit.fish.audio/rtc',
+        token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test',
+        expires_at: '2026-10-14T12:15:00.000Z',
+        max_duration_seconds: 1800,
+        transport: 'livekit',
+      },
+    },
+    invalid: { provider: 'fish', session: { transport: 'webrtc' } },
+  },
+  CallLineSchema: {
+    schema: shared.CallLineSchema,
+    valid: {
+      provider: 'elevenlabs',
+      signedUrl:
+        'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&conversation_signature=s',
+      overrides: {
+        prompt: 'You are the voice of Quill.',
+        firstMessage: "Hi, it's Quill.",
+        voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+        maxDurationSeconds: 1800,
+      },
+    },
+    validEach: [
+      {
+        provider: 'elevenlabs',
+        signedUrl:
+          'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&conversation_signature=s',
+        overrides: {
+          prompt: 'You are the voice of Quill.',
+          firstMessage: "Hi, it's Quill.",
+          voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+          maxDurationSeconds: 1800,
+        },
+      },
+      {
+        provider: 'fish',
+        session: {
+          session_id: 'fish_sess_01',
+          livekit_url: 'wss://livekit.fish.audio/rtc',
+          token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test',
+          expires_at: '2026-10-14T12:15:00.000Z',
+          max_duration_seconds: 1800,
+          transport: 'livekit',
+        },
+      },
+    ],
+    invalid: { provider: 'fish', session: { transport: 'webrtc' } },
+  },
   StartCallResponseSchema: {
     schema: shared.StartCallResponseSchema,
     valid: {
       callId: 'clxcall0000000000000001a',
+      remainingSeconds: 1500,
+      maxDurationSeconds: 1800,
+      line: {
+        provider: 'elevenlabs',
+        signedUrl:
+          'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&conversation_signature=s',
+        overrides: {
+          prompt: 'You are the voice of Quill.',
+          firstMessage: "Hi, it's Quill.",
+          voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+          maxDurationSeconds: 1800,
+        },
+      },
       signedUrl:
         'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&conversation_signature=s',
-      remainingSeconds: 1500,
       overrides: {
         prompt: 'You are the voice of Quill.',
         firstMessage: "Hi, it's Quill.",
@@ -2077,18 +2196,57 @@ const pairs: Record<string, Pair> = {
         maxDurationSeconds: 1800,
       },
     },
-    // A signed URL is a socket address; an https page is not one.
+    validEach: [
+      // `line` only (no legacy fields)
+      {
+        callId: 'clxcall0000000000000001a',
+        remainingSeconds: 1500,
+        maxDurationSeconds: 1800,
+        line: {
+          provider: 'fish',
+          session: {
+            session_id: 'fish_sess_01',
+            livekit_url: 'wss://livekit.fish.audio/rtc',
+            token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test',
+            expires_at: '2026-10-14T12:15:00.000Z',
+            max_duration_seconds: 1800,
+            transport: 'livekit',
+          },
+        },
+      },
+      // legacy-only (desktops or fixtures predating `line`)
+      {
+        callId: 'clxcall0000000000000001a',
+        signedUrl:
+          'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&conversation_signature=s',
+        remainingSeconds: 1500,
+        overrides: {
+          prompt: 'You are the voice of Quill.',
+          firstMessage: "Hi, it's Quill.",
+          voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+          maxDurationSeconds: 1800,
+        },
+      },
+    ],
+    // Neither `line` nor legacy `signedUrl` + `overrides`.
     invalid: {
       callId: 'clxcall0000000000000001a',
-      signedUrl: 'https://example.com/call',
       remainingSeconds: 1500,
-      overrides: {
-        prompt: 'You are the voice of Quill.',
-        firstMessage: "Hi, it's Quill.",
-        voiceId: 'JBFqnCBsd6RMkjVDRZzb',
-        maxDurationSeconds: 1800,
-      },
     },
+    // A signed URL is a socket address; an https page is not one.
+    invalidEach: [
+      {
+        callId: 'clxcall0000000000000001a',
+        signedUrl: 'https://example.com/call',
+        remainingSeconds: 1500,
+        overrides: {
+          prompt: 'You are the voice of Quill.',
+          firstMessage: "Hi, it's Quill.",
+          voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+          maxDurationSeconds: 1800,
+        },
+      },
+    ],
   },
   UpdateCallBodySchema: {
     schema: shared.UpdateCallBodySchema,
@@ -3880,6 +4038,37 @@ describe('contract invariants', () => {
     expect(shared.VoiceStatusResponseSchema.parse({ configured: true })).toEqual({
       configured: true,
       provider: 'elevenlabs',
+    });
+  });
+
+  it('an old desktop’s schema still parses an ElevenLabs response', () => {
+    const legacySchema = z.object({
+      callId: shared.CuidSchema,
+      signedUrl: z.url({ protocol: /^wss$/ }),
+      remainingSeconds: z.number().int().nonnegative().nullable(),
+      overrides: shared.CallOverridesSchema,
+    });
+    const signedUrl =
+      'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a&conversation_signature=s';
+    const overrides = {
+      prompt: 'You are the voice of Quill.',
+      firstMessage: "Hi, it's Quill.",
+      voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+      maxDurationSeconds: 1800,
+    };
+    const response = shared.StartCallResponseSchema.parse({
+      callId: 'clxcall0000000000000001a',
+      remainingSeconds: 1500,
+      maxDurationSeconds: 1800,
+      line: { provider: 'elevenlabs', signedUrl, overrides },
+      signedUrl,
+      overrides,
+    });
+    expect(legacySchema.parse(response)).toEqual({
+      callId: 'clxcall0000000000000001a',
+      signedUrl,
+      remainingSeconds: 1500,
+      overrides,
     });
   });
 
