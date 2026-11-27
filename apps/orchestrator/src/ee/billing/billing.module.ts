@@ -18,8 +18,7 @@ import { VoiceCallsService } from './voice-calls.service.js';
 import { BILLING_CONFIG, STRIPE_CLIENT } from './billing.tokens.js';
 import { createStripeClient } from './stripe-client.js';
 import { SandboxMeterService } from './sandbox-meter.service.js';
-import { VoiceConfigModule } from '../../voice/voice-config.module.js';
-import { processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
+import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
 
 /**
  * The hosted service's plans.
@@ -54,11 +53,14 @@ export class BillingModule {
       // SandboxModule for the meter, which stops a computer whose owner is out
       // of hours. No cycle: the sandbox lifecycle asks for COMPUTE_POLICY only
       // optionally, through this module being global.
-      imports: [PrismaModule, TurnEventsModule, SandboxModule, VoiceConfigModule],
+      imports: [PrismaModule, TurnEventsModule, SandboxModule],
       // Calls, only with the active call provider's key and voice agent.
       controllers: [BillingController, ...(callsActive ? [VoiceCallsController] : [])],
       providers: [
         { provide: BILLING_CONFIG, useValue: config },
+        // Kept local (not exported) so BillingModule's explicit `voice` binds
+        // its own services without colliding with AppModule's global VoiceConfigModule.
+        { provide: VOICE_CONFIG, useValue: voice },
         { provide: STRIPE_CLIENT, useValue: createStripeClient(config) },
         BillingService,
         SubscriptionSyncService,
