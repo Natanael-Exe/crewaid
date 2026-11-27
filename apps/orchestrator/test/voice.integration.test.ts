@@ -209,7 +209,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-221 voice'
           role: 'Researcher',
           avatarColor: '#334455',
           systemPrompt: '',
-          voiceId: 'voice-a',
+          voices: { create: { provider: 'ELEVENLABS', voiceId: 'voice-a' } },
         },
       });
       const conversation = await prisma.conversation.create({ data: { botId: bot.id } });
@@ -314,7 +314,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-221 voice'
 
     it('falls back to the house voice for a bot without one', async () => {
       const { run } = await conversationWith({ voiceNote: true });
-      await prisma.bot.updateMany({ where: { id: run.botId, userId }, data: { voiceId: null } });
+      await prisma.botVoice.deleteMany({ where: { botId: run.botId } });
       await app.get(SpokenReplyService).speakReply(run);
       expect(calls).toEqual([expect.objectContaining({ kind: 'speak', voiceId: HOUSE_VOICE_ID })]);
     });

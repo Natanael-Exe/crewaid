@@ -172,8 +172,6 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'autoReviewRules',
     // D-144: Ask for approval, Approve for me or Full access, per bot.
     'approvalMode',
-    // D-221: the voice a spoken reply is read in; null is the house voice.
-    'voiceId',
     'pluginGrantRevision',
     'createdAt',
     'updatedAt',
@@ -188,6 +186,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'activeIdentityId',
     'identityRevision',
   ],
+  // D-243: one voice choice per speech provider.
+  BotVoice: ['botId', 'provider', 'voiceId'],
   // D-131: a named set of bots, sharing instructions and a folder.
   BotGroup: [
     'id',

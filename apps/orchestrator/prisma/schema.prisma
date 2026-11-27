@@ -418,8 +418,6 @@ model Bot {
   // queried across bots. Shape lives in `@crewaid/shared` AutoReviewRuleSchema.
   autoReviewRules     Json             @default("[]")
   approvalMode        ApprovalMode     @default(AUTO) // D-144: Ask for approval, Approve for me, Full access
-  // D-221: the ElevenLabs voice this bot speaks in. Null is the house voice.
-  voiceId             String?
   pluginGrantRevision Int              @default(0)
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
@@ -461,10 +459,21 @@ model Bot {
   taskEvents     TaskEvent[]   @relation("TaskEventActor")
   deliverables   Deliverable[]
   voiceCalls     VoiceCall[] // D-222
+  voices         BotVoice[] // D-243
   codingRuns     CodingRun[] // D-241
 
   @@index([sandboxId])
   @@index([groupId])
+}
+
+/// D-243: the voice a bot speaks in, per speech provider. No row is that provider's house voice.
+model BotVoice {
+  botId    String
+  bot      Bot          @relation(fields: [botId], references: [id], onDelete: Cascade)
+  provider ProviderKind
+  voiceId  String
+
+  @@id([botId, provider])
 }
 
 /// D-131: a named set of bots in the sidebar. What it shares with its members

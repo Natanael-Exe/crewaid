@@ -3,7 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { botTools } from '../src/agent/bot-tools.js';
 import type { ToolDefinition } from '../src/agent/tool-contract.js';
 import type { ToolContext, ToolRegistry } from '../src/agent/tool-registry.js';
-import { assembleTurn, type TurnAssemblyServices, type TurnBot } from '../src/agent/turn-assembly.js';
+import {
+  assembleTurn,
+  type TurnAssemblyServices,
+  type TurnBot,
+} from '../src/agent/turn-assembly.js';
 import { BotsService } from '../src/bots/bots.service.js';
 import type { CredentialService } from '../src/credentials/credential.service.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
@@ -41,16 +45,18 @@ describe('ProviderConnectionsService codingModelId & reference integrity', () =>
       supportsTools: true,
       connection: { kind: 'OPENAI' },
     });
-    const upsert = vi.fn().mockImplementation(async ({ create }: { create: Record<string, unknown> }) => ({
-      userId: USER,
-      defaultModelId: null,
-      codingModelId: (create['codingModelId'] as string | null | undefined) ?? null,
-      language: null,
-      timezone: null,
-      systemLanguage: null,
-      systemTimezone: null,
-      updatedAt: new Date('2026-11-26T00:00:00Z'),
-    }));
+    const upsert = vi
+      .fn()
+      .mockImplementation(async ({ create }: { create: Record<string, unknown> }) => ({
+        userId: USER,
+        defaultModelId: null,
+        codingModelId: (create['codingModelId'] as string | null | undefined) ?? null,
+        language: null,
+        timezone: null,
+        systemLanguage: null,
+        systemTimezone: null,
+        updatedAt: new Date('2026-11-26T00:00:00Z'),
+      }));
 
     const service = makeService({
       providerModel: { findFirst: findModel },
@@ -134,14 +140,20 @@ describe('BotsService & edit_bot codingModelId', () => {
   it('validates Bot.codingModelId on update (rejecting default alias and non-tool models) and allows clearing', async () => {
     const findBot = vi.fn().mockResolvedValue({ id: BOT_ID, userId: USER, kind: 'STANDARD' });
     const findModel = vi.fn();
-    const updateBot = vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-      id: BOT_ID,
-      name: 'Builder',
-      ...data,
-    }));
+    const updateBot = vi
+      .fn()
+      .mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        id: BOT_ID,
+        name: 'Builder',
+        voices: [],
+        ...data,
+      }));
 
     const service = new BotsService(
       {
+        $transaction: vi.fn((fn: (tx: unknown) => Promise<unknown>) =>
+          fn({ bot: { update: updateBot } }),
+        ),
         bot: { findFirst: findBot, update: updateBot },
         providerModel: { findFirst: findModel },
       } as unknown as PrismaService,

@@ -18,6 +18,7 @@ import { VoiceCallsService } from './voice-calls.service.js';
 import { BILLING_CONFIG, STRIPE_CLIENT } from './billing.tokens.js';
 import { createStripeClient } from './stripe-client.js';
 import { SandboxMeterService } from './sandbox-meter.service.js';
+import { VoiceConfigModule } from '../../voice/voice-config.module.js';
 
 /**
  * The hosted service's plans.
@@ -46,7 +47,7 @@ export class BillingModule {
       // SandboxModule for the meter, which stops a computer whose owner is out
       // of hours. No cycle: the sandbox lifecycle asks for COMPUTE_POLICY only
       // optionally, through this module being global.
-      imports: [PrismaModule, TurnEventsModule, SandboxModule],
+      imports: [PrismaModule, TurnEventsModule, SandboxModule, VoiceConfigModule],
       // Calls, only with Crewaid's ElevenLabs key and its voice agent.
       controllers: [BillingController, ...(callsOn(config) ? [VoiceCallsController] : [])],
       providers: [

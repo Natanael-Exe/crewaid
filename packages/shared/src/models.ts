@@ -119,7 +119,7 @@ export const BotSchema = z.object({
    * reading an older orchestrator sees the behaviour that orchestrator has.
    */
   approvalMode: ApprovalModeSchema.default('AUTO'),
-  /** The ElevenLabs voice this bot speaks in; null is the house voice. */
+  /** This bot's voice on the server's current speech provider; null is that provider's house voice. */
   voiceId: z.string().min(1).max(64).nullable().default(null),
   /**
    * The computer this bot works on. Null means detached — a bot that

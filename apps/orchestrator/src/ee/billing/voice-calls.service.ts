@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   CALL_ALLOWANCE_USED_CODE,
@@ -24,7 +25,9 @@ import {
   SIGNED_URL_TTL_MS,
   type SignedConversation,
 } from '../voice/elevenlabs-agent.js';
-import { HOUSE_VOICE_ID } from '../../models/voice/elevenlabs-voice.js';
+import { VOICE_PROVIDERS } from '../../models/voice/voice-providers.js';
+import { botVoiceId } from '../../voice/bot-voices.js';
+import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
 import {
   languageName,
   USER_PREFERENCES_SELECT,
@@ -113,6 +116,9 @@ export class VoiceCallsService {
     @Inject(CALL_AGENT_FACTORY) agents: CallAgentFactory,
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(BillingService) private readonly billing: BillingService,
+    @Optional()
+    @Inject(VOICE_CONFIG)
+    private readonly voiceConfig: VoiceConfig = processVoiceConfig(),
   ) {
     if (config.elevenlabsKey === null || config.elevenlabsAgentId === null) {
       throw new Error('VoiceCallsService needs CREWAID_ELEVENLABS_API_KEY and _AGENT_ID');
@@ -134,7 +140,6 @@ export class VoiceCallsService {
       where: { id: botId, userId },
       select: {
         name: true,
-        voiceId: true,
         user: { select: { settings: { select: USER_PREFERENCES_SELECT } } },
       },
     });
@@ -186,6 +191,7 @@ export class VoiceCallsService {
     const { language } = userPreferences(bot.user.settings);
     const spokenLanguage = language === null ? undefined : languageName(language);
     const agentLanguage = callAgentLanguage(language);
+    const voiceId = await botVoiceId(this.prisma, userId, botId, this.voiceConfig.calls);
     const call = await this.prisma.voiceCall.create({
       data: {
         userId,
@@ -206,7 +212,7 @@ export class VoiceCallsService {
       overrides: {
         prompt: relayPrompt(bot.name, spokenLanguage),
         firstMessage: callGreeting(language, bot.name),
-        voiceId: bot.voiceId ?? HOUSE_VOICE_ID,
+        voiceId: voiceId ?? VOICE_PROVIDERS[this.voiceConfig.calls].houseVoiceId,
         maxDurationSeconds,
         ...(agentLanguage !== undefined && { language: agentLanguage }),
       },

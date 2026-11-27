@@ -96,7 +96,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
           role: 'Assistant',
           avatarColor: '#4c6ef5',
           systemPrompt: '',
-          voiceId,
+          ...(voiceId !== null && {
+            voices: { create: { provider: 'ELEVENLABS', voiceId } },
+          }),
         },
       });
     botId = (await bot(owner, 'Quill', 'voice-quill')).id;
@@ -206,6 +208,38 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
   it('speaks in the house voice for a bot with none of its own', async () => {
     const started = await calls.start(other, otherBotId, NOW);
     expect(started.overrides.voiceId).toBe(HOUSE_VOICE_ID);
+  });
+
+  it('a call reads the call provider’s voice while speech is on another provider', async () => {
+    const mixedCalls = new VoiceCallsService(CONFIG, () => agent, prisma, billing, {
+      speech: 'fish',
+      calls: 'elevenlabs',
+    });
+    const mixedBot = await prisma.bot.create({
+      data: {
+        userId: owner,
+        name: 'Switch',
+        role: 'Assistant',
+        avatarColor: '#4c6ef5',
+        systemPrompt: '',
+        voices: {
+          create: [
+            { provider: 'ELEVENLABS', voiceId: 'el-1' },
+            { provider: 'FISH', voiceId: 'fish-1' },
+          ],
+        },
+      },
+    });
+    try {
+      const started = await mixedCalls.start(owner, mixedBot.id, NOW);
+      expect(started.overrides.voiceId).toBe('el-1');
+      await prisma.voiceCall.deleteMany({ where: { botId: mixedBot.id } });
+      await prisma.botVoice.deleteMany({ where: { botId: mixedBot.id, provider: 'ELEVENLABS' } });
+      const fallback = await mixedCalls.start(owner, mixedBot.id, at(10));
+      expect(fallback.overrides.voiceId).toBe(HOUSE_VOICE_ID);
+    } finally {
+      await prisma.bot.delete({ where: { id: mixedBot.id } });
+    }
   });
 
   it('refuses a plan with no call minutes before asking ElevenLabs for anything', async () => {
