@@ -5,10 +5,10 @@ import {
   CallSession,
   IDLE_CALL,
   browserCallTimers,
-  connectElevenLabs,
   type CallDeps,
   type CallSnapshot,
 } from './callSession';
+import { connectLine } from './callLine';
 import { resolveMicrophone } from './microphonePreference';
 
 /**
@@ -41,7 +41,7 @@ export function useBotCall(
   bot: { readonly id: string; readonly name: string } | null,
   sendToBot: (text: string) => Promise<string | null>,
   onBotFrames: (botId: string, listener: (frame: ServerFrame) => void) => () => void,
-  connect: CallDeps['connect'] = connectElevenLabs,
+  connect: CallDeps['connect'] = connectLine,
 ): BotCall {
   const client = useApiClient();
   const [snapshot, setSnapshot] = useState<CallSnapshot>(IDLE_CALL);

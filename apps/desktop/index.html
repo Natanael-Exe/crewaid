@@ -18,11 +18,12 @@
          media-src blob: is how a voice note and a video preview play: their
          bytes come through the authenticated fetch (D-025) and reach the
          element as an object URL, never as a link to the route.
-         script-src blob: is the call's audio (D-222): @elevenlabs/client runs
-         its microphone and speaker processors as AudioWorklets, which a
-         file:// page can only load from object URLs it made itself — the same
-         reason the PDF worker is a blob. A blob URL is made by script already
-         running here, so it admits no code from anywhere else. -->
+         script-src blob: is the call's audio (D-222): elevenLabsLine.ts
+         imports @elevenlabs/client, which runs its microphone and speaker
+         processors as AudioWorklets that a file:// page can only load from
+         object URLs it made itself — the same reason the PDF worker is a blob.
+         A blob URL is made by script already running here, so it admits no
+         code from anywhere else. -->
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://lh3.googleusercontent.com https://avatars.githubusercontent.com https://logos.composio.dev; connect-src 'self' ws: wss: http: https:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:"

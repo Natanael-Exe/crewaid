@@ -321,7 +321,7 @@ function restrictedImports(extra = {}) {
               {
                 group: ['@elevenlabs/*', '@elevenlabs/*/**'],
                 message:
-                  'D-222: @elevenlabs/* is imported only by apps/desktop/src/renderer/voice/callSession.ts.',
+                  'D-222: @elevenlabs/* is imported only by apps/desktop/src/renderer/voice/elevenLabsLine.ts.',
               },
             ]),
         // D-238: code under an `ee/` directory is licensed separately from the
@@ -796,7 +796,7 @@ export default tseslint.config(
    */
   {
     name: 'crewaid/d222-call-session-seam',
-    files: ['apps/desktop/src/renderer/voice/callSession.ts'],
+    files: ['apps/desktop/src/renderer/voice/elevenLabsLine.ts'],
     rules: {
       'no-restricted-imports': restrictedImports({
         elevenlabsSeam: true,

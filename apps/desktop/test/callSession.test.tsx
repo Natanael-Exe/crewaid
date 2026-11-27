@@ -21,6 +21,7 @@ import {
   type CallDeps,
   type CallEvents,
 } from '../src/renderer/voice/callSession';
+import { t } from '../src/renderer/i18n/i18n';
 import { CallBar, CallButton, callOffer } from '../src/renderer/components/call/CallControls';
 import type { BotCall } from '../src/renderer/voice/useBotCall';
 import type { TranscriptMessage } from '../src/renderer/state/viewTypes';
@@ -46,6 +47,7 @@ type Timer = { fn: () => void; due: number; every: number | null; cleared: boole
 function harness(
   options: {
     readonly startFails?: boolean;
+    readonly started?: StartCallResponse;
     readonly sendToBot?: (text: string) => Promise<string | null>;
   } = {},
 ) {
@@ -54,6 +56,7 @@ function harness(
   const updates: UpdateCallBody[] = [];
   const sentToBot: string[] = [];
   const timers: Timer[] = [];
+  let connectedInput: Parameters<CallDeps['connect']>[0] | null = null;
   let events: CallEvents | null = null;
   let askBot: ((request: string) => string) | null = null;
   let ended = 0;
@@ -74,12 +77,13 @@ function harness(
           failure: { code: 'PLAN_REQUIRED', message: 'Calls come with Pro.' },
         });
       }
-      return STARTED;
+      return options.started ?? STARTED;
     },
     update: async (_id, body) => {
       updates.push(body);
     },
     connect: async (input) => {
+      connectedInput = input;
       events = input.events;
       askBot = input.askBot;
       return {
@@ -128,6 +132,7 @@ function harness(
     updates,
     sentToBot,
     timers,
+    connected: () => connectedInput,
     events: () => events!,
     ask: (request: string) => askBot!(request),
     ended: () => ended,
@@ -400,6 +405,106 @@ describe('D-222 — a call is the bot’s voice, relayed', () => {
     await h.session.start();
     expect(h.session.state).toEqual({ ...IDLE_CALL, error: 'Calls come with Pro.' });
     expect(h.updates).toEqual([]);
+  });
+});
+
+describe('D-243 — connecting a call line', () => {
+  it('connects the line from a new server’s response', async () => {
+    const line = {
+      provider: 'elevenlabs' as const,
+      signedUrl: 'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=new',
+      overrides: {
+        prompt: 'You are the voice of Quill.',
+        firstMessage: "Hi, it's Quill.",
+        voiceId: 'voice-quill',
+        maxDurationSeconds: 600,
+      },
+    };
+    const h = harness({
+      started: {
+        callId: 'clxcall0000000000000001a',
+        remainingSeconds: 600,
+        maxDurationSeconds: 600,
+        line,
+      },
+    });
+    await h.session.start();
+    expect(h.connected()?.line).toEqual(line);
+  });
+
+  it('connects an old server’s legacy response as an ElevenLabs line', async () => {
+    const h = harness({ started: STARTED });
+    await h.session.start();
+    expect(h.connected()?.line).toEqual({
+      provider: 'elevenlabs',
+      signedUrl: STARTED.signedUrl,
+      overrides: STARTED.overrides,
+    });
+  });
+
+  it('shows the connection problem when a response carries no line', async () => {
+    const h = harness({
+      started: {
+        callId: 'clxcall0000000000000001a',
+        remainingSeconds: 600,
+      },
+    });
+    await h.session.start();
+    expect(h.connected()).toBeNull();
+    expect(h.updates).toEqual([{ ended: true }]);
+    expect(h.session.state).toEqual({
+      ...IDLE_CALL,
+      error: t('voice.callSession.connectionProblem'),
+    });
+  });
+
+  it('takes the call budget from maxDurationSeconds, else the legacy overrides', async () => {
+    const fromBudget = harness({
+      started: {
+        callId: 'clxcall0000000000000001a',
+        remainingSeconds: 600,
+        maxDurationSeconds: 420,
+        line: {
+          provider: 'elevenlabs',
+          signedUrl: 'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=a',
+          overrides: {
+            prompt: 'You are the voice of Quill.',
+            firstMessage: "Hi, it's Quill.",
+            voiceId: 'voice-quill',
+            maxDurationSeconds: 600,
+          },
+        },
+      },
+    });
+    await fromBudget.session.start();
+    fromBudget.events().connected('conv_1');
+    expect(fromBudget.session.state.maxDurationSeconds).toBe(420);
+
+    const fromLegacy = harness({ started: STARTED });
+    await fromLegacy.session.start();
+    fromLegacy.events().connected('conv_2');
+    expect(fromLegacy.session.state.maxDurationSeconds).toBe(600);
+
+    const unbounded = harness({
+      started: {
+        callId: 'clxcall0000000000000001a',
+        remainingSeconds: null,
+        line: {
+          provider: 'fish',
+          session: {
+            session_id: 'fish_sess_01',
+            livekit_url: 'wss://livekit.fish.audio/rtc',
+            token: 'token-1',
+            expires_at: '2026-11-27T15:00:00.000Z',
+            max_duration_seconds: 1800,
+            transport: 'livekit',
+          },
+        },
+      },
+    });
+    await unbounded.session.start();
+    unbounded.events().connected('fish_sess_01');
+    expect(unbounded.session.state.maxDurationSeconds).toBeNull();
   });
 });
 

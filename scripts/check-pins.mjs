@@ -97,7 +97,7 @@ const LOAD_BEARING = {
   '@tanstack/ai-openrouter': '0.20.2',
   // D-221: speech-to-text and text-to-speech, peered on the same core.
   '@tanstack/ai-elevenlabs': '0.6.7',
-  // D-222: the call's voice, imported only by renderer/voice/callSession.ts.
+  // D-222: the call's voice, imported only by renderer/voice/elevenLabsLine.ts.
   '@elevenlabs/client': '1.28.0',
   '@ag-ui/core': '1.0.0',
   '@ag-ui/client': '1.0.1',

@@ -338,7 +338,10 @@ describe('D-234 — the microphone', () => {
     };
     await new CallSession(deps, { id: 'b', name: 'Quill' }, () => undefined).start();
     expect(connected[0]?.inputDeviceId).toBe('usb-mic');
-    expect(connected[0]?.overrides.language).toBe('fr');
+    expect(connected[0]?.line).toMatchObject({
+      provider: 'elevenlabs',
+      overrides: { language: 'fr' },
+    });
   });
 });
 
