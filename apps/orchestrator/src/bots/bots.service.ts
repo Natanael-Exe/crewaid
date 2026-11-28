@@ -24,6 +24,9 @@ import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox.provi
 import { SeatService } from '../sandbox/seat.service.js';
 import { attachToComputer } from '../sandbox/attached-computer.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
+import { VOICE_KIND } from '../models/voice/voice-provider.js';
+import { setBotVoiceId } from '../voice/bot-voices.js';
+import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../voice/voice.config.js';
 import { recordBotDeparture } from '../work/bot-departure.js';
 
 /**
@@ -56,7 +59,17 @@ export class BotsService {
      * the service by hand keep compiling, and simply leave files alone.
      */
     @Optional() @Inject(AttachmentsService) private readonly attachments?: AttachmentsService,
+    @Optional()
+    @Inject(VOICE_CONFIG)
+    private readonly voiceConfig: VoiceConfig = processVoiceConfig(),
   ) {}
+
+  private voiceInclude() {
+    return {
+      where: { provider: VOICE_KIND[this.voiceConfig.speech] },
+      select: { voiceId: true },
+    } as const;
+  }
 
   private readonly logger = new Logger(BotsService.name);
 
@@ -87,13 +100,18 @@ export class BotsService {
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
         // The thread rides with the bot, so a client can address the
         // chat routes without a second lookup per bot.
-        include: { sandbox: true, conversation: { select: { id: true } } },
+        include: {
+          sandbox: true,
+          conversation: { select: { id: true } },
+          voices: this.voiceInclude(),
+        },
       }),
       this.unreadCounts(userId),
       this.previews(userId),
     ]);
-    return bots.map(({ conversation, ...bot }) => ({
+    return bots.map(({ conversation, voices, ...bot }) => ({
       ...bot,
+      voiceId: voices[0]?.voiceId ?? null,
       thread:
         conversation === null ? null : { ...conversation, preview: previews.get(bot.id) ?? null },
       unreadCount: unread.get(bot.id) ?? 0,
@@ -254,7 +272,7 @@ export class BotsService {
         // from birth — the conversation is where its messages live.
         await tx.conversation.create({ data: { botId: bot.id } });
         const computerId = await attachToComputer(tx, userId, bot.id, this.sandboxes);
-        return { ...bot, sandboxId: computerId };
+        return { ...bot, sandboxId: computerId, voiceId: null };
       },
       { timeout: 30_000 },
     );
@@ -325,29 +343,36 @@ export class BotsService {
     if (input.groupId !== undefined && input.groupId !== null) {
       await this.assertGroupIsOwned(userId, input.groupId);
     }
-    const updated = await this.prisma.bot.update({
-      where: { id: botId },
-      data: {
-        ...(input.name !== undefined && { name: input.name }),
-        ...(input.role !== undefined && { role: input.role }),
-        ...(input.avatarColor !== undefined && { avatarColor: input.avatarColor }),
-        ...(input.avatarShape !== undefined && { avatarShape: input.avatarShape }),
-        ...(input.systemPrompt !== undefined && { systemPrompt: input.systemPrompt }),
-        ...(input.modelId !== undefined && { modelId: input.modelId }),
-        ...(input.codingModelId !== undefined && { codingModelId: input.codingModelId }),
-        ...(input.sortOrder !== undefined && { sortOrder: input.sortOrder }),
-        ...(input.pinned !== undefined && { pinned: input.pinned }),
-        ...(input.hiddenFromSidebar !== undefined && {
-          hiddenFromSidebar: input.hiddenFromSidebar,
-        }),
-        ...(input.autoReviewRules !== undefined && {
-          autoReviewRules: input.autoReviewRules,
-        }),
-        ...(input.approvalMode !== undefined && { approvalMode: input.approvalMode }),
-        ...(input.voiceId !== undefined && { voiceId: input.voiceId }),
-        ...(input.groupId !== undefined && { groupId: input.groupId }),
-      },
+    const voiceId = input.voiceId;
+    const { voices, ...bot } = await this.prisma.$transaction(async (tx) => {
+      if (voiceId !== undefined) {
+        await setBotVoiceId(tx, userId, botId, this.voiceConfig.speech, voiceId);
+      }
+      return tx.bot.update({
+        where: { id: botId },
+        data: {
+          ...(input.name !== undefined && { name: input.name }),
+          ...(input.role !== undefined && { role: input.role }),
+          ...(input.avatarColor !== undefined && { avatarColor: input.avatarColor }),
+          ...(input.avatarShape !== undefined && { avatarShape: input.avatarShape }),
+          ...(input.systemPrompt !== undefined && { systemPrompt: input.systemPrompt }),
+          ...(input.modelId !== undefined && { modelId: input.modelId }),
+          ...(input.codingModelId !== undefined && { codingModelId: input.codingModelId }),
+          ...(input.sortOrder !== undefined && { sortOrder: input.sortOrder }),
+          ...(input.pinned !== undefined && { pinned: input.pinned }),
+          ...(input.hiddenFromSidebar !== undefined && {
+            hiddenFromSidebar: input.hiddenFromSidebar,
+          }),
+          ...(input.autoReviewRules !== undefined && {
+            autoReviewRules: input.autoReviewRules,
+          }),
+          ...(input.approvalMode !== undefined && { approvalMode: input.approvalMode }),
+          ...(input.groupId !== undefined && { groupId: input.groupId }),
+        },
+        include: { voices: this.voiceInclude() },
+      });
     });
+    const updated = { ...bot, voiceId: voices[0]?.voiceId ?? null };
     this.announce(userId, updated.id, 'updated');
     return updated;
   }
@@ -363,7 +388,7 @@ export class BotsService {
     const source = await this.prisma.bot
       .findFirst({
         where: { id: botId, userId },
-        include: { skills: true },
+        include: { skills: true, voices: true },
       })
       .then((bot) => {
         if (bot === null) {
@@ -403,10 +428,18 @@ export class BotsService {
             autoReviewRules: source.autoReviewRules ?? [],
             // A copy is trusted exactly as far as the bot it was copied from.
             approvalMode: source.approvalMode,
-            voiceId: source.voiceId,
           },
         });
         await tx.conversation.create({ data: { botId: clone.id } });
+        if (source.voices.length > 0) {
+          await tx.botVoice.createMany({
+            data: source.voices.map((voice) => ({
+              botId: clone.id,
+              provider: voice.provider,
+              voiceId: voice.voiceId,
+            })),
+          });
+        }
         // Skills clone with version history intact; sourceRecordingId is
         // intentionally preserved (D-009: it is no longer unique).
         for (const skill of source.skills) {
@@ -433,7 +466,10 @@ export class BotsService {
           this.sandboxes,
           source.sandboxId,
         );
-        return { ...clone, sandboxId: computerId };
+        const speechKind = VOICE_KIND[this.voiceConfig.speech];
+        const speechVoiceId =
+          source.voices.find((voice) => voice.provider === speechKind)?.voiceId ?? null;
+        return { ...clone, sandboxId: computerId, voiceId: speechVoiceId };
       },
       { timeout: 30_000 },
     );

@@ -418,8 +418,6 @@ model Bot {
   // queried across bots. Shape lives in `@crewaid/shared` AutoReviewRuleSchema.
   autoReviewRules     Json             @default("[]")
   approvalMode        ApprovalMode     @default(AUTO) // D-144: Ask for approval, Approve for me, Full access
-  // D-221: the ElevenLabs voice this bot speaks in. Null is the house voice.
-  voiceId             String?
   pluginGrantRevision Int              @default(0)
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
@@ -461,10 +459,21 @@ model Bot {
   taskEvents     TaskEvent[]   @relation("TaskEventActor")
   deliverables   Deliverable[]
   voiceCalls     VoiceCall[] // D-222
+  voices         BotVoice[] // D-243
   codingRuns     CodingRun[] // D-241
 
   @@index([sandboxId])
   @@index([groupId])
+}
+
+/// D-243: the voice a bot speaks in, per speech provider. No row is that provider's house voice.
+model BotVoice {
+  botId    String
+  bot      Bot          @relation(fields: [botId], references: [id], onDelete: Cascade)
+  provider ProviderKind
+  voiceId  String
+
+  @@id([botId, provider])
 }
 
 /// D-131: a named set of bots in the sidebar. What it shares with its members
@@ -1465,6 +1474,9 @@ enum ProviderKind {
   /// D-221: a speech key, not a model provider. It holds no models and never
   /// serves a turn; voice reads its credential through the same vault.
   ELEVENLABS
+  /// D-243: a Fish Audio speech key, not a model provider. It holds no models
+  /// and never serves a turn; voice reads its credential through the same vault.
+  FISH
 }
 
 /// D-221: what an attachment is for.
@@ -1813,20 +1825,21 @@ model VoiceCharge {
 }
 
 /// D-222: one live call with a bot, and the minutes it took from the period.
-/// `durationSeconds` is ElevenLabs' own count, read once the call ends; until
+/// `durationSeconds` is the vendor's own count, read once the call ends; until
 /// then the call counts as its elapsed time, capped at `reservedSeconds`.
 model VoiceCall {
-  id              String    @id @default(cuid())
+  id              String       @id @default(cuid())
   userId          String
-  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   botId           String
-  bot             Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
-  /// ElevenLabs' conversation id, once the call connects.
-  conversationId  String?   @unique
+  bot             Bot          @relation(fields: [botId], references: [id], onDelete: Cascade)
+  provider        ProviderKind @default(ELEVENLABS)
+  /// The vendor's conversation id.
+  conversationId  String?      @unique
   periodStart     DateTime
   /// What was left of the period's minutes when the call started.
   reservedSeconds Int
-  startedAt       DateTime  @default(now())
+  startedAt       DateTime     @default(now())
   endedAt         DateTime?
   durationSeconds Int?
   settledAt       DateTime?

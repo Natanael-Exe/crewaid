@@ -60,6 +60,18 @@ const AGENT_CODES: Partial<Record<Locale, string>> = {
   'zh-Hant': 'zh',
 };
 
+/**
+ * Fish's code for each language it speaks, where it differs from Crewaid's.
+ * Fish lists 52 two-letter languages for an agent's `language`; Hausa and
+ * Swahili are not among them.
+ */
+const FISH_CODES: Partial<Record<Locale, string>> = {
+  nb: 'no',
+  'zh-Hans': 'zh',
+  'zh-Hant': 'zh',
+};
+const FISH_UNSUPPORTED: ReadonlySet<Locale> = new Set<Locale>(['ha', 'sw']);
+
 export function callGreeting(language: Locale | null, botName: string): string {
   return GREETINGS[language ?? 'en'](botName);
 }
@@ -68,4 +80,13 @@ export function callGreeting(language: Locale | null, botName: string): string {
 export function callAgentLanguage(language: Locale | null): string | undefined {
   if (language === null || language === 'en') return undefined;
   return AGENT_CODES[language] ?? language;
+}
+
+/**
+ * The Fish agent's `language` for a person's language, or undefined for English
+ * (the agent's own default) and for a language Fish does not list.
+ */
+export function fishAgentLanguage(language: Locale | null): string | undefined {
+  if (language === null || language === 'en' || FISH_UNSUPPORTED.has(language)) return undefined;
+  return FISH_CODES[language] ?? language;
 }

@@ -52,6 +52,7 @@ import { UsageModule } from '../usage/usage.module.js';
 import { MemoryModule } from '../memory/memory.module.js';
 import { MemoryService } from '../memory/memory.service.js';
 import { AI_TELEMETRY, AiTelemetryService } from '../telemetry/ai-telemetry.js';
+import { VoiceConfigModule } from '../voice/voice-config.module.js';
 
 /**
  * Bot + message domain and the chat turn coordinator.
@@ -79,6 +80,7 @@ import { AI_TELEMETRY, AiTelemetryService } from '../telemetry/ai-telemetry.js';
     // The chat producer assembles from this module and resolves its model
     // through ModelsModule, so the import stays with the services it serves.
     ModelsModule,
+    VoiceConfigModule,
   ],
   controllers: [
     BotsController,

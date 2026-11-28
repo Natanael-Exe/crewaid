@@ -29,27 +29,6 @@ export type VoiceEngineFactory = (apiKey: string) => VoiceEngine;
 
 export const VOICE_ENGINE_FACTORY = Symbol('VOICE_ENGINE_FACTORY');
 
-/** The upstream ids a charge is itemised under (the `ModelCharge`). */
-export const TRANSCRIPTION_MODEL = 'scribe_v2';
-/**
- * The newest real-time voice: flash v2.5 speaks 32 languages, and a
- * reply in Hausa, Thai or Urdu has to be heard in Hausa, Thai or Urdu.
- */
-export const SPEECH_MODEL = 'eleven_v4_turbo';
-
-/**
- * The voice a bot speaks in until someone picks one: "Roger", a stock voice
- * labelled conversational rather than narration or character performance.
- */
-export const HOUSE_VOICE_ID = 'CwhRBWXzGAHq8TQ4Fs17';
-
-/**
- * Speech comes back as constant-bitrate mp3, asked for by name so the length
- * below stays true: ElevenLabs reports no duration for a synthesis, and a
- * player that reads 0:00 until the clip loads looks broken.
- */
-export const SPEECH_OUTPUT_FORMAT = 'mp3_44100_128';
-
 /** A synthesised clip's length: 128 kbit/s is 16 bytes a millisecond. */
 export function spokenDurationMs(bytes: number): number {
   return Math.round(bytes / 16);

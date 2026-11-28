@@ -4,13 +4,14 @@ import './auth/register-cloud-auth.js';
 import { Module } from '@nestjs/common';
 import { AppModule } from '../app.module.js';
 import { readEdition } from '../common/edition.config.js';
+import { processVoiceConfig } from '../voice/voice.config.js';
 import { processBillingConfig } from './billing/billing.config.js';
 import { BillingModule } from './billing/billing.module.js';
 
 /** The billing module, for a cloud server with Stripe configured; none otherwise. */
 function billingModules() {
   const config = processBillingConfig(readEdition(process.env));
-  return config === null ? [] : [BillingModule.register(config)];
+  return config === null ? [] : [BillingModule.register(config, processVoiceConfig())];
 }
 
 /**

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import {
   DEFAULT_AUTO_REVIEW_RULES,
@@ -14,6 +14,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { USER_PREFERENCES_SELECT, writingLanguage } from '../providers/user-preferences.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { toTranscriptRow } from '../agent/persistence/transcript.js';
+import { VOICE_KIND } from '../models/voice/voice-provider.js';
+import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../voice/voice.config.js';
 
 type Tx = Prisma.TransactionClient;
 type Line = { readonly role: 'user' | 'assistant'; readonly content: string };
@@ -42,6 +44,9 @@ export class OnboardingService {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(TurnEventBus) private readonly events: TurnEventBus,
+    @Optional()
+    @Inject(VOICE_CONFIG)
+    private readonly voiceConfig: VoiceConfig = processVoiceConfig(),
   ) {}
 
   async bootstrap(userId: string, body: OnboardingBootstrapBody = {}) {
@@ -53,7 +58,15 @@ export class OnboardingService {
       });
       const language = writingLanguage(person?.settings, body.language);
       const firstName = person?.name.trim().split(/\s+/)[0] || null;
-      const existing = await tx.bot.findFirst({ where: { userId, kind: 'MAIN' } });
+      const existing = await tx.bot.findFirst({
+        where: { userId, kind: 'MAIN' },
+        include: {
+          voices: {
+            where: { provider: VOICE_KIND[this.voiceConfig.speech] },
+            select: { voiceId: true },
+          },
+        },
+      });
       const otherBots = await tx.bot.count({ where: { userId, kind: 'STANDARD' } });
       const onboarding = await tx.userOnboarding.upsert({
         where: { userId },
@@ -66,7 +79,13 @@ export class OnboardingService {
       });
       if (existing) {
         if (!onboarding.welcomeSeen) await this.greet(tx, userId, language, firstName);
-        return { bot: existing, onboarding, isNewAccount: otherBots === 0, created: false };
+        const { voices, ...bot } = existing;
+        return {
+          bot: { ...bot, voiceId: voices[0]?.voiceId ?? null },
+          onboarding,
+          isNewAccount: otherBots === 0,
+          created: false,
+        };
       }
       const computer = await tx.sandbox.findFirst({
         where: { userId },
@@ -90,7 +109,12 @@ export class OnboardingService {
       });
       await tx.conversation.create({ data: { botId: bot.id } });
       if (!onboarding.welcomeSeen) await this.greet(tx, userId, language, firstName);
-      return { bot, onboarding, isNewAccount: otherBots === 0, created: true };
+      return {
+        bot: { ...bot, voiceId: null },
+        onboarding,
+        isNewAccount: otherBots === 0,
+        created: true,
+      };
     });
     if (result.created) {
       try {

@@ -1,18 +1,30 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { HttpException } from '@nestjs/common';
-import { CALL_ALLOWANCE_USED_CODE, CALL_PLAN_REQUIRED_CODE } from '@crewaid/shared';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HttpException, Logger } from '@nestjs/common';
+import {
+  CALL_ALLOWANCE_USED_CODE,
+  CALL_PLAN_REQUIRED_CODE,
+  type CallOverrides,
+  type StartCallResponse,
+} from '@crewaid/shared';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import type { BillingConfig } from '../../src/ee/billing/billing.config.js';
 import type { BillingService } from '../../src/ee/billing/billing.service.js';
 import type { Entitlement } from '../../src/ee/billing/entitlement.js';
 import {
   CALL_CEILING_SECONDS,
+  END_GRACE_SECONDS,
   VoiceCallsService,
   relayPrompt,
 } from '../../src/ee/billing/voice-calls.service.js';
-import { CallAgentError, type CallAgent } from '../../src/ee/voice/elevenlabs-agent.js';
-import { HOUSE_VOICE_ID } from '../../src/models/voice/voice-engine.js';
+import {
+  CallAgentError,
+  type CallAgent,
+  type CallAgentFactories,
+  type CallLineInput,
+} from '../../src/ee/voice/call-agent.js';
+import { SIGNED_URL_TTL_MS } from '../../src/ee/voice/elevenlabs-agent.js';
+import { HOUSE_VOICE_ID } from '../../src/models/voice/elevenlabs-voice.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
 
@@ -29,6 +41,8 @@ const CONFIG: BillingConfig = {
   openrouterKey: null,
   elevenlabsKey: 'sk_el_hosted',
   elevenlabsAgentId: 'agent_relay',
+  fishKey: null,
+  fishAgentId: null,
 };
 
 /**
@@ -54,14 +68,27 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
   /** The conversation the last signed URL starts. */
   let conversation = '';
   const agent: CallAgent = {
-    signedUrl: async () => {
-      agentCalls.push('signedUrl');
+    provider: 'elevenlabs',
+    lineTtlMs: SIGNED_URL_TTL_MS,
+    startLine: async (input: CallLineInput) => {
+      agentCalls.push('startLine');
       if (agentDown) throw new CallAgentError('unreachable');
       issued += 1;
       conversation = `conv_t${issued}`;
+      const signedUrl = `wss://api.elevenlabs.io/v1/convai/conversation?agent_id=agent_relay&conversation_signature=s&conversation_id=${conversation}`;
       return {
-        url: `wss://api.elevenlabs.io/v1/convai/conversation?agent_id=agent_relay&conversation_signature=s&conversation_id=${conversation}`,
         conversationId: conversation,
+        line: {
+          provider: 'elevenlabs',
+          signedUrl,
+          overrides: {
+            prompt: input.prompt,
+            firstMessage: input.firstMessage,
+            voiceId: input.voiceId ?? HOUSE_VOICE_ID,
+            maxDurationSeconds: input.maxDurationSeconds,
+            ...(input.language !== undefined && { language: input.language }),
+          },
+        },
       };
     },
     conversationSeconds: async (id) => {
@@ -71,7 +98,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
       if (known === 'missing') throw new CallAgentError('not_found');
       return known ?? null;
     },
+    end: async () => undefined,
   };
+  const factories: CallAgentFactories = { elevenlabs: () => agent };
   /** Past the window in which a signed URL could still start its conversation. */
   const AFTER_CONNECT_WINDOW = 17 * 60;
   const billing = {
@@ -96,12 +125,14 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
           role: 'Assistant',
           avatarColor: '#4c6ef5',
           systemPrompt: '',
-          voiceId,
+          ...(voiceId !== null && {
+            voices: { create: { provider: 'ELEVENLABS', voiceId } },
+          }),
         },
       });
     botId = (await bot(owner, 'Quill', 'voice-quill')).id;
     otherBotId = (await bot(other, 'Moss', null)).id;
-    calls = new VoiceCallsService(CONFIG, () => agent, prisma, billing);
+    calls = new VoiceCallsService(CONFIG, factories, prisma, billing);
   });
 
   beforeEach(async () => {
@@ -132,17 +163,23 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
     throw new Error('expected a refusal');
   }
 
+  function overridesOf(started: StartCallResponse): CallOverrides {
+    expect(started.overrides).toBeDefined();
+    if (started.overrides === undefined) throw new Error('expected overrides');
+    return started.overrides;
+  }
+
   it('starts a call as the bot, in its voice, capped at what the period has left', async () => {
     const started = await calls.start(owner, botId, NOW);
     expect(started.remainingSeconds).toBe(1800);
     expect(started.signedUrl).toMatch(/^wss:\/\//);
-    expect(started.overrides).toEqual({
+    expect(overridesOf(started)).toEqual({
       prompt: relayPrompt('Quill'),
       firstMessage: "Hi, it's Quill.",
       voiceId: 'voice-quill',
       maxDurationSeconds: 1800,
     });
-    expect(started.overrides.prompt).toContain('ask_bot');
+    expect(overridesOf(started).prompt).toContain('ask_bot');
     const row = await prisma.voiceCall.findFirst({ where: { id: started.callId, userId: owner } });
     expect(row).toMatchObject({
       botId,
@@ -150,6 +187,29 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
       periodStart: PERIOD.start,
       conversationId: conversation,
     });
+  });
+
+  it('returns the line and the legacy fields for an ElevenLabs call', async () => {
+    const started = await calls.start(owner, botId, NOW);
+    expect(started.maxDurationSeconds).toBe(1800);
+    expect(started.signedUrl).toMatch(/^wss:\/\//);
+    expect(started.overrides).toEqual({
+      prompt: relayPrompt('Quill'),
+      firstMessage: "Hi, it's Quill.",
+      voiceId: 'voice-quill',
+      maxDurationSeconds: 1800,
+    });
+    expect(started.line).toEqual({
+      provider: 'elevenlabs',
+      signedUrl: started.signedUrl,
+      overrides: started.overrides,
+    });
+  });
+
+  it('records the provider on the call', async () => {
+    const started = await calls.start(owner, botId, NOW);
+    const row = await prisma.voiceCall.findFirst({ where: { id: started.callId, userId: owner } });
+    expect(row?.provider).toBe('ELEVENLABS');
   });
 
   it("opens and speaks in the person's language, and keeps the instructions English (D-234)", async () => {
@@ -160,11 +220,12 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
     });
     try {
       const started = await calls.start(owner, botId, NOW);
-      expect(started.overrides.firstMessage).toBe('Oi, aqui é Quill.');
-      expect(started.overrides.language).toBe('pt-br');
-      expect(started.overrides.prompt).toContain('Speak Portuguese on this call');
+      const overrides = overridesOf(started);
+      expect(overrides.firstMessage).toBe('Oi, aqui é Quill.');
+      expect(overrides.language).toBe('pt-br');
+      expect(overrides.prompt).toContain('Speak Portuguese on this call');
       // The relay phrases the desktop sends are matched in English.
-      expect(started.overrides.prompt).toContain('Read this answer to the user');
+      expect(overrides.prompt).toContain('Read this answer to the user');
     } finally {
       await prisma.userSettings.deleteMany({ where: { userId: owner } });
     }
@@ -205,7 +266,39 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
 
   it('speaks in the house voice for a bot with none of its own', async () => {
     const started = await calls.start(other, otherBotId, NOW);
-    expect(started.overrides.voiceId).toBe(HOUSE_VOICE_ID);
+    expect(overridesOf(started).voiceId).toBe(HOUSE_VOICE_ID);
+  });
+
+  it('a call reads the call provider’s voice while speech is on another provider', async () => {
+    const mixedCalls = new VoiceCallsService(CONFIG, factories, prisma, billing, {
+      speech: 'fish',
+      calls: 'elevenlabs',
+    });
+    const mixedBot = await prisma.bot.create({
+      data: {
+        userId: owner,
+        name: 'Switch',
+        role: 'Assistant',
+        avatarColor: '#4c6ef5',
+        systemPrompt: '',
+        voices: {
+          create: [
+            { provider: 'ELEVENLABS', voiceId: 'el-1' },
+            { provider: 'FISH', voiceId: 'fish-1' },
+          ],
+        },
+      },
+    });
+    try {
+      const started = await mixedCalls.start(owner, mixedBot.id, NOW);
+      expect(overridesOf(started).voiceId).toBe('el-1');
+      await prisma.voiceCall.deleteMany({ where: { botId: mixedBot.id } });
+      await prisma.botVoice.deleteMany({ where: { botId: mixedBot.id, provider: 'ELEVENLABS' } });
+      const fallback = await mixedCalls.start(owner, mixedBot.id, at(10));
+      expect(overridesOf(fallback).voiceId).toBe(HOUSE_VOICE_ID);
+    } finally {
+      await prisma.bot.delete({ where: { id: mixedBot.id } });
+    }
   });
 
   it('refuses a plan with no call minutes before asking ElevenLabs for anything', async () => {
@@ -287,16 +380,50 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
     expect((await calls.allowance(owner, at(later))).usedSeconds).toBe(1800);
   });
 
+  it('settles a call whose provider is no longer configured to its reservation', async () => {
+    const row = await prisma.voiceCall.create({
+      data: {
+        userId: owner,
+        botId,
+        provider: 'FISH',
+        conversationId: 'fish_sess_orphaned',
+        periodStart: PERIOD.start,
+        reservedSeconds: 420,
+        startedAt: NOW,
+      },
+    });
+    expect((await calls.allowance(owner, at(10))).usedSeconds).toBe(420);
+    expect(await prisma.voiceCall.findFirst({ where: { id: row.id } })).toMatchObject({
+      durationSeconds: 420,
+    });
+  });
+
+  it('never settles above the reservation', async () => {
+    const started = await calls.start(owner, botId, NOW);
+    const row = await prisma.voiceCall.findFirstOrThrow({ where: { id: started.callId } });
+    durations.set(conversation, row.reservedSeconds + 300);
+    const ended = await calls.update(
+      owner,
+      started.callId,
+      { ended: true },
+      at(row.reservedSeconds + 300),
+    );
+    expect(ended.durationSeconds).toBe(row.reservedSeconds);
+    expect((await calls.allowance(owner, at(row.reservedSeconds + 301))).usedSeconds).toBe(
+      row.reservedSeconds,
+    );
+  });
+
   it('refuses once the minutes are spent, and caps the next call at what is left', async () => {
     limitSeconds = 600;
     const first = await calls.start(owner, botId, NOW);
-    expect(first.overrides.maxDurationSeconds).toBe(600);
+    expect(overridesOf(first).maxDurationSeconds).toBe(600);
     durations.set(conversation, 450);
     await calls.update(owner, first.callId, { ended: true }, at(450));
 
     const second = await calls.start(owner, botId, at(500));
     expect(second).toMatchObject({ remainingSeconds: 150 });
-    expect(second.overrides.maxDurationSeconds).toBe(150);
+    expect(overridesOf(second).maxDurationSeconds).toBe(150);
     durations.set(conversation, 150);
     await calls.update(owner, second.callId, { ended: true }, at(651));
 
@@ -310,7 +437,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
     limitSeconds = null;
     const started = await calls.start(owner, botId, NOW);
     expect(started.remainingSeconds).toBeNull();
-    expect(started.overrides.maxDurationSeconds).toBe(CALL_CEILING_SECONDS);
+    expect(overridesOf(started).maxDurationSeconds).toBe(CALL_CEILING_SECONDS);
   });
 
   it('answers 502 when ElevenLabs cannot mint a call, and records nothing', async () => {
@@ -331,5 +458,182 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
     });
     expect((await calls.allowance(owner, at(60))).usedSeconds).toBe(0);
     expect((await calls.allowance(other, at(60))).usedSeconds).toBe(60);
+  });
+
+  describe('on a Fish call line', () => {
+    const FISH_CONFIG: BillingConfig = {
+      ...CONFIG,
+      fishKey: 'fk_hosted',
+      fishAgentId: 'agent_fish',
+    };
+    const fishEnded: string[] = [];
+    const fishInputs: CallLineInput[] = [];
+    let fishIssued = 0;
+    let fishConversation = '';
+    /** What a Fish session's own ceiling is, in the fake's response. */
+    let fishCeiling = 1800;
+    const fishAgent: CallAgent = {
+      provider: 'fish',
+      lineTtlMs: 15 * 60 * 1000,
+      startLine: async (input: CallLineInput) => {
+        fishInputs.push(input);
+        fishIssued += 1;
+        fishConversation = `sess_f${fishIssued}`;
+        return {
+          conversationId: fishConversation,
+          line: {
+            provider: 'fish',
+            session: {
+              session_id: fishConversation,
+              livekit_url: 'wss://fish.livekit.cloud',
+              token: 'lk-token',
+              expires_at: '2026-10-14T12:15:00Z',
+              max_duration_seconds: fishCeiling,
+              transport: 'livekit',
+            },
+          },
+        };
+      },
+      conversationSeconds: async (id) => {
+        const known = durations.get(id);
+        return typeof known === 'number' ? known : null;
+      },
+      end: async (id) => {
+        fishEnded.push(id);
+      },
+    };
+    let fishCalls: VoiceCallsService;
+
+    beforeAll(() => {
+      fishCalls = new VoiceCallsService(
+        FISH_CONFIG,
+        { elevenlabs: () => agent, fish: () => fishAgent },
+        prisma,
+        billing,
+        { speech: 'elevenlabs', calls: 'fish' },
+      );
+    });
+
+    beforeEach(() => {
+      fishEnded.length = 0;
+      fishInputs.length = 0;
+      fishCeiling = 1800;
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('starts a Fish call with a server-side prompt and the agent’s default voice', async () => {
+      const started = await fishCalls.start(owner, botId, NOW);
+      expect(started.line.provider).toBe('fish');
+      expect(started.signedUrl).toBeUndefined();
+      expect(started.overrides).toBeUndefined();
+      expect(started.line).toMatchObject({
+        provider: 'fish',
+        session: { session_id: fishConversation, transport: 'livekit' },
+      });
+      expect(JSON.stringify(started)).not.toContain('Work status');
+      expect(fishInputs).toHaveLength(1);
+      expect(fishInputs[0]).toMatchObject({
+        prompt: relayPrompt('Quill', undefined, 'fish'),
+        voiceId: null,
+        userId: owner,
+        maxDurationSeconds: 1800,
+      });
+      expect(fishInputs[0]?.prompt).toContain(
+        'Messages starting "Work status:" arrive as text only: answer each with just "ok".',
+      );
+      const row = await prisma.voiceCall.findFirst({
+        where: { id: started.callId, userId: owner },
+      });
+      expect(row).toMatchObject({ provider: 'FISH', conversationId: fishConversation });
+    });
+
+    it('uses a saved Fish voice for the call while speech is on ElevenLabs', async () => {
+      await prisma.botVoice.create({
+        data: { botId, provider: 'FISH', voiceId: 'fish-quill' },
+      });
+      try {
+        await fishCalls.start(owner, botId, NOW);
+        expect(fishInputs[0]?.voiceId).toBe('fish-quill');
+      } finally {
+        await prisma.botVoice.deleteMany({ where: { botId, provider: 'FISH' } });
+      }
+    });
+
+    it('asks Fish for a language it lists, and for none for one it does not', async () => {
+      for (const [locale, expected] of [
+        ['nb', 'no'],
+        ['sw', undefined],
+      ] as const) {
+        await prisma.userSettings.upsert({
+          where: { userId: owner },
+          create: { userId: owner, language: locale },
+          update: { language: locale },
+        });
+        try {
+          fishInputs.length = 0;
+          await fishCalls.start(owner, botId, NOW);
+          expect(fishInputs[0]?.language).toBe(expected);
+        } finally {
+          await prisma.userSettings.deleteMany({ where: { userId: owner } });
+          await prisma.voiceCall.deleteMany({ where: { userId: owner } });
+        }
+      }
+    });
+
+    it('leaves the Work status line out of an ElevenLabs prompt', () => {
+      expect(relayPrompt('Quill', undefined, 'elevenlabs')).toBe(relayPrompt('Quill'));
+      expect(relayPrompt('Quill')).not.toContain('arrive as text only');
+    });
+
+    it('ends a Fish call the desktop never hung up, at its reservation', async () => {
+      vi.useFakeTimers({ now: NOW, toFake: ['setTimeout'] });
+      limitSeconds = 600;
+      const started = await fishCalls.start(owner, botId, NOW);
+      expect(started.maxDurationSeconds).toBe(600);
+      const id = fishConversation;
+
+      await vi.advanceTimersByTimeAsync((600 + END_GRACE_SECONDS) * 1000 - 1);
+      expect(fishEnded).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fishEnded).toEqual([id]);
+
+      // Fish may count past the reservation; the call settles to its reservation.
+      durations.set(id, 600 + 120);
+      expect((await fishCalls.allowance(owner, at(700))).usedSeconds).toBe(600);
+    });
+
+    it('does not schedule an end when the allowance covers the agent’s own ceiling', async () => {
+      vi.useFakeTimers({ now: NOW, toFake: ['setTimeout'] });
+      limitSeconds = 1800;
+      await fishCalls.start(owner, botId, NOW);
+      await vi.advanceTimersByTimeAsync((1800 + END_GRACE_SECONDS) * 1000 * 2);
+      expect(fishEnded).toEqual([]);
+    });
+
+    it('logs only the kind when the end fails', async () => {
+      vi.useFakeTimers({ now: NOW, toFake: ['setTimeout'] });
+      limitSeconds = 300;
+      const failing: CallAgent = {
+        ...fishAgent,
+        end: async () => {
+          throw new CallAgentError('unreachable');
+        },
+      };
+      const service = new VoiceCallsService(FISH_CONFIG, { fish: () => failing }, prisma, billing, {
+        speech: 'elevenlabs',
+        calls: 'fish',
+      });
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        await service.start(owner, botId, NOW);
+        await vi.advanceTimersByTimeAsync((300 + END_GRACE_SECONDS) * 1000);
+        expect(warn).toHaveBeenCalledWith('call end failed (unreachable)');
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 });

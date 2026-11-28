@@ -172,8 +172,6 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'autoReviewRules',
     // D-144: Ask for approval, Approve for me or Full access, per bot.
     'approvalMode',
-    // D-221: the voice a spoken reply is read in; null is the house voice.
-    'voiceId',
     'pluginGrantRevision',
     'createdAt',
     'updatedAt',
@@ -188,6 +186,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'activeIdentityId',
     'identityRevision',
   ],
+  // D-243: one voice choice per speech provider.
+  BotVoice: ['botId', 'provider', 'voiceId'],
   // D-131: a named set of bots, sharing instructions and a folder.
   BotGroup: [
     'id',
@@ -774,11 +774,12 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
   ],
   // D-223: one request's voice seconds, reserved then settled.
   VoiceCharge: ['id', 'userId', 'periodStart', 'kind', 'seconds', 'settledAt', 'createdAt'],
-  // D-222: a call's minutes, settled from ElevenLabs' own count.
+  // D-222: a call's minutes, settled from the vendor's own count.
   VoiceCall: [
     'id',
     'userId',
     'botId',
+    'provider',
     'conversationId',
     'periodStart',
     'reservedSeconds',
@@ -930,7 +931,8 @@ const EXPECTED_ENUMS: Record<string, readonly string[]> = {
   // D-157: CREWAID, the models a hosted plan includes — made by the server.
   //
   // D-221: ELEVENLABS, a self-hosted account's voice key. It has no models.
-  ProviderKind: ['OPENAI', 'ANTHROPIC', 'OPENROUTER', 'CUSTOM', 'CREWAID', 'ELEVENLABS'],
+  // D-243: FISH, a Fish Audio account's voice key. It has no models.
+  ProviderKind: ['OPENAI', 'ANTHROPIC', 'OPENROUTER', 'CUSTOM', 'CREWAID', 'ELEVENLABS', 'FISH'],
   // D-221: `Attachment.kind`. A VOICE_NOTE on a USER message makes the reply spoken.
   AttachmentKind: ['FILE', 'VOICE_NOTE'],
   // D-223: `VoiceCharge.kind`.

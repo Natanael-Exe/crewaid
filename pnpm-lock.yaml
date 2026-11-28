@@ -77,6 +77,9 @@ importers:
       '@elevenlabs/client':
         specifier: 1.28.0
         version: 1.28.0(@types/dom-mediacapture-record@1.0.22)
+      '@fishaudio/agent-client':
+        specifier: 1.1.0
+        version: 1.1.0(@types/dom-mediacapture-record@1.0.22)
       '@heroui/react':
         specifier: 3.2.8
         version: 3.2.8(@internationalized/date@3.12.4)(@react-aria/ssr@3.10.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@react-aria/utils@3.34.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@react-spectrum/provider@3.11.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react-dom@19.2.5(@types/react@19.2.18))(@types/react@19.2.18)(react-aria-components@1.22.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react-aria@3.53.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(tailwindcss@4.3.3)
@@ -1124,6 +1127,14 @@ packages:
   '@eslint/plugin-kit@0.7.2':
     resolution: {integrity: sha512-+CNAzxglkrpNf/kKywqQfk74QjtceuOE7Qm+AF8miRvPF/wmmK5+OJOgVh3AVTT3RP2mH3+FOaxlE5v72owk0A==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
+
+  '@fishaudio/agent-client@1.1.0':
+    resolution: {integrity: sha512-chS0haDkNrZodp+mR51By7O2oMRcvVfxnWd+n8T4/cIPQPuLmIMK7aHpRq7nTACZDG17S9yha3x9nb4mfxK5cA==}
+    engines: {node: '>=18'}
+
+  '@fishaudio/agent-protocol@1.1.0':
+    resolution: {integrity: sha512-YifE218EcTrZgysXfxfPfMuJdlAiMnEyBrM6U4Go2i8tFDvBb0du3LuzbXTL8PGnuQYJj5g6e+uJZ3VbNUfbJQ==}
+    engines: {node: '>=18'}
 
   '@formatjs/ecma402-abstract@2.3.6':
     resolution: {integrity: sha512-HJnTFeRM2kVFVr5gr5kH1XP6K0JcJtE7Lzvtr3FS/so5f1kpsqqqxy5JF+FRaO6H2qmcMfAUIox7AJteieRtVw==}
@@ -4577,6 +4588,7 @@ packages:
 
   node-abort-controller@3.1.1:
     resolution: {integrity: sha512-AGK2yQKIjRuqnc6VkX2Xj5d+QW8xZ87pa1UK6yA6ouUyuxfHuMP6umE5QK7UmTeOAymo+Zx1Fxiuw9rVx8taHQ==}
+    deprecated: This package is no longer needed on supported Node.js versions. Node.js 16+ includes AbortController and AbortSignal as built-in globals. All Node.js versions requiring this polyfill are end-of-life. Use the built-in globals instead.
 
   node-api-version@0.2.1:
     resolution: {integrity: sha512-2xP/IGGMmmSQpI1+O/k72jF/ykvZ89JeuKX3TLJAYPDVLUalrshrLHkeVcCCZqG/eEa635cr8IBYzgnDvM2O8Q==}
@@ -6303,7 +6315,7 @@ snapshots:
 
   '@emnapi/runtime@1.11.3':
     dependencies:
-      tslib: 2.8.1
+      tslib: 2.9.1
     optional: true
 
   '@epic-web/invariant@1.0.0': {}
@@ -6419,6 +6431,15 @@ snapshots:
     dependencies:
       '@eslint/core': 1.2.1
       levn: 0.4.1
+
+  '@fishaudio/agent-client@1.1.0(@types/dom-mediacapture-record@1.0.22)':
+    dependencies:
+      '@fishaudio/agent-protocol': 1.1.0
+      livekit-client: 2.22.4(@types/dom-mediacapture-record@1.0.22)
+    transitivePeerDependencies:
+      - '@types/dom-mediacapture-record'
+
+  '@fishaudio/agent-protocol@1.1.0': {}
 
   '@formatjs/ecma402-abstract@2.3.6':
     dependencies:

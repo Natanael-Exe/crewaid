@@ -25,6 +25,8 @@ const SCHEMA_ONLY_BILLING: BillingConfig = {
   openrouterKey: null,
   elevenlabsKey: null,
   elevenlabsAgentId: null,
+  fishKey: null,
+  fishAgentId: null,
 };
 
 export const auth = createAuth('cloud', cloudAuthPlugins(SCHEMA_ONLY_BILLING));

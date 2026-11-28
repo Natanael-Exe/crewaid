@@ -158,6 +158,7 @@ export const settings = {
   'settings.save.writeFailed': 'The credentials could not be written to disk.',
   'settings.provider.custom': 'Custom (OpenAI-compatible)',
   'settings.provider.elevenlabs': 'ElevenLabs (voice)',
+  'settings.provider.fish': 'Fish Audio (voice)',
   'settings.provider.alreadyConnected': 'Already connected. Edit the existing one instead.',
   'settings.connection.active': 'Active',
   'settings.connection.active.line': 'Ready. Its models can run turns.',

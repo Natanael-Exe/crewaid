@@ -1,7 +1,7 @@
-import { Conversation, type Language } from '@elevenlabs/client';
 import {
   speakable,
   type BotStatus,
+  type CallLine,
   type RunSettledPayload,
   type StartCallResponse,
   type UpdateCallBody,
@@ -11,12 +11,11 @@ import { t } from '../i18n/i18n';
 /**
  * One call with a bot.
  *
- * The voice on the line is a shared ElevenLabs agent. What the person asks
+ * The voice on the line runs behind `CallConnection`. What the person asks
  * for reaches the bot as an ordinary message, through the thread's own send,
- * and the bot's reply goes back to the voice to be read aloud. This file is
- * the only one that imports `@elevenlabs/client`; the session is written
- * against a narrow connection port so the state machine is tested without a
- * microphone or a network.
+ * and the bot's reply goes back to the voice to be read aloud. The session is
+ * written against a narrow connection port so the state machine is tested
+ * without a microphone or a network.
  *
  * A request is the message it was stored as. It is answered when the
  * server says, in `run.settled`, that a run was the last word on that
@@ -25,10 +24,10 @@ import { t } from '../i18n/i18n';
  * the runs it happens to be reading.
  *
  * While the bot works, what it is doing reaches the voice as contextual
- * updates, which ElevenLabs never answers aloud. A `user_message` is the only
- * way the platform documents to make the voice speak on the desktop's
- * initiative, so the session sends one for the answer and for a check-in
- * after a long quiet stretch, and for nothing else.
+ * updates, which the voice never answers aloud (each line decides how its
+ * vendor carries them). A spoken user message is the only way to make the
+ * voice speak on the desktop's initiative, so the session sends one for the
+ * answer and for a check-in after a long quiet stretch, and for nothing else.
  *
  * The renderer holds no orchestration: it relays what was said in both
  * directions, and the bot's run, its tools and its approvals stay where they
@@ -63,7 +62,7 @@ export const IDLE_CALL: CallSnapshot = {
   error: null,
 };
 
-/** The part of an ElevenLabs conversation the session uses. */
+/** The voice connection the session uses. */
 export type CallConnection = {
   sendUserMessage(text: string): void;
   sendContextualUpdate(text: string): void;
@@ -88,8 +87,7 @@ export type CallDeps = {
   readonly start: (botId: string) => Promise<StartCallResponse>;
   readonly update: (callId: string, body: UpdateCallBody) => Promise<unknown>;
   readonly connect: (options: {
-    readonly signedUrl: string;
-    readonly overrides: StartCallResponse['overrides'];
+    readonly line: CallLine;
     readonly askBot: (request: string) => string;
     readonly events: CallEvents;
     /** The chosen microphone while it is plugged in; absent is the system default. */
@@ -112,7 +110,7 @@ export type CallDeps = {
 /** How often a waiting call looks at the line. */
 export const WAIT_TICK_MS = 1_000;
 /**
- * How long the line has been quiet before the session tells ElevenLabs the
+ * How long the line has been quiet before the session tells the voice the
  * person is still there, and how often after that. Under the agent's
  * take-turn-after-silence timeout, so the voice does not fill a wait with
  * "anything else?"; long enough after speech that the activity's two seconds
@@ -208,12 +206,14 @@ export class CallSession {
       return;
     }
     this.callId = call.callId;
-    this.set({ maxDurationSeconds: call.overrides.maxDurationSeconds });
     try {
+      const line = callLineOf(call);
+      this.set({
+        maxDurationSeconds: call.maxDurationSeconds ?? call.overrides?.maxDurationSeconds ?? null,
+      });
       const inputDeviceId = await this.deps.microphone?.();
       this.connection = await this.deps.connect({
-        signedUrl: call.signedUrl,
-        overrides: call.overrides,
+        line,
         ...(inputDeviceId !== undefined && { inputDeviceId }),
         askBot: (request) => this.ask(request),
         events: {
@@ -238,10 +238,17 @@ export class CallSession {
           failed: (message) => this.set({ error: message }),
         },
       });
-    } catch {
+    } catch (failure) {
       // The line never opened: the server settles this call to nothing.
       await this.report({ ended: true });
-      this.set({ ...IDLE_CALL, error: t('voice.callSession.theCallCouldntConnect') });
+      const connectionProblem = t('voice.callSession.connectionProblem');
+      this.set({
+        ...IDLE_CALL,
+        error:
+          failure instanceof Error && failure.message === connectionProblem
+            ? connectionProblem
+            : t('voice.callSession.theCallCouldntConnect'),
+      });
       return;
     }
     // Hung up while the line was still opening.
@@ -531,96 +538,18 @@ function messageOf(failure: unknown): string {
   return t('voice.callSession.theCallCouldnTStart');
 }
 
-/**
- * Every agent language the server sends for a call in the person's language,
- * typed against the SDK's own list so a code it would refuse does
- * not compile. English is absent: the agent's default needs no override.
- */
-const CALL_LANGUAGES: readonly Language[] = [
-  'af',
-  'ar',
-  'bn',
-  'cs',
-  'da',
-  'de',
-  'el',
-  'es',
-  'fi',
-  'fr',
-  'ha',
-  'he',
-  'hi',
-  'hu',
-  'id',
-  'it',
-  'ja',
-  'ko',
-  'mr',
-  'nl',
-  'no',
-  'pl',
-  'pt-br',
-  'ru',
-  'sv',
-  'sw',
-  'ta',
-  'te',
-  'th',
-  'tr',
-  'uk',
-  'ur',
-  'vi',
-  'zh',
-];
-
-/** The real line, for the app. Tests pass their own `connect`. */
-export const connectElevenLabs: CallDeps['connect'] = async ({
-  signedUrl,
-  overrides,
-  askBot,
-  events,
-  inputDeviceId,
-}) => {
-  const language = CALL_LANGUAGES.find((code) => code === overrides.language);
-  const conversation = await Conversation.startSession({
-    signedUrl,
-    connectionType: 'websocket',
-    ...(inputDeviceId !== undefined && { inputDeviceId }),
-    overrides: {
-      agent: {
-        prompt: { prompt: overrides.prompt },
-        firstMessage: overrides.firstMessage,
-        ...(language !== undefined && { language }),
-      },
-      tts: { voiceId: overrides.voiceId },
-    },
-    clientTools: {
-      ask_bot: (parameters: unknown) => {
-        const request =
-          typeof parameters === 'object' && parameters !== null && 'request' in parameters
-            ? String(parameters.request)
-            : '';
-        return request === '' ? 'Nothing was asked.' : askBot(request);
-      },
-    },
-    onConnect: ({ conversationId }) => events.connected(conversationId),
-    onDisconnect: () => events.disconnected(),
-    onMessage: ({ message, role }) => {
-      if (role === 'agent') events.agentLine(message);
-      else if (role === 'user') events.userLine();
-    },
-    onModeChange: ({ mode }) => events.mode(mode === 'speaking'),
-    onVadScore: ({ vadScore }) => events.userSpeech(vadScore > 0.5),
-    onError: () => events.failed(t('voice.callSession.connectionProblem')),
-  });
-  return {
-    sendUserMessage: (text) => conversation.sendUserMessage(text),
-    sendContextualUpdate: (text) => conversation.sendContextualUpdate(text),
-    sendUserActivity: () => conversation.sendUserActivity(),
-    setMicMuted: (muted) => conversation.setMicMuted(muted),
-    endSession: () => conversation.endSession(),
-  };
-};
+/** The call line from a server response, tolerating the pre-line ElevenLabs shape. */
+export function callLineOf(call: StartCallResponse): CallLine {
+  if (call.line !== undefined) return call.line;
+  if (call.signedUrl !== undefined && call.overrides !== undefined) {
+    return {
+      provider: 'elevenlabs',
+      signedUrl: call.signedUrl,
+      overrides: call.overrides,
+    };
+  }
+  throw new Error(t('voice.callSession.connectionProblem'));
+}
 
 /** The browser's clock and timers, for the app. */
 export const browserCallTimers = {

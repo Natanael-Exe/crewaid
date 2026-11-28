@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '@heroui/react';
 import type { ProviderConnectionWithModels, ProviderModel } from '@crewaid/shared';
 import type { ApiClient } from '../src/renderer/api';
-import { liveActions } from '../src/renderer/settings/ConnectionsPane';
+import { liveActions, resolveSpeechKind } from '../src/renderer/settings/ConnectionsPane';
 import {
   ConnectionCard,
   connectionMenuDisabledKeys,
@@ -388,5 +388,41 @@ describe('D-241 Step 4 — Anthropic Console monthly API credits guidance', () =
       credentialSetAt: null,
     });
     expect(unkeyedOpenAi).not.toContain('data-anthropic-credits-hint');
+  });
+});
+
+describe('D-243 — speech provider settings for either ElevenLabs or Fish Audio', () => {
+  it('renders the speech-key line and no models list for a Fish Audio card', () => {
+    const html = render({ kind: 'fish', name: 'Fish Audio', models: [] });
+    expect(html).toContain('Fish Audio (voice)');
+    expect(html).toContain(
+      'Used for dictation, voice messages and spoken replies. It has no models.',
+    );
+    expect(html).not.toContain('Add model');
+    expect(html).not.toContain('No models yet');
+  });
+
+  it('renders the speech-key line and no models list for an ElevenLabs card', () => {
+    const html = render({ kind: 'elevenlabs', name: 'ElevenLabs', models: [] });
+    expect(html).toContain('ElevenLabs (voice)');
+    expect(html).toContain(
+      'Used for dictation, voice messages and spoken replies. It has no models.',
+    );
+    expect(html).not.toContain('Add model');
+    expect(html).not.toContain('No models yet');
+  });
+
+  it('reads the speech provider from voiceStatus and falls back to elevenlabs on failure', async () => {
+    const fishClient = {
+      request: () => Promise.resolve({ configured: false, provider: 'fish' as const }),
+      download: () => Promise.reject(new Error('not used')),
+    } as unknown as ApiClient;
+    await expect(resolveSpeechKind(fishClient)).resolves.toBe('fish');
+
+    const failingClient = {
+      request: () => Promise.reject(new Error('network down')),
+      download: () => Promise.reject(new Error('not used')),
+    } as unknown as ApiClient;
+    await expect(resolveSpeechKind(failingClient)).resolves.toBe('elevenlabs');
   });
 });

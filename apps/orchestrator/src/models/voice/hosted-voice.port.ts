@@ -1,9 +1,11 @@
 /**
- * The hosted service's own ElevenLabs key, and the meter around it.
+ * The hosted service's own voice key (for the active speech provider), and the
+ * meter around it.
  *
- * Provided by `BillingModule` only when `CREWAID_ELEVENLABS_API_KEY` is set,
- * which only a cloud server reads. Where it is absent nothing is
- * metered and each person speaks on their own key.
+ * Provided by `BillingModule` only when the active speech provider's hosted key
+ * (`CREWAID_ELEVENLABS_API_KEY` or `CREWAID_FISH_API_KEY`) is set, which only a
+ * cloud server reads. Where it is absent nothing is metered and each person
+ * speaks on their own key.
  */
 
 /** Which voice allowance a request draws on: audio heard, or audio made. */

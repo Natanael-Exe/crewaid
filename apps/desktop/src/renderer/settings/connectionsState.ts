@@ -10,6 +10,7 @@ import {
   type ProviderKind,
   type ProviderModel,
   type UpdateProviderModelBody,
+  type VoiceProvider,
 } from '@crewaid/shared';
 import type { ApiFailure } from '../api';
 import { currentLocale, t } from '../i18n/i18n';
@@ -40,8 +41,8 @@ export type AddableKind = {
   readonly blocked: string | null;
 };
 
-// Product names, the same in every language; the two that describe themselves
-// come from the catalog.
+// Product names, the same in every language; the entries that describe
+// themselves come from the catalog.
 const KIND_LABELS: Record<ProviderKind, () => string> = {
   openai: () => 'OpenAI',
   anthropic: () => 'Anthropic',
@@ -49,6 +50,7 @@ const KIND_LABELS: Record<ProviderKind, () => string> = {
   custom: () => t('settings.provider.custom'),
   crewaid: () => 'Crewaid',
   elevenlabs: () => t('settings.provider.elevenlabs'),
+  fish: () => t('settings.provider.fish'),
 };
 
 export function providerLabel(kind: ProviderKind): string {
@@ -64,7 +66,10 @@ export function providerLabel(kind: ProviderKind): string {
  * enforces this with a unique index either way; this only moves the sentence
  * to before the request.
  */
-export function addableKinds(connections: readonly ProviderConnection[]): readonly AddableKind[] {
+export function addableKinds(
+  connections: readonly ProviderConnection[],
+  speechKind: VoiceProvider,
+): readonly AddableKind[] {
   const taken = new Set(connections.map((connection) => connection.kind));
   return [
     ...BUILT_IN_PROVIDER_KINDS.map((kind) => ({
@@ -73,11 +78,11 @@ export function addableKinds(connections: readonly ProviderConnection[]): readon
       blocked: taken.has(kind) ? t('settings.provider.alreadyConnected') : null,
     })),
     { kind: 'custom', label: providerLabel('custom'), blocked: null },
-    // The speech key, one per account like a built-in.
+    // The speech key, one per account like a built-in, for the server's active speech provider.
     {
-      kind: 'elevenlabs',
-      label: providerLabel('elevenlabs'),
-      blocked: taken.has('elevenlabs') ? t('settings.provider.alreadyConnected') : null,
+      kind: speechKind,
+      label: providerLabel(speechKind),
+      blocked: taken.has(speechKind) ? t('settings.provider.alreadyConnected') : null,
     },
   ];
 }

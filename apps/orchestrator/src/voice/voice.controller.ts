@@ -21,7 +21,7 @@ import { CurrentUser } from '../auth/current-user.decorator.js';
 import { multerErrorToHttp, MULTIPART_TEXT_LIMITS } from '../attachments/d022-limits.js';
 import { toUploadPayload } from '../attachments/upload-payload.js';
 import { VOICE_MAX_BYTES, VoiceService } from './voice.service.js';
-import { HOUSE_VOICE_ID } from '../models/voice/voice-engine.js';
+import { VOICE_PROVIDER, type VoiceProvider } from '../models/voice/voice-provider.js';
 
 /** One clip per request, bounded before it is buffered. */
 const VOICE_UPLOAD = FileInterceptor('file', {
@@ -41,16 +41,25 @@ const VOICE_UPLOAD = FileInterceptor('file', {
  */
 @Controller('voice')
 export class VoiceController {
-  constructor(@Inject(VoiceService) private readonly voice: VoiceService) {}
+  constructor(
+    @Inject(VoiceService) private readonly voice: VoiceService,
+    @Inject(VOICE_PROVIDER) private readonly provider: VoiceProvider,
+  ) {}
 
   @Get('status')
   async status(@CurrentUser() principal: Principal): Promise<VoiceStatusResponse> {
-    return { configured: await this.voice.configured(principal.userId) };
+    return {
+      configured: await this.voice.configured(principal.userId),
+      provider: this.provider.id,
+    };
   }
 
   @Get('voices')
   async voices(@CurrentUser() principal: Principal): Promise<VoiceListResponse> {
-    return { voices: await this.voice.voices(principal.userId), defaultVoiceId: HOUSE_VOICE_ID };
+    return {
+      voices: await this.voice.voices(principal.userId),
+      defaultVoiceId: this.provider.houseVoiceId,
+    };
   }
 
   @Post('transcriptions')

@@ -32,6 +32,7 @@ import { InterbotModule } from './interbot/interbot.module.js';
 import { ConnectorsModule } from './connectors/connectors.module.js';
 import { McpModule } from './mcp/mcp.module.js';
 import { RoutinesModule } from './routines/routines.module.js';
+import { VoiceConfigModule } from './voice/voice-config.module.js';
 import { VoiceModule } from './voice/voice.module.js';
 import { TelegramModule } from './telegram/telegram.module.js';
 
@@ -113,6 +114,8 @@ if (!AUTH_BASE_PATH.startsWith(`${API_PREFIX}/`)) {
     ConnectorsModule,
     // Routines: the schedule in Redis, and what a firing runs.
     RoutinesModule,
+    // Global voice provider switches (`VOICE_CONFIG`), shared across core and ee/.
+    VoiceConfigModule,
     // Dictation, voice messages and spoken replies, in both editions.
     VoiceModule,
     // The hosted service's plans are not here: they live in ee/ and are

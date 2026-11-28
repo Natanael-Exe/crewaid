@@ -529,7 +529,7 @@ export function ConnectionCard({
             </div>
           )}
 
-          {connection.kind === 'elevenlabs' ? (
+          {connection.kind === 'elevenlabs' || connection.kind === 'fish' ? (
             // A speech key has no models; it is what bots listen and
             // speak with, so the card says that instead of offering a list.
             <p className="border-t border-separator px-4 py-2.5 text-caption text-muted">

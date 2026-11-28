@@ -2,17 +2,20 @@ import {
   API_ROUTES,
   ListProviderConnectionsResponseSchema,
   ProviderConnectionSchema,
+  ProviderConnectionWithModelsSchema,
+  ProviderKindSchema,
   ProviderModelSchema,
   type CreateProviderConnectionBody,
   type CreateProviderModelBody,
   type ListProviderConnectionsResponse,
   type ProviderConnection,
+  type ProviderConnectionWithModels,
   type ProviderModel,
   type SetProviderCredentialBody,
   type UpdateProviderConnectionBody,
   type UpdateProviderModelBody,
 } from '@crewaid/shared';
-import type { ApiClient } from './apiClient';
+import type { ApiClient, ResponseValidator } from './apiClient';
 
 /**
  * REST provider-connection routes.
@@ -30,9 +33,46 @@ import type { ApiClient } from './apiClient';
  * the server never agreed to.
  */
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+/**
+ * Tolerant list parser: a newer server may serve a connection row whose `kind`
+ * this desktop does not recognise yet (D-243). Drop unknown-kind rows rather
+ * than failing the whole pane, while still rejecting malformed known rows.
+ */
+const TolerantListConnectionsSchema: ResponseValidator<ListProviderConnectionsResponse> = {
+  safeParse(value) {
+    if (!isRecord(value) || !isUnknownArray(value['connections'])) {
+      return ListProviderConnectionsResponseSchema.safeParse(value);
+    }
+    const connections: ProviderConnectionWithModels[] = [];
+    for (const row of value['connections']) {
+      if (
+        isRecord(row) &&
+        typeof row['kind'] === 'string' &&
+        !ProviderKindSchema.safeParse(row['kind']).success
+      ) {
+        continue;
+      }
+      const parsed = ProviderConnectionWithModelsSchema.safeParse(row);
+      if (!parsed.success) {
+        return { success: false, error: parsed.error };
+      }
+      connections.push(parsed.data);
+    }
+    return { success: true, data: { connections } };
+  },
+};
+
 export function listConnections(client: ApiClient): Promise<ListProviderConnectionsResponse> {
   return client.request(API_ROUTES.providers.list, {
-    schema: ListProviderConnectionsResponseSchema,
+    schema: TolerantListConnectionsSchema,
   });
 }
 

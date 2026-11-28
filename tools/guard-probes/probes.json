@@ -159,12 +159,22 @@
     {
       "file": "tools/guard-probes/r1-elevenlabs.probe.ts",
       "rule": "no-restricted-imports",
-      "guard": "D-222 \u2014 only the call session imports @elevenlabs/client in the renderer"
+      "guard": "D-222 \u2014 only elevenLabsLine.ts imports @elevenlabs/client in the renderer"
     },
     {
       "file": "tools/guard-probes/d222-elevenlabs-orchestrator.probe.ts",
       "rule": "no-restricted-imports",
       "guard": "D-222 \u2014 the orchestrator imports no @elevenlabs/* SDK"
+    },
+    {
+      "file": "tools/guard-probes/d243-fish-renderer.probe.ts",
+      "rule": "no-restricted-imports",
+      "guard": "D-243 \u2014 only fishLine.ts imports @fishaudio/agent-client in the renderer"
+    },
+    {
+      "file": "tools/guard-probes/d243-fish-orchestrator.probe.ts",
+      "rule": "no-restricted-imports",
+      "guard": "D-243 \u2014 the orchestrator imports no @fishaudio/* SDK"
     },
     {
       "file": "tools/guard-probes/d234-literal-copy.probe.tsx",

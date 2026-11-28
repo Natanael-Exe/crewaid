@@ -40,6 +40,8 @@ export const ProviderKindSchema = z.enum([
   'crewaid',
   /** A speech key. It holds no models and never serves a turn. */
   'elevenlabs',
+  /** A Fish Audio speech key. It holds no models and never serves a turn. */
+  'fish',
 ]);
 export type ProviderKind = z.infer<typeof ProviderKindSchema>;
 

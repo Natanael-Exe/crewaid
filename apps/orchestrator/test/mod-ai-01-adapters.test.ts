@@ -347,6 +347,10 @@ describe('MOD-AI-01 a dynamic model id is checked at runtime', () => {
   it('refuses an included model, which only the billing module builds', () => {
     expect(() => build(openrouter, { kind: 'crewaid' })).toThrow(/IncludedModels/);
   });
+
+  it('refuses a Fish Audio speech key, which is not a model provider', () => {
+    expect(() => build(openrouter, { kind: 'fish' })).toThrow(/voice key, not a model provider/);
+  });
 });
 
 describe('MOD-AI-01 usage', () => {

@@ -5,6 +5,8 @@ import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { spokenDurationMs } from '../models/voice/voice-engine.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { botVoiceId } from './bot-voices.js';
+import { VOICE_CONFIG, type VoiceConfig } from './voice.config.js';
 import { VoiceService } from './voice.service.js';
 
 /** The run a spoken reply answers, as the producer that settled it knows it. */
@@ -36,6 +38,7 @@ export class SpokenReplyService {
     @Inject(AttachmentsService) private readonly attachments: AttachmentsService,
     @Inject(TurnEventBus) private readonly events: TurnEventBus,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
+    @Inject(VOICE_CONFIG) private readonly voiceConfig: VoiceConfig,
   ) {}
 
   /** Start the clip and return at once. */
@@ -78,11 +81,8 @@ export class SpokenReplyService {
     const text = speakable(reply.content);
     if (text === '') return null;
 
-    const bot = await this.prisma.bot.findFirst({
-      where: { id: run.botId, userId: run.userId },
-      select: { voiceId: true },
-    });
-    const audio = await this.voice.speak(run.userId, text, bot?.voiceId ?? null);
+    const voiceId = await botVoiceId(this.prisma, run.userId, run.botId, this.voiceConfig.speech);
+    const audio = await this.voice.speak(run.userId, text, voiceId);
 
     const stored = await this.attachments.store(
       { userId: run.userId },

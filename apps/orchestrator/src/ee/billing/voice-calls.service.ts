@@ -6,7 +6,9 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import type { ProviderKind as DbProviderKind } from '@prisma/client';
 import {
   CALL_ALLOWANCE_USED_CODE,
   CALL_PLAN_REQUIRED_CODE,
@@ -17,30 +19,42 @@ import {
 } from '@crewaid/shared';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
-  CALL_AGENT_FACTORY,
+  CALL_AGENT_FACTORIES,
   type CallAgent,
+  type CallAgentFactories,
   CallAgentError,
-  type CallAgentFactory,
-  SIGNED_URL_TTL_MS,
-  type SignedConversation,
-} from '../voice/elevenlabs-agent.js';
-import { HOUSE_VOICE_ID } from '../../models/voice/voice-engine.js';
+  type StartedLine,
+} from '../voice/call-agent.js';
+import { VOICE_KIND, type VoiceProviderId } from '../../models/voice/voice-provider.js';
+import { botVoiceId } from '../../voice/bot-voices.js';
+import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
 import {
   languageName,
   USER_PREFERENCES_SELECT,
   userPreferences,
 } from '../../providers/user-preferences.js';
-import { callAgentLanguage, callGreeting } from './call-language.js';
-import type { BillingConfig } from './billing.config.js';
+import { callAgentLanguage, callGreeting, fishAgentLanguage } from './call-language.js';
+import { hostedCallAgent, type BillingConfig } from './billing.config.js';
 import { BillingService } from './billing.service.js';
 import { BILLING_CONFIG } from './billing.tokens.js';
 
 /** The agent's own ceiling on one conversation, and so on one call. */
 export const CALL_CEILING_SECONDS = 1800;
-/** A call whose conversation ElevenLabs does not know after this long never connected. */
-const CONNECT_WINDOW_MS = SIGNED_URL_TTL_MS + 60 * 1000;
-/** How long past the ceiling ElevenLabs may take to report a call done. */
+/**
+ * How long past a call's reservation the server waits before ending a Fish
+ * session itself. Fish only knows its own ceiling, so a call reserved for less
+ * than that is cut here instead, and the desktop's own hang-up normally comes first.
+ */
+export const END_GRACE_SECONDS = 15;
+/** Grace past a minted line's TTL before concluding nobody connected. */
+const CONNECT_WINDOW_GRACE_MS = 60 * 1000;
+/** How long past the ceiling the vendor may take to report a call done. */
 const SETTLE_GRACE_MS = 10 * 60 * 1000;
+
+const KIND_PROVIDER: Partial<Record<DbProviderKind, VoiceProviderId>> = {
+  ELEVENLABS: 'elevenlabs',
+  FISH: 'fish',
+};
 
 /**
  * What the voice is told on a call. It speaks AS the bot: work
@@ -49,11 +63,15 @@ const SETTLE_GRACE_MS = 10 * 60 * 1000;
  * what keeps the voice from handing the bot's own answer back to it as a new
  * request; the check-in line is framed the same way for the same reason.
  *
- * Work in progress reaches the voice as contextual updates, which ElevenLabs
+ * Work in progress reaches the voice as contextual updates, which the agent
  * never answers aloud, so knowing the state costs no turn. Only the answer
  * and a rare check-in are spoken on the desktop's initiative.
  */
-export function relayPrompt(botName: string, language?: string): string {
+export function relayPrompt(
+  botName: string,
+  language?: string,
+  provider?: VoiceProviderId,
+): string {
   return [
     // The instructions stay English, and so do the desktop's relay phrases
     // they key on; only what the voice says changes language.
@@ -69,12 +87,18 @@ export function relayPrompt(botName: string, language?: string): string {
     'When a message starts with "Read this answer to the user", read the answer that follows aloud, naturally, without adding facts of your own or offering more help. If you were talking about something else, say briefly that you are coming back to the earlier request. Never send it to ask_bot.',
     `Never mention a bot, a tool or a relay: to the user, you are ${botName}.`,
     'Never ask for passwords, keys or codes aloud. Keep every turn short.',
+    // Fish has no silent context channel, so the desktop sends status updates
+    // as typed messages; the agent must absorb them without a spoken turn.
+    ...(provider === 'fish'
+      ? ['Messages starting "Work status:" arrive as text only: answer each with just "ok".']
+      : []),
   ].join('\n');
 }
 
 type CallRow = {
   readonly id: string;
   readonly botId: string;
+  readonly provider: DbProviderKind;
   readonly conversationId: string | null;
   readonly reservedSeconds: number;
   readonly startedAt: Date;
@@ -86,6 +110,7 @@ type CallRow = {
 const CALL_SELECT = {
   id: true,
   botId: true,
+  provider: true,
   conversationId: true,
   reservedSeconds: true,
   startedAt: true,
@@ -97,27 +122,44 @@ const CALL_SELECT = {
 /**
  * Calls with a bot on the hosted service, and the minutes they use.
  *
- * Minutes are settled from ElevenLabs' own count of each conversation, never
- * from the client: a call reserves what is left of the period when it starts,
- * counts as its elapsed time while it is open, and settles to
- * `call_duration_secs` once it ends. A call nobody ended is settled the next
- * time the account's minutes are read, so there is no sweep to schedule.
+ * Minutes are settled from the call vendor's own count of each conversation,
+ * never from the client: a call reserves what is left of the period when it
+ * starts, counts as its elapsed time while it is open, and settles to the
+ * vendor's reported duration (capped at the reservation) once it ends. A call
+ * nobody ended is settled the next time the account's minutes are read, so
+ * there is no sweep to schedule.
  */
 @Injectable()
 export class VoiceCallsService {
-  private readonly agent: CallAgent;
+  private readonly agents: Partial<Record<VoiceProviderId, CallAgent>>;
+  private readonly active: CallAgent;
   private readonly logger = new Logger('VoiceCalls');
 
   constructor(
     @Inject(BILLING_CONFIG) config: BillingConfig,
-    @Inject(CALL_AGENT_FACTORY) agents: CallAgentFactory,
+    @Inject(CALL_AGENT_FACTORIES) factories: CallAgentFactories,
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(BillingService) private readonly billing: BillingService,
+    @Optional()
+    @Inject(VOICE_CONFIG)
+    voiceConfig: VoiceConfig = processVoiceConfig(),
   ) {
-    if (config.elevenlabsKey === null || config.elevenlabsAgentId === null) {
-      throw new Error('VoiceCallsService needs CREWAID_ELEVENLABS_API_KEY and _AGENT_ID');
+    const built: Partial<Record<VoiceProviderId, CallAgent>> = {};
+    for (const provider of Object.keys(VOICE_KIND) as VoiceProviderId[]) {
+      const factory = factories[provider];
+      const pair = hostedCallAgent(config, provider);
+      if (factory !== undefined && pair !== null) {
+        built[provider] = factory(pair.key, pair.agentId);
+      }
     }
-    this.agent = agents(config.elevenlabsKey, config.elevenlabsAgentId);
+    this.agents = built;
+    const active = built[voiceConfig.calls];
+    if (active === undefined) {
+      throw new Error(
+        `VoiceCallsService needs a hosted key, agent and factory for call provider ${voiceConfig.calls}`,
+      );
+    }
+    this.active = active;
   }
 
   /** `GET /calls/allowance`. */
@@ -134,7 +176,6 @@ export class VoiceCallsService {
       where: { id: botId, userId },
       select: {
         name: true,
-        voiceId: true,
         user: { select: { settings: { select: USER_PREFERENCES_SELECT } } },
       },
     });
@@ -176,41 +217,74 @@ export class VoiceCallsService {
       );
     }
 
-    let signed: SignedConversation;
-    try {
-      signed = await this.agent.signedUrl();
-    } catch (error) {
-      throw this.unreachable(error);
-    }
     const maxDurationSeconds = Math.min(remaining ?? CALL_CEILING_SECONDS, CALL_CEILING_SECONDS);
     const { language } = userPreferences(bot.user.settings);
     const spokenLanguage = language === null ? undefined : languageName(language);
-    const agentLanguage = callAgentLanguage(language);
+    const agentLanguage =
+      this.active.provider === 'fish' ? fishAgentLanguage(language) : callAgentLanguage(language);
+    const voiceId = await botVoiceId(this.prisma, userId, botId, this.active.provider);
+
+    let started: StartedLine;
+    try {
+      started = await this.active.startLine({
+        prompt: relayPrompt(bot.name, spokenLanguage, this.active.provider),
+        firstMessage: callGreeting(language, bot.name),
+        voiceId,
+        maxDurationSeconds,
+        ...(agentLanguage !== undefined && { language: agentLanguage }),
+        userId,
+      });
+    } catch (error) {
+      throw this.unreachable(error);
+    }
+
     const call = await this.prisma.voiceCall.create({
       data: {
         userId,
         botId,
+        provider: VOICE_KIND[this.active.provider],
         periodStart: entitlement.period.start,
         reservedSeconds: maxDurationSeconds,
         startedAt: now,
-        // Bound here, from ElevenLabs, never from the client's report: the
-        // URL starts this conversation and no other.
-        conversationId: signed.conversationId,
+        // Bound here, from the vendor, never from the client's report: the
+        // minted line starts this conversation and no other.
+        conversationId: started.conversationId,
       },
       select: { id: true },
     });
+    this.scheduleEnd(this.active, started, maxDurationSeconds);
     return {
       callId: call.id,
-      signedUrl: signed.url,
       remainingSeconds: remaining,
-      overrides: {
-        prompt: relayPrompt(bot.name, spokenLanguage),
-        firstMessage: callGreeting(language, bot.name),
-        voiceId: bot.voiceId ?? HOUSE_VOICE_ID,
-        maxDurationSeconds,
-        ...(agentLanguage !== undefined && { language: agentLanguage }),
-      },
+      maxDurationSeconds,
+      line: started.line,
+      // Legacy (one release, D-243): present on ElevenLabs lines for desktops that predate `line`.
+      ...(started.line.provider === 'elevenlabs' && {
+        signedUrl: started.line.signedUrl,
+        overrides: started.line.overrides,
+      }),
     };
+  }
+
+  /**
+   * Fish enforces only the agent's own ceiling, so a call reserved for less is
+   * ended here, just after its reservation. Ending is idempotent on Fish's side,
+   * so a call the desktop already hung up is unharmed. The timer does not hold
+   * the process open, and a restart in between loses it: the reservation still
+   * bounds what the call is charged.
+   */
+  private scheduleEnd(agent: CallAgent, started: StartedLine, maxDurationSeconds: number): void {
+    if (started.line.provider !== 'fish') return;
+    if (maxDurationSeconds >= started.line.session.max_duration_seconds) return;
+    const { conversationId } = started;
+    setTimeout(
+      () => {
+        agent.end(conversationId).catch((error: unknown) => {
+          this.logger.warn(`call end failed (${errorKind(error)})`);
+        });
+      },
+      (maxDurationSeconds + END_GRACE_SECONDS) * 1000,
+    ).unref();
   }
 
   /** `PATCH /calls/:callId`. */
@@ -263,39 +337,50 @@ export class VoiceCallsService {
 
   /**
    * Settle a call if its count is known, and return it as it now stands. Asks
-   * ElevenLabs only about a call that has ended or can no longer be starting,
-   * so a call in progress costs no request per allowance read.
+   * the call's vendor only about a call that has ended or can no longer be
+   * starting, so a call in progress costs no request per allowance read.
    */
   private async settle(userId: string, call: CallRow, now: Date): Promise<CallRow> {
     if (call.settledAt !== null) return call;
     const age = now.getTime() - call.startedAt.getTime();
     const ended = call.endedAt !== null;
+    const rowProvider = KIND_PROVIDER[call.provider];
+    const agent = rowProvider === undefined ? undefined : this.agents[rowProvider];
     let seconds: number | null = null;
 
-    if (call.conversationId === null) {
+    if (agent === undefined) {
+      // The operator switched away from this row's provider: hold it at its reservation.
+      seconds = call.reservedSeconds;
+    } else if (call.conversationId === null) {
       // Every call is bound to its conversation when it starts, so a row with
       // none cannot be counted: it is held at its reservation once it is over.
       if (ended || age > CALL_CEILING_SECONDS * 1000) seconds = call.reservedSeconds;
-    } else if (ended || age > CONNECT_WINDOW_MS) {
-      try {
-        seconds = await this.agent.conversationSeconds(call.conversationId);
-      } catch (error) {
-        // ElevenLabs has no conversation until somebody connects. "Never
-        // connected" is only final once the single-use URL has expired: before
-        // that, a client that reports `ended` first could still connect.
-        if (
-          error instanceof CallAgentError &&
-          error.kind === 'not_found' &&
-          age > CONNECT_WINDOW_MS
-        ) {
-          seconds = 0;
-        } else {
-          this.logger.warn(`call ${call.id}: settlement deferred (${errorKind(error)})`);
+    } else {
+      const connectWindowMs = agent.lineTtlMs + CONNECT_WINDOW_GRACE_MS;
+      if (ended || age > connectWindowMs) {
+        try {
+          const vendorSeconds = await agent.conversationSeconds(call.conversationId);
+          if (vendorSeconds !== null) {
+            seconds = Math.min(vendorSeconds, call.reservedSeconds);
+          }
+        } catch (error) {
+          // The vendor has no conversation until somebody connects. "Never
+          // connected" is only final once the minted line has expired: before
+          // that, a client that reports `ended` first could still connect.
+          if (
+            error instanceof CallAgentError &&
+            error.kind === 'not_found' &&
+            age > connectWindowMs
+          ) {
+            seconds = 0;
+          } else {
+            this.logger.warn(`call ${call.id}: settlement deferred (${errorKind(error)})`);
+          }
         }
-      }
-      // ElevenLabs has never answered for it: hold it at its reservation.
-      if (seconds === null && age > CALL_CEILING_SECONDS * 1000 + SETTLE_GRACE_MS) {
-        seconds = call.reservedSeconds;
+        // The vendor has never answered for it: hold it at its reservation.
+        if (seconds === null && age > CALL_CEILING_SECONDS * 1000 + SETTLE_GRACE_MS) {
+          seconds = call.reservedSeconds;
+        }
       }
     }
     if (seconds === null) return call;

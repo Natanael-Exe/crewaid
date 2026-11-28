@@ -1,15 +1,35 @@
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
+import { Test } from '@nestjs/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { BillingConfig } from '../../src/ee/billing/billing.config.js';
+import { BillingModule } from '../../src/ee/billing/billing.module.js';
 import type { BillingService } from '../../src/ee/billing/billing.service.js';
 import type { Entitlement } from '../../src/ee/billing/entitlement.js';
 import { HostedVoiceService } from '../../src/ee/billing/hosted-voice.service.js';
-import { VoiceAllowanceExhaustedError } from '../../src/models/voice/hosted-voice.port.js';
+import {
+  HOSTED_VOICE,
+  VoiceAllowanceExhaustedError,
+  type HostedVoice,
+} from '../../src/models/voice/hosted-voice.port.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { SANDBOX_PROVIDER } from '../../src/sandbox/sandbox.provider.js';
+import { VoiceConfigModule } from '../../src/voice/voice-config.module.js';
+import { VOICE_CONFIG, type VoiceConfig } from '../../src/voice/voice.config.js';
+import { FakeProvider } from '../sandbox-fakes.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
 const PERIOD = { start: new Date('2026-10-01'), end: new Date('2026-11-01') };
+const CORE_VOICE = Symbol('CORE_VOICE');
+
+class CoreConsumerModule {}
+const coreConsumerModule = {
+  module: CoreConsumerModule,
+  providers: [
+    { provide: CORE_VOICE, useFactory: (voice: VoiceConfig) => voice, inject: [VOICE_CONFIG] },
+  ],
+  exports: [CORE_VOICE],
+};
 
 const CONFIG: BillingConfig = {
   secretKey: 'sk_test',
@@ -20,6 +40,8 @@ const CONFIG: BillingConfig = {
   openrouterKey: null,
   elevenlabsKey: 'sk_el_hosted',
   elevenlabsAgentId: null,
+  fishKey: 'sk_fish_hosted',
+  fishAgentId: null,
 };
 
 /**
@@ -57,7 +79,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       await prisma.user.create({
         data: { id: user, name: 'voice', email: `${user}@test.invalid` },
       });
-      service = new HostedVoiceService(CONFIG, billing, prisma);
+      service = new HostedVoiceService(CONFIG, billing, prisma, {
+        speech: 'elevenlabs',
+        calls: 'elevenlabs',
+      });
     });
 
     beforeEach(async () => {
@@ -149,6 +174,78 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       );
       expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
       expect(outcomes.filter((o) => o.status === 'rejected')).toHaveLength(1);
+    });
+
+    it('meters speech on the Fish key when speech is on Fish', async () => {
+      const fishService = new HostedVoiceService(CONFIG, billing, prisma, {
+        speech: 'fish',
+        calls: 'elevenlabs',
+      });
+      expect(fishService.apiKey).toBe('sk_fish_hosted');
+      const heard = await fishService.meter(user, 'listen', 10, async () => ({
+        value: 'fish transcript',
+        seconds: 4.2,
+      }));
+      expect(heard).toBe('fish transcript');
+      expect(await ledger()).toEqual({ listenSeconds: 5, speakSeconds: 0, modelMicroUsd: 0n });
+      const charge = await prisma.voiceCharge.findFirst({ where: { userId: user } });
+      expect(charge).toMatchObject({ kind: 'LISTEN', seconds: 5 });
+    });
+
+    it('wires BillingModule.register(config, voice) so HOSTED_VOICE receives the voice argument without touching process.env', async () => {
+      const standalone = await Test.createTestingModule({
+        imports: [BillingModule.register(CONFIG, { speech: 'fish', calls: 'elevenlabs' })],
+      })
+        .overrideProvider(PrismaService)
+        .useValue(prisma)
+        .overrideProvider(SANDBOX_PROVIDER)
+        .useValue(new FakeProvider())
+        .compile();
+      try {
+        expect(standalone.get<HostedVoice>(HOSTED_VOICE).apiKey).toBe(CONFIG.fishKey);
+      } finally {
+        await standalone.close();
+      }
+
+      const alongsideGlobal = await Test.createTestingModule({
+        imports: [
+          VoiceConfigModule,
+          coreConsumerModule,
+          BillingModule.register(CONFIG, { speech: 'fish', calls: 'elevenlabs' }),
+        ],
+      })
+        .overrideProvider(PrismaService)
+        .useValue(prisma)
+        .overrideProvider(SANDBOX_PROVIDER)
+        .useValue(new FakeProvider())
+        .compile();
+      try {
+        expect(alongsideGlobal.get<HostedVoice>(HOSTED_VOICE).apiKey).toBe(CONFIG.fishKey);
+        expect(alongsideGlobal.get<VoiceConfig>(CORE_VOICE).speech).toBe('elevenlabs');
+      } finally {
+        await alongsideGlobal.close();
+      }
+
+      const overridden = await Test.createTestingModule({
+        imports: [
+          VoiceConfigModule,
+          coreConsumerModule,
+          BillingModule.register(CONFIG, { speech: 'elevenlabs', calls: 'elevenlabs' }),
+        ],
+      })
+        .overrideProvider(VOICE_CONFIG)
+        .useValue({ speech: 'fish', calls: 'elevenlabs' })
+        .overrideProvider(PrismaService)
+        .useValue(prisma)
+        .overrideProvider(SANDBOX_PROVIDER)
+        .useValue(new FakeProvider())
+        .compile();
+      try {
+        expect(overridden.get<HostedVoice>(HOSTED_VOICE).apiKey).toBe(CONFIG.fishKey);
+        expect(overridden.get<VoiceConfig>(CORE_VOICE).speech).toBe('fish');
+      } finally {
+        await overridden.close();
+      }
     });
   },
 );
