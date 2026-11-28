@@ -284,7 +284,7 @@ describe('Fish Audio speech adapters and engine', () => {
 
     expect(FISH_TRANSCRIPTION_MODEL).toBe('transcribe-1-pro');
     expect(FISH_SPEECH_MODEL).toBe('s2.1-pro');
-    expect(FISH_HOUSE_VOICE_ID).toBe('536d3a5e000945adb7038665781a4aca');
+    expect(FISH_HOUSE_VOICE_ID).toBe('d715d57b81834881836be42b905978fc');
     expect(fishVoiceProvider).toEqual({
       id: 'fish',
       connectionKind: 'FISH',

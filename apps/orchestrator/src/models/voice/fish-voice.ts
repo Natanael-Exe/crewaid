@@ -6,8 +6,8 @@ import type { VoiceProvider } from './voice-provider.js';
 
 export const FISH_TRANSCRIPTION_MODEL = 'transcribe-1-pro';
 export const FISH_SPEECH_MODEL = 's2.1-pro';
-/** Public Fish library voice bots speak in before someone picks one. */
-export const FISH_HOUSE_VOICE_ID = '536d3a5e000945adb7038665781a4aca';
+/** Public Fish library voice for spoken replies when the bot has no voice selected. */
+export const FISH_HOUSE_VOICE_ID = 'd715d57b81834881836be42b905978fc';
 
 /** Long enough for a five-minute clip to upload and transcribe. */
 const TRANSCRIBE_TIMEOUT_MS = 120_000;

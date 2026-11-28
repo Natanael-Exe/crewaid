@@ -58,7 +58,8 @@ round. Both vendors are never live at once for the same job.
   under Settings → Models; Settings offers the speech key the server's switch names.
 - **Bot voices.** A bot keeps one voice per vendor (`BotVoice`), so switching back and forth never
   loses a pick and never sends one vendor's voice id to the other. A bot with no pick for the
-  active vendor speaks in that vendor's house voice.
+  active vendor speaks in a house voice. On Fish, spoken replies default to My own and live
+  calls default to Ethan.
 - **Speech on Fish** goes through Crewaid's own TanStack adapters in
   `models/voice/fish-adapters.ts`; no Fish SDK runs on the server.
 - **Calls on Fish** behave the same to the person, with three differences under the hood:

@@ -25,8 +25,8 @@ import {
   CallAgentError,
   type StartedLine,
 } from '../voice/call-agent.js';
+import { HOUSE_VOICE_ID as ELEVENLABS_HOUSE_VOICE_ID } from '../../models/voice/elevenlabs-voice.js';
 import { VOICE_KIND, type VoiceProviderId } from '../../models/voice/voice-provider.js';
-import { VOICE_PROVIDERS } from '../../models/voice/voice-providers.js';
 import { botVoiceId } from '../../voice/bot-voices.js';
 import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
 import {
@@ -55,6 +55,12 @@ const SETTLE_GRACE_MS = 10 * 60 * 1000;
 const KIND_PROVIDER: Partial<Record<DbProviderKind, VoiceProviderId>> = {
   ELEVENLABS: 'elevenlabs',
   FISH: 'fish',
+};
+
+// Fish live calls have their own default voice.
+const CALL_HOUSE_VOICE_IDS: Readonly<Record<VoiceProviderId, string>> = {
+  elevenlabs: ELEVENLABS_HOUSE_VOICE_ID,
+  fish: '536d3a5e000945adb7038665781a4aca',
 };
 
 /**
@@ -230,7 +236,7 @@ export class VoiceCallsService {
       started = await this.active.startLine({
         prompt: relayPrompt(bot.name, spokenLanguage, this.active.provider),
         firstMessage: callGreeting(language, bot.name),
-        voiceId: voiceId ?? VOICE_PROVIDERS[this.active.provider].houseVoiceId,
+        voiceId: voiceId ?? CALL_HOUSE_VOICE_IDS[this.active.provider],
         maxDurationSeconds,
         ...(agentLanguage !== undefined && { language: agentLanguage }),
         userId,

@@ -24,7 +24,6 @@ import {
   type CallLineInput,
 } from '../../src/ee/voice/call-agent.js';
 import { SIGNED_URL_TTL_MS } from '../../src/ee/voice/elevenlabs-agent.js';
-import { VOICE_PROVIDERS } from '../../src/models/voice/voice-providers.js';
 import { HOUSE_VOICE_ID } from '../../src/models/voice/elevenlabs-voice.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
@@ -538,7 +537,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
       expect(fishInputs).toHaveLength(1);
       expect(fishInputs[0]).toMatchObject({
         prompt: relayPrompt('Quill', undefined, 'fish'),
-        voiceId: VOICE_PROVIDERS.fish.houseVoiceId,
+        voiceId: '536d3a5e000945adb7038665781a4aca',
         userId: owner,
         maxDurationSeconds: 1800,
       });
