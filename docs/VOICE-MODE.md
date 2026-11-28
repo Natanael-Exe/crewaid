@@ -58,8 +58,9 @@ round. Both vendors are never live at once for the same job.
   under Settings → Models; Settings offers the speech key the server's switch names.
 - **Bot voices.** A bot keeps one voice per vendor (`BotVoice`), so switching back and forth never
   loses a pick and never sends one vendor's voice id to the other. A bot with no pick for the
-  active vendor speaks in a house voice. On Fish, spoken replies default to My own and live
-  calls default to Ethan.
+  active vendor speaks in a house voice. On Fish, spoken replies default to My own. Calls without
+  a saved Fish voice use the published agent’s voice. When the call requests a non-English
+  language, Ethan is the default because Fish uses its text-to-speech model for that call.
 - **Speech on Fish** goes through Crewaid's own TanStack adapters in
   `models/voice/fish-adapters.ts`; no Fish SDK runs on the server.
 - **Calls on Fish** behave the same to the person, with three differences under the hood:
@@ -157,8 +158,9 @@ Bearer token. These are the calls the D-243 spike made:
 2. **Create the agent.** `POST /v1/agent/agents` with a `config` that sets
    `conversation.max_duration_seconds: 1800`, attaches the tool through
    `tools: { "enabled": true, "tool_ids": ["<tool_id>"] }`, and gives a fallback
-   `prompt.system_prompt`, a fixed `first_message` and the house `voice.voice_id`. Every call
-   overrides the prompt, first message, voice and language.
+   `prompt.system_prompt`, a fixed `first_message` and the default `voice.voice_id`. Crewaid
+   supplies the prompt and greeting for each call, and sends voice and language overrides when
+   needed.
 3. **Allow those overrides.** `PATCH /v1/agent/agents/{agent_id}` with
    `{ "overrides_allowed": ["first_message", "system_prompt", "voice_id", "language"] }`.
 4. **Publish.** `POST /v1/agent/agents/{agent_id}/publish` (for example with a

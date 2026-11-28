@@ -84,7 +84,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
           overrides: {
             prompt: input.prompt,
             firstMessage: input.firstMessage,
-            voiceId: input.voiceId,
+            voiceId: input.voiceId ?? HOUSE_VOICE_ID,
             maxDurationSeconds: input.maxDurationSeconds,
             ...(input.language !== undefined && { language: input.language }),
           },
@@ -524,7 +524,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
       vi.useRealTimers();
     });
 
-    it('starts a Fish call with the prompt and voice on the server, not the client', async () => {
+    it('starts a Fish call with a server-side prompt and the agent’s default voice', async () => {
       const started = await fishCalls.start(owner, botId, NOW);
       expect(started.line.provider).toBe('fish');
       expect(started.signedUrl).toBeUndefined();
@@ -537,7 +537,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
       expect(fishInputs).toHaveLength(1);
       expect(fishInputs[0]).toMatchObject({
         prompt: relayPrompt('Quill', undefined, 'fish'),
-        voiceId: '536d3a5e000945adb7038665781a4aca',
+        voiceId: null,
         userId: owner,
         maxDurationSeconds: 1800,
       });
@@ -548,6 +548,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
         where: { id: started.callId, userId: owner },
       });
       expect(row).toMatchObject({ provider: 'FISH', conversationId: fishConversation });
+    });
+
+    it('uses a saved Fish voice for the call while speech is on ElevenLabs', async () => {
+      await prisma.botVoice.create({
+        data: { botId, provider: 'FISH', voiceId: 'fish-quill' },
+      });
+      try {
+        await fishCalls.start(owner, botId, NOW);
+        expect(fishInputs[0]?.voiceId).toBe('fish-quill');
+      } finally {
+        await prisma.botVoice.deleteMany({ where: { botId, provider: 'FISH' } });
+      }
     });
 
     it('asks Fish for a language it lists, and for none for one it does not', async () => {

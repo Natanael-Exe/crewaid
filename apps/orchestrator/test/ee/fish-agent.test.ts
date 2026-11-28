@@ -81,6 +81,27 @@ describe('D-243 — the call agent, over Fish Audio’s REST API', () => {
     expect('language' in overrides).toBe(false);
   });
 
+  it.each([undefined, 'en'])(
+    'uses the agent voice with no bot voice and language %s',
+    async (language) => {
+      const { fn, asked } = fakeFetch(201, SESSION);
+      await fishCallAgent('k', 'a', fn).startLine({
+        ...LINE_INPUT,
+        voiceId: null,
+        ...(language !== undefined && { language }),
+      });
+      expect(asked[0]?.body).not.toHaveProperty('overrides.voice_id');
+    },
+  );
+
+  it('sends the library fallback when the call requests a non-English language', async () => {
+    const { fn, asked } = fakeFetch(201, SESSION);
+    await fishCallAgent('k', 'a', fn).startLine({ ...LINE_INPUT, voiceId: null, language: 'pt' });
+    expect(asked[0]?.body).toMatchObject({
+      overrides: { language: 'pt', voice_id: '536d3a5e000945adb7038665781a4aca' },
+    });
+  });
+
   it('refuses a session that does not match its schema as malformed', async () => {
     for (const bad of [
       { ...SESSION, transport: 'websocket' },

@@ -18,6 +18,7 @@ export const FISH_LINE_TTL_MS = 15 * 60 * 1000;
 
 const API = 'https://api.fish.audio/v1/agent/sessions';
 const TIMEOUT_MS = 15_000;
+const NON_ENGLISH_CALL_VOICE_ID = '536d3a5e000945adb7038665781a4aca';
 
 export const fishCallAgent: CallAgentFactory = (
   apiKey: string,
@@ -58,6 +59,11 @@ export const fishCallAgent: CallAgentFactory = (
     lineTtlMs: FISH_LINE_TTL_MS,
 
     async startLine(input, signal) {
+      // Live 3 presets are English-only. A requested non-English language uses a library voice.
+      const { language } = input;
+      const defaultVoiceId =
+        language === undefined || language === 'en' ? null : NON_ENGLISH_CALL_VOICE_ID;
+      const voiceId = input.voiceId ?? defaultVoiceId;
       const res = await request(
         'POST',
         '',
@@ -67,8 +73,8 @@ export const fishCallAgent: CallAgentFactory = (
           overrides: {
             system_prompt: input.prompt,
             first_message: input.firstMessage,
-            voice_id: input.voiceId,
-            ...(input.language !== undefined && { language: input.language }),
+            ...(voiceId !== null && { voice_id: voiceId }),
+            ...(language !== undefined && { language }),
           },
         },
         signal,

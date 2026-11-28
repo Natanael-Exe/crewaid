@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { HOUSE_VOICE_ID } from '../../src/models/voice/elevenlabs-voice.js';
 import { CallAgentError, type CallLineInput } from '../../src/ee/voice/call-agent.js';
 import { elevenLabsCallAgent, SIGNED_URL_TTL_MS } from '../../src/ee/voice/elevenlabs-agent.js';
 
@@ -70,6 +71,15 @@ describe('D-222 — the call agent, over ElevenLabs’ REST API', () => {
       withoutLanguage.line.provider === 'elevenlabs' &&
         'language' in withoutLanguage.line.overrides,
     ).toBe(false);
+  });
+
+  it('sends the house voice when the bot has no saved voice', async () => {
+    const { fn } = fakeFetch(200, { signed_url: 'wss://api.elevenlabs.io?conversation_id=conv_1' });
+    const { line } = await elevenLabsCallAgent('k', 'a', fn).startLine({
+      ...LINE_INPUT,
+      voiceId: null,
+    });
+    expect(line).toMatchObject({ overrides: { voiceId: HOUSE_VOICE_ID } });
   });
 
   it('refuses a signed URL that does not name its conversation', async () => {

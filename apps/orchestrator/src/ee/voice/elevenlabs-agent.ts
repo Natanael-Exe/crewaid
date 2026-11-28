@@ -1,3 +1,4 @@
+import { HOUSE_VOICE_ID } from '../../models/voice/elevenlabs-voice.js';
 import { CallAgentError, type CallAgent } from './call-agent.js';
 
 /**
@@ -75,7 +76,7 @@ export function elevenLabsCallAgent(
           overrides: {
             prompt: input.prompt,
             firstMessage: input.firstMessage,
-            voiceId: input.voiceId,
+            voiceId: input.voiceId ?? HOUSE_VOICE_ID,
             maxDurationSeconds: input.maxDurationSeconds,
             ...(input.language !== undefined && { language: input.language }),
           },

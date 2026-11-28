@@ -19,6 +19,7 @@ import {
   type CallLineInput,
 } from '../../src/ee/voice/call-agent.js';
 import { SIGNED_URL_TTL_MS } from '../../src/ee/voice/elevenlabs-agent.js';
+import { HOUSE_VOICE_ID } from '../../src/models/voice/elevenlabs-voice.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { STRIPE_CLIENT } from '../../src/ee/billing/billing.tokens.js';
 import { COMPUTE_POLICY, type ComputePolicy } from '../../src/sandbox/compute-policy.js';
@@ -129,7 +130,7 @@ const callAgent: CallAgent = {
         overrides: {
           prompt: input.prompt,
           firstMessage: input.firstMessage,
-          voiceId: input.voiceId,
+          voiceId: input.voiceId ?? HOUSE_VOICE_ID,
           maxDurationSeconds: input.maxDurationSeconds,
           ...(input.language !== undefined && { language: input.language }),
         },

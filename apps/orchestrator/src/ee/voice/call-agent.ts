@@ -5,7 +5,8 @@ import type { VoiceProviderId } from '../../models/voice/voice-provider.js';
 export type CallLineInput = {
   readonly prompt: string;
   readonly firstMessage: string;
-  readonly voiceId: string;
+  /** A saved voice for this bot, or null to use the call agent’s default. */
+  readonly voiceId: string | null;
   readonly language?: string;
   readonly maxDurationSeconds: number;
   readonly userId: string;
