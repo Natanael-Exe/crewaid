@@ -81,10 +81,11 @@ curl -fsSL https://downloads.crewaid.io/install.sh | sh     # macOS, Linux
 npx crewaid-selfhost init
 ```
 
-Then install **Crewaid Self-Hosted**
+Then install **Crewaid Lite**
 ([macOS](https://downloads.crewaid.io/desktop/selfhosted/mac),
 [Windows](https://downloads.crewaid.io/desktop/selfhosted/windows)), enter your
-server's address, and create an account. Manual Docker Compose setup, automatic
+server's address, and create an account. You can install the Crewaid cloud app
+alongside Crewaid Lite. Manual Docker Compose setup, automatic
 HTTPS with Caddy, firewall details, and backups are in
 [`infra/selfhost/README.md`](infra/selfhost/README.md).
 

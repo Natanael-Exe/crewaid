@@ -297,7 +297,7 @@ async function init(options) {
     console.log(`
 Crewaid ${health.version} is running.
 
-  1. Download Crewaid Self-Hosted:
+  1. Download Crewaid Lite:
        macOS    ${DOWNLOADS}/mac
        Windows  ${DOWNLOADS}/windows
   2. Open it and enter this address:  ${plan.BETTER_AUTH_URL}

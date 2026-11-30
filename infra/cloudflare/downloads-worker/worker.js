@@ -40,10 +40,9 @@ const FEED = /\/latest(-mac|-linux)?\.yml$/;
 // How many releases each edition's folder keeps; older installers are deleted
 // when a newer feed is published.
 const KEEP_VERSIONS = 5;
-// The version in an installer's name, as electron-builder's artifactName writes
-// it: Crewaid[-SelfHosted]-<version>-<os>-<arch>.<ext>[.blockmap].
+// Include legacy self-hosted filenames so pruning spans the rename to Lite.
 const ARTIFACT_VERSION =
-  /^Crewaid(?:-SelfHosted)?-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)-(?:mac|win|linux)-/;
+  /^Crewaid(?:-Lite|-SelfHosted)?-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)-(?:mac|win|linux)-/;
 
 /** The feed each platform's installer is listed in, and how to recognise the installer in it. */
 const PLATFORMS = {

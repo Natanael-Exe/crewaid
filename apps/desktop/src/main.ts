@@ -118,10 +118,6 @@ function canInstallUpdates(): boolean {
 }
 const SIGN_IN_SCHEME = desktopAuthScheme(EDITION.edition);
 
-// `app.getPath('userData')` follows `productName` (Crewaid) in package.json,
-// and the credential bag lives there: changing that name signs every
-// operator out, because the next launch looks in a new, empty directory.
-
 // encrypted token storage and authenticated IPC
 
 /**
@@ -456,7 +452,7 @@ function createMainWindow(): BrowserWindow {
     height: 900,
     minWidth: 980,
     minHeight: 600,
-    title: 'Crewaid',
+    title: app.name,
     backgroundColor: windowBackgroundColor(nativeTheme.shouldUseDarkColors),
     show: false,
     ...(process.platform === 'darwin'
@@ -472,6 +468,8 @@ function createMainWindow(): BrowserWindow {
       sandbox: true,
     },
   });
+  // Both editions load the same HTML. The native title identifies this build.
+  win.on('page-title-updated', (event) => event.preventDefault());
   const publishFullscreen = () => {
     win.webContents.send(WINDOW_FULLSCREEN_CHANNEL, win.isFullScreen());
   };
@@ -558,6 +556,13 @@ if (app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(() => {
+    if (app.isPackaged && EDITION.edition === 'selfhosted') {
+      // Keep the existing profile and session paths. Electron has already
+      // configured its encryption backend under the packaged startup name.
+      app.setPath('userData', app.getPath('userData'));
+      app.setPath('sessionData', app.getPath('sessionData'));
+      app.name = 'Crewaid Lite';
+    }
     registerSignInProtocol();
     registerIpc();
     registerMediaPermissions({
