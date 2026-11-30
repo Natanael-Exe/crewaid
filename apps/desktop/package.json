@@ -1,7 +1,7 @@
 {
   "name": "@crewaid/desktop",
   "productName": "Crewaid",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "license": "AGPL-3.0-only",
   "homepage": "https://crewaid.io",
@@ -61,7 +61,7 @@
     "crewaid-connect": "workspace:*",
     "cross-env": "10.1.0",
     "electron": "44.9.1",
-    "electron-builder": "26.15.3",
+    "electron-builder": "26.16.1",
     "esbuild": "0.28.2",
     "playwright": "1.62.1",
     "tailwindcss": "4.3.3",

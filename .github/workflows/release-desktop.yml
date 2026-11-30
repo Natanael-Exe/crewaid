@@ -15,6 +15,7 @@ on:
     paths:
       - .github/workflows/release-desktop.yml
       - apps/desktop/electron-builder*.yml
+      - apps/desktop/package.json
       - apps/desktop/scripts/package.mjs
 
 permissions:
