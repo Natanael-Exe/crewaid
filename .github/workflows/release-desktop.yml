@@ -64,9 +64,6 @@ jobs:
             os: ubuntu-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    env:
-      # Secrets cannot be tested in a step's `if`; whether one is set can.
-      HAS_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
     defaults:
       run:
         shell: bash
@@ -98,14 +95,15 @@ jobs:
       # pull request itself can change — `scripts/package.mjs` is in the paths
       # above — so a key handed to it is a key any branch can copy out and sign
       # anything with as Crewaid. Pull requests package ad-hoc signed instead.
-      - name: Notarization key (macOS, when configured)
-        if: matrix.platform == 'mac' && env.HAS_APPLE_API_KEY == 'true' && github.event_name == 'push'
+      - name: Load required macOS notarization key
+        if: matrix.platform == 'mac' && env.PUBLISH == 'true'
         env:
           APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY }}
         run: |
+          : "${APPLE_API_KEY_CONTENT:?Set the APPLE_API_KEY release secret}"
           key="$RUNNER_TEMP/crewaid-notarize-key.p8"
+          umask 077
           printf '%s' "$APPLE_API_KEY_CONTENT" > "$key"
-          chmod 600 "$key"
           echo "APPLE_API_KEY=$key" >> "$GITHUB_ENV"
 
       - name: Package
@@ -114,28 +112,60 @@ jobs:
           # The hosted orchestrator, compiled into the cloud build. Required to
           # publish; a pull request without it packages against a placeholder.
           CREWAID_ORCHESTRATOR_URL: ${{ (github.event_name == 'push' && secrets.CREWAID_ORCHESTRATOR_URL) || (github.event_name != 'push' && 'https://orchestrator.invalid') || '' }}
-          # Developer ID signing switches on when these exist (D-153); until then
-          # macOS builds are ad-hoc signed and Windows builds unsigned. Mac jobs only:
-          # electron-builder's Windows signer falls back to CSC_LINK when
-          # WIN_CSC_LINK is unset, and would try to sign the .exe with the
-          # Apple certificate. APPLE_API_KEY (a path) comes from the step above.
-          # Tag builds only, for the reason on the notarization step.
+          # Scope the Apple credentials to macOS tag builds. The Windows signer
+          # also reads CSC_LINK as a fallback when WIN_CSC_LINK is unset.
           CSC_LINK: ${{ matrix.platform == 'mac' && github.event_name == 'push' && secrets.MAC_CSC_LINK || '' }}
           CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && github.event_name == 'push' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
           APPLE_API_KEY_ID: ${{ matrix.platform == 'mac' && github.event_name == 'push' && secrets.APPLE_API_KEY_ID || '' }}
           APPLE_API_ISSUER: ${{ matrix.platform == 'mac' && github.event_name == 'push' && secrets.APPLE_API_ISSUER || '' }}
-        run: node scripts/package.mjs "${{ matrix.edition }}" "--${{ matrix.platform }}"
+        run: |
+          args=("${{ matrix.edition }}" "--${{ matrix.platform }}")
+          if [[ "$RUNNER_OS" == macOS && "$PUBLISH" == true ]]; then
+            : "${CSC_LINK:?Set the MAC_CSC_LINK release secret}"
+            : "${CSC_KEY_PASSWORD:?Set the MAC_CSC_KEY_PASSWORD release secret}"
+            : "${APPLE_API_KEY_ID:?Set the APPLE_API_KEY_ID release secret}"
+            : "${APPLE_API_ISSUER:?Set the APPLE_API_ISSUER release secret}"
+            args+=(-c.mac.forceCodeSigning=true)
+          fi
+          node scripts/package.mjs "${args[@]}"
 
       - name: Verify macOS bundle signature
         if: matrix.platform == 'mac'
         run: codesign --verify --deep --strict --verbose=2 apps/desktop/release/mac*/*.app
 
-      - name: Keep the installers (pull requests)
-        if: env.PUBLISH != 'true'
+      - name: Verify notarization and macOS update payloads
+        if: matrix.platform == 'mac' && env.PUBLISH == 'true'
+        working-directory: apps/desktop/release
+        run: |
+          check_dir=$(mktemp -d "$RUNNER_TEMP/verify-mac-release.XXXXXX")
+          for arch in arm64 x64; do
+            zip=(*-mac-"$arch".zip)
+            dmg=(*-mac-"$arch".dmg)
+            if [[ "${#zip[@]}" -ne 1 || ! -f "${zip[0]}" ||
+                  "${#dmg[@]}" -ne 1 || ! -f "${dmg[0]}" ]]; then
+              echo "::error::Expected one update ZIP and one DMG for macOS $arch"
+              exit 1
+            fi
+            for artifact in "${zip[0]}" "${dmg[0]}"; do
+              if ! grep -Fxq -- "  - url: $artifact" latest-mac.yml; then
+                echo "::error::Missing $artifact in latest-mac.yml"
+                exit 1
+              fi
+            done
+            # Check what the updater actually extracts, including the stapled ticket.
+            ditto -x -k "${zip[0]}" "$check_dir/$arch"
+            codesign --verify --deep --strict --verbose=2 "$check_dir/$arch"/*.app
+            xcrun stapler validate "$check_dir/$arch"/*.app
+          done
+
+      - name: Keep the installers and update feeds
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.edition }}-${{ matrix.platform }}
           retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
           path: |
             apps/desktop/release/*.dmg
             apps/desktop/release/*.zip
@@ -144,10 +174,42 @@ jobs:
             apps/desktop/release/*.blockmap
             apps/desktop/release/latest*.yml
 
+  publish:
+    name: Publish ${{ matrix.edition }}
+    # Public downloads and feeds wait for every platform build and notarization check.
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [cloud, selfhosted]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ matrix.edition }}-*
+          merge-multiple: true
+          path: apps/desktop/release
+
       - name: Publish to downloads.crewaid.io
-        if: env.PUBLISH == 'true'
         working-directory: apps/desktop
         env:
           DOWNLOADS_UPLOAD_SECRET: ${{ secrets.DOWNLOADS_UPLOAD_SECRET }}
         # Installers first, update feeds last; large files in parts (scripts/publish.mjs).
-        run: node scripts/publish.mjs "${{ matrix.edition }}"
+        run: |
+          for feed in latest-mac.yml latest.yml latest-linux.yml; do
+            if [[ ! -f "release/$feed" ]]; then
+              echo "::error::Missing release/$feed"
+              exit 1
+            fi
+          done
+          node scripts/publish.mjs "${{ matrix.edition }}"
