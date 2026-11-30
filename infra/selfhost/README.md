@@ -1,7 +1,7 @@
 # Self-hosted Crewaid
 
 Run the Crewaid server on your own machine or server, and use it from the
-**Crewaid Self-Hosted** desktop app. Accounts are email and
+**Crewaid Lite** desktop app. Accounts are email and
 password, models are your own provider keys, and there is no billing.
 
 The easy way is the installer, which writes the two files below, generates every
@@ -50,7 +50,7 @@ docker compose up -d
 docker compose logs -f orchestrator       # wait for "listening"
 ```
 
-Then download **Crewaid Self-Hosted**
+Then download **Crewaid Lite**
 ([macOS](https://downloads.crewaid.io/desktop/selfhosted/mac),
 [Windows](https://downloads.crewaid.io/desktop/selfhosted/windows)), open it,
 enter the address from `BETTER_AUTH_URL`, and create your account.

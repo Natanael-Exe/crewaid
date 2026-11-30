@@ -12,7 +12,7 @@ npx crewaid-selfhost reset-password you@example.com
 `init` checks Docker, asks how the server will be reached — this computer, your
 local network, or a domain with HTTPS — generates every secret, writes
 `compose.yml` and `.env` to `~/crewaid` (`--dir` to change), starts the server
-and tells you what to type into the **Crewaid Self-Hosted** app
+and tells you what to type into the **Crewaid Lite** app
 ([macOS](https://downloads.crewaid.io/desktop/selfhosted/mac),
 [Windows](https://downloads.crewaid.io/desktop/selfhosted/windows)).
 

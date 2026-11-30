@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Builds the packaged app's OS icons from the brand master.
+"""Exports the packaged desktop icons.
 
 Run: python3 tools/generate-icons.py          (needs Pillow; macOS for .icns)
+     python3 tools/generate-icons.py --lite   (exports native formats from icon-lite.png)
 
 ── WHY THIS EXISTS RATHER THAN A HAND-EXPORTED ICON SET ────────────────────────
 
-The master is a 1254x1254 RGB render with NO alpha: the squircle sits on an
+The cloud master is a 1254x1254 RGB render with NO alpha: the squircle sits on an
 opaque near-black canvas. Shipped as-is it becomes a black SQUARE in the dock —
 the corners are painted, not transparent — which is the single most common way
 an Electron app looks unfinished on macOS.
@@ -28,15 +29,16 @@ taskbar render it.
 macOS reserves the outer ~10% of the icon canvas: every first-party icon sits in
 an 824px box on a 1024px grid, and an icon drawn edge-to-edge looks oversized
 next to them in the dock. Windows has no such grid and trims to content, so the
-same padding there just makes the taskbar icon look small. One master, two
-canvases, and neither is a crop of the other.
+same padding there just makes the taskbar icon look small.
 """
 
+import argparse
 import base64
 import io
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 try:
     from PIL import Image, ImageDraw
@@ -110,42 +112,51 @@ def on_canvas(art: Image.Image, canvas: int, inner: int) -> Image.Image:
     return out
 
 
+def write_native_icons(name: str, mac: Image.Image, win: Image.Image) -> None:
+    if sys.platform == 'darwin':
+        with TemporaryDirectory() as temp_dir:
+            iconset = Path(temp_dir) / f'{name}.iconset'
+            iconset.mkdir()
+            for size in ICNS_SIZES:
+                mac.resize((size, size), Image.LANCZOS).save(iconset / f'icon_{size}x{size}.png')
+                # A Retina Dock reads the @2x entry, even when the next size
+                # up has the same pixel count.
+                if size <= 512:
+                    mac.resize((size * 2, size * 2), Image.LANCZOS).save(
+                        iconset / f'icon_{size}x{size}@2x.png'
+                    )
+            icns = OUT / f'{name}.icns'
+            subprocess.run(['iconutil', '-c', 'icns', str(iconset), '-o', str(icns)], check=True)
+            print(f'  {icns.name}   {icns.stat().st_size // 1024} KB')
+    else:
+        print(f'  {name}.icns   SKIPPED — iconutil is macOS-only')
+
+    ico = OUT / f'{name}.ico'
+    win.save(ico, sizes=[(s, s) for s in ICO_SIZES])
+    print(f'  {ico.name}   {len(ICO_SIZES)} sizes, {ico.stat().st_size // 1024} KB')
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--lite', action='store_true', help='export native formats from icon-lite.png')
+    if parser.parse_args().lite:
+        with Image.open(OUT / 'icon-lite.png') as source:
+            mac = source.convert('RGBA')
+        if mac.size != (MAC_CANVAS, MAC_CANVAS):
+            raise SystemExit(f'generate-icons: icon-lite.png must be {MAC_CANVAS} × {MAC_CANVAS}')
+        offset = (MAC_CANVAS - MAC_ARTWORK) // 2
+        art = mac.crop((offset, offset, offset + MAC_ARTWORK, offset + MAC_ARTWORK))
+        write_native_icons('icon-lite', mac, on_canvas(art, WIN_CANVAS, WIN_ARTWORK))
+        return
+
     if not MASTER.is_file():
         raise SystemExit(f'generate-icons: master not found at {MASTER}')
     OUT.mkdir(parents=True, exist_ok=True)
 
     art = artwork()
     mac = on_canvas(art, MAC_CANVAS, MAC_ARTWORK)
-    win = on_canvas(art, WIN_CANVAS, WIN_ARTWORK)
-
-    # electron-builder's Linux target and its fallbacks both read icon.png.
     mac.save(OUT / 'icon.png')
-
-    iconset = OUT / 'icon.iconset'
-    for stale in (iconset.glob('*.png') if iconset.is_dir() else []):
-        stale.unlink()
-    iconset.mkdir(exist_ok=True)
-    for size in ICNS_SIZES:
-        mac.resize((size, size), Image.LANCZOS).save(iconset / f'icon_{size}x{size}.png')
-        # @2x is the SAME pixel count as the next size up; a Retina dock reads the
-        # @2x entry, so omitting these is why an icon can look soft on one display
-        # and sharp on another.
-        if size <= 512:
-            mac.resize((size * 2, size * 2), Image.LANCZOS).save(
-                iconset / f'icon_{size}x{size}@2x.png'
-            )
-
-    if sys.platform == 'darwin':
-        subprocess.run(
-            ['iconutil', '-c', 'icns', str(iconset), '-o', str(OUT / 'icon.icns')],
-            check=True,
-        )
-        print(f'  icon.icns   {(OUT / "icon.icns").stat().st_size // 1024} KB')
-    else:
-        print('  icon.icns   SKIPPED — iconutil is macOS-only; build the mac target on a Mac')
-
-    win.save(OUT / 'icon.ico', sizes=[(s, s) for s in ICO_SIZES])
+    write_native_icons('icon', mac, on_canvas(art, WIN_CANVAS, WIN_ARTWORK))
 
     RENDERER_MARK.parent.mkdir(parents=True, exist_ok=True)
     art.resize((RENDERER_MARK_PX, RENDERER_MARK_PX), Image.LANCZOS).save(RENDERER_MARK)
@@ -166,7 +177,6 @@ def main() -> None:
     print(f'  mark.png    {RENDERER_MARK_PX}x{RENDERER_MARK_PX}  {RENDERER_MARK.stat().st_size // 1024} KB')
     print(f'  brand-mark.ts  {SIGNIN_MARK_PX}px data URI, {len(uri) // 1024} KB base64')
     print(f'  icon.png    {MAC_CANVAS}x{MAC_CANVAS}')
-    print(f'  icon.ico    {len(ICO_SIZES)} sizes, {(OUT / "icon.ico").stat().st_size // 1024} KB')
     print(f'written to {OUT.relative_to(ROOT)}')
 
 
