@@ -215,8 +215,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       });
 
       it('prefers the plan’s utility model over the default where the plan has one', async () => {
+        // ACTIVE, as the billing module creates it: a disabled plan offers nothing.
         const connection = await prisma.providerConnection.create({
-          data: { userId: owner, kind: 'CREWAID', name: 'Crewaid' },
+          data: { userId: owner, kind: 'CREWAID', name: 'Crewaid', state: 'ACTIVE' },
         });
         const utility = await prisma.providerModel.create({
           data: {
