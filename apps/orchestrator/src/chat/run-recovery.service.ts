@@ -26,6 +26,11 @@ import type { RunStarter, StatusWriter } from './chat-run.types.js';
 export type RecoveryHooks = {
   readonly start: RunStarter;
   readonly writeStatus: StatusWriter;
+  readonly onAbandonedSettled?: (
+    lease: RunLease,
+    triggerMessageId: string,
+    priorityTriggerId: string | null,
+  ) => Promise<void>;
 };
 
 /**
@@ -224,12 +229,16 @@ export class RunRecoveryService implements OnModuleDestroy {
           select: {
             triggerMessageId: true,
             cancelRequested: true,
+            priorityTriggerId: true,
             resumesRunId: true,
             eventsClosedAt: true,
           },
         });
         if (run.cancelRequested === true) {
           await this.settleCanceledRecovery(lease, run.resumesRunId);
+          if (run.priorityTriggerId !== null) {
+            await hooks.onAbandonedSettled?.(lease, run.triggerMessageId, run.priorityTriggerId);
+          }
           return;
         }
         if (run.eventsClosedAt !== null) {
@@ -249,6 +258,7 @@ export class RunRecoveryService implements OnModuleDestroy {
           await this.approvalHub.finishRun(lease.userId, lease.runId);
           await hooks.writeStatus(lease.botId, 'ERROR');
           this.logger.warn('turn.recovery.closed-log', { runId: lease.runId });
+          await hooks.onAbandonedSettled?.(lease, run.triggerMessageId, run.priorityTriggerId);
           return;
         }
         const admitted = await readAdmittedResume(this.prisma, lease);

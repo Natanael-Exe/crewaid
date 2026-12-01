@@ -269,7 +269,7 @@ export class SkillsService {
         id: created.id,
         name: created.name,
         version: created.version,
-        created: latest === undefined,
+        created: latest === null,
       };
     });
   }

@@ -282,10 +282,10 @@ describe('M5-BE-06 attach_file refuses before it buffers', () => {
       },
     });
 
-    await call('attach_file', { path: "/tmp/x'; rm -rf /; echo '" });
+    await call('attach_file', { path: "/home/bot/shared/x'; rm -rf /; echo '" });
 
     // Every metacharacter stays inside the quotes; the only unquoted region
     // is the escaped quote itself.
-    expect(commands[0]).toBe(`stat -c %s '/tmp/x'\\''; rm -rf /; echo '\\'''`);
+    expect(commands[0]).toBe(`stat -L -c %s '/home/bot/shared/x'\\''; rm -rf /; echo '\\'''`);
   });
 });

@@ -18,7 +18,12 @@ import {
   type PolicyRuntime,
   type ToolDispatchPort,
 } from './policy/runtime.js';
-import { SEAT_BUILTIN, type ResolvedTools, type ToolRegistry } from './tool-registry.js';
+import {
+  SEAT_BUILTIN,
+  type DelegatedUsageReport,
+  type ResolvedTools,
+  type ToolRegistry,
+} from './tool-registry.js';
 import { SEAT_TOOL_KINDS } from './seat-admission.js';
 import { createTurnComputer, type TurnComputer } from './turn-computer.js';
 import { createTurnBrowser, type TurnBrowser } from './turn-browser.js';
@@ -118,6 +123,7 @@ export type AssembledTurn = {
   readonly resolvedTools: ResolvedTools;
   readonly policy: PolicyRuntime;
   readonly computer: TurnComputer;
+  readonly bindDelegatedUsage: (reporter: (usage: DelegatedUsageReport) => void) => void;
   readonly browser: TurnBrowser;
   readonly pluginTools: BotPluginTools;
   /** Tools withheld from this turn, for the log: a name this build cannot use, a spent budget. */
@@ -226,11 +232,13 @@ export async function assembleTurn(
     skillPermit: (id) => policy.skillPermit(id),
   };
   let identitySelected = false;
+  let delegatedUsageReporter: ((usage: DelegatedUsageReport) => void) | undefined;
   const preferences = userPreferences(bot.user?.settings);
   const resolvedTools = services.tools.resolveFor(
     {
       userId,
       language: preferences.language,
+      reportDelegatedUsage: (usage) => delegatedUsageReporter?.(usage),
       policy: dispatch,
       seat: services.seatControl?.portFor(bot.id),
       botId: bot.id,
@@ -348,6 +356,9 @@ export async function assembleTurn(
     resolvedTools,
     policy,
     computer,
+    bindDelegatedUsage: (reporter) => {
+      delegatedUsageReporter = reporter;
+    },
     browser,
     pluginTools,
     withheld: [...pluginTools.refusals, ...resolvedTools.refusals],

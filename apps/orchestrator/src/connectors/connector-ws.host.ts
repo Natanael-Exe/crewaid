@@ -335,14 +335,17 @@ export class ConnectorWsHost implements OnModuleDestroy {
 
       this.connectors.notifyBusy(conn.userId, input.connectorId, 'ONLINE', true);
 
-      // Server-side safety bound so a wedged CLI cannot hold the busy lock indefinitely.
-      pending.deadlineTimer = setTimeout(() => {
-        this.requestTaskCancel(pending, 'TIMEOUT', 'interrupted', {
-          code: 'TIMEOUT',
-          message: 'Local connector task exceeded the allowed execution duration.',
-        });
-      }, input.maxDurationMs + 30_000);
-      pending.deadlineTimer.unref();
+      // Server-side safety bound when a positive duration limit is configured.
+      // `maxDurationMs === 0` means unlimited duration and must not arm a 30s kill timer.
+      if (input.maxDurationMs > 0) {
+        pending.deadlineTimer = setTimeout(() => {
+          this.requestTaskCancel(pending, 'TIMEOUT', 'interrupted', {
+            code: 'TIMEOUT',
+            message: 'Local connector task exceeded the allowed execution duration.',
+          });
+        }, input.maxDurationMs + 30_000);
+        pending.deadlineTimer.unref();
+      }
     });
   }
 

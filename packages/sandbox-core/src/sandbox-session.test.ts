@@ -157,6 +157,26 @@ describe('reading files', () => {
     );
   });
 
+  it('enforces maxBytes in readBinaryFile inside the container and on the stream', async () => {
+    const containerTooLarge = new FakeContainer(() => ({
+      exitCode: 43,
+      stderr: 'file is 10000 bytes, over the 100-byte read limit',
+    }));
+    await expect(
+      sessionOver(containerTooLarge).readBinaryFile({ path: '/home/bot/big.bin', maxBytes: 100 }),
+    ).rejects.toThrow(/over the 100-byte read limit/);
+    expect(containerTooLarge.execs[0]?.spec.env?.['CREWAID_MAX_BYTES']).toBe('100');
+    expect(containerTooLarge.execs[0]?.spec.command.join(' ')).toContain('stat -Lc %s');
+
+    const streamOverflow = new FakeContainer(() => ({
+      ...FOUND,
+      stdout: 'x'.repeat(200),
+    }));
+    await expect(
+      sessionOver(streamOverflow).readBinaryFile({ path: '/home/bot/fifo', maxBytes: 64 }),
+    ).rejects.toThrow(/exceeded the 64-byte ceiling/);
+  });
+
   it('never puts the path in the command string', async () => {
     // Skill code is model-generated (§7.3) and picks its own paths. A path
     // interpolated into `sh -c` is a command injection, so it travels in the

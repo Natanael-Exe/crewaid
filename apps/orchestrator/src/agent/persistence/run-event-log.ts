@@ -34,18 +34,31 @@ export class RunEventLogError extends Error {
   }
 }
 
+export type RunCancelSignal = {
+  readonly userId: string;
+  readonly botId: string;
+  readonly targetRunId?: string;
+};
+
 /**
  * "Thread T has events after N" — a wake-up, never content. Local listeners
  * always hear it; a bridge (Redis pub/sub) carries it to other workers so a
- * reader joined on one worker tails a producer running on another.
+ * reader joined on one worker tails a producer running on another. Also
+ * carries cross-worker cancel notifications so Stop aborts producers on remote
+ * replicas immediately rather than waiting for lease heartbeat expiry.
  */
 export class RunEventWakeups {
   private readonly local = new EventEmitter().setMaxListeners(0);
+  private readonly cancelEmitter = new EventEmitter().setMaxListeners(0);
   private bridge: ((threadId: string, offset: string) => void) | undefined;
+  private cancelBridge: ((signal: RunCancelSignal) => void) | undefined;
 
   /** Installs the cross-worker sender; received wake-ups come back through `deliver`. */
   bridgeTo(send: (threadId: string, offset: string) => void): void {
     this.bridge = send;
+  }
+  bridgeCancelTo(send: (signal: RunCancelSignal) => void): void {
+    this.cancelBridge = send;
   }
   publish(threadId: string, offset: string): void {
     this.deliver(threadId, offset);
@@ -53,6 +66,19 @@ export class RunEventWakeups {
   }
   deliver(threadId: string, offset: string): void {
     this.local.emit(threadId, offset);
+  }
+  publishCancel(signal: RunCancelSignal): void {
+    this.deliverCancel(signal);
+    this.cancelBridge?.(signal);
+  }
+  deliverCancel(signal: RunCancelSignal): void {
+    this.cancelEmitter.emit('cancel', signal);
+  }
+  onCancel(listener: (signal: RunCancelSignal) => void): () => void {
+    this.cancelEmitter.on('cancel', listener);
+    return () => {
+      this.cancelEmitter.off('cancel', listener);
+    };
   }
   /** Resolves on the next wake-up for the thread, after `ms`, or on abort. */
   next(threadId: string, ms: number, signal?: AbortSignal): Promise<void> {
@@ -256,11 +282,11 @@ export async function purgeExpiredRunEvents(
 }
 
 const WAKEUP_CHANNEL = 'crewaid:run-event-wakeups';
+const CANCEL_CHANNEL = 'crewaid:run-cancel';
 
 /**
- * Carries wake-ups between workers over Redis pub/sub: a thread id and an
- * offset, never an event. Without Redis a deployment is one
- * worker and local wake-ups are all there is.
+ * Carries wake-ups and cancel notifications between workers over Redis pub/sub.
+ * Without Redis a deployment is one worker and local notifications are complete.
  */
 export async function bridgeRunEventWakeups(
   wakeups: RunEventWakeups,
@@ -269,13 +295,35 @@ export async function bridgeRunEventWakeups(
   const publisher = new Redis(redisUrl, { lazyConnect: true });
   const subscriber = new Redis(redisUrl, { lazyConnect: true });
   await Promise.all([publisher.connect(), subscriber.connect()]);
-  await subscriber.subscribe(WAKEUP_CHANNEL);
-  subscriber.on('message', (_channel: string, message: string) => {
+  await subscriber.subscribe(WAKEUP_CHANNEL, CANCEL_CHANNEL);
+  subscriber.on('message', (channel: string, message: string) => {
+    if (channel === CANCEL_CHANNEL) {
+      try {
+        const parsed = JSON.parse(message) as {
+          userId?: unknown;
+          botId?: unknown;
+          targetRunId?: unknown;
+        };
+        if (typeof parsed.userId === 'string' && typeof parsed.botId === 'string') {
+          wakeups.deliverCancel({
+            userId: parsed.userId,
+            botId: parsed.botId,
+            ...(typeof parsed.targetRunId === 'string' ? { targetRunId: parsed.targetRunId } : {}),
+          });
+        }
+      } catch {
+        // Ignore malformed cancel payloads from the pub/sub bus.
+      }
+      return;
+    }
     const [threadId, offset] = message.split(' ');
     if (threadId !== undefined && offset !== undefined) wakeups.deliver(threadId, offset);
   });
   wakeups.bridgeTo((threadId, offset) => {
     void publisher.publish(WAKEUP_CHANNEL, `${threadId} ${offset}`).catch(() => undefined);
+  });
+  wakeups.bridgeCancelTo((signal) => {
+    void publisher.publish(CANCEL_CHANNEL, JSON.stringify(signal)).catch(() => undefined);
   });
   return {
     close: async () => {

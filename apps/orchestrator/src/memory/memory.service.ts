@@ -138,11 +138,15 @@ export class MemoryService {
    * from the version the corpus tests.
    */
   async candidatesForInjection(userId: string, botId: string): Promise<SelectableMemory[]> {
+    const now = new Date();
     return this.prisma.memory.findMany({
       where: {
         userId,
-        OR: [{ botId: null }, { botId }],
         status: 'ACTIVE',
+        AND: [
+          { OR: [{ botId: null }, { botId }] },
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+        ],
       },
       orderBy: [{ confirmations: 'desc' }, { updatedAt: 'desc' }],
       take: INJECTION_CANDIDATE_LIMIT,
@@ -204,6 +208,7 @@ export class MemoryService {
       WHERE "userId" = ${userId}
         AND ("botId" IS NULL OR "botId" = ${botId})
         AND status IN ('ACTIVE', 'CANDIDATE')
+        AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
         AND to_tsvector('english', "text") @@ websearch_to_tsquery('english', ${trimmed})
       ORDER BY rank DESC, confirmations DESC, "updatedAt" DESC
       LIMIT ${bounded}
@@ -247,6 +252,7 @@ export class MemoryService {
       WHERE m."userId" = ${userId}
         AND (m."botId" IS NULL OR m."botId" = ${botId})
         AND m.status IN ('ACTIVE', 'CANDIDATE')
+        AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
         AND to_tsvector('english', m."text") @@ any_terms.q
       ORDER BY rank DESC, m.confirmations DESC, m."updatedAt" DESC
       LIMIT ${bounded}
@@ -376,8 +382,16 @@ export class MemoryService {
     botId: string,
     statuses: readonly MemoryStatus[] = ['ACTIVE'],
   ): Promise<SelectableMemory[]> {
+    const now = new Date();
     return this.prisma.memory.findMany({
-      where: { userId, OR: [{ botId: null }, { botId }], status: { in: [...statuses] } },
+      where: {
+        userId,
+        status: { in: [...statuses] },
+        AND: [
+          { OR: [{ botId: null }, { botId }] },
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+        ],
+      },
       orderBy: [{ confirmations: 'desc' }, { updatedAt: 'desc' }],
       select: {
         id: true,
@@ -415,8 +429,16 @@ export class MemoryService {
 
   /** Rendered size of the live memory, for the capacity check. */
   async totalCharsFor(userId: string, botId: string): Promise<number> {
+    const now = new Date();
     const rows = await this.prisma.memory.findMany({
-      where: { userId, OR: [{ botId: null }, { botId }], status: 'ACTIVE' },
+      where: {
+        userId,
+        status: 'ACTIVE',
+        AND: [
+          { OR: [{ botId: null }, { botId }] },
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+        ],
+      },
       select: { text: true },
     });
     return rows.reduce((sum, r) => sum + r.text.length + 3, 0);
@@ -445,8 +467,14 @@ export class MemoryService {
     statuses: readonly MemoryStatus[] = ['ACTIVE'],
   ): Promise<{ id: string; text: string; confirmations: number } | null> {
     const target = normalizeClaim(text);
+    const hash = claimHashOf(text);
     const rows = await this.prisma.memory.findMany({
-      where: { userId, botId, status: { in: [...statuses] } },
+      where: {
+        userId,
+        botId,
+        status: { in: [...statuses] },
+        OR: [{ claimHash: hash }, { claimHash: null }],
+      },
       select: { id: true, text: true, confirmations: true },
     });
     return rows.find((r) => normalizeClaim(r.text) === target) ?? null;
@@ -469,12 +497,20 @@ export class MemoryService {
     text: string,
   ): Promise<{ id: string; botId: string | null; text: string }[]> {
     const target = normalizeClaim(text);
+    const hash = claimHashOf(text);
     const rows = await this.prisma.memory.findMany({
       // CANDIDATE too. A wrong guess the sweep proposed is exactly the
       // thing an operator most wants gone, and `forget` was the only tool for
       // it — with ACTIVE-only matching it answered "that is not in the
       // memory" about a row the bot could plainly find with memory_search.
-      where: { userId, OR: [{ botId: null }, { botId }], status: { in: ['ACTIVE', 'CANDIDATE'] } },
+      where: {
+        userId,
+        status: { in: ['ACTIVE', 'CANDIDATE'] },
+        AND: [
+          { OR: [{ botId: null }, { botId }] },
+          { OR: [{ claimHash: hash }, { claimHash: null }] },
+        ],
+      },
       select: { id: true, botId: true, text: true },
     });
     return rows.filter((r) => normalizeClaim(r.text) === target);
@@ -543,6 +579,7 @@ export class MemoryService {
         kind: input.kind,
         source: 'TOLD',
         text: input.text,
+        claimHash: claimHashOf(input.text),
         ...(input.detail === undefined ? {} : { detail: input.detail }),
         ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
         // A ceiling, not a lifetime. The usual end of a TASK_STATE is the next
@@ -607,6 +644,7 @@ export class MemoryService {
           kind: old.kind,
           source: 'TOLD',
           text,
+          claimHash: claimHashOf(text),
           detail: 'Corrected directly by the user.',
           messageId: old.messageId,
           sourceRef: old.sourceRef,

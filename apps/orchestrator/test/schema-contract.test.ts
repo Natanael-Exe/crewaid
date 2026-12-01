@@ -281,6 +281,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'workerId',
     'leaseExpiresAt',
     'cancelRequested',
+    'priorityTriggerId',
     'detachedSince',
     'sandboxKey',
     // D-160: the paused run a continuation answered.
@@ -549,6 +550,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'source',
     'status',
     'text',
+    'claimHash',
     'detail',
     'messageId',
     'sourceRef',

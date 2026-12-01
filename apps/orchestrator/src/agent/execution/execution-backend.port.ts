@@ -1,6 +1,7 @@
 import type { BotStatus, Json, Locale, ModelErrorCode, ToolApprovalAnswer } from '@crewaid/shared';
 import type { AgentInstructionsInput } from '../agent-instructions.js';
 import type { ToolSet } from '../tool-contract.js';
+import type { DelegatedUsageReport } from '../tool-registry.js';
 import type { PendingToolApproval, ToolApprovalHook } from '../tool-approval.js';
 import type { PolicyPrompt } from '../policy/runtime.js';
 import type { TurnLimitStop } from '../turn-limits.js';
@@ -46,6 +47,8 @@ export type ExecutionRequest = {
   readonly tools: ToolSet;
   /** Server-classified read tools; action acknowledgements do not prove a stall. */
   readonly observationTools?: readonly string[];
+  /** Tools whose arguments must resolve high-sensitivity vault tokens as masked placeholders. */
+  readonly secretMaskedTools?: readonly string[];
   readonly policy: ExecutionPolicy;
   readonly resume?: readonly ExecutionResume[];
   readonly parentRunId?: string;
@@ -70,6 +73,8 @@ export type ExecutionRequest = {
    * it is loaded.
    */
   readonly deferredTools?: { readonly discovery: string; readonly names: readonly string[] };
+  /** Connects delegated sub-loop tools (e.g. `code_task`) to the parent run's token accounting. */
+  readonly bindDelegatedUsage?: (reporter: (usage: DelegatedUsageReport) => void) => void;
 };
 export type ExecutionUsage = {
   readonly modelId: string;

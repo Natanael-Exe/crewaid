@@ -113,7 +113,7 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
     },
     {
       name: 'remember',
-      behavior: CONTAINED_BUILTIN,
+      behavior: { ...CONTAINED_BUILTIN, forbidSecretResolution: true },
       build: (context: ToolContext) =>
         tool({
           description:
@@ -310,7 +310,15 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             'text exactly as memory_read returned it. To correct a fact, forget the old one and ' +
             'remember the new one.',
           inputSchema: NativeToolInputs.forget,
-          execute: async ({ fact }: { fact: string }) => {
+          execute: async ({
+            fact,
+            scope,
+            id,
+          }: {
+            fact: string;
+            scope?: 'mine' | 'workspace' | undefined;
+            id?: string | undefined;
+          }) => {
             const claim = fact.trim();
             if (claim === '') return 'forget refused: the fact to remove is required';
 
@@ -323,7 +331,14 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             ]);
             if (rows.length === 0) return 'Nothing has been remembered yet.';
 
-            const matches = await memories.matching(context.userId, context.botId, claim);
+            let matches = await memories.matching(context.userId, context.botId, claim);
+            if (id !== undefined) {
+              matches = matches.filter((row) => row.id === id);
+            } else if (scope === 'mine') {
+              matches = matches.filter((row) => row.botId === context.botId);
+            } else if (scope === 'workspace') {
+              matches = matches.filter((row) => row.botId === null);
+            }
             if (matches.length === 0) {
               return (
                 'forget failed: that is not in the memory. It may have been changed or already ' +
@@ -332,8 +347,8 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             }
             if (matches.length > 1) {
               return (
-                'forget failed: that matches more than one fact. Pass more of it so it matches ' +
-                'exactly one.'
+                'forget failed: that matches more than one fact (e.g. both workspace and private scopes). ' +
+                'Pass scope ("mine" or "workspace") or id to select exactly one.'
               );
             }
 

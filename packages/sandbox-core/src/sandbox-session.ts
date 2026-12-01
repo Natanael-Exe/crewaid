@@ -107,6 +107,8 @@ export const SANDBOX_WORKING_DIRECTORY = '/home/bot';
  * full disk. Those must throw; only a missing file resolves to null.
  */
 const EXIT_NOT_FOUND = 42;
+/** Exit code when a bounded file read exceeds `maxBytes`. */
+const EXIT_TOO_LARGE = 43;
 /** Files larger than this are sliced inside the container instead of streamed whole over the bridge. */
 const LARGE_RANGE_READ_BYTES = 512 * 1024;
 /** Default ceiling on bytes transferred for a large-file slice. */
@@ -287,26 +289,48 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
     });
   };
 
-  readBinaryFile = async (options: SandboxReadFileOptions): Promise<Uint8Array | null> => {
+  readBinaryFile = async (
+    options: SandboxReadFileOptions & {
+      readonly maxBytes?: number | undefined;
+      readonly abortSignal?: AbortSignal | undefined;
+    },
+  ): Promise<Uint8Array | null> => {
+    const maxBytes =
+      options.maxBytes !== undefined ? Math.max(0, Math.trunc(options.maxBytes)) : undefined;
+    const script =
+      maxBytes === undefined
+        ? `[ -e "$CREWAID_PATH" ] || exit ${EXIT_NOT_FOUND}; exec cat "$CREWAID_PATH"`
+        : [
+            `[ -e "$CREWAID_PATH" ] || exit ${EXIT_NOT_FOUND}`,
+            'SIZE=$(stat -Lc %s "$CREWAID_PATH") || exit 1',
+            `if [ "$SIZE" -gt "$CREWAID_MAX_BYTES" ]; then echo "file is $SIZE bytes, over the $CREWAID_MAX_BYTES-byte read limit" >&2; exit ${EXIT_TOO_LARGE}; fi`,
+            'exec cat "$CREWAID_PATH"',
+          ].join('\n');
+
     const process = await this.#container.spawn({
       // The path travels in the environment. Interpolating it into the command
       // string would let a model-authored path close the quote and append a
       // command, and skill code chooses its own paths.
-      command: [
-        'sh',
-        '-c',
-        `[ -e "$CREWAID_PATH" ] || exit ${EXIT_NOT_FOUND}; exec cat "$CREWAID_PATH"`,
-      ],
-      env: { CREWAID_PATH: options.path },
+      command: ['sh', '-c', script],
+      env: {
+        CREWAID_PATH: options.path,
+        ...(maxBytes !== undefined ? { CREWAID_MAX_BYTES: String(maxBytes) } : {}),
+      },
+      ...(options.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
     });
 
     const [stdout, stderr, { exitCode }] = await Promise.all([
-      collectBytes(process.stdout),
+      collectBytes(process.stdout, maxBytes),
       collectText(process.stderr),
       process.wait(),
     ]);
 
     if (exitCode === EXIT_NOT_FOUND) return null;
+    if (exitCode === EXIT_TOO_LARGE) {
+      throw new HarnessError({
+        message: `sandbox ${this.id}: reading ${options.path} refused: ${stderr.trim() || 'file exceeds maxBytes limit'}`,
+      });
+    }
     if (exitCode !== 0) {
       throw new HarnessError({
         message: `sandbox ${this.id}: reading ${options.path} failed (exit ${exitCode}): ${stderr.trim()}`,
@@ -585,15 +609,24 @@ function isSupportedWriteEncoding(encoding: string): encoding is BufferEncoding 
   return (SUPPORTED_WRITE_ENCODINGS as readonly string[]).includes(encoding);
 }
 
-async function collectBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+async function collectBytes(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes?: number,
+): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let total = 0;
   const reader = stream.getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
     total += value.byteLength;
+    if (maxBytes !== undefined && total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new HarnessError({
+        message: `sandbox read exceeded the ${maxBytes}-byte ceiling`,
+      });
+    }
+    chunks.push(value);
   }
   const out = new Uint8Array(total);
   let offset = 0;

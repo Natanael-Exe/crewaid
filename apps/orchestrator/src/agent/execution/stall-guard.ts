@@ -110,7 +110,7 @@ function resultFingerprint(name: string, content: string): string {
 }
 
 const FAILURE_PATTERN =
-  /^(?:TOOL_FAILED|TOOL_OUTPUT_UNAVAILABLE|POLICY_DENIED|APPROVAL_STALE|GRANT_REVOKED|SEAT_UNAVAILABLE)\b/i;
+  /^(?:TOOL_FAILED|TOOL_OUTPUT_UNAVAILABLE|POLICY_DENIED|APPROVAL_STALE|APPROVAL_REQUIRED|GRANT_REVOKED|SEAT_UNAVAILABLE|INVALID_ARGUMENTS|STALE_REFERENCE|ACTION_UNCERTAIN|TOOL_CANCELLED|OUTCOME_UNKNOWN|REFUSED)\b/i;
 
 function looksLikeFailure(name: string, content: string): boolean {
   let text = content;
@@ -130,7 +130,8 @@ function looksLikeFailure(name: string, content: string): boolean {
   return (
     FAILURE_PATTERN.test(text) ||
     text.startsWith(`${name} failed`) ||
-    text.startsWith(`${name} refused`)
+    text.startsWith(`${name} refused`) ||
+    text.startsWith(`${name} could not be called:`)
   );
 }
 

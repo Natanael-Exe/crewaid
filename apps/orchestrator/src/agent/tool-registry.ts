@@ -112,6 +112,12 @@ export type ToolBehavior = {
    * and `FULL` approval modes — and prior dispatched approvals are never reused.
    */
   readonly alwaysAsk?: boolean;
+  /**
+   * When true, `PrivacyVault` resolves high-sensitivity tokens (`SECRET`, `OTP`,
+   * `CARD`, `SSN`) as masked placeholders instead of raw values before calling
+   * this tool, preventing credentials from leaking into durable memory or boards.
+   */
+  readonly forbidSecretResolution?: boolean;
 };
 
 export const CONTAINED_BUILTIN: ToolBehavior = {
@@ -159,6 +165,13 @@ export function toolReach(behavior: ToolBehavior, identity: string | null = null
     ? 'contained'
     : 'sensitive';
 }
+
+export type DelegatedUsageReport = {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens?: number;
+  readonly cacheCreationTokens?: number;
+};
 
 /**
  * What a tool needs from the turn it is running in.
@@ -247,6 +260,8 @@ export type ToolContext = {
    * is known, and absent where no person is behind the call; both read English.
    */
   readonly language?: Locale | null;
+  /** Charges delegated sub-loop token usage (e.g. `code_task`) back to the parent turn's budget. */
+  readonly reportDelegatedUsage?: (usage: DelegatedUsageReport) => void;
 };
 
 /** One tool as registered: how to build it for a turn, and everything else. */

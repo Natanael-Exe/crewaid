@@ -8,6 +8,7 @@ import {
   gitConfigWriteRefusal,
   resolveWorkspacePath,
   resolveWorkspaceSearchPlan,
+  shellStartupWriteRefusal,
   type WorkspaceSearchPlan,
 } from './workspace-paths.js';
 
@@ -297,8 +298,24 @@ export function codingTools(): RegisteredTool[] {
             if (!verdict.ok) return `fs_edit refused: ${verdict.reason}`;
             const gitRefusal = gitConfigWriteRefusal(verdict.path);
             if (gitRefusal !== null) return `fs_edit refused: ${gitRefusal}`;
+            const shellRefusal = shellStartupWriteRefusal(verdict.path);
+            if (shellRefusal !== null) return `fs_edit refused: ${shellRefusal}`;
             try {
               const session = await context.session();
+              if (typeof session.run === 'function') {
+                const sized = await session.run({
+                  command: `stat -L -c %s ${shellQuote(verdict.path)}`,
+                });
+                if (sized.exitCode === 0) {
+                  const existingBytes = Number.parseInt(String(sized.stdout).trim(), 10);
+                  if (Number.isFinite(existingBytes) && existingBytes > MAX_WRITE_BYTES) {
+                    return (
+                      `fs_edit refused: ${verdict.path} (${existingBytes.toLocaleString('en-US')} bytes) ` +
+                      `exceeds the ${MAX_WRITE_BYTES.toLocaleString('en-US')}-byte limit.`
+                    );
+                  }
+                }
+              }
               const raw = await session.readTextFile({ path: verdict.path });
               if (raw === null) {
                 return `fs_edit failed: ${verdict.path} does not exist. Use fs_write to create a new file.`;
