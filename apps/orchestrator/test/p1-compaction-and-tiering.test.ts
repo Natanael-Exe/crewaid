@@ -215,6 +215,21 @@ describe('PR 1.2 — session state instead of amnesia', () => {
     expect(JSON.stringify(second.slice(0, first.length))).toBe(JSON.stringify(first));
   });
 
+  it('does not re-summarize a head that is only an earlier summary', async () => {
+    const summarize = vi.fn<SessionSummarizer>(async () => 'state again');
+    const history: ModelMessage[] = [
+      {
+        role: 'user',
+        content:
+          '[The earlier part of this conversation, summarized to save context. It is a record, ' +
+          'not a new request.]\n<session_state>\nold state\n</session_state>',
+      },
+      { role: 'user', content: words(3_000, 'now_') },
+    ];
+    await step(providerCompaction({ maxTokens: 1_000, targetTokens: 600, summarize }), history);
+    expect(summarize).not.toHaveBeenCalled();
+  });
+
   it('falls back to dropping the oldest messages when the summary fails', async () => {
     const summarize = vi.fn<SessionSummarizer>(async () => {
       throw new Error('utility model down');

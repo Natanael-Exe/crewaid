@@ -847,9 +847,14 @@ async function summarizeHead(
 ): Promise<ModelMessage[] | null> {
   const cut = keepFrom(messages, Math.floor(target / 2));
   if (cut <= 0) return null;
+  const head = messages.slice(0, cut);
+  // Nothing new to fold in: summarizing the last summary again would buy a
+  // model call per step for the same bytes, while the turn that keeps the
+  // history over budget sits in the kept tail. Eviction handles that.
+  if (head.every(isSessionState)) return null;
   let summary: string;
   try {
-    summary = (await summarize(messages.slice(0, cut), signal)).trim();
+    summary = (await summarize(head, signal)).trim();
   } catch {
     return null;
   }
@@ -857,13 +862,23 @@ async function summarizeHead(
   return [
     {
       role: 'user',
-      content:
-        '[The earlier part of this conversation, summarized to save context. It is a record, ' +
-        'not a new request.]\n<session_state>\n' +
-        `${summary}\n</session_state>`,
+      content: `${SESSION_STATE_HEADER}\n<session_state>\n${summary}\n</session_state>`,
     },
     ...messages.slice(cut),
   ];
+}
+
+/** How a summary row introduces itself, and how one is recognised. */
+const SESSION_STATE_HEADER =
+  '[The earlier part of this conversation, summarized to save context. ' +
+  'It is a record, not a new request.]';
+
+function isSessionState(message: ModelMessage): boolean {
+  return (
+    message.role === 'user' &&
+    typeof message.content === 'string' &&
+    message.content.startsWith(SESSION_STATE_HEADER)
+  );
 }
 
 /**
