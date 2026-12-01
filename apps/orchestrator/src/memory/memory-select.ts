@@ -106,7 +106,7 @@ export function renderEntry(
  * prompt instead of silently changing what someone wrote.
  */
 export function neutralizeDelimiters(text: string): string {
-  return text.replace(/<(\/?)memory>/gi, '[$1memory]');
+  return text.replace(/<\s*(\/?)\s*memory\b[^>]*>/gi, '[$1memory]');
 }
 
 export function renderBlock(

@@ -257,6 +257,14 @@ export const NativeToolInputs = {
   }),
   forget: z.object({
     fact: z.string().describe('The exact text to remove, copied from memory_read'),
+    scope: SCOPE.describe(
+      'Optional scope disambiguator (`mine` or `workspace`) when the same claim exists in both.',
+    ).optional(),
+    id: z
+      .string()
+      .min(1)
+      .describe('Optional memory row id to disambiguate duplicate claims.')
+      .optional(),
   }),
   run_skill: z
     .object({

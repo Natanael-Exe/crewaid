@@ -46,6 +46,8 @@ export type ExecutionRequest = {
   readonly tools: ToolSet;
   /** Server-classified read tools; action acknowledgements do not prove a stall. */
   readonly observationTools?: readonly string[];
+  /** Tools whose arguments must resolve high-sensitivity vault tokens as masked placeholders. */
+  readonly secretMaskedTools?: readonly string[];
   readonly policy: ExecutionPolicy;
   readonly resume?: readonly ExecutionResume[];
   readonly parentRunId?: string;

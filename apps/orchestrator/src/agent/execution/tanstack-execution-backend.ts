@@ -269,6 +269,9 @@ export class TanStackExecutionBackend implements ExecutionBackend {
               policy: request.policy,
               authorizeResume: persistence.authorizeResume,
               ...(vault === undefined ? {} : { vault }),
+              ...(request.secretMaskedTools === undefined
+                ? {}
+                : { secretMaskedTools: new Set(request.secretMaskedTools) }),
             }),
             lifecycle,
             providerContext(
@@ -448,11 +451,15 @@ function wrapMessageStore(
   store: TanStackExecutionPersistence['persistence']['stores']['messages'],
   vault: PrivacyVault | undefined,
 ): TanStackExecutionPersistence['persistence']['stores']['messages'] {
+  const maskSecrets = process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true';
   return new Proxy(store, {
     get(target, prop, receiver): unknown {
       if (prop === 'saveThread') {
         return (tid: string, messages: Parameters<typeof target.saveThread>[1]) => {
-          const resolved = vault === undefined ? messages : vault.resolveMessages(messages);
+          const resolved =
+            vault === undefined
+              ? messages
+              : vault.resolveMessages(messages, maskSecrets ? { maskSecrets: true } : undefined);
           return target.saveThread(tid, sanitizeAssistantControlTags(resolved));
         };
       }
@@ -567,11 +574,18 @@ async function consumeStreamChunk(
     return;
   }
   if (chunk.type === EventType.MESSAGES_SNAPSHOT) {
+    const maskSecrets = process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true';
+    const resolveOpts = maskSecrets ? { maskSecrets: true } : undefined;
     const filteredMessages = chunk.messages
       .filter((message) => message.role !== 'reasoning')
       .map((message) => {
-        if (message.role !== 'assistant' || typeof message.content !== 'string') return message;
-        const cleaned = projectPublicSpeech(message.content);
+        if (message.role === 'activity' || typeof message.content !== 'string') return message;
+        const rehydrated =
+          vault === undefined || vault.size === 0
+            ? message.content
+            : vault.resolveText(message.content, resolveOpts);
+        const cleaned =
+          message.role === 'assistant' ? projectPublicSpeech(rehydrated) : rehydrated;
         return cleaned === message.content ? message : { ...message, content: cleaned };
       });
     await append({ ...chunk, messages: filteredMessages });

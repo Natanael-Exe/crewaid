@@ -1,5 +1,9 @@
 import type { MemoryService, MemorySearchHit } from '../memory/memory.service.js';
-import { renderBlock, selectForInjection } from '../memory/memory-select.js';
+import {
+  eligibleForInjection,
+  renderBlock,
+  selectForInjection,
+} from '../memory/memory-select.js';
 
 /**
  * How well a memory must match the user's message before it is volunteered.
@@ -55,10 +59,11 @@ export async function buildMemoryBlock(
   const authorNames = new Map<string, string>();
   await mergeAuthorNames(memories, userId, authorNames, candidates);
 
+  const now = new Date();
   const { selected, droppedCount } = selectForInjection(candidates, {
     botId,
     budgetChars,
-    now: new Date(),
+    now,
     authorNames,
   });
 
@@ -75,6 +80,7 @@ export async function buildMemoryBlock(
     await mergeAuthorNames(memories, userId, authorNames, hits);
     for (const hit of hits) {
       if (chosen.has(hit.id)) continue;
+      if (!eligibleForInjection(hit, now)) continue;
       if (hit.rank < MEMORY_TRIGGER_RANK_FLOOR) continue;
       const cost = renderBlock([hit], authorNames).length;
       if (cost > spare) continue;

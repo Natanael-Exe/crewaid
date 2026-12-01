@@ -396,7 +396,7 @@ export class PrivacyVault {
     if (typeof value === 'object' && value !== null) {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value)) {
-        out[k] = this.redactValue(v);
+        out[this.redactText(k)] = this.redactValue(v);
       }
       return out;
     }
@@ -444,7 +444,7 @@ export class PrivacyVault {
     if (typeof value === 'object' && value !== null) {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value)) {
-        out[k] = this.resolveValue(v, options);
+        out[this.resolveText(k, options)] = this.resolveValue(v, options);
       }
       return out;
     }
@@ -554,7 +554,7 @@ export class PrivacyVault {
       for (const [hintKey, candidate] of this.byBareHint.entries()) {
         if (candidate === 'ambiguous') continue;
         const limit = Math.min(tailLower.length, hintKey.length - 1);
-        for (let len = limit; len >= 2; len--) {
+        for (let len = limit; len >= 1; len--) {
           if (hintKey.startsWith(tailLower.slice(tailLower.length - len))) {
             hold = Math.max(hold, len);
             break;

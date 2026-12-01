@@ -549,6 +549,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'source',
     'status',
     'text',
+    'claimHash',
     'detail',
     'messageId',
     'sourceRef',

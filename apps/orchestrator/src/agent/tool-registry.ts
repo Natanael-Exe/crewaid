@@ -112,6 +112,12 @@ export type ToolBehavior = {
    * and `FULL` approval modes — and prior dispatched approvals are never reused.
    */
   readonly alwaysAsk?: boolean;
+  /**
+   * When true, `PrivacyVault` resolves high-sensitivity tokens (`SECRET`, `OTP`,
+   * `CARD`, `SSN`) as masked placeholders instead of raw values before calling
+   * this tool, preventing credentials from leaking into durable memory or boards.
+   */
+  readonly forbidSecretResolution?: boolean;
 };
 
 export const CONTAINED_BUILTIN: ToolBehavior = {

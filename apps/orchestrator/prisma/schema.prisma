@@ -1212,10 +1212,12 @@ model Memory {
   status MemoryStatus @default(ACTIVE)
   /// One self-contained claim. Bounded at write time, not here: a CHECK
   /// constraint has no Prisma spelling and would read as permanent drift.
-  text   String       @db.Text
+  text      String  @db.Text
+  /// SHA-256 of the normalized claim (`claimHashOf(text)`), for indexed dedup and forget lookups.
+  claimHash String?
   /// A DECISION's rationale, or the attributed origin of an OBSERVED claim.
   /// Never injected as fact — see D-079.
-  detail String?      @db.Text
+  detail    String? @db.Text
 
   /// The message that established it, when there was one. SetNull, not
   /// Cascade: deleting a transcript must not delete what was learned from it.
@@ -1247,6 +1249,7 @@ model Memory {
 
   /// The turn-start read: this user, this bot or global, still live.
   @@index([userId, botId, status])
+  @@index([userId, botId, claimHash])
   @@index([userId, updatedAt])
 }
 

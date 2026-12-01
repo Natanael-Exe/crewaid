@@ -155,6 +155,9 @@ export class RunProducerService {
       observationTools: Object.keys(toolSet).filter(
         (name) => assembled.resolvedTools.behaviorOf(name)?.effect === 'read',
       ),
+      secretMaskedTools: Object.keys(toolSet).filter(
+        (name) => assembled.resolvedTools.behaviorOf(name)?.forbidSecretResolution === true,
+      ),
       policy: assembled.policy,
       ...(deferredNames.length > 0 && {
         deferredTools: { discovery: FIND_PLUGIN_TOOLS, names: deferredNames },

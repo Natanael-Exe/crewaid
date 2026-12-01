@@ -104,7 +104,7 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
     },
     {
       name: 'board_add',
-      behavior: CONTAINED_BUILTIN,
+      behavior: { ...CONTAINED_BUILTIN, forbidSecretResolution: true },
       build: (context: ToolContext) =>
         tool({
           description:
@@ -148,7 +148,7 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
     },
     {
       name: 'board_update',
-      behavior: CONTAINED_BUILTIN,
+      behavior: { ...CONTAINED_BUILTIN, forbidSecretResolution: true },
       build: (context: ToolContext) =>
         tool({
           description:

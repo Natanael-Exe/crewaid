@@ -29,6 +29,8 @@ export function tanstackPolicy(deps: {
   readonly authorizeResume: ToolResumeAuthorizer;
   /** Resolves privacy vault tokens back to real values before validation, approval, and dispatch. */
   readonly vault?: PrivacyVault;
+  /** Tool names that must never receive unmasked SECRET/OTP/CARD/SSN values. */
+  readonly secretMaskedTools?: ReadonlySet<string>;
 }): ChatMiddleware<unknown, typeof toolApproval> {
   const prepared = new Map<string, PreparedCall>();
   return {
@@ -56,8 +58,11 @@ export function tanstackPolicy(deps: {
           const definition = deps.tools[call.function.name];
           if (definition === undefined) throw new Error('POLICY_DENIED: this tool is not offered.');
           const rawInput: unknown = JSON.parse(call.function.arguments);
+          const maskSecrets = deps.secretMaskedTools?.has(call.function.name) === true;
           const resolvedInput =
-            deps.vault === undefined ? rawInput : deps.vault.resolveValue(rawInput);
+            deps.vault === undefined
+              ? rawInput
+              : deps.vault.resolveValue(rawInput, maskSecrets ? { maskSecrets: true } : undefined);
           const args = JsonSchema.parse(
             await parseToolInput(definition.inputSchema, resolvedInput),
           );
