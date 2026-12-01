@@ -202,10 +202,127 @@ describe.skipIf(!process.env['DATABASE_URL'])(
           bridgePort: null,
           lastError: null,
           keepRunningUntil: null,
+          // The old provider's start history describes a machine this one
+          // never had; carrying it over is what reconciliation reads as a
+          // started computer whose runtime went missing.
+          lastStartedAt: null,
+          lastActiveAt: null,
         });
         expect(provider.workspaces.get(id)).toMatchObject({ exists: true, ok: true });
         expect(provider.provisionCalls).toBe(2);
         expect(provider.createCalls).toBe(0);
+      });
+
+      it('returns to storage this provider still has for the computer', async () => {
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        // It ran here before the deployment switched away and back.
+        provider.history.set(id, { referenced: false, runtimeCreatedAt: Date.now() - 86_400_000 });
+        await prisma.sandbox.update({
+          where: { id },
+          data: {
+            provider: elsewhere,
+            state: 'RUNNING',
+            pausePending: true,
+            sessionId: null,
+            containerId: 'runtime-vm',
+            vncPort: 1,
+            lastStartedAt: null,
+            lastError: 'from the other provider',
+          },
+        });
+
+        await workspaces.ensure(userId, bot.id);
+
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+          workspacePending: false,
+          pausePending: false,
+          sessionId: id,
+          containerId: null,
+          vncPort: null,
+          lastError: null,
+        });
+        expect(provider.provisionCalls).toBe(1);
+      });
+
+      it('returns to a machine this provider still has even where machines are allocated on start', async () => {
+        provider.workspaceOnFirstStart = true;
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        // A saved machine or snapshot this provider can bring back.
+        provider.workspaces.set(id, { exists: true, ok: true, volumeName: id });
+        await prisma.sandbox.update({
+          where: { id },
+          data: { provider: elsewhere, workspacePending: false, state: 'UNHEALTHY', sessionId: id },
+        });
+
+        await workspaces.ensure(userId, bot.id);
+
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+          workspacePending: false,
+        });
+        expect(provider.provisionCalls).toBe(0);
+      });
+
+      it('moves a computer whose start lease has lapsed', async () => {
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        provider.workspaces.delete(id);
+        const stale = new Date(Date.now() - 600_000);
+        await prisma.sandbox.update({
+          where: { id },
+          data: { provider: elsewhere, state: 'STARTING', lastStartedAt: stale, lastActiveAt: stale },
+        });
+
+        await workspaces.ensure(userId, bot.id);
+
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+        });
+      });
+
+      it('leaves a computer alone while its last bot is being deleted', async () => {
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        await prisma.sandbox.update({
+          where: { id },
+          data: { provider: elsewhere, lastStartedAt: new Date(Date.now() - 600_000) },
+        });
+        provider.existing = true;
+        let during: unknown = null;
+        provider.onDestroy = async () => {
+          await workspaces.ensure(userId, bot.id);
+          during = await prisma.sandbox.findUnique({ where: { id } });
+        };
+
+        await bots.remove(userId, bot.id);
+
+        expect(during).toMatchObject({ state: 'STARTING', provider: elsewhere });
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toBeNull();
+      });
+
+      it('stamps a never-started computer without asking any provider', async () => {
+        provider.workspaceOnFirstStart = true;
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        await prisma.sandbox.update({ where: { id }, data: { provider: null } });
+        const inspect = vi.spyOn(provider, 'inspectWorkspace');
+        try {
+          await workspaces.ensure(userId, bot.id);
+          expect(inspect).not.toHaveBeenCalled();
+        } finally {
+          inspect.mockRestore();
+        }
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          workspacePending: true,
+          state: 'STOPPED',
+        });
       });
 
       it('defers allocation to the first start where the workspace is the machine', async () => {
@@ -269,6 +386,26 @@ describe.skipIf(!process.env['DATABASE_URL'])(
           containerId: 'live',
         });
         expect(provider.provisionCalls).toBe(1);
+      });
+
+      it('asks the provider about an unrecorded computer once per pass', async () => {
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        await prisma.sandbox.update({
+          where: { id },
+          data: { provider: null, state: 'STOPPED', sessionId: id, lastStartedAt: new Date() },
+        });
+        const inspect = vi.spyOn(provider, 'inspectWorkspace');
+        try {
+          await workspaces.ensure(userId, bot.id);
+          expect(inspect).toHaveBeenCalledTimes(1);
+        } finally {
+          inspect.mockRestore();
+        }
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+        });
       });
 
       it('starts over a computer from before providers were recorded when its machine is not here', async () => {

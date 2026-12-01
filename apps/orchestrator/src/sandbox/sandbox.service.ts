@@ -620,6 +620,9 @@ export class SandboxService implements OnApplicationBootstrap, OnModuleDestroy {
     await renewing.finish();
     return this.settle(target, lease, {
       state: 'RUNNING',
+      // Whatever brought it up — a start, or a snapshot restore that never
+      // passed through the workspace check — it now runs on this provider.
+      provider: this.provider.providerId,
       workspacePending: false,
       pausePending: false,
       // The clock starts here, so a sandbox that has just come up gets a full

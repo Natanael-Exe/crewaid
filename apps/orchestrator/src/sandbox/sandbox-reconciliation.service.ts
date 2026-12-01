@@ -122,6 +122,9 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
 
       for (const row of rows) {
         if (row.workspacePending || row.pausePending) continue;
+        // A computer recorded on another provider is not missing a runtime
+        // here; it has yet to move, and moving it is the workspace pass's job.
+        if (row.provider !== null && row.provider !== this.provider.providerId) continue;
         if (observedMachines.has(row.id) || row.state === 'ERROR') {
           continue;
         }
@@ -159,7 +162,7 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
     }
   }
 
-  private async adopt(row: Sandbox | null, runtime: SandboxRuntimeObservation): Promise<void> {
+  private async adopt(seen: Sandbox | null, runtime: SandboxRuntimeObservation): Promise<void> {
     const machineId = runtime.botId;
     const sessionId = runtime.sessionId;
     if (machineId === null || sessionId === null) return;
@@ -167,6 +170,11 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
     // machine, so a null row here is unreachable. It stays typed as nullable
     // because `chooseRuntime` and the diagnostics below still take one, and a
     // silent return is a better answer than creating a machine with no owner.
+    if (seen === null) return;
+    // Read again rather than trust the sweep's snapshot: the workspace pass
+    // may have moved this computer onto this provider since, and claiming
+    // against the old state would leave the runtime found here untracked.
+    const row = await this.prisma.sandbox.findUnique({ where: { id: seen.id } });
     if (row === null || row.pausePending) return;
     if (row.state === 'STARTING' && isFreshStart(row)) return;
 
@@ -179,6 +187,8 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
         // Early Runtime deployments could leave running machines in ERROR.
         await this.settle(machineId, lease, {
           state: 'UNHEALTHY',
+          // Found here, so it lives here, whatever the row said before.
+          provider: this.provider.providerId,
           pausePending: true,
           containerId: runtime.containerId,
           lastError: row.lastError,
@@ -195,6 +205,7 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
         if (session !== null && runtime.running) await session.stop();
         await this.settle(machineId, lease, {
           state: 'STOPPED',
+          provider: this.provider.providerId,
           sessionId,
           containerId: runtime.containerId,
           vncPort: null,
@@ -214,6 +225,7 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
       ]);
       await this.settle(machineId, lease, {
         state: 'RUNNING',
+        provider: this.provider.providerId,
         workspacePending: false,
         sessionId: session.id,
         containerId: session.containerId,
@@ -306,7 +318,15 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
     }
 
     const updated = await this.prisma.sandbox.updateManyAndReturn({
-      where: { id: row.id, state: row.state, lastStartedAt: row.lastStartedAt },
+      // `provider` too: the workspace pass may have moved this computer onto
+      // this provider since the sweep read it, leaving state and lease as they
+      // were, and that computer is fresh, not missing its runtime.
+      where: {
+        id: row.id,
+        state: row.state,
+        lastStartedAt: row.lastStartedAt,
+        provider: row.provider,
+      },
       data: {
         state: 'UNHEALTHY',
         ...(clearContainer ? { containerId: null } : {}),
