@@ -43,9 +43,17 @@ describe('macOS packaging identity', () => {
       expect(args).not.toContain('-c.mac.identity=null');
       // An ad-hoc signature cannot authenticate an automatic update.
       expect(args).toContain('-c.extraMetadata.crewaid.macSigned=false');
-      expect(args).not.toContain('-c.mac.notarize=true');
     },
   );
+
+  it('never turns electron-builder’s own notarization back on; scripts/notarize.mjs owns it', async () => {
+    vi.stubEnv('CSC_LINK', 'certificate-fixture.p12');
+    vi.stubEnv('APPLE_API_KEY', 'key-fixture.p8');
+    vi.stubEnv('APPLE_API_KEY_ID', 'key-id-fixture');
+    vi.stubEnv('APPLE_API_ISSUER', 'issuer-fixture');
+    const args = await packageEdition('cloud');
+    expect(args.some((arg) => arg.startsWith('-c.mac.notarize'))).toBe(false);
+  });
 
   it('does not forward an empty certificate variable, which electron-builder reads as a path', async () => {
     vi.stubEnv('CSC_LINK', '');
@@ -65,15 +73,21 @@ describe('macOS packaging identity', () => {
     expect(args).toContain('-c.extraMetadata.crewaid.macSigned=true');
   });
 
-  it('notarizes only when both the Developer ID and App Store Connect key are supplied', async () => {
+  it('hands the App Store Connect key to the notarize hook only with a Developer ID', async () => {
+    const notaryVars = ['APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER'];
+    const childEnv = () =>
+      (vi.mocked(spawnSync).mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv }).env;
     vi.stubEnv('APPLE_API_KEY', 'key-fixture.p8');
     vi.stubEnv('APPLE_API_KEY_ID', 'key-id-fixture');
     vi.stubEnv('APPLE_API_ISSUER', 'issuer-fixture');
-    expect(await packageEdition('cloud')).not.toContain('-c.mac.notarize=true');
+    // Apple rejects an ad-hoc signature, so an ad-hoc build must not submit one.
+    await packageEdition('cloud');
+    for (const name of notaryVars) expect(childEnv()).not.toHaveProperty(name);
 
     vi.resetModules();
     vi.mocked(spawnSync).mockClear();
     vi.stubEnv('CSC_LINK', 'certificate-fixture.p12');
-    expect(await packageEdition('cloud')).toContain('-c.mac.notarize=true');
+    await packageEdition('cloud');
+    for (const name of notaryVars) expect(childEnv()[name]).not.toBe(undefined);
   });
 });

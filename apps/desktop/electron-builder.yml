@@ -44,6 +44,13 @@ electronFuses:
   enableNodeCliInspectArguments: false
   onlyLoadAppFromAsar: true
 
+# Notarizes and staples each signed macOS app before the DMG and update zip are
+# built from it, when the App Store Connect key is in the environment (see the
+# file for why this is not electron-builder's built-in notarization). Relative
+# to the working directory, which scripts/package.mjs already requires to be
+# apps/desktop for --config.
+afterSign: ./scripts/notarize.mjs
+
 mac:
   category: public.app-category.developer-tools
   icon: resources/icon.icns
@@ -52,6 +59,9 @@ mac:
   # and microphone declaration. Ad-hoc builds still require right-click → Open
   # and cannot install updates by themselves (D-153).
   darkModeSupport: true
+  # Off explicitly: electron-builder otherwise notarizes whenever APPLE_API_KEY
+  # is set, waiting on Apple with no time limit. The afterSign hook above does it.
+  notarize: false
   # D-221: the microphone. The usage string is what macOS shows when voice
   # first asks; the entitlement is what lets a hardened, signed build ask.
   entitlements: resources/entitlements.mac.plist
