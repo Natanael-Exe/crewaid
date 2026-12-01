@@ -61,6 +61,52 @@ export function policyHash(value: unknown): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+/**
+ * Normalize common shell command variations before substring `argMatch` checks.
+ *
+ * This is a static guardrail so routine spacing, path prefixes, or split/long flags
+ * (e.g. `rm -r -f`, `rm -Rf`, `curl ... |sh`, `bash <(...)`, `sudo\t...`) match the
+ * standard destructive rules instead of slipping past literal substrings. It is not
+ * a security sandbox — the container boundary is what contains shell execution.
+ */
+export function normalizeShellCommandForPolicy(command: string): string {
+  let out = command.replace(/\s+/g, ' ').trim();
+  // Strip common absolute binary prefixes before sensitive commands.
+  out = out.replace(/(^|[;&|(\s])(?:\/(?:usr\/)?(?:s?bin)\/)(rm|sudo|mkfs\S*|dd|shutdown|reboot|sh|bash)\b/g, '$1$2');
+  // Normalize pipe into shell with optional path or env wrapper and arbitrary spacing.
+  out = out.replace(/\|\s*(?:(?:\/usr\/bin\/)?env\s+)?(?:\/(?:usr\/)?bin\/)?(bash|sh)\b/g, '| $1');
+  // Normalize process substitution into an interpreter (`bash <(curl ...)` / `sh <(...)`).
+  out = out.replace(/(^|[;&|\s])(bash|sh)\s+<\(/g, '$1| $2 <(');
+  // Normalize `rm` recursive+force variations (`rm -r -f`, `rm -f -r`, `rm -Rf`, `rm --recursive --force`).
+  out = out.replace(
+    /\brm\s+((?:-(?:-recursive|-force|[a-zA-Z]+)\s+)+)/g,
+    (match, flagRun: string) => {
+      const tokens = flagRun.trim().split(/\s+/);
+      let hasRecursive = false;
+      let hasForce = false;
+      for (const token of tokens) {
+        if (token === '--recursive') hasRecursive = true;
+        else if (token === '--force') hasForce = true;
+        else if (token.startsWith('-') && !token.startsWith('--')) {
+          if (/[rR]/.test(token)) hasRecursive = true;
+          if (/f/.test(token)) hasForce = true;
+        }
+      }
+      return hasRecursive && hasForce ? `rm -rf ${flagRun}` : match;
+    },
+  );
+  return out;
+}
+
+function normalizedShellArgs(name: string, args: Json): string | null {
+  if (name !== 'shell' || args === null || typeof args !== 'object' || Array.isArray(args)) {
+    return null;
+  }
+  const command = (args as Record<string, Json>)['command'];
+  if (typeof command !== 'string') return null;
+  return normalizeShellCommandForPolicy(command);
+}
+
 export function assessPolicy(input: {
   readonly name: string;
   readonly args: Json;
@@ -105,12 +151,15 @@ export function assessPolicy(input: {
   const rules = AutoReviewRulesSchema.safeParse(snapshot.rules);
   if (!rules.success) return { decision: 'ask', source: 'unreadable-rules', binding };
   const serialized = JSON.stringify(args);
+  const normalizedShell = normalizedShellArgs(name, args);
   const ruleIndex = rules.data.findIndex(
     (rule) =>
       (rule.toolPattern.endsWith('*')
         ? name.startsWith(rule.toolPattern.slice(0, -1))
         : name === rule.toolPattern) &&
-      (rule.argMatch === undefined || serialized.includes(rule.argMatch)),
+      (rule.argMatch === undefined ||
+        serialized.includes(rule.argMatch) ||
+        (normalizedShell !== null && normalizedShell.includes(rule.argMatch))),
   );
   const matched = rules.data[ruleIndex];
   if (matched?.decision === 'deny') return { decision: 'deny', source: 'rule', binding, ruleIndex };

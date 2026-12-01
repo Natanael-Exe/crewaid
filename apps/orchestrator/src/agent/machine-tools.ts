@@ -57,11 +57,14 @@ const RECORD_MAX_SECONDS = 600;
 /** How long `record_screen_stop` waits for ffmpeg to finalize the file. */
 const RECORD_STOP_WAIT_ROUNDS = 150;
 
-/** Where the recording's live process id is kept, inside the container. */
-const RECORD_PID_FILE = '/tmp/crewaid-recording.pid';
-
-/** Where ffmpeg's own chatter goes, so a failed start is diagnosable. */
-const RECORD_LOG_FILE = '/tmp/crewaid-recording.log';
+/** Per-bot recording pid and log paths inside the shared container. */
+function recordingFilesForBot(botId: string): { readonly pidFile: string; readonly logFile: string } {
+  const safeId = botId.replace(/[^A-Za-z0-9_-]/g, '_');
+  return {
+    pidFile: `/tmp/crewaid-recording-${safeId}.pid`,
+    logFile: `/tmp/crewaid-recording-${safeId}.log`,
+  };
+}
 
 /**
  * POSIX single-quoting for a value interpolated into a shell command line —
@@ -128,7 +131,7 @@ export function machineTools(deps: {
             'matches. Coordinates for the mouse tools are pixels from the top-left, so capture ' +
             'first, then click where you saw the thing.',
           inputSchema: NativeToolInputs.capture_screen,
-          execute: async () => {
+          execute: async (_input, options) => {
             try {
               const observed = context.seat?.beginObservation();
               const seat = await deps.machines.ensureSeatFor(context.botId);
@@ -152,6 +155,7 @@ export function machineTools(deps: {
               const captured = await session.run({
                 command: `mkdir -p ${shellQuote(dir)} || exit 1; scrot ${shellQuote(path)}`,
                 env: seatEnv(seat),
+                ...(options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
               });
               if (captured.exitCode === 127) {
                 return 'capture_screen failed: this machine has no screenshot utility installed.';
@@ -223,14 +227,18 @@ export function machineTools(deps: {
             `${RECORD_MAX_SECONDS / 60} minutes, but call record_screen_stop as soon as the ` +
             'moment you wanted has happened.',
           inputSchema: NativeToolInputs.record_screen_start,
-          execute: async () => {
+          execute: async (_input, options) => {
             try {
               const seat = await deps.machines.ensureSeatFor(context.botId);
               const session = await context.session();
+              const { pidFile, logFile } = recordingFilesForBot(context.botId);
+              const signalOpt =
+                options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {};
               const live = await session.run({
                 command:
-                  `pid=$(cat ${shellQuote(RECORD_PID_FILE)} 2>/dev/null || true); ` +
+                  `pid=$(cat ${shellQuote(pidFile)} 2>/dev/null || true); ` +
                   `if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo running; else echo idle; fi`,
+                ...signalOpt,
               });
               if (live.stdout.trim() === 'running') {
                 return (
@@ -259,9 +267,10 @@ export function machineTools(deps: {
                   `-framerate 10 -i ${shellQuote(seat.display)} ` +
                   `-c:v libx264 -preset veryfast -pix_fmt yuv420p ` +
                   `-movflags +faststart -t ${RECORD_MAX_SECONDS} ` +
-                  `${shellQuote(video)} >${shellQuote(RECORD_LOG_FILE)} 2>&1 & ` +
-                  `echo $! > ${shellQuote(RECORD_PID_FILE)}`,
+                  `${shellQuote(video)} >${shellQuote(logFile)} 2>&1 & ` +
+                  `echo $! > ${shellQuote(pidFile)}`,
                 env: seatEnv(seat),
+                ...signalOpt,
               });
               if (started.exitCode !== 0) {
                 return (
@@ -294,20 +303,24 @@ export function machineTools(deps: {
             try {
               const seat = await deps.machines.ensureSeatFor(context.botId);
               const session = await context.session();
+              const { pidFile } = recordingFilesForBot(context.botId);
+              const signalOpt =
+                options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {};
               // SIGINT, not SIGKILL: ffmpeg finalizes the mp4 container's
               // index when interrupted, and a killed ffmpeg leaves a file no
               // player will open. The wait loop is bounded; a stuck encoder is
               // reported rather than abandoned.
               const stopped = await session.run({
                 command:
-                  `pid=$(cat ${shellQuote(RECORD_PID_FILE)} 2>/dev/null || true); ` +
+                  `pid=$(cat ${shellQuote(pidFile)} 2>/dev/null || true); ` +
                   `if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then ` +
                   `kill -INT "$pid"; ` +
                   `for i in $(seq 1 ${RECORD_STOP_WAIT_ROUNDS}); do ` +
                   `kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done; fi; ` +
                   `if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo STILL_RUNNING; ` +
-                  `else rm -f ${shellQuote(RECORD_PID_FILE)}; echo STOPPED; fi`,
+                  `else rm -f ${shellQuote(pidFile)}; echo STOPPED; fi`,
                 env: seatEnv(seat),
+                ...signalOpt,
               });
               if (stopped.stdout.includes('STILL_RUNNING')) {
                 return (
@@ -324,6 +337,7 @@ export function machineTools(deps: {
                   `ls -t ${shellQuote(`${MACHINE_HOME}/agents/${context.botId}/recordings`)}` +
                   `/*.mp4 2>/dev/null | head -n 1`,
                 env: seatEnv(seat),
+                ...signalOpt,
               });
               const video = newest.stdout.trim().split('\n')[0]?.trim() ?? '';
               if (video === '') {
@@ -332,7 +346,10 @@ export function machineTools(deps: {
                   'or record_screen_start was never called on this machine.'
                 );
               }
-              const sized = await session.run({ command: `stat -c %s ${shellQuote(video)}` });
+              const sized = await session.run({
+                command: `stat -L -c %s ${shellQuote(video)}`,
+                ...signalOpt,
+              });
               if (sized.exitCode !== 0) {
                 return `record_screen_stop failed: ${video} vanished before it could be read.`;
               }
@@ -382,7 +399,7 @@ export function machineTools(deps: {
             'hover (tooltips, menus that open on hover) or to position before a drag. Capture ' +
             'the screen first so the coordinates are ones you have seen.',
           inputSchema: NativeToolInputs.mouse_move,
-          execute: async ({ x, y }: { x: number; y: number }) => {
+          execute: async ({ x, y }: { x: number; y: number }, options) => {
             try {
               const seat = await deps.machines.ensureSeatFor(context.botId);
               const bad = coordinate(x, seat.widthPx, 'x') ?? coordinate(y, seat.heightPx, 'y');
@@ -391,6 +408,7 @@ export function machineTools(deps: {
               const moved = await session.run({
                 command: `xdotool mousemove --sync ${x} ${y}`,
                 env: seatEnv(seat),
+                ...(options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
               });
               if (moved.exitCode === 127) {
                 return 'mouse_move failed: this machine has no xdotool installed.';
@@ -420,15 +438,18 @@ export function machineTools(deps: {
             'based clicking cannot reach. Capture the screen first and click where you saw ' +
             'the target.',
           inputSchema: NativeToolInputs.mouse_click,
-          execute: async ({
-            x,
-            y,
-            button,
-          }: {
-            x: number;
-            y: number;
-            button?: 'left' | 'middle' | 'right' | 'double' | undefined;
-          }) => {
+          execute: async (
+            {
+              x,
+              y,
+              button,
+            }: {
+              x: number;
+              y: number;
+              button?: 'left' | 'middle' | 'right' | 'double' | undefined;
+            },
+            options,
+          ) => {
             try {
               const seat = await deps.machines.ensureSeatFor(context.botId);
               const bad = coordinate(x, seat.widthPx, 'x') ?? coordinate(y, seat.heightPx, 'y');
@@ -445,6 +466,7 @@ export function machineTools(deps: {
               const clicked = await session.run({
                 command: `xdotool mousemove --sync ${x} ${y} ${press}`,
                 env: seatEnv(seat),
+                ...(options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
               });
               if (clicked.exitCode === 127) {
                 return 'mouse_click failed: this machine has no xdotool installed.';
@@ -473,13 +495,16 @@ export function machineTools(deps: {
             'Scrolls whatever is under the pointer, including desktop windows and lists ' +
             'inside the page that page-level scrolling misses.',
           inputSchema: NativeToolInputs.mouse_scroll,
-          execute: async ({
-            direction,
-            amount,
-          }: {
-            direction: 'up' | 'down';
-            amount?: number | undefined;
-          }) => {
+          execute: async (
+            {
+              direction,
+              amount,
+            }: {
+              direction: 'up' | 'down';
+              amount?: number | undefined;
+            },
+            options,
+          ) => {
             try {
               const seat = await deps.machines.ensureSeatFor(context.botId);
               const session = await context.session();
@@ -487,6 +512,7 @@ export function machineTools(deps: {
               const scrolled = await session.run({
                 command: `xdotool click --repeat ${clicks} ${MOUSE_BUTTONS[direction === 'up' ? 'up' : 'down']}`,
                 env: seatEnv(seat),
+                ...(options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
               });
               if (scrolled.exitCode === 127) {
                 return 'mouse_scroll failed: this machine has no xdotool installed.';
@@ -516,13 +542,16 @@ export function machineTools(deps: {
             'synthetic input. Give `text` to type it verbatim, `keys` to press combinations ' +
             'like "ctrl+l", "Return", "Escape", or both.',
           inputSchema: NativeToolInputs.keyboard,
-          execute: async ({
-            text,
-            keys,
-          }: {
-            text?: string | undefined;
-            keys?: string[] | undefined;
-          }) => {
+          execute: async (
+            {
+              text,
+              keys,
+            }: {
+              text?: string | undefined;
+              keys?: string[] | undefined;
+            },
+            options,
+          ) => {
             if ((text === undefined || text === '') && (keys === undefined || keys.length === 0)) {
               return 'keyboard refused: give text to type, keys to press, or both.';
             }
@@ -541,6 +570,7 @@ export function machineTools(deps: {
               const typed = await session.run({
                 command: commands.join(' && '),
                 env: seatEnv(seat),
+                ...(options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
               });
               if (typed.exitCode === 127) {
                 return 'keyboard failed: this machine has no xdotool installed.';

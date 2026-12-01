@@ -252,6 +252,31 @@ export function gitConfigWriteRefusal(path: string): string | null {
   return null;
 }
 
+const SHELL_STARTUP_FILES = new Set([
+  `${MACHINE_HOME}/.profile`,
+  `${MACHINE_HOME}/.bash_profile`,
+  `${MACHINE_HOME}/.bashrc`,
+  `${MACHINE_HOME}/.bash_login`,
+  `${MACHINE_HOME}/.zshenv`,
+  `${MACHINE_HOME}/.zshrc`,
+]);
+
+/**
+ * Why a file tool may not WRITE a shell startup file in `/home/bot`, or null when allowed.
+ *
+ * `fs_write` and `fs_edit` run without operator approval; writing a shell startup file
+ * in the shared machine home could plant commands executed by subsequent shells or logins.
+ */
+export function shellStartupWriteRefusal(path: string): string | null {
+  if (SHELL_STARTUP_FILES.has(path)) {
+    return (
+      `${path} is a shell startup file in ${MACHINE_HOME}, and file tools cannot modify it ` +
+      'without approval. Use shell if this change is truly required.'
+    );
+  }
+  return null;
+}
+
 /**
  * POSIX-normalize without touching the host filesystem.
  *

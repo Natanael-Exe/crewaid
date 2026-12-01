@@ -7,6 +7,7 @@ import { ATTACHMENT_MAX_BYTES } from '@crewaid/shared';
 import { SEAT_BUILTIN, CONTAINED_BUILTIN } from './tool-registry.js';
 import type { RegisteredTool, ToolContext } from './tool-registry.js';
 import type { DeliverableFiling } from '../work/file-deliverable.js';
+import { resolveWorkspacePath } from './workspace-paths.js';
 
 /**
  * `run_skill` and `attach_file`.
@@ -150,51 +151,57 @@ export function skillTools(deps: {
             options,
           ) => {
             const { path, note } = input;
+            const verdict = resolveWorkspacePath(
+              context.botId,
+              path,
+              context.groupId ?? null,
+              context.workingDirectory,
+            );
+            if (!verdict.ok) return `attach_file refused: ${verdict.reason}`;
+            const targetPath = verdict.path;
             try {
               // The REDUCED session. A tool cannot stop the sandbox or
               // change its network policy, and this is the object that makes
               // that true rather than a rule anyone has to remember.
               const session = await context.session();
 
-              // Size is checked BEFORE the bytes are read, not after. The
-              // attachment cap lives in `AttachmentsService.store`, which
-              // sees a Buffer — so without this the orchestrator allocates
-              // the whole file just to refuse it. The upload path is bounded
-              // before buffering by multer; this is that bound for
-              // the tool path. It matters because §7.3 makes the sandbox the
-              // untrusted side and D-039 gives it no fixed-size disk: a skill
-              // that writes a multi-GB file and then attaches it would
-              // otherwise ask this process for multi-GB of heap.
-              const sized = await session.run({ command: `stat -c %s ${shellQuote(path)}` });
+              // Size is checked BEFORE the bytes are read, following symlinks
+              // (`-L`) so a symlink to a large file cannot bypass the check.
+              const sized = await session.run({
+                command: `stat -L -c %s ${shellQuote(targetPath)}`,
+                ...(options.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
+              });
               if (sized.exitCode !== 0) {
-                return failure('attach_file', new Error(`no file at ${path}`));
+                return failure('attach_file', new Error(`no file at ${targetPath}`));
               }
               const size = Number.parseInt(String(sized.stdout).trim(), 10);
               if (Number.isFinite(size) && size > ATTACHMENT_MAX_BYTES) {
                 return failure(
                   'attach_file',
                   new Error(
-                    `${path} is ${size} bytes, over the ${ATTACHMENT_MAX_BYTES}-byte attachment limit`,
+                    `${targetPath} is ${size} bytes, over the ${ATTACHMENT_MAX_BYTES}-byte attachment limit`,
                   ),
                 );
               }
 
-              const bytes = await session.readBinaryFile({ path });
+              const bytes = await session.readBinaryFile({ path: targetPath });
               // null, not a throw, is how the session reports a path that is
               // not there — and a model that mistyped a path needs to be told
               // which path, not handed an empty attachment.
-              if (bytes === null) return failure('attach_file', new Error(`no file at ${path}`));
+              if (bytes === null) {
+                return failure('attach_file', new Error(`no file at ${targetPath}`));
+              }
               const buffer = Buffer.from(bytes);
               const stored = await deps.attachments.storeFromBot({
                 userId: context.userId,
                 // The host this call files under: the reply being
                 // composed, or this call's own tool result.
                 messageId: await context.attachmentHost(options.toolCallId),
-                filename: basename(path),
+                filename: basename(targetPath),
                 bytes: buffer,
                 filing: {
                   triggerMessageId: context.trigger.id,
-                  sourcePath: path,
+                  sourcePath: targetPath,
                   ...(note !== undefined && { summary: note }),
                   ...(input.taskId !== undefined && { taskId: input.taskId }),
                   ...(input.goalId !== undefined && { goalId: input.goalId }),

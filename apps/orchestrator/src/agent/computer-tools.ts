@@ -9,7 +9,12 @@ import { CONTAINED_BUILTIN, OBSERVING_BUILTIN, SENSITIVE_BUILTIN } from './tool-
 import type { RegisteredTool, ToolContext } from './tool-registry.js';
 import type { MachineSeatPort } from './machine-tools.js';
 import { seatEnv } from './seat-env.js';
-import { MACHINE_HOME, gitConfigWriteRefusal, resolveWorkspacePath } from './workspace-paths.js';
+import {
+  MACHINE_HOME,
+  gitConfigWriteRefusal,
+  resolveWorkspacePath,
+  shellStartupWriteRefusal,
+} from './workspace-paths.js';
 
 /**
  * The four computer built-ins: `screenshot`, `shell`,
@@ -400,7 +405,7 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
               const result = await session.run({
                 command:
                   `setsid timeout --kill-after=${SHELL_KILL_AFTER} ${SHELL_TIMEOUT_S}s ` +
-                  `bash -lc ${shellQuote(
+                  `bash -c ${shellQuote(
                     `mkdir -p ${shellQuote(ownArea)} && ` +
                       `cd ${shellQuote(startDir)} && ` +
                       taggedCommand(command, id),
@@ -559,6 +564,8 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
             if (!verdict.ok) return `fs_write refused: ${verdict.reason}`;
             const gitRefusal = gitConfigWriteRefusal(verdict.path);
             if (gitRefusal !== null) return `fs_write refused: ${gitRefusal}`;
+            const shellRefusal = shellStartupWriteRefusal(verdict.path);
+            if (shellRefusal !== null) return `fs_write refused: ${shellRefusal}`;
             const bytes = Buffer.byteLength(content, 'utf8');
             if (bytes > MAX_WRITE_BYTES) {
               // A model that meant to write a file this large has usually
