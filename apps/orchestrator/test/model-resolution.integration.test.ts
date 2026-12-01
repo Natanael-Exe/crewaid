@@ -179,6 +179,72 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       }
     });
 
+    describe('resolveUtility — the model background work runs on', () => {
+      async function ownerModelNamed(upstreamModelId: string): Promise<string> {
+        return (
+          await prisma.providerModel.create({
+            data: {
+              connectionId: ownerConnection,
+              upstreamModelId,
+              label: upstreamModelId,
+              contextWindow: 128_000,
+            },
+          })
+        ).id;
+      }
+
+      it('uses the account’s utility model when one is chosen', async () => {
+        const cheap = await ownerModelNamed('gpt-5-nano');
+        try {
+          await prisma.userSettings.create({
+            data: { userId: owner, defaultModelId: ownerModel, utilityModelId: cheap },
+          });
+          const resolved = await models.resolveUtility(owner);
+          expect(resolved.modelId).toBe(cheap);
+          expect(resolved.upstreamModelId).toBe('gpt-5-nano');
+        } finally {
+          await prisma.userSettings.deleteMany({ where: { userId: owner } });
+          await prisma.providerModel.delete({ where: { id: cheap } });
+        }
+      });
+
+      it('falls back to the default model on a server with no included models', async () => {
+        await prisma.userSettings.create({ data: { userId: owner, defaultModelId: ownerModel } });
+        const resolved = await models.resolveUtility(owner);
+        expect(resolved.modelId).toBe(ownerModel);
+      });
+
+      it('prefers the plan’s utility model over the default where the plan has one', async () => {
+        const connection = await prisma.providerConnection.create({
+          data: { userId: owner, kind: 'CREWAID', name: 'Crewaid' },
+        });
+        const utility = await prisma.providerModel.create({
+          data: {
+            connectionId: connection.id,
+            upstreamModelId: 'fixture/utility',
+            label: 'Utility',
+            contextWindow: 10_000,
+          },
+        });
+        const metered = new ScriptedAdapter();
+        const meter = {
+          ensureFor: vi.fn(),
+          textAdapter: vi.fn(async () => metered),
+          utilityUpstreamModelId: 'fixture/utility',
+        };
+        const withMeter = new ModelResolutionService(prisma, new CredentialService(prisma), meter);
+        try {
+          await prisma.userSettings.create({ data: { userId: owner, defaultModelId: ownerModel } });
+          const resolved = await withMeter.resolveUtility(owner);
+          expect(resolved.modelId).toBe(utility.id);
+          expect(meter.textAdapter).toHaveBeenCalledWith(owner, 'fixture/utility');
+        } finally {
+          await prisma.userSettings.deleteMany({ where: { userId: owner } });
+          await prisma.providerConnection.delete({ where: { id: connection.id } });
+        }
+      });
+    });
+
     it('never carries the credential on what it returns — D-083', () => {
       // A structural assertion, not a spot check: the key is consumed by
       // `buildTextAdapter` and there is no field on ResolvedTextModel it could

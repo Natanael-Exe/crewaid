@@ -1,4 +1,11 @@
-import type { BotStatus, Json, Locale, ModelErrorCode, ToolApprovalAnswer } from '@crewaid/shared';
+import type {
+  BotStatus,
+  Json,
+  Locale,
+  ModelErrorCode,
+  ReasoningEffort,
+  ToolApprovalAnswer,
+} from '@crewaid/shared';
 import type { AgentInstructionsInput } from '../agent-instructions.js';
 import type { ToolSet } from '../tool-contract.js';
 import type { DelegatedUsageReport } from '../tool-registry.js';
@@ -73,6 +80,8 @@ export type ExecutionRequest = {
    * different hit next turn changes nothing the provider has cached.
    */
   readonly turnContext?: string;
+  /** The bot's reasoning effort override; null/absent uses the standard default. */
+  readonly reasoningEffort?: ReasoningEffort | null;
   /** Connects delegated sub-loop tools (e.g. `code_task`) to the parent run's token accounting. */
   readonly bindDelegatedUsage?: (reporter: (usage: DelegatedUsageReport) => void) => void;
 };

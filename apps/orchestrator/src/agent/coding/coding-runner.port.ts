@@ -1,4 +1,4 @@
-import type { Locale } from '@crewaid/shared';
+import type { Locale, ReasoningEffort } from '@crewaid/shared';
 import type { ToolSandboxSession } from '@crewaid/sandbox-core';
 
 /**
@@ -122,6 +122,8 @@ export interface CodingInvocation {
   readonly parentModelRef: string;
   /** The coding model: `Bot.codingModelId`, else `UserSettings.codingModelId`; null means `parentModelRef`. */
   readonly codingModelRef: string | null;
+  /** The bot's reasoning effort override; null means the coding default. */
+  readonly reasoningEffort?: ReasoningEffort | null;
   readonly maxSteps: number;
   readonly maxDurationMs: number;
   readonly maxTokens: number;

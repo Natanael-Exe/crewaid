@@ -27,7 +27,12 @@ import {
   SandboxSchema,
   SkillSchema,
 } from './models.js';
-import { ApprovalModeSchema, AutoReviewRulesSchema, ModelCapabilitiesSchema } from './agent.js';
+import {
+  ApprovalModeSchema,
+  AutoReviewRulesSchema,
+  ModelCapabilitiesSchema,
+  ReasoningEffortSchema,
+} from './agent.js';
 import {
   CreatableProviderKindSchema,
   ModelRefSchema,
@@ -142,6 +147,7 @@ export const CreateBotBodySchema = z.object({
   systemPrompt: z.string(),
   modelId: ModelRefSchema.optional(),
   codingModelId: CuidSchema.nullable().optional(),
+  reasoningEffort: ReasoningEffortSchema.nullable().optional(),
   autoReviewRules: AutoReviewRulesSchema.optional(),
   approvalMode: ApprovalModeSchema.optional(),
 });
@@ -158,6 +164,8 @@ export const UpdateBotBodySchema = z
     modelId: ModelRefSchema,
     /** Optional coding model override (`ProviderModel.id`), or null to inherit. */
     codingModelId: CuidSchema.nullable(),
+    /** Reasoning effort override, or null for each kind of turn's default. */
+    reasoningEffort: ReasoningEffortSchema.nullable(),
     sortOrder: z.number().int(),
     pinned: z.boolean(),
     hiddenFromSidebar: z.boolean(),
@@ -1140,6 +1148,7 @@ export const UpdateUserSettingsBodySchema = z
   .object({
     defaultModelId: CuidSchema.nullable(),
     codingModelId: CuidSchema.nullable(),
+    utilityModelId: CuidSchema.nullable(),
     language: LocaleSchema.nullable(),
     timezone: KnownTimezoneSchema.nullable(),
     systemLanguage: LocaleSchema.nullable(),

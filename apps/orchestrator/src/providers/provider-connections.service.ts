@@ -277,6 +277,7 @@ export class ProviderConnectionsService {
           userId,
           defaultModelId: null,
           codingModelId: null,
+          utilityModelId: null,
           language: null,
           timezone: null,
           systemLanguage: null,
@@ -299,13 +300,25 @@ export class ProviderConnectionsService {
         throw new BadRequestException('coding model must support tool calling');
       }
     }
+    if (input.utilityModelId !== undefined && input.utilityModelId !== null) {
+      // Summaries are plain text in and out, so any owned model will do.
+      await this.findOwnedModel(userId, input.utilityModelId);
+    }
     // Every field follows the same rule: absent leaves it alone, null clears
     // it. Spread per field so a body naming one setting cannot reset another.
-    const { defaultModelId, codingModelId, language, timezone, systemLanguage, systemTimezone } =
-      input;
+    const {
+      defaultModelId,
+      codingModelId,
+      utilityModelId,
+      language,
+      timezone,
+      systemLanguage,
+      systemTimezone,
+    } = input;
     const changes = {
       ...(defaultModelId !== undefined && { defaultModelId }),
       ...(codingModelId !== undefined && { codingModelId }),
+      ...(utilityModelId !== undefined && { utilityModelId }),
       ...(language !== undefined && { language }),
       ...(timezone !== undefined && { timezone }),
       ...(systemLanguage !== undefined && { systemLanguage }),

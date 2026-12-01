@@ -25,7 +25,7 @@ import {
   SnakeCaseSchema,
   TimezoneSchema,
 } from './primitives.js';
-import { ApprovalModeSchema, AutoReviewRulesSchema } from './agent.js';
+import { ApprovalModeSchema, AutoReviewRulesSchema, ReasoningEffortSchema } from './agent.js';
 import { ModelRefSchema } from './providers.js';
 
 /**
@@ -108,6 +108,8 @@ export const BotSchema = z.object({
    * falls back to this bot's `modelId`.
    */
   codingModelId: CuidSchema.nullable().optional(),
+  /** Reasoning effort override; null/omitted uses each kind of turn's default. */
+  reasoningEffort: ReasoningEffortSchema.nullable().optional(),
   status: BotStatusSchema,
   sortOrder: z.number().int(),
   pinned: z.boolean(),

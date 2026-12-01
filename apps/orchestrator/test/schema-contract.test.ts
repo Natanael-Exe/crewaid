@@ -163,6 +163,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'modelId',
     // D-241: optional per-bot coding model override for `code_task`.
     'codingModelId',
+    // D-245: per-bot reasoning effort override.
+    'reasoningEffort',
     'status',
     'sortOrder',
     'pinned',
@@ -759,6 +761,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'defaultModelId',
     // D-241: optional account-wide coding model for `code_task`.
     'codingModelId',
+    // D-245: the model background work runs on.
+    'utilityModelId',
     'language',
     'timezone',
     'systemLanguage',
