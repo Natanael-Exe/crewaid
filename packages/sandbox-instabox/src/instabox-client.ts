@@ -27,6 +27,7 @@ import {
   type Machine,
   type MachineState,
   type SandboxInfo,
+  type Snapshot,
 } from '@insforge/instabox-sdk';
 import { Client as SshClient, type ClientChannel } from 'ssh2';
 
@@ -62,6 +63,32 @@ export interface InstaboxCreateSpec {
   readonly vcpus?: number;
   readonly memoryMiB?: number;
   readonly autoSuspendMs?: number;
+}
+
+export interface InstaboxCreateFromSnapshotSpec {
+  readonly name: string;
+  readonly metadata: Readonly<Record<string, string>>;
+  readonly autoSuspendMs?: number;
+}
+
+export type InstaboxSnapshotStatus = 'pending' | 'ready' | 'failed';
+
+/** The subset of an Instabox snapshot record this provider reads. */
+export interface InstaboxSnapshot {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | null;
+  readonly sourceMachineId: string;
+  readonly status: InstaboxSnapshotStatus;
+  readonly sizeBytes: number | null;
+  /** Unix milliseconds. */
+  readonly createdAt: number;
+}
+
+export interface InstaboxCreateSnapshotSpec {
+  readonly name: string;
+  readonly description?: string;
+  readonly rootOnly?: boolean;
 }
 
 export interface InstaboxExecResult {
@@ -108,8 +135,23 @@ export interface InstaboxApi {
   list(metadata: Readonly<Record<string, string>>): Promise<InstaboxMachine[]>;
   /** Creates a sandbox with `vault: false` and answers once it is running. */
   create(spec: InstaboxCreateSpec): Promise<InstaboxMachine>;
+  /** Creates a sandbox from a ready snapshot with `vault: false` and answers once running. */
+  createFromSnapshot(
+    snapshotId: string,
+    spec: InstaboxCreateFromSnapshotSpec,
+  ): Promise<InstaboxMachine>;
+  /** Renames a sandbox in place in any state. */
+  rename(id: string, name: string): Promise<void>;
   /** Replaces the sandbox's metadata atomically without waking a paused VM. */
   setMetadata(id: string, metadata: Readonly<Record<string, string>>): Promise<void>;
+  /** Lists all private snapshots on the account. */
+  listSnapshots(): Promise<InstaboxSnapshot[]>;
+  /** Fetches a snapshot by ID; null when missing. */
+  getSnapshot(id: string): Promise<InstaboxSnapshot | null>;
+  /** Creates a snapshot of the VM's disks (root + `/data`). */
+  createSnapshot(id: string, spec: InstaboxCreateSnapshotSpec): Promise<InstaboxSnapshot>;
+  /** Deletes a snapshot; missing snapshots succeed. */
+  deleteSnapshot(id: string): Promise<void>;
   /** Suspends memory and disks (`POST /suspend`). */
   pause(id: string): Promise<void>;
   /** Resumes a suspended VM from memory or starts a stopped VM from disk. */
@@ -272,45 +314,28 @@ export class SdkInstaboxApi implements InstaboxApi {
     });
 
   create = (spec: InstaboxCreateSpec): Promise<InstaboxMachine> =>
+    translated(() => this.#createSandbox(spec.template, spec));
+
+  createFromSnapshot = (
+    snapshotId: string,
+    spec: InstaboxCreateFromSnapshotSpec,
+  ): Promise<InstaboxMachine> => translated(() => this.#createSandbox(snapshotId, spec));
+
+  rename = (id: string, name: string): Promise<void> =>
     translated(async () => {
-      const baseOpts = {
-        ...this.#conn,
-        name: spec.name,
-        metadata: { ...spec.metadata },
-        // Hard rule: never inject the operator's personal Instabox Vault into
-        // customer VMs. Omitting org `secrets` leaves none selected either.
-        vault: false as const,
-        ...(spec.vcpus !== undefined ? { vcpus: spec.vcpus } : {}),
-        ...(spec.memoryMiB !== undefined ? { memMiB: spec.memoryMiB } : {}),
-      };
-
-      const wantNoAutoSuspend = spec.autoSuspendMs === 0 && !this.#autoSuspendDisableUnsupported;
-      const createOpts =
-        spec.autoSuspendMs !== undefined && (spec.autoSuspendMs !== 0 || wantNoAutoSuspend)
-          ? { ...baseOpts, autoSuspendMs: spec.autoSuspendMs }
-          : baseOpts;
-
-      let sbx: Sandbox;
-      try {
-        sbx = await Sandbox.create(spec.template, createOpts);
-      } catch (error: unknown) {
-        // Free-tier orgs fix idle auto-suspend to 30 minutes and refuse `0`.
-        // Fall back to the plan's default idle window when no custom size was requested.
-        if (
-          wantNoAutoSuspend &&
-          spec.vcpus === undefined &&
-          spec.memoryMiB === undefined &&
-          isAutoSuspendRejection(error)
-        ) {
-          this.#autoSuspendDisableUnsupported = true;
-          sbx = await Sandbox.create(spec.template, baseOpts);
-        } else {
-          throw error;
-        }
+      const response = await fetch(`${this.#apiUrl}/v1/machines/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${this.#apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        throw await parseHttpError(response);
       }
-
-      this.#sandboxes.set(sbx.sandboxId, sbx);
-      return machineOfInfo(await sbx.getInfo());
+      this.#sandboxes.delete(id);
     });
 
   setMetadata = (id: string, metadata: Readonly<Record<string, string>>): Promise<void> =>
@@ -318,6 +343,88 @@ export class SdkInstaboxApi implements InstaboxApi {
       const sbx = await this.#sandbox(id);
       await sbx.setMetadata({ ...metadata });
     });
+
+  listSnapshots = (): Promise<InstaboxSnapshot[]> =>
+    translated(async () => {
+      const snapshots = await Sandbox.listSnapshots(this.#conn);
+      return snapshots.map(snapshotOf);
+    });
+
+  getSnapshot = (id: string): Promise<InstaboxSnapshot | null> =>
+    translated(async () => {
+      try {
+        return snapshotOf(await Sandbox.getSnapshot(id, this.#conn));
+      } catch (error: unknown) {
+        if (isNotFoundError(error)) return null;
+        throw error;
+      }
+    });
+
+  createSnapshot = (id: string, spec: InstaboxCreateSnapshotSpec): Promise<InstaboxSnapshot> =>
+    translated(async () => {
+      const sbx = await this.#sandbox(id);
+      const created = await sbx.createSnapshot({
+        name: spec.name,
+        ...(spec.description !== undefined ? { description: spec.description } : {}),
+        ...(spec.rootOnly !== undefined ? { rootOnly: spec.rootOnly } : {}),
+      });
+      return snapshotOf(created);
+    });
+
+  deleteSnapshot = (id: string): Promise<void> =>
+    translated(async () => {
+      await Sandbox.deleteSnapshot(id, this.#conn);
+    });
+
+  async #createSandbox(
+    source: string,
+    spec: {
+      readonly name: string;
+      readonly metadata: Readonly<Record<string, string>>;
+      readonly vcpus?: number;
+      readonly memoryMiB?: number;
+      readonly autoSuspendMs?: number;
+    },
+  ): Promise<InstaboxMachine> {
+    const baseOpts = {
+      ...this.#conn,
+      name: spec.name,
+      metadata: { ...spec.metadata },
+      // Hard rule: never inject the operator's personal Instabox Vault into
+      // customer VMs. Omitting org `secrets` leaves none selected either.
+      vault: false as const,
+      ...(spec.vcpus !== undefined ? { vcpus: spec.vcpus } : {}),
+      ...(spec.memoryMiB !== undefined ? { memMiB: spec.memoryMiB } : {}),
+    };
+
+    const wantNoAutoSuspend = spec.autoSuspendMs === 0 && !this.#autoSuspendDisableUnsupported;
+    const createOpts =
+      spec.autoSuspendMs !== undefined && (spec.autoSuspendMs !== 0 || wantNoAutoSuspend)
+        ? { ...baseOpts, autoSuspendMs: spec.autoSuspendMs }
+        : baseOpts;
+
+    let sbx: Sandbox;
+    try {
+      sbx = await Sandbox.create(source, createOpts);
+    } catch (error: unknown) {
+      // Free-tier orgs fix idle auto-suspend to 30 minutes and refuse `0`.
+      // Fall back to the plan's default idle window when no custom size was requested.
+      if (
+        wantNoAutoSuspend &&
+        spec.vcpus === undefined &&
+        spec.memoryMiB === undefined &&
+        isAutoSuspendRejection(error)
+      ) {
+        this.#autoSuspendDisableUnsupported = true;
+        sbx = await Sandbox.create(source, baseOpts);
+      } else {
+        throw error;
+      }
+    }
+
+    this.#sandboxes.set(sbx.sandboxId, sbx);
+    return machineOfInfo(await sbx.getInfo());
+  }
 
   pause = (id: string): Promise<void> =>
     translated(async () => {
@@ -680,6 +787,28 @@ function machineOfInfo(info: SandboxInfo): InstaboxMachine {
     vault: info.vault,
     cooldownUntil: readOptionalStringField(raw, 'cooldownUntil'),
     maxRunMinutes: readOptionalNumberField(raw, 'maxRunMinutes'),
+  };
+}
+
+function snapshotOf(raw: Snapshot): InstaboxSnapshot {
+  const root = Number.isFinite(raw.rootSizeBytes) && raw.rootSizeBytes >= 0 ? raw.rootSizeBytes : 0;
+  const data =
+    raw.dataSizeBytes !== undefined && Number.isFinite(raw.dataSizeBytes) && raw.dataSizeBytes >= 0
+      ? raw.dataSizeBytes
+      : 0;
+  const total = root + data;
+  const parsedCreated = Date.parse(raw.createdAt);
+  const status: InstaboxSnapshotStatus =
+    raw.status === 'pending' ? 'pending' : raw.status === 'failed' ? 'failed' : 'ready';
+  return {
+    id: raw.id,
+    name: raw.name,
+    description:
+      raw.description !== undefined && raw.description.length > 0 ? raw.description : null,
+    sourceMachineId: raw.sourceMachineId,
+    status,
+    sizeBytes: total > 0 ? total : null,
+    createdAt: Number.isFinite(parsedCreated) ? parsedCreated : 0,
   };
 }
 

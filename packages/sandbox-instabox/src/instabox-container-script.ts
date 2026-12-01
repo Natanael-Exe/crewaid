@@ -357,6 +357,57 @@ export async function ensureContainer(
   return parseEnsureResult(result.stdout);
 }
 
+const LIST_PROFILES_PY = [
+  'import json, re',
+  'from pathlib import Path',
+  "home = Path('/home/bot')",
+  "safe = re.compile(r'[A-Za-z0-9_-]{1,64}')",
+  'names = set()',
+  "for root, needs_prefs in ((home / '.seats', False), (home / '.chrome', True)):",
+  '    if not root.is_dir() or root.is_symlink():',
+  '        continue',
+  '    for entry in root.iterdir():',
+  '        if entry.is_symlink() or not entry.is_dir():',
+  '            continue',
+  "        if needs_prefs and not (entry / 'Preferences').is_file():",
+  '            continue',
+  '        names.add(entry.name)',
+  "print(json.dumps(sorted(n for n in names if n != 'Default' and safe.fullmatch(n))))",
+].join('\n');
+
+/**
+ * Lists every non-Default browser profile present inside a running
+ * `crewaid-sandbox` container so snapshot restore can retire deleted bots'
+ * profiles before the restored VM becomes live.
+ */
+export async function listContainerBotProfiles(
+  api: InstaboxApi,
+  machineId: string,
+  abortSignal?: AbortSignal,
+): Promise<string[]> {
+  const cmd = [
+    'set -euo pipefail',
+    `docker exec -i -u bot ${CONTAINER_NAME} python3 -I - <<'PYEOF'`,
+    LIST_PROFILES_PY,
+    'PYEOF',
+  ].join('\n');
+
+  const result = await api.exec(machineId, cmd, {
+    timeoutMs: 30_000,
+    ...(abortSignal !== undefined ? { abortSignal } : {}),
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `could not list the restored machine's profiles: ${result.stderr.trim().slice(0, 300)}`,
+    );
+  }
+  const parsed: unknown = JSON.parse(result.stdout);
+  if (!Array.isArray(parsed) || !parsed.every((name): name is string => typeof name === 'string')) {
+    throw new Error("the restored machine's profile list was malformed");
+  }
+  return parsed.map(assertValidBotProfileId);
+}
+
 /**
  * Retires a bot's Chrome profile inside `/data/crewaid-home` by running the
  * sandbox image's `profiles.py retire <botId>` as UID 1000 (`bot`). Uses the
@@ -368,6 +419,7 @@ export async function retireContainerBotProfile(
   machineId: string,
   botId: string,
   fallbackImage: string,
+  abortSignal?: AbortSignal,
 ): Promise<void> {
   const safeBotId = assertValidBotProfileId(botId);
   const safeImage = assertValidImageRef(fallbackImage);
@@ -387,6 +439,7 @@ export async function retireContainerBotProfile(
       CREWAID_FALLBACK_IMAGE: safeImage,
     },
     timeoutMs: 30_000,
+    ...(abortSignal !== undefined ? { abortSignal } : {}),
   });
   if (result.exitCode !== 0) {
     throw new Error(

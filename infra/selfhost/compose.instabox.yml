@@ -71,7 +71,7 @@ services:
       ARTIFACT_R2_BUCKET: ${ARTIFACT_R2_BUCKET:-}
       # Fixed rather than read from .env: this file has no local Docker supervisor.
       SANDBOX_PROVIDER: instabox
-      INSTABOX_API_KEY: ${INSTABOX_API_KEY:?Set an Instabox API key with machines:read, machines:write and machines:delete}
+      INSTABOX_API_KEY: ${INSTABOX_API_KEY:?Set an Instabox API key with machines:read, machines:write, machines:delete, images:read, images:write and images:delete}
       SANDBOX_INSTABOX_IMAGE: ${SANDBOX_INSTABOX_IMAGE:-ghcr.io/natanael-exe/crewaid-sandbox:${CREWAID_VERSION}}
       SANDBOX_INSTABOX_TEMPLATE: ${SANDBOX_INSTABOX_TEMPLATE:-agent-browser}
       SANDBOX_INSTABOX_VCPU: ${SANDBOX_INSTABOX_VCPU:-}

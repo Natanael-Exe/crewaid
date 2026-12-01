@@ -48,12 +48,12 @@ function makeProvider(
 }
 
 describe('InstaboxSandboxProvider', () => {
-  it('declares v1 contract: workspaceOnFirstStart=true, no screenAccess, no snapshots', () => {
+  it('declares provider contract: workspaceOnFirstStart=true, snapshots supported, no screenAccess', () => {
     const provider = makeProvider(new FakeInstaboxApi());
     expect(provider.workspaceOnFirstStart).toBe(true);
     expect(provider.providerId).toBe('crewaid-instabox');
     expect('screenAccess' in provider).toBe(false);
-    expect('snapshots' in provider).toBe(false);
+    expect(provider.snapshots).toBeDefined();
   });
 
   it('createSession creates VM, writes browser seccomp & firewall, starts container with VM_RAM-1536, and forwards +10000 ports', async () => {

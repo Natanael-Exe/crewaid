@@ -37,6 +37,8 @@ import {
   SEAT_CDP_PORTS,
   SEAT_PORTS,
   bridgeExec,
+  type ComputerSnapshotObservation,
+  type ComputerSnapshots,
   type ContainerExecSpec,
   type ContainerPortBinding,
   type ContainerProcess,
@@ -56,6 +58,7 @@ import {
   type InstaboxApi,
   type InstaboxMachine,
   type InstaboxMachineState,
+  type InstaboxSnapshot,
   type InstaboxTunnel,
 } from './instabox-client.js';
 import {
@@ -63,6 +66,7 @@ import {
   assertValidImageRef,
   ensureContainer,
   installHostSetup,
+  listContainerBotProfiles,
   retireContainerBotProfile,
 } from './instabox-container-script.js';
 import {
@@ -74,8 +78,18 @@ import {
   IMAGE_ID_LABEL,
   IMAGE_LABEL,
   ORPHANED_AT_LABEL,
+  RESTORE_BACKUP_ROLE,
+  RESTORE_COMPUTER_LABEL,
+  RESTORE_READY_LABEL,
+  RESTORE_REPLACEMENT_LABEL,
+  RESTORE_SOURCE_LABEL,
+  RESTORE_STAGE_ROLE,
+  computerIdOfSnapshotName,
   hostPortFor,
+  restoreBackupNameFor,
+  restoreStageNameFor,
   sandboxNameFor,
+  snapshotNameFor,
 } from './instabox-labels.js';
 export * from './instabox-labels.js';
 
@@ -120,6 +134,10 @@ export interface InstaboxSandboxProviderOptions {
   readonly readyTimeoutMs?: number;
   /** How long to wait for the bridge before re-ensuring the container. */
   readonly relaunchMs?: number;
+  /** How often `snapshots.take()` polls a pending snapshot upload. */
+  readonly snapshotPollIntervalMs?: number;
+  /** Maximum time `snapshots.take()` waits for a pending snapshot upload. */
+  readonly snapshotTimeoutMs?: number;
   /** Seam for tests: resolves true when the bridge at `baseUrl` is healthy. */
   readonly bridgeProbe?: (baseUrl: string) => Promise<boolean>;
   /** Where non-fatal lifecycle warnings (e.g. skipped image upgrade on low disk) are written. */
@@ -138,12 +156,16 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
   readonly #memoryMiB: number | undefined;
   readonly #readyTimeoutMs: number;
   readonly #relaunchMs: number;
+  readonly #snapshotPollIntervalMs: number;
+  readonly #snapshotTimeoutMs: number;
   readonly #bridgeProbe: (baseUrl: string) => Promise<boolean>;
   readonly #log: (message: string) => void;
   /** One container object per Instabox machine, so its SSH tunnel is shared. */
   readonly #containers = new Map<string, InstaboxContainer>();
   /** Computer ID → Instabox machine ID, learned from creates and lists. */
   readonly #machineIds = new Map<string, string>();
+  /** Avoid spamming logs when a deployment's key has only `machines:*` scopes. */
+  #warnedMissingImageScope = false;
 
   constructor(options: InstaboxSandboxProviderOptions) {
     this.#image = assertValidImageRef(options.image);
@@ -156,6 +178,8 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
       new SdkInstaboxApi(options.apiUrl !== undefined ? { apiUrl: options.apiUrl } : {});
     this.#readyTimeoutMs = options.readyTimeoutMs ?? 180_000;
     this.#relaunchMs = options.relaunchMs ?? 20_000;
+    this.#snapshotPollIntervalMs = options.snapshotPollIntervalMs ?? 2_000;
+    this.#snapshotTimeoutMs = options.snapshotTimeoutMs ?? 600_000;
     this.#bridgeProbe = options.bridgeProbe ?? probeBridgeOverHttp;
     this.#log = options.log ?? ((message) => console.warn(message));
   }
@@ -187,6 +211,15 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
         });
       }
       if (options?.requireExistingWorkspace === true) {
+        const snapshot = await this.#readySnapshot(sessionId, { ignoreMissingScope: true });
+        if (snapshot !== null) {
+          return this.#recreateFromSnapshot(sessionId, snapshot, {
+            ...(options.snapshotProfiles === undefined
+              ? {}
+              : { snapshotProfiles: options.snapshotProfiles }),
+            ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+          });
+        }
         throw new HarnessError({
           message:
             `sandbox ${sessionId}: its workspace is missing. On Instabox the workspace is ` +
@@ -250,11 +283,14 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
   ): Promise<ContainerSandboxSession> =>
     this.#mapped(async () => {
       const { sessionId } = options;
-      const found = await this.#findComputer(sessionId);
+      let found = await this.#findComputer(sessionId, { includeRestoreStage: true });
       if (found === null) {
         throw new HarnessError({
           message: `sandbox ${sessionId}: no Instabox sandbox is named ${sandboxNameFor(sessionId)}`,
         });
+      }
+      if (found.metadata[COMPUTER_LABEL.key] === RESTORE_STAGE_ROLE) {
+        found = await this.#publishRestoreStage(found, sessionId);
       }
 
       const metadata: Record<string, string> = {
@@ -328,7 +364,7 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
   /** A handle without starting or waiting — for stop, destroy and inspect. */
   attachSession = async (options: { sessionId: string }): Promise<ContainerSandboxSession | null> =>
     this.#mapped(async () => {
-      const found = await this.#findComputer(options.sessionId);
+      const found = await this.#findComputer(options.sessionId, { includeRestoreStage: true });
       if (found === null) return null;
       return this.#sessionOver(options.sessionId, this.#containerFor(found.id));
     });
@@ -352,6 +388,112 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
       return { ok: true };
     });
 
+  // snapshots
+
+  readonly snapshots: ComputerSnapshots = {
+    inspect: (options) =>
+      this.#mapped(async (): Promise<ComputerSnapshotObservation> => {
+        const { current, pending, latestFailed } = await this.#reconcileSnapshots(
+          options.computerId,
+        );
+        const stages = await this.#api.list({
+          [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE,
+          [RESTORE_COMPUTER_LABEL]: options.computerId,
+        });
+        return {
+          snapshot:
+            current === null
+              ? null
+              : {
+                  takenAt: current.createdAt,
+                  sizeBytes: current.sizeBytes,
+                  expiresAt: null,
+                },
+          saving: pending !== null,
+          restoring: stages.some((stage) => stage.metadata[RESTORE_READY_LABEL] !== 'true'),
+          lastError: latestFailed === null ? null : 'The snapshot could not be saved.',
+        };
+      }),
+
+    take: (options) =>
+      this.#mapped(async () => {
+        const { computerId } = options;
+        let machine = await this.#findComputer(computerId, { includeRestoreStage: true });
+        if (machine === null) {
+          throw new HarnessError({ message: `computer ${computerId} has no machine to save` });
+        }
+        if (machine.metadata[COMPUTER_LABEL.key] === RESTORE_STAGE_ROLE) {
+          machine = await this.#publishRestoreStage(machine, computerId);
+        }
+        const { pending, latestFailed } = await this.#reconcileSnapshots(computerId);
+        options.abortSignal?.throwIfAborted();
+        if (pending !== null) {
+          throw new HarnessError({ message: `computer ${computerId} is already being saved` });
+        }
+        if (latestFailed !== null) {
+          await this.#api.deleteSnapshot(latestFailed.id);
+        }
+        options.abortSignal?.throwIfAborted();
+
+        // Instabox refuses snapshots on `suspended` VMs (409), and a clean
+        // shutdown flushes `/data/crewaid-home` Chrome SQLite state before
+        // object-storage sync. Close any open SSH tunnel first.
+        await this.#containerFor(machine.id).close();
+        if (machine.state !== 'stopped') {
+          await this.#api.stop(machine.id);
+        }
+        options.abortSignal?.throwIfAborted();
+
+        const created = await this.#api.createSnapshot(machine.id, {
+          name: snapshotNameFor(computerId),
+          description: 'Crewaid computer snapshot',
+        });
+        const settled =
+          created.status === 'pending'
+            ? await this.#awaitSnapshotReady(created.id, computerId, options.abortSignal)
+            : created;
+        if (settled.status !== 'ready') {
+          throw new HarnessError({
+            message: `computer ${computerId}: the snapshot was not saved (${settled.status})`,
+          });
+        }
+        options.abortSignal?.throwIfAborted();
+        // Delete superseded snapshots only now that the new copy is ready.
+        await this.#reconcileSnapshots(computerId);
+      }),
+
+    restore: (options) =>
+      this.#mapped(async () => {
+        const { computerId } = options;
+        const snapshot = await this.#readySnapshot(computerId);
+        if (snapshot === null) {
+          throw new HarnessError({ message: `computer ${computerId} has no snapshot to restore` });
+        }
+        options.abortSignal?.throwIfAborted();
+        await this.#discardUnverifiedStages(computerId);
+        options.abortSignal?.throwIfAborted();
+
+        let source = await this.#findComputer(computerId, { includeRestoreStage: true });
+        if (source === null) {
+          await this.#recreateFromSnapshot(computerId, snapshot, {
+            snapshotProfiles: () => Promise.resolve(options.keepProfiles),
+            leavePaused: options.leaveRunning !== true,
+            ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+          });
+          return;
+        }
+        if (source.metadata[COMPUTER_LABEL.key] === RESTORE_STAGE_ROLE) {
+          source = await this.#publishRestoreStage(source, computerId);
+        }
+        await this.#restoreOverExisting(source, snapshot, {
+          computerId,
+          keepProfiles: options.keepProfiles,
+          leavePaused: options.leaveRunning !== true,
+          ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+        });
+      }),
+  };
+
   // inventory and reconciliation
 
   listManagedSessions = async (): Promise<readonly ManagedSandboxObservation[]> =>
@@ -374,7 +516,7 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
     this.#mapped(async () => {
       const machine = await this.#api.get(options.containerId);
       if (machine === null) return;
-      if (!isComputer(machine)) {
+      if (!isComputer(machine) && machine.metadata[COMPUTER_LABEL.key] !== RESTORE_STAGE_ROLE) {
         throw new HarnessError({
           message: `Instabox sandbox ${options.containerId} is not a Crewaid computer`,
         });
@@ -411,8 +553,14 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
 
   inspectWorkspace = async (options: { botId: string }): Promise<WorkspaceObservation> =>
     this.#mapped(async () => {
-      const found = await this.#findComputer(options.botId);
-      return found === null ? { exists: false } : { exists: true, ok: true, volumeName: found.id };
+      const found = await this.#findComputer(options.botId, { includeRestoreStage: true });
+      if (found !== null) return { exists: true, ok: true, volumeName: found.id };
+      // With its VM gone, a ready snapshot is the saved workspace, and the next
+      // start recreates the VM from it.
+      const snapshot = await this.#readySnapshot(options.botId, { ignoreMissingScope: true });
+      return snapshot === null
+        ? { exists: false }
+        : { exists: true, ok: true, volumeName: snapshot.id };
     });
 
   /** Read from VM metadata only — never wakes a paused computer. */
@@ -420,7 +568,7 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
     botId: string;
   }): Promise<{ referenced: boolean; runtimeCreatedAt: number | null }> =>
     this.#mapped(async () => {
-      const found = await this.#findComputer(options.botId);
+      const found = await this.#findComputer(options.botId, { includeRestoreStage: true });
       if (found === null) throw new Error('Workspace is missing; refusing to recreate storage');
       const runtimeCreatedAt = parseTime(found.metadata[FIRST_START_LABEL]);
       return {
@@ -430,9 +578,29 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
     });
 
   listWorkspaces = async (): Promise<readonly { botId: string }[]> =>
-    this.#mapped(async () =>
-      (await this.#computers()).map(({ computerId }) => ({ botId: computerId })),
-    );
+    this.#mapped(async () => {
+      const [machines, snapshots] = await Promise.all([
+        this.#computers(),
+        this.#listSnapshotsSafe(),
+      ]);
+      const ids = new Set(machines.map(({ computerId }) => computerId));
+      const snapshotComputers = new Set<string>();
+      for (const snapshot of snapshots) {
+        const computerId = computerIdOfSnapshotName(snapshot.name);
+        if (computerId === null) continue;
+        ids.add(computerId);
+        snapshotComputers.add(computerId);
+      }
+      // Clean up any superseded snapshots left behind by an interrupted save.
+      for (const computerId of snapshotComputers) {
+        await this.#reconcileSnapshots(computerId, { ignoreMissingScope: true }).catch(
+          (error: unknown) => {
+            this.#log(`computer ${computerId}: snapshot cleanup will retry: ${String(error)}`);
+          },
+        );
+      }
+      return [...ids].map((botId) => ({ botId }));
+    });
 
   /**
    * Retention sweep answered purely from VM metadata: the orphan clock lives in
@@ -445,8 +613,15 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
     retentionMs: number;
   }): Promise<'absent' | 'in-use' | 'retained' | 'deleted'> =>
     this.#mapped(async () => {
-      const found = await this.#findComputer(options.botId);
-      if (found === null) return 'absent';
+      const found = await this.#findComputer(options.botId, { includeRestoreStage: true });
+      if (found === null) {
+        // A computer deleted after its VM was lost has only its snapshot left.
+        if (options.orphaned) {
+          await this.#deleteSnapshots(options.botId, { ignoreMissingScope: true });
+        }
+        return 'absent';
+      }
+      await this.#retainRestoreBackups(options.botId, found);
 
       const first = parseTime(found.metadata[ORPHANED_AT_LABEL]);
       if (!options.orphaned) {
@@ -464,10 +639,12 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
           ...found.metadata,
           [ORPHANED_AT_LABEL]: String(options.now),
         });
-        return options.retentionMs <= 0 ? this.#deleteOrphan(found.id) : 'retained';
+        return options.retentionMs <= 0
+          ? this.#deleteOrphan(found.id, options.botId)
+          : 'retained';
       }
       if (options.now - first < options.retentionMs) return 'retained';
-      return this.#deleteOrphan(found.id);
+      return this.#deleteOrphan(found.id, options.botId);
     });
 
   /**
@@ -478,7 +655,7 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
   retireBotProfile = async (options: { computerId: string; botId: string }): Promise<void> =>
     this.#mapped(async () => {
       const safeBotId = assertValidBotProfileId(options.botId);
-      const found = await this.#findComputer(options.computerId);
+      const found = await this.#findComputer(options.computerId, { includeRestoreStage: true });
       if (found === null) throw new Error('Workspace is missing; cannot retire profile');
 
       const priorState = found.state;
@@ -530,7 +707,10 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
    * Instabox's API rate limits. A VM's ID never changes, so only a miss (first
    * sight in this process, or the VM gone) lists, and only Crewaid's computers.
    */
-  async #findComputer(computerId: string): Promise<InstaboxMachine | null> {
+  async #findComputer(
+    computerId: string,
+    options: { readonly includeRestoreStage?: boolean } = {},
+  ): Promise<InstaboxMachine | null> {
     const name = sandboxNameFor(computerId);
     const knownId = this.#machineIds.get(computerId);
     if (knownId !== undefined) {
@@ -540,18 +720,75 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
     }
     const listed = await this.#api.list({ [COMPUTER_LABEL.key]: COMPUTER_LABEL.value });
     const found = listed.find((machine) => machine.name === name && isComputer(machine)) ?? null;
-    if (found !== null) this.#machineIds.set(computerId, found.id);
-    return found;
+    if (found !== null) {
+      this.#machineIds.set(computerId, found.id);
+      return found;
+    }
+    if (options.includeRestoreStage !== true) return null;
+    return this.#findVerifiedRestoreStage(computerId);
+  }
+
+  async #findVerifiedRestoreStage(computerId: string): Promise<InstaboxMachine | null> {
+    const canonicalName = sandboxNameFor(computerId);
+    const stages = await this.#api.list({
+      [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE,
+      [RESTORE_COMPUTER_LABEL]: computerId,
+    });
+    const verified: InstaboxMachine[] = [];
+    for (const stage of stages) {
+      if (stage.metadata[RESTORE_READY_LABEL] !== 'true') continue;
+      if (stage.name === canonicalName) {
+        verified.push(stage);
+        continue;
+      }
+      const sourceId = stage.metadata[RESTORE_SOURCE_LABEL];
+      const source = sourceId === undefined ? null : await this.#api.get(sourceId);
+      if (
+        source !== null &&
+        (source.name === restoreBackupNameFor(source.id) || source.name === canonicalName) &&
+        source.metadata[COMPUTER_LABEL.key] === RESTORE_BACKUP_ROLE &&
+        source.metadata[RESTORE_COMPUTER_LABEL] === computerId &&
+        source.metadata[RESTORE_REPLACEMENT_LABEL] === stage.id
+      ) {
+        verified.push(stage);
+      }
+    }
+    if (verified.length === 1) return verified[0] ?? null;
+    const backups = await this.#api.list({
+      [COMPUTER_LABEL.key]: RESTORE_BACKUP_ROLE,
+      [RESTORE_COMPUTER_LABEL]: computerId,
+    });
+    if (backups.length > 0 || verified.length > 1) {
+      throw new HarnessError({
+        message: `computer ${computerId}: restore recovery is incomplete; saved workspaces were preserved`,
+      });
+    }
+    return null;
   }
 
   async #computers(): Promise<{ computerId: string; machine: InstaboxMachine }[]> {
     const listed = await this.#api.list({ [COMPUTER_LABEL.key]: COMPUTER_LABEL.value });
-    const computers = listed.filter(isComputer).map((machine) => ({
-      computerId: machine.name.slice(COMPUTER_NAME_PREFIX.length),
-      machine,
-    }));
-    for (const { computerId, machine } of computers) this.#machineIds.set(computerId, machine.id);
-    return computers;
+    const byComputer = new Map<string, InstaboxMachine>();
+    for (const machine of listed) {
+      if (!isComputer(machine)) continue;
+      const computerId = machine.name.slice(COMPUTER_NAME_PREFIX.length);
+      byComputer.set(computerId, machine);
+      this.#machineIds.set(computerId, machine.id);
+    }
+    const stages = await this.#api.list({ [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE });
+    for (const stage of stages) {
+      const computerId = stage.metadata[RESTORE_COMPUTER_LABEL];
+      if (
+        computerId === undefined ||
+        byComputer.has(computerId) ||
+        stage.metadata[RESTORE_READY_LABEL] !== 'true'
+      ) {
+        continue;
+      }
+      const recovered = await this.#findVerifiedRestoreStage(computerId);
+      if (recovered !== null) byComputer.set(computerId, recovered);
+    }
+    return [...byComputer].map(([computerId, machine]) => ({ computerId, machine }));
   }
 
   #forgetMachine(machineId: string): void {
@@ -561,7 +798,10 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
     }
   }
 
-  async #deleteOrphan(machineId: string): Promise<'absent' | 'in-use' | 'deleted'> {
+  async #deleteOrphan(
+    machineId: string,
+    computerId: string,
+  ): Promise<'absent' | 'in-use' | 'deleted'> {
     // Recheck immediately before delete: a computer started since the sweep's
     // first read is in use, whatever its metadata clock says.
     const current = await this.#api.get(machineId);
@@ -570,7 +810,428 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
     await this.#containerFor(machineId).close();
     this.#forgetMachine(machineId);
     await this.#api.delete(machineId);
+    // Nothing of a deleted computer stays billed.
+    await this.#deleteSnapshots(computerId, { ignoreMissingScope: true });
     return 'deleted';
+  }
+
+  // snapshot helpers
+
+  async #listSnapshotsSafe(): Promise<InstaboxSnapshot[]> {
+    try {
+      return await this.#api.listSnapshots();
+    } catch (error: unknown) {
+      if (isMissingImageScopeError(error)) {
+        this.#warnMissingImageScope();
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  async #reconcileSnapshots(
+    computerId: string,
+    options: { readonly ignoreMissingScope?: boolean } = {},
+  ): Promise<{
+    current: InstaboxSnapshot | null;
+    pending: InstaboxSnapshot | null;
+    latestFailed: InstaboxSnapshot | null;
+  }> {
+    let all: InstaboxSnapshot[];
+    try {
+      all = await this.#api.listSnapshots();
+    } catch (error: unknown) {
+      if (options.ignoreMissingScope === true && isMissingImageScopeError(error)) {
+        this.#warnMissingImageScope();
+        return { current: null, pending: null, latestFailed: null };
+      }
+      throw error;
+    }
+
+    const mine = all
+      .filter((snap) => computerIdOfSnapshotName(snap.name) === computerId)
+      .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+
+    const ready = mine.filter((snap) => snap.status === 'ready');
+    const pending = mine.filter((snap) => snap.status === 'pending');
+    const failed = mine.filter((snap) => snap.status === 'failed');
+
+    const current = ready[0] ?? null;
+    const latestPending = pending[0] ?? null;
+    const latestFailed =
+      failed[0] !== undefined && (current === null || failed[0].createdAt >= current.createdAt)
+        ? failed[0]
+        : null;
+
+    // Delete superseded ready snapshots and obsolete failed captures.
+    for (const stale of ready.slice(1)) {
+      await this.#api.deleteSnapshot(stale.id);
+    }
+    for (const staleFail of failed) {
+      if (staleFail.id !== latestFailed?.id) {
+        await this.#api.deleteSnapshot(staleFail.id);
+      }
+    }
+
+    return { current, pending: latestPending, latestFailed };
+  }
+
+  async #readySnapshot(
+    computerId: string,
+    options: { readonly ignoreMissingScope?: boolean } = {},
+  ): Promise<InstaboxSnapshot | null> {
+    return (await this.#reconcileSnapshots(computerId, options)).current;
+  }
+
+  async #deleteSnapshots(
+    computerId: string,
+    options: { readonly ignoreMissingScope?: boolean } = {},
+  ): Promise<void> {
+    let all: InstaboxSnapshot[];
+    try {
+      all = await this.#api.listSnapshots();
+    } catch (error: unknown) {
+      if (options.ignoreMissingScope === true && isMissingImageScopeError(error)) {
+        this.#warnMissingImageScope();
+        return;
+      }
+      throw error;
+    }
+    for (const snap of all) {
+      if (computerIdOfSnapshotName(snap.name) !== computerId) continue;
+      try {
+        await this.#api.deleteSnapshot(snap.id);
+      } catch (error: unknown) {
+        if (options.ignoreMissingScope === true && isMissingImageScopeError(error)) {
+          this.#warnMissingImageScope();
+          return;
+        }
+        throw error;
+      }
+    }
+  }
+
+  async #awaitSnapshotReady(
+    snapshotId: string,
+    computerId: string,
+    abortSignal?: AbortSignal,
+  ): Promise<InstaboxSnapshot> {
+    const deadline = Date.now() + this.#snapshotTimeoutMs;
+    for (;;) {
+      abortSignal?.throwIfAborted();
+      const observed = await this.#api.getSnapshot(snapshotId);
+      if (observed === null) {
+        throw new HarnessError({
+          message: `computer ${computerId}: snapshot ${snapshotId} disappeared while saving`,
+        });
+      }
+      if (observed.status !== 'pending') return observed;
+      if (Date.now() > deadline) {
+        throw new HarnessError({
+          message: `computer ${computerId}: snapshot ${snapshotId} did not finish within ${this.#snapshotTimeoutMs}ms`,
+        });
+      }
+      await delay(this.#snapshotPollIntervalMs);
+    }
+  }
+
+  async #discardUnverifiedStages(computerId: string): Promise<void> {
+    const stages = await this.#api.list({
+      [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE,
+      [RESTORE_COMPUTER_LABEL]: computerId,
+    });
+    for (const stage of stages) {
+      if (stage.metadata[RESTORE_READY_LABEL] === 'true') continue;
+      await this.#containerFor(stage.id).close();
+      this.#forgetMachine(stage.id);
+      await this.#api.delete(stage.id);
+    }
+  }
+
+  async #retainRestoreBackups(computerId: string, canonical: InstaboxMachine): Promise<void> {
+    if (!isComputer(canonical)) return;
+    const backups = await this.#api.list({
+      [COMPUTER_LABEL.key]: RESTORE_BACKUP_ROLE,
+      [RESTORE_COMPUTER_LABEL]: computerId,
+    });
+    for (const backup of backups) {
+      if (backup.state === 'running') continue;
+      if (backup.metadata[RESTORE_REPLACEMENT_LABEL] !== canonical.id) continue;
+      const latest = await this.#api.get(backup.id);
+      if (latest !== null && latest.state !== 'running') {
+        await this.#containerFor(backup.id).close();
+        this.#forgetMachine(backup.id);
+        await this.#api.delete(backup.id);
+      }
+    }
+  }
+
+  async #prepareRestoredMachine(
+    machine: InstaboxMachine,
+    computerId: string,
+    options: {
+      readonly keepProfiles?: readonly string[];
+      readonly leavePaused?: boolean;
+      readonly abortSignal?: AbortSignal;
+    },
+  ): Promise<{ readonly session: ContainerSandboxSession; readonly imageId: string }> {
+    const container = this.#containerFor(machine.id);
+    await installHostSetup(this.#api, machine.id, options.abortSignal);
+    const ensured = await ensureContainer(this.#api, machine.id, {
+      image: this.#image,
+      containerMemoryMiB: containerMemoryFor(machine, this.#memoryMiB),
+      // Restored computers stay on the snapshot's image until a later pause/wake.
+      mode: 'keep',
+      ...(options.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
+    });
+    const session = this.#sessionOver(computerId, container);
+    await this.#awaitUsable(session, machine, computerId, options.abortSignal);
+    if (options.keepProfiles !== undefined) {
+      await this.#retireProfilesExcept(
+        machine.id,
+        options.keepProfiles,
+        machine.metadata[IMAGE_LABEL] ?? this.#image,
+        options.abortSignal,
+      );
+    }
+    options.abortSignal?.throwIfAborted();
+    if (options.leavePaused === true) {
+      await container.stop();
+    }
+    return { session, imageId: ensured.imageId };
+  }
+
+  async #retireProfilesExcept(
+    machineId: string,
+    keep: readonly string[],
+    fallbackImage: string,
+    abortSignal?: AbortSignal,
+  ): Promise<void> {
+    const existing = await listContainerBotProfiles(this.#api, machineId, abortSignal);
+    const kept = new Set(keep);
+    for (const profile of existing) {
+      if (kept.has(profile)) continue;
+      abortSignal?.throwIfAborted();
+      await retireContainerBotProfile(this.#api, machineId, profile, fallbackImage, abortSignal);
+    }
+  }
+
+  async #publishRestoreStage(
+    stage: InstaboxMachine,
+    computerId: string,
+    imageId?: string,
+  ): Promise<InstaboxMachine> {
+    const canonicalName = sandboxNameFor(computerId);
+    const {
+      [RESTORE_COMPUTER_LABEL]: _computer,
+      [RESTORE_SOURCE_LABEL]: _source,
+      [RESTORE_READY_LABEL]: _ready,
+      [RESTORE_REPLACEMENT_LABEL]: _replacement,
+      ...kept
+    } = stage.metadata;
+    const canonicalMetadata: Record<string, string> = {
+      ...kept,
+      [COMPUTER_LABEL.key]: COMPUTER_LABEL.value,
+      [ORPHANED_AT_LABEL]: 'none',
+      [FIRST_START_LABEL]:
+        parseTime(stage.metadata[FIRST_START_LABEL]) !== null
+          ? (stage.metadata[FIRST_START_LABEL] ?? String(Date.now()))
+          : String(Date.now()),
+      [IMAGE_LABEL]: stage.metadata[IMAGE_LABEL] ?? this.#image,
+      ...(imageId !== undefined ? { [IMAGE_ID_LABEL]: imageId } : {}),
+    };
+    if (stage.name !== canonicalName) {
+      // If a crash occurred between tagging the old VM as backup and renaming it
+      // aside, move the backup off the canonical name before publishing the stage.
+      const sourceId = stage.metadata[RESTORE_SOURCE_LABEL];
+      if (sourceId !== undefined) {
+        const source = await this.#api.get(sourceId);
+        if (
+          source !== null &&
+          source.name === canonicalName &&
+          source.metadata[COMPUTER_LABEL.key] === RESTORE_BACKUP_ROLE &&
+          source.metadata[RESTORE_REPLACEMENT_LABEL] === stage.id
+        ) {
+          await this.#api.rename(source.id, restoreBackupNameFor(source.id));
+        }
+      }
+      await this.#api.rename(stage.id, canonicalName);
+    }
+    await this.#api.setMetadata(stage.id, canonicalMetadata);
+    this.#machineIds.set(computerId, stage.id);
+    const promoted = await this.#api.get(stage.id);
+    if (promoted === null) {
+      throw new HarnessError({ message: `computer ${computerId}: restored VM disappeared` });
+    }
+    return promoted;
+  }
+
+  async #recreateFromSnapshot(
+    computerId: string,
+    snapshot: InstaboxSnapshot,
+    options: {
+      readonly snapshotProfiles?: () => Promise<readonly string[]>;
+      readonly leavePaused?: boolean;
+      readonly abortSignal?: AbortSignal;
+    },
+  ): Promise<ContainerSandboxSession> {
+    this.#log(`computer ${computerId}: recreating VM from snapshot ${snapshot.id}`);
+    options.abortSignal?.throwIfAborted();
+    await this.#discardUnverifiedStages(computerId);
+    options.abortSignal?.throwIfAborted();
+
+    const stageName = restoreStageNameFor(`recreate:${computerId}`, snapshot.id);
+    const stageMetadata: Record<string, string> = {
+      [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE,
+      [RESTORE_COMPUTER_LABEL]: computerId,
+      [RESTORE_READY_LABEL]: 'false',
+      [ORPHANED_AT_LABEL]: String(Date.now()),
+      [FIRST_START_LABEL]: String(Date.now()),
+      [IMAGE_LABEL]: this.#image,
+    };
+    const created = await this.#api.createFromSnapshot(snapshot.id, {
+      name: stageName,
+      metadata: stageMetadata,
+      autoSuspendMs: 0,
+    });
+    const container = this.#containerFor(created.id);
+    try {
+      const keepProfiles =
+        options.snapshotProfiles === undefined ? undefined : await options.snapshotProfiles();
+      const { session, imageId } = await this.#prepareRestoredMachine(created, computerId, {
+        ...(keepProfiles === undefined ? {} : { keepProfiles }),
+        ...(options.leavePaused === undefined ? {} : { leavePaused: options.leavePaused }),
+        ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+      });
+      options.abortSignal?.throwIfAborted();
+      // Publish only after readiness, profile retirement, and optional pause succeeded.
+      await this.#api.setMetadata(created.id, {
+        ...stageMetadata,
+        [RESTORE_READY_LABEL]: 'true',
+        [IMAGE_ID_LABEL]: imageId,
+      });
+      await this.#publishRestoreStage(
+        { ...created, metadata: { ...stageMetadata, [RESTORE_READY_LABEL]: 'true' } },
+        computerId,
+        imageId,
+      );
+      return session;
+    } catch (error: unknown) {
+      await container.close();
+      this.#forgetMachine(created.id);
+      if (!options.abortSignal?.aborted) {
+        const current = await this.#api.get(created.id).catch(() => null);
+        if (current?.name === stageName) {
+          await this.#api.delete(created.id).catch(() => undefined);
+        }
+      }
+      throw error;
+    }
+  }
+
+  async #restoreOverExisting(
+    source: InstaboxMachine,
+    snapshot: InstaboxSnapshot,
+    options: {
+      readonly computerId: string;
+      readonly keepProfiles: readonly string[];
+      readonly leavePaused: boolean;
+      readonly abortSignal?: AbortSignal;
+    },
+  ): Promise<void> {
+    const { computerId, abortSignal } = options;
+    const stageName = restoreStageNameFor(source.id, snapshot.id);
+    const stageMetadata: Record<string, string> = {
+      [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE,
+      [RESTORE_COMPUTER_LABEL]: computerId,
+      [RESTORE_SOURCE_LABEL]: source.id,
+      [RESTORE_READY_LABEL]: 'false',
+      [ORPHANED_AT_LABEL]: String(Date.now()),
+      [FIRST_START_LABEL]: source.metadata[FIRST_START_LABEL] ?? String(Date.now()),
+      [IMAGE_LABEL]: source.metadata[IMAGE_LABEL] ?? this.#image,
+    };
+
+    let stage: InstaboxMachine;
+    try {
+      stage = await this.#api.createFromSnapshot(snapshot.id, {
+        name: stageName,
+        metadata: stageMetadata,
+        autoSuspendMs: 0,
+      });
+    } catch (error: unknown) {
+      // Single-machine plans (e.g. Instabox Free tier, maxMachines=1) cannot hold
+      // both VMs at once. The ready snapshot is durable in object storage, so
+      // free the slot and recreate cleanly from the snapshot.
+      if (error instanceof InstaboxApiError && error.quotaExceeded) {
+        this.#log(
+          `computer ${computerId}: machine quota prevents staged restore; replacing ${source.id} from ready snapshot ${snapshot.id}`,
+        );
+        await this.#containerFor(source.id).close();
+        this.#forgetMachine(source.id);
+        await this.#api.delete(source.id);
+        await this.#recreateFromSnapshot(computerId, snapshot, {
+          snapshotProfiles: () => Promise.resolve(options.keepProfiles),
+          leavePaused: options.leavePaused,
+          ...(abortSignal === undefined ? {} : { abortSignal }),
+        });
+        return;
+      }
+      throw error;
+    }
+
+    const stageContainer = this.#containerFor(stage.id);
+    try {
+      const { imageId } = await this.#prepareRestoredMachine(stage, computerId, {
+        keepProfiles: options.keepProfiles,
+        leavePaused: options.leavePaused,
+        ...(abortSignal === undefined ? {} : { abortSignal }),
+      });
+      abortSignal?.throwIfAborted();
+      const verifiedMetadata: Record<string, string> = {
+        ...stageMetadata,
+        [RESTORE_READY_LABEL]: 'true',
+        [IMAGE_ID_LABEL]: imageId,
+      };
+      await this.#api.setMetadata(stage.id, verifiedMetadata);
+
+      // Swap: move the original VM aside as a backup, then publish the stage.
+      await this.#containerFor(source.id).close();
+      await this.#api.setMetadata(source.id, {
+        ...source.metadata,
+        [COMPUTER_LABEL.key]: RESTORE_BACKUP_ROLE,
+        [RESTORE_COMPUTER_LABEL]: computerId,
+        [RESTORE_REPLACEMENT_LABEL]: stage.id,
+        [ORPHANED_AT_LABEL]: String(Date.now()),
+      });
+      await this.#api.rename(source.id, restoreBackupNameFor(source.id));
+      abortSignal?.throwIfAborted();
+      await this.#publishRestoreStage({ ...stage, metadata: verifiedMetadata }, computerId, imageId);
+      this.#forgetMachine(source.id);
+      // Restore is committed; a failed backup delete retries during retention.
+      await this.#api.delete(source.id).catch((cleanup: unknown) => {
+        this.#log(`computer ${computerId}: restore backup cleanup will retry: ${String(cleanup)}`);
+      });
+    } catch (error: unknown) {
+      if (abortSignal?.aborted) throw error;
+      const canonical = await this.#api.findByName(sandboxNameFor(computerId)).catch(() => null);
+      if (canonical?.id === source.id) {
+        if (canonical.metadata[COMPUTER_LABEL.key] !== COMPUTER_LABEL.value) {
+          await this.#api.setMetadata(source.id, source.metadata).catch(() => undefined);
+        }
+        await stageContainer.close();
+        this.#forgetMachine(stage.id);
+        await this.#api.delete(stage.id).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  #warnMissingImageScope(): void {
+    if (this.#warnedMissingImageScope) return;
+    this.#warnedMissingImageScope = true;
+    this.#log(
+      'Instabox API key lacks images:read/images:write/images:delete scopes; snapshot features are unavailable until those scopes are granted.',
+    );
   }
 
   /**
@@ -630,7 +1291,7 @@ export class InstaboxSandboxProvider implements HarnessV1SandboxProvider {
           throw new HarnessSandboxAuthenticationError({
             message:
               'Instabox refused the API key. Check that it is set and has ' +
-              'machines:read, machines:write and machines:delete scopes.',
+              'machines:read, machines:write, machines:delete, images:read, images:write and images:delete scopes.',
             sandboxProviderId: this.providerId,
             cause: error,
           });
@@ -835,6 +1496,10 @@ class InstaboxContainer implements SandboxContainer {
 function containerMemoryFor(machine: InstaboxMachine, configuredMemoryMiB?: number): number {
   const vmMemoryMiB = machine.memoryMiB > 0 ? machine.memoryMiB : (configuredMemoryMiB ?? 8192);
   return Math.max(512, vmMemoryMiB - CONTAINER_MEMORY_RESERVE_MIB);
+}
+
+function isMissingImageScopeError(error: unknown): boolean {
+  return error instanceof InstaboxApiError && error.status === 403 && error.unauthorized;
 }
 
 function isComputer(machine: InstaboxMachine): boolean {
