@@ -672,6 +672,8 @@ model AgentTurn {
   workerId            String?
   leaseExpiresAt      DateTime?
   cancelRequested     Boolean?
+  /// Persisted "Stop and send" trigger message id that takes priority once this run releases its lease.
+  priorityTriggerId   String?
   detachedSince       DateTime?
   sandboxKey          String?
   // D-160: the paused run whose interrupts this continuation answered. A turn is

@@ -60,6 +60,8 @@ export class RunSettlementService {
     priorityTriggerId?: string,
   ): Promise<void> {
     try {
+      const effectivePriorityTriggerId =
+        priorityTriggerId ?? (await this.priorityTriggerForRun(lease));
       if (outcome.status === 'completed') {
         // Trigger voice synthesis detached so a waiting trigger starts without waiting on TTS.
         if (outcome.stoppedBy === undefined && outcome.stall === undefined) {
@@ -81,7 +83,7 @@ export class RunSettlementService {
             trigger.triggerMessageId,
             logger,
             runStored,
-            priorityTriggerId,
+            effectivePriorityTriggerId,
           )
         ) {
           // The waiting message took over, so this run's work stops here.
@@ -121,7 +123,7 @@ export class RunSettlementService {
             trigger.triggerMessageId,
             logger,
             runStored,
-            priorityTriggerId,
+            effectivePriorityTriggerId,
           )) &&
           (await this.continueAfterRetryableFailure(
             lease,
@@ -142,16 +144,16 @@ export class RunSettlementService {
         outcome.status === 'aborted' ? 'stopped' : 'failed',
         logger,
       );
-      // When this run was explicitly cancelled by "Stop and send", give the
-      // user's message immediate priority once the aborted run releases its lease.
-      if (outcome.status === 'aborted' && priorityTriggerId !== undefined) {
+      // Answer queued messages after non-retryable failures and after "Stop and send" aborts
+      // so a deferred message is never stranded once the previous run releases its lease.
+      if (outcome.status === 'failed' || effectivePriorityTriggerId !== undefined) {
         await this.answerWaitingTrigger(
           lease,
           bot,
           trigger.triggerMessageId,
           logger,
           runStored,
-          priorityTriggerId,
+          effectivePriorityTriggerId,
         );
       }
     } catch (error) {
@@ -160,6 +162,46 @@ export class RunSettlementService {
         detail: error instanceof Error ? error.message : 'unknown',
       });
     }
+  }
+
+  /** Wakes any queued/priority trigger after recovery settles an abandoned or cancelled run. */
+  async answerWaitingAfterRecovery(
+    lease: RunLease,
+    bot: TurnBot,
+    triggerMessageId: string,
+    logger: StructuredLogger,
+    runStored: StoredTriggerStarter,
+    priorityTriggerId?: string,
+  ): Promise<boolean> {
+    try {
+      return await this.answerWaitingTrigger(
+        lease,
+        bot,
+        triggerMessageId,
+        logger,
+        runStored,
+        priorityTriggerId,
+      );
+    } catch (error) {
+      logger.warn('turn.recovery.handoff.failed', {
+        detail: error instanceof Error ? error.message : 'unknown',
+      });
+      return false;
+    }
+  }
+
+  private async priorityTriggerForRun(lease: RunLease): Promise<string | undefined> {
+    if (typeof this.prisma.agentTurn?.findFirst !== 'function') return undefined;
+    const row = await this.prisma.agentTurn.findFirst({
+      where: {
+        id: lease.runId,
+        botId: lease.botId,
+        conversationId: lease.threadId,
+        bot: { userId: lease.userId },
+      },
+      select: { priorityTriggerId: true },
+    });
+    return row?.priorityTriggerId ?? undefined;
   }
 
   async postSystemMessage(botId: string, content: string): Promise<void> {
@@ -218,7 +260,6 @@ export class RunSettlementService {
         ],
       },
       orderBy: { sequence: 'desc' },
-      take: 10,
       select: { id: true, author: true, content: true, chainId: true, hopCount: true },
     });
     // A trigger deleted mid-run leaves no bound to compare against; fall back

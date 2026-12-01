@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -34,8 +35,9 @@ import {
 } from '../agent/persistence/run-lease.js';
 import { toTranscriptRow } from '../agent/persistence/transcript.js';
 import { InterruptStoreError } from '../agent/persistence/prisma-interrupt-store.js';
-import { RunEventLogError } from '../agent/persistence/run-event-log.js';
+import { RunEventLogError, type RunEventWakeups } from '../agent/persistence/run-event-log.js';
 import type { AdmittedTurn, ProducedTrigger } from './chat-run.types.js';
+import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import { RunProducerService } from './run-producer.service.js';
 import { RunRecoveryService, type RecoveryHooks } from './run-recovery.service.js';
 import { RunSettlementService } from './run-settlement.service.js';
@@ -75,12 +77,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       settled: Promise<void>;
     }
   >();
-  /**
-   * Maps a specifically cancelled `targetRunId` (from "Stop and send") to the
-   * persisted user message that should get immediate priority once that run
-   * releases its lease.
-   */
-  private readonly priorityTriggerByRun = new Map<string, string>();
+  private unsubscribeCancel: (() => void) | undefined;
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -90,6 +87,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     @Inject(RunProducerService) private readonly producer: RunProducerService,
     @Inject(RunSettlementService) private readonly settlement: RunSettlementService,
     @Inject(RunRecoveryService) private readonly recovery: RunRecoveryService,
+    @Optional() @Inject(RunEventWakeupsService) private readonly wakeups?: RunEventWakeups,
   ) {
     this.leases = new RunLeaseService(prisma);
   }
@@ -97,9 +95,17 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
   /** Register after imports initialize so background callers can reach this producer. */
   onModuleInit(): void {
     this.turns.use(this);
+    this.unsubscribeCancel = this.wakeups?.onCancel((signal) => {
+      const live = this.producing.get(signal.botId);
+      if (live === undefined || live.userId !== signal.userId) return;
+      if (signal.targetRunId !== undefined && live.runId !== signal.targetRunId) return;
+      live.controller.abort();
+    });
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.unsubscribeCancel?.();
+    this.unsubscribeCancel = undefined;
     await this.recovery.stop();
   }
 
@@ -210,42 +216,155 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException({ code: 'EMPTY_MESSAGE' });
 
     const interruptRunId = forwarded.data.interruptRunId;
-    const live = await this.liveState(userId, botId, threadId);
-    if (live.pendingInterrupts > 0)
-      throw new ConflictException({ code: 'THREAD_AWAITING_APPROVAL' });
-    // Target-run guard for "Stop and send": never cancel a different run if the
-    // bot already moved on. Preserve the message on the client and ask to retry.
-    if (
-      interruptRunId !== undefined &&
-      live.runningRunId !== null &&
-      live.runningRunId !== interruptRunId
-    ) {
-      throw new ConflictException({
-        code: 'TARGET_RUN_CHANGED',
-        activeRunId: live.runningRunId,
+    const row = alreadyStored
+      ? null
+      : toTranscriptRow(
+          { id, role: 'user', content },
+          { threadBotId: botId, runId: null },
+        );
+    if (row !== null && !row.ok) throw new BadRequestException({ code: 'INVALID_MESSAGE' });
+
+    // Lock Bot -> Conversation once so live-state check, message persistence,
+    // priority tagging, and run claim execute atomically without a TOCTOU window.
+    let admitted:
+      | {
+          readonly kind: 'deferred';
+          readonly stored: (Message & { attachments: Attachment[] }) | null;
+          readonly cancelTargetRunId?: string;
+        }
+      | {
+          readonly kind: 'joined';
+          readonly runId: string;
+          readonly stored: (Message & { attachments: Attachment[] }) | null;
+        }
+      | {
+          readonly kind: 'claimed';
+          readonly lease: RunLease;
+          readonly stored: (Message & { attachments: Attachment[] }) | null;
+        };
+    try {
+      admitted = await this.prisma.$transaction(async (tx) => {
+        const bots = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "Bot" WHERE id = ${botId} AND "userId" = ${userId} FOR UPDATE`;
+        if (bots.length !== 1) throw new NotFoundException();
+        const threads = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT c.id FROM "Conversation" c JOIN "Bot" b ON b.id = c."botId"
+          WHERE c.id = ${threadId} AND b.id = ${botId} AND b."userId" = ${userId} FOR UPDATE OF c`;
+        if (threads.length !== 1) throw new NotFoundException();
+
+        const running = await tx.agentTurn.findFirst({
+          where: { botId, conversationId: threadId, status: 'running', bot: { userId } },
+          select: { id: true },
+        });
+        const pendingInterrupts = await tx.runInterrupt.count({
+          where: {
+            conversationId: threadId,
+            userId,
+            status: 'pending',
+            run: { botId, bot: { userId } },
+          },
+        });
+        if (pendingInterrupts > 0)
+          throw new ConflictException({ code: 'THREAD_AWAITING_APPROVAL' });
+        if (
+          interruptRunId !== undefined &&
+          running !== null &&
+          running.id !== interruptRunId
+        ) {
+          throw new ConflictException({
+            code: 'TARGET_RUN_CHANGED',
+            activeRunId: running.id,
+          });
+        }
+
+        let stored: (Message & { attachments: Attachment[] }) | null = null;
+        if (row !== null && row.ok) {
+          let claimedAttachments: Attachment[] = [];
+          if (attachmentIds.length > 0) {
+            claimedAttachments = await tx.attachment.findMany({
+              where: {
+                id: { in: [...attachmentIds] },
+                messageId: null,
+                deliverable: null,
+                ownerId: userId,
+              },
+            });
+            if (claimedAttachments.length !== attachmentIds.length) throw new NotFoundException();
+          }
+          const message = await tx.message.create({
+            data: { conversationId: threadId, ...row.value },
+          });
+          if (attachmentIds.length > 0) {
+            await tx.attachment.updateMany({
+              where: {
+                id: { in: [...attachmentIds] },
+                ownerId: userId,
+                messageId: null,
+                deliverable: null,
+              },
+              data: { messageId: id },
+            });
+          }
+          stored = {
+            ...message,
+            attachments: claimedAttachments.map((attachment) => ({
+              ...attachment,
+              messageId: message.id,
+            })),
+          };
+        }
+
+        if (running !== null) {
+          const isStopAndSend = interruptRunId !== undefined && running.id === interruptRunId;
+          if (isStopAndSend) {
+            await tx.agentTurn.updateMany({
+              where: { id: running.id, botId, status: 'running', bot: { userId } },
+              data: { priorityTriggerId: id, cancelRequested: true },
+            });
+          }
+          return {
+            kind: 'deferred' as const,
+            stored,
+            ...(isStopAndSend ? { cancelTargetRunId: running.id } : {}),
+          };
+        }
+
+        const claimed = await this.leases.claimInTx(tx, {
+          userId,
+          botId,
+          threadId,
+          runId: params.runId,
+          triggerMessageId: id,
+        });
+        if (claimed.kind === 'joined') {
+          return { kind: 'joined' as const, runId: params.runId, stored };
+        }
+        return { kind: 'claimed' as const, lease: claimed.lease, stored };
       });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException({ code: 'MESSAGE_ID_TAKEN' });
+      }
+      throw this.ownershipFailure(error);
     }
-    // Store mid-run messages so the settling run answers them instead of refusing.
-    if (!alreadyStored) {
-      await this.storeTrigger({ userId, botId, threadId, id, content, attachmentIds });
+
+    if (admitted.stored !== null) {
+      this.events.emitCreated(botId, admitted.stored);
     }
-    if (live.runningRunId !== null) {
-      if (interruptRunId !== undefined && live.runningRunId === interruptRunId) {
-        this.priorityTriggerByRun.set(interruptRunId, id);
-        this.cancelTargetRun(userId, botId, interruptRunId);
+    if (admitted.kind === 'deferred') {
+      if (admitted.cancelTargetRunId !== undefined) {
+        this.cancelTargetRun(userId, botId, admitted.cancelTargetRunId);
       }
       return { kind: 'deferred' };
     }
-
-    const claimed = await this.claim(userId, botId, threadId, params.runId, id);
-    if (claimed.kind === 'joined') return { kind: 'joined', runId: params.runId };
-    void this.start(claimed.lease, bot, {
+    if (admitted.kind === 'joined') return { kind: 'joined', runId: admitted.runId };
+    void this.start(admitted.lease, bot, {
       triggerMessageId: id,
       triggerContent: content,
       chainId: null,
       hopCount: 0,
     });
-    return { kind: 'started', runId: claimed.lease.runId };
+    return { kind: 'started', runId: admitted.lease.runId };
   }
 
   /**
@@ -285,6 +404,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     const live = this.producing.get(botId);
     const stopped = live !== undefined && live.userId === userId;
     if (stopped) live.controller.abort();
+    this.wakeups?.publishCancel({ userId, botId });
     void this.recordCancel(userId, botId, stopped ? live : undefined).catch((error: unknown) => {
       this.logger.warn('chat.cancel.failed', {
         botId,
@@ -303,6 +423,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     const live = this.producing.get(botId);
     const matched = live !== undefined && live.userId === userId && live.runId === targetRunId;
     if (matched) live.controller.abort();
+    this.wakeups?.publishCancel({ userId, botId, targetRunId });
     void this.recordCancel(userId, botId, matched ? live : undefined, targetRunId).catch(
       (error: unknown) => {
         this.logger.warn('chat.cancel.target.failed', {
@@ -479,67 +600,6 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     return { runningRunId: running?.id ?? null, pendingInterrupts };
   }
 
-  /**
-   * Persists the user message and claims its attachments in one transaction
-   * before any run exists, then announces it so other open clients see it.
-   */
-  private async storeTrigger(input: {
-    readonly userId: string;
-    readonly botId: string;
-    readonly threadId: string;
-    readonly id: string;
-    readonly content: string;
-    readonly attachmentIds: readonly string[];
-  }): Promise<void> {
-    const row = toTranscriptRow(
-      { id: input.id, role: 'user', content: input.content },
-      { threadBotId: input.botId, runId: null },
-    );
-    if (!row.ok) throw new BadRequestException({ code: 'INVALID_MESSAGE' });
-    let stored: Message & { attachments: Attachment[] };
-    try {
-      stored = await this.prisma.$transaction(async (tx) => {
-        let claimed: Attachment[] = [];
-        if (input.attachmentIds.length > 0) {
-          // Only unclaimed uploads owned by this user may be attached.
-          claimed = await tx.attachment.findMany({
-            where: {
-              id: { in: [...input.attachmentIds] },
-              messageId: null,
-              deliverable: null,
-              ownerId: input.userId,
-            },
-          });
-          if (claimed.length !== input.attachmentIds.length) throw new NotFoundException();
-        }
-        const message = await tx.message.create({
-          data: { conversationId: input.threadId, ...row.value },
-        });
-        if (input.attachmentIds.length > 0) {
-          await tx.attachment.updateMany({
-            where: {
-              id: { in: [...input.attachmentIds] },
-              ownerId: input.userId,
-              messageId: null,
-              deliverable: null,
-            },
-            data: { messageId: input.id },
-          });
-        }
-        return {
-          ...message,
-          attachments: claimed.map((attachment) => ({ ...attachment, messageId: message.id })),
-        };
-      });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')
-        // Keep cross-thread id collisions opaque.
-        throw new ConflictException({ code: 'MESSAGE_ID_TAKEN' });
-      throw error;
-    }
-    this.events.emitCreated(input.botId, stored);
-  }
-
   private async claim(
     userId: string,
     botId: string,
@@ -663,8 +723,6 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     // Clear the producing entry before settlement so a handoff starts cleanly as a new run.
     const mine = this.producing.get(bot.id);
     if (mine?.runId === lease.runId) this.producing.delete(bot.id);
-    const priorityTriggerId = this.priorityTriggerByRun.get(lease.runId);
-    if (priorityTriggerId !== undefined) this.priorityTriggerByRun.delete(lease.runId);
     await this.settlement.settle(
       lease,
       bot,
@@ -673,7 +731,6 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       logger,
       (userId, nextBot, threadId, nextTrigger) =>
         this.runStored(userId, nextBot, threadId, nextTrigger),
-      priorityTriggerId,
     );
   }
 
@@ -706,6 +763,27 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     return {
       start: (lease, bot, trigger) => this.start(lease, bot, trigger),
       writeStatus: (botId, status) => this.writeStatus(botId, status),
+      onAbandonedSettled: async (lease, triggerMessageId, priorityTriggerId) => {
+        const bot = await this.prisma.bot.findFirst({
+          where: { id: lease.botId, userId: lease.userId },
+          select: TURN_BOT_SELECT,
+        });
+        if (bot === null) return;
+        const logger = this.logger.child({
+          botId: bot.id,
+          conversationId: lease.threadId,
+          runId: lease.runId,
+        });
+        await this.settlement.answerWaitingAfterRecovery(
+          lease,
+          bot,
+          triggerMessageId,
+          logger,
+          (userId, nextBot, threadId, nextTrigger) =>
+            this.runStored(userId, nextBot, threadId, nextTrigger),
+          priorityTriggerId ?? undefined,
+        );
+      },
     };
   }
 

@@ -56,120 +56,129 @@ export class RunLeaseService {
     options: { readonly recoverCancellation?: boolean } = {},
   ): Promise<RunClaim> {
     try {
-      return await this.prisma.$transaction(async (tx) => {
-        // Fixed bot -> conversation -> run lock order. Two threads of one bot
-        // cannot each acquire the unique active key while inspecting old work.
-        const bots = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM "Bot" WHERE id = ${input.botId} AND "userId" = ${input.userId}
-          FOR UPDATE`;
-        if (bots.length !== 1) throw new RunOwnershipError('RUN_NOT_OWNED');
-        await lockThread(tx, input);
-        const active = await tx.agentTurn.findFirst({
-          where: { activeKey: input.botId, botId: input.botId, bot: { userId: input.userId } },
-          select: { id: true },
-        });
-        if (active !== null && active.id !== input.runId) throw new RunOwnershipError('RUN_BUSY');
-        let run = await lockRun(tx, input, input.runId);
-        if (run === null) {
-          const pending = await tx.runInterrupt.count({
-            where: {
-              conversationId: input.threadId,
-              userId: input.userId,
-              status: 'pending',
-              run: { botId: input.botId, bot: { userId: input.userId } },
-            },
-          });
-          if (pending > 0) throw new RunOwnershipError('RUN_BUSY');
-          const trigger = await tx.message.findFirst({
-            where: {
-              id: input.triggerMessageId,
-              conversationId: input.threadId,
-              conversation: { bot: { userId: input.userId, id: input.botId } },
-            },
-            select: {
-              id: true,
-              author: true,
-              fromBotId: true,
-              runId: true,
-              parts: true,
-              createdAt: true,
-            },
-          });
-          const body = trigger === null ? undefined : fromTranscriptRow(trigger, input.botId);
-          if (!body?.ok || body.value?.role !== 'user')
-            throw new RunOwnershipError('RUN_NOT_OWNED');
-          await tx.agentTurn.createMany({
-            data: [
-              {
-                id: input.runId,
-                botId: input.botId,
-                conversationId: input.threadId,
-                triggerMessageId: input.triggerMessageId,
-              },
-            ],
-            skipDuplicates: true,
-          });
-          run = await lockRun(tx, input, input.runId);
-          // A global ID collision remains opaque; no foreign record is returned.
-          if (run === null) throw new RunOwnershipError('RUN_CONFLICT');
-        }
-        if (run.triggerMessageId !== input.triggerMessageId)
-          throw new RunOwnershipError('RUN_CONFLICT');
-        if (
-          run.status !== 'running' ||
-          (run.cancelRequested === true && options.recoverCancellation !== true)
-        )
-          return { kind: 'joined', run };
-        const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`;
-        if (clock === undefined) throw new Error('PostgreSQL clock unavailable.');
-        if (run.workerId !== null && run.leaseExpiresAt !== null && run.leaseExpiresAt > clock.now)
-          return { kind: 'joined', run };
-        // A canceled live owner acknowledges its own Stop. Once its lease
-        // expires, recovery must own that acknowledgement or the bot stays busy.
-        if (run.cancelRequested === true && run.workerId === null) return { kind: 'joined', run };
-        if ((run.workerId === null) !== (run.leaseExpiresAt === null))
-          throw new RunOwnershipError('STALE_WORKER');
-        // A legacy producer has no execution lease and cannot be reclaimed.
-        if (run.workerId === null && run.activeKey !== null)
-          throw new RunOwnershipError('RUN_BUSY');
-        const epoch = (run.driverEpoch ?? 0) + 1;
-        if (!Number.isSafeInteger(epoch) || epoch <= 0 || epoch > 2_147_483_647)
-          throw new RunOwnershipError('STALE_WORKER');
-        const workerId = randomUUID();
-        const claimed = await tx.agentTurn.updateMany({
-          where: {
-            id: input.runId,
-            botId: input.botId,
-            conversationId: input.threadId,
-            status: 'running',
-            bot: { userId: input.userId },
-          },
-          data: {
-            activeKey: input.botId,
-            driverEpoch: epoch,
-            workerId,
-            leaseExpiresAt: new Date(clock.now.getTime() + this.leaseMs),
-          },
-        });
-        if (claimed.count !== 1) throw new RunOwnershipError('STALE_WORKER');
-        return {
-          kind: 'claimed',
-          lease: Object.freeze({
-            userId: input.userId,
-            botId: input.botId,
-            threadId: input.threadId,
-            runId: input.runId,
-            workerId,
-            epoch,
-          }),
-          recovered: run.workerId !== null,
-        };
-      });
+      return await this.prisma.$transaction((tx) => this.claimInTx(tx, input, options));
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')
         throw new RunOwnershipError('RUN_BUSY');
       throw error;
     }
+  }
+
+  /**
+   * Claims a run inside an existing transaction so callers (such as atomic chat
+   * admission) can lock `Bot -> Conversation`, persist a trigger, and claim the
+   * run with zero window between checks and claim.
+   */
+  async claimInTx(
+    tx: Prisma.TransactionClient,
+    input: RunScope & { readonly runId: string; readonly triggerMessageId: string },
+    options: { readonly recoverCancellation?: boolean } = {},
+  ): Promise<RunClaim> {
+    // Fixed bot -> conversation -> run lock order. Two threads of one bot
+    // cannot each acquire the unique active key while inspecting old work.
+    const bots = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "Bot" WHERE id = ${input.botId} AND "userId" = ${input.userId}
+      FOR UPDATE`;
+    if (bots.length !== 1) throw new RunOwnershipError('RUN_NOT_OWNED');
+    await lockThread(tx, input);
+    const active = await tx.agentTurn.findFirst({
+      where: { activeKey: input.botId, botId: input.botId, bot: { userId: input.userId } },
+      select: { id: true },
+    });
+    if (active !== null && active.id !== input.runId) throw new RunOwnershipError('RUN_BUSY');
+    let run = await lockRun(tx, input, input.runId);
+    if (run === null) {
+      const pending = await tx.runInterrupt.count({
+        where: {
+          conversationId: input.threadId,
+          userId: input.userId,
+          status: 'pending',
+          run: { botId: input.botId, bot: { userId: input.userId } },
+        },
+      });
+      if (pending > 0) throw new RunOwnershipError('RUN_BUSY');
+      const trigger = await tx.message.findFirst({
+        where: {
+          id: input.triggerMessageId,
+          conversationId: input.threadId,
+          conversation: { bot: { userId: input.userId, id: input.botId } },
+        },
+        select: {
+          id: true,
+          author: true,
+          fromBotId: true,
+          runId: true,
+          parts: true,
+          createdAt: true,
+        },
+      });
+      const body = trigger === null ? undefined : fromTranscriptRow(trigger, input.botId);
+      if (!body?.ok || body.value?.role !== 'user') throw new RunOwnershipError('RUN_NOT_OWNED');
+      await tx.agentTurn.createMany({
+        data: [
+          {
+            id: input.runId,
+            botId: input.botId,
+            conversationId: input.threadId,
+            triggerMessageId: input.triggerMessageId,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      run = await lockRun(tx, input, input.runId);
+      // A global ID collision remains opaque; no foreign record is returned.
+      if (run === null) throw new RunOwnershipError('RUN_CONFLICT');
+    }
+    if (run.triggerMessageId !== input.triggerMessageId)
+      throw new RunOwnershipError('RUN_CONFLICT');
+    if (
+      run.status !== 'running' ||
+      (run.cancelRequested === true && options.recoverCancellation !== true)
+    )
+      return { kind: 'joined', run };
+    const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`;
+    if (clock === undefined) throw new Error('PostgreSQL clock unavailable.');
+    if (run.workerId !== null && run.leaseExpiresAt !== null && run.leaseExpiresAt > clock.now)
+      return { kind: 'joined', run };
+    // A canceled live owner acknowledges its own Stop. Once its lease
+    // expires, recovery must own that acknowledgement or the bot stays busy.
+    if (run.cancelRequested === true && run.workerId === null) return { kind: 'joined', run };
+    if ((run.workerId === null) !== (run.leaseExpiresAt === null))
+      throw new RunOwnershipError('STALE_WORKER');
+    // A legacy producer has no execution lease and cannot be reclaimed.
+    if (run.workerId === null && run.activeKey !== null) throw new RunOwnershipError('RUN_BUSY');
+    const epoch = (run.driverEpoch ?? 0) + 1;
+    if (!Number.isSafeInteger(epoch) || epoch <= 0 || epoch > 2_147_483_647)
+      throw new RunOwnershipError('STALE_WORKER');
+    const workerId = randomUUID();
+    const claimed = await tx.agentTurn.updateMany({
+      where: {
+        id: input.runId,
+        botId: input.botId,
+        conversationId: input.threadId,
+        status: 'running',
+        bot: { userId: input.userId },
+      },
+      data: {
+        activeKey: input.botId,
+        driverEpoch: epoch,
+        workerId,
+        leaseExpiresAt: new Date(clock.now.getTime() + this.leaseMs),
+      },
+    });
+    if (claimed.count !== 1) throw new RunOwnershipError('STALE_WORKER');
+    return {
+      kind: 'claimed',
+      lease: Object.freeze({
+        userId: input.userId,
+        botId: input.botId,
+        threadId: input.threadId,
+        runId: input.runId,
+        workerId,
+        epoch,
+      }),
+      recovered: run.workerId !== null,
+    };
   }
 
   /** Both the predicate and the new expiry use the database clock. */
