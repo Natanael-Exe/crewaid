@@ -815,6 +815,11 @@ model Sandbox {
   sessionId        String? // harness session id, used for resumeSession
   containerId      String?
   state            SandboxState @default(STOPPED)
+  // The `providerId` of the provider this computer's machine lives on. A
+  // deployment that changes SANDBOX_PROVIDER cannot reach the old machine, so
+  // a mismatch means "start this computer over on the current provider", not
+  // "its storage vanished". Null on rows created before this was recorded.
+  provider         String?
   // Only new Runtime workspaces may allocate a machine on their first admitted start.
   workspacePending Boolean      @default(false)
   // A failed or abandoned Runtime operation must confirm pause before releasing its slot.

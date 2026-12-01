@@ -22,11 +22,15 @@ import { readMaxRunning } from './sandbox.config.js';
 import { COMPUTE_POLICY, type ComputePolicy } from './compute-policy.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox.provider.js';
 import { SandboxWorkspaceService } from './sandbox-workspace.service.js';
-import { lifecycleLeaseFresh, renewLifecycleLease } from './lifecycle-lease.js';
+import {
+  SANDBOX_LOCK_LEASE_MS,
+  lifecycleLeaseFresh,
+  renewLifecycleLease,
+} from './lifecycle-lease.js';
 import { profilesOfComputer } from './attached-computer.js';
 
 /** Shared with startup reconciliation so both agree on when a starter is abandoned. */
-export const SANDBOX_LOCK_LEASE_MS = 60_000;
+export { SANDBOX_LOCK_LEASE_MS };
 
 /**
  * Sandbox lifecycle.

@@ -1,3 +1,10 @@
+/**
+ * How long a lifecycle claim lasts without a heartbeat. Here rather than in
+ * `sandbox.service.ts` because the workspace service needs it too, and that
+ * service is one `sandbox.service.ts` imports.
+ */
+export const SANDBOX_LOCK_LEASE_MS = 60_000;
+
 /** STARTING uses lastActiveAt as its heartbeat; lastStartedAt remains the immutable CAS fence. */
 export function lifecycleLeaseFresh(
   row: { lastStartedAt: Date | null; lastActiveAt: Date | null },

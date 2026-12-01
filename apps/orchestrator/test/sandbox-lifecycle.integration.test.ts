@@ -457,6 +457,37 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           state: 'ERROR',
         });
       });
+
+      it('creates the computer on the current provider when its machine is on another one', async () => {
+        provider.workspaceOnFirstStart = true;
+        const id = await computerId(prisma, botId);
+        provider.workspaces.delete(id);
+        await prisma.sandbox.update({
+          where: { id },
+          data: {
+            provider: 'crewaid-runtime',
+            state: 'UNHEALTHY',
+            sessionId: id,
+            containerId: 'runtime-vm',
+            lastStartedAt: new Date(Date.now() - 600_000),
+            lastError: 'Workspace missing; storage will not be recreated automatically',
+          },
+        });
+
+        await expect(sandboxes.start(USER_ID, botId)).resolves.toMatchObject({
+          state: 'RUNNING',
+          lastError: null,
+        });
+        expect(provider.createCalls).toBe(1);
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          state: 'RUNNING',
+          workspacePending: false,
+          pausePending: false,
+          sessionId: id,
+          containerId: `container-${id}`,
+        });
+      });
     });
 
     describe('failure', () => {

@@ -157,6 +157,141 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       expect(provider.createCalls).toBe(0);
     });
 
+    describe('after SANDBOX_PROVIDER changes', () => {
+      const elsewhere = 'crewaid-runtime';
+
+      it('records the provider a new computer was created on', async () => {
+        const bot = await bots.create(userId, input());
+        expect(await prisma.sandbox.findUnique({ where: { id: bot.sandboxId } })).toMatchObject({
+          provider: provider.providerId,
+        });
+      });
+
+      it('starts a computer from another provider over here instead of refusing it', async () => {
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        provider.workspaces.delete(id);
+        await prisma.sandbox.update({
+          where: { id },
+          data: {
+            provider: elsewhere,
+            state: 'UNHEALTHY',
+            pausePending: true,
+            sessionId: id,
+            containerId: 'runtime-vm',
+            vncPort: 1,
+            cdpPort: 2,
+            bridgePort: 3,
+            lastStartedAt: new Date(Date.now() - 600_000),
+            lastError: 'Workspace missing; storage will not be recreated automatically',
+            keepRunningUntil: new Date(Date.now() + 600_000),
+          },
+        });
+
+        await workspaces.ensure(userId, bot.id);
+
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+          workspacePending: false,
+          pausePending: false,
+          sessionId: null,
+          containerId: null,
+          vncPort: null,
+          cdpPort: null,
+          bridgePort: null,
+          lastError: null,
+          keepRunningUntil: null,
+        });
+        expect(provider.workspaces.get(id)).toMatchObject({ exists: true, ok: true });
+        expect(provider.provisionCalls).toBe(2);
+        expect(provider.createCalls).toBe(0);
+      });
+
+      it('defers allocation to the first start where the workspace is the machine', async () => {
+        provider.workspaceOnFirstStart = true;
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        await prisma.sandbox.update({
+          where: { id },
+          data: {
+            provider: elsewhere,
+            workspacePending: false,
+            state: 'STOPPED',
+            sessionId: id,
+            lastStartedAt: new Date(Date.now() - 600_000),
+          },
+        });
+
+        await workspaces.ensure(userId, bot.id);
+
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+          workspacePending: true,
+          sessionId: null,
+        });
+        expect(provider.provisionCalls).toBe(0);
+      });
+
+      it('leaves a computer alone while a start still holds its lease', async () => {
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        const now = new Date();
+        await prisma.sandbox.update({
+          where: { id },
+          data: { provider: elsewhere, state: 'STARTING', lastStartedAt: now, lastActiveAt: now },
+        });
+
+        await workspaces.ensure(userId, bot.id);
+
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: elsewhere,
+          state: 'STARTING',
+        });
+        expect(provider.provisionCalls).toBe(1);
+      });
+
+      it('adopts a computer from before providers were recorded when its machine is here', async () => {
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        await prisma.sandbox.update({
+          where: { id },
+          data: { provider: null, state: 'RUNNING', sessionId: id, containerId: 'live' },
+        });
+
+        await workspaces.ensure(userId, bot.id);
+
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          state: 'RUNNING',
+          sessionId: id,
+          containerId: 'live',
+        });
+        expect(provider.provisionCalls).toBe(1);
+      });
+
+      it('starts over a computer from before providers were recorded when its machine is not here', async () => {
+        const bot = await bots.create(userId, input());
+        const id = bot.sandboxId;
+        provider.workspaces.delete(id);
+        await prisma.sandbox.update({
+          where: { id },
+          data: { provider: null, state: 'UNHEALTHY', sessionId: id, lastError: 'gone' },
+        });
+
+        await workspaces.ensure(userId, bot.id);
+
+        expect(await prisma.sandbox.findUnique({ where: { id } })).toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+          sessionId: null,
+          lastError: null,
+        });
+        expect(provider.provisionCalls).toBe(2);
+      });
+    });
+
     it('serializes provisioning and deletion without resurrecting the bot', async () => {
       const bot = await prisma.bot.create({ data: { userId, ...input() } });
       let entered!: () => void;

@@ -7956,6 +7956,17 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     operation: 'update',
     policy: 'exempt',
     reason:
+      'Moving a computer onto the current provider uses the computer attached to the owned bot while holding the user, bot, and computer locks in the same transaction.',
+  },
+  {
+    file: 'apps/orchestrator/src/sandbox/sandbox-workspace.service.ts',
+    scope: 'SandboxWorkspaceService.ensure',
+    receiver: 'tx',
+    model: 'sandbox',
+    operation: 'update',
+    occurrence: 2,
+    policy: 'exempt',
+    reason:
       'Workspace repair uses the computer attached to the owned bot while holding the user, bot, and computer locks in the same transaction.',
   },
   {

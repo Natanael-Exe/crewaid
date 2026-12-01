@@ -332,6 +332,9 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'sessionId',
     'containerId',
     'state',
+    // The provider the machine lives on, so a changed SANDBOX_PROVIDER starts
+    // the computer over there instead of reporting its storage as lost.
+    'provider',
     'workspacePending',
     'pausePending',
     'widthPx',

@@ -35,6 +35,8 @@ export function computerOfBot<Select extends Prisma.SandboxSelect>(
  * importable from `bots.service.ts` without dragging the whole port in.
  */
 export interface WorkspaceProvisioner {
+  /** Recorded on the computer, so a later provider change is recognised as one. */
+  readonly providerId: string;
   readonly workspaceOnFirstStart?: boolean;
   provisionWorkspace(options: { botId: string }): Promise<unknown>;
 }
@@ -78,7 +80,11 @@ export async function attachToComputer(
   }
 
   const created = await tx.sandbox.create({
-    data: { userId, workspacePending: provider.workspaceOnFirstStart === true },
+    data: {
+      userId,
+      provider: provider.providerId,
+      workspacePending: provider.workspaceOnFirstStart === true,
+    },
     select: { id: true },
   });
   await tx.bot.update({ where: { id: botId }, data: { sandboxId: created.id } });
