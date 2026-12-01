@@ -309,6 +309,10 @@ describe('SdkInstaboxApi snapshot and rename routes', () => {
           res.end(JSON.stringify(snapshotPayload));
           return;
         }
+        if (req.method === 'GET' && path === '/v1/snapshots/sn_errored') {
+          res.end(JSON.stringify({ ...snapshotPayload, id: 'sn_errored', status: 'error' }));
+          return;
+        }
         if (req.method === 'GET' && path === '/v1/snapshots/sn_missing') {
           res.statusCode = 404;
           res.end(JSON.stringify({ error: { code: 'not_found', message: 'not found' } }));
@@ -387,6 +391,8 @@ describe('SdkInstaboxApi snapshot and rename routes', () => {
       expect(await client.listSnapshots()).toEqual([created]);
       expect(await client.getSnapshot(snapId)).toEqual(created);
       expect(await client.getSnapshot('sn_missing')).toBeNull();
+      // A status this client does not know is never mistaken for a usable copy.
+      expect((await client.getSnapshot('sn_errored'))?.status).toBe('failed');
 
       const restored = await client.createFromSnapshot(snapId, {
         name: 'crewaid-restore-stage',

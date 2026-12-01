@@ -1,5 +1,5 @@
 import { HarnessError, HarnessSandboxAuthenticationError } from '@crewaid/sandbox-core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { FakeInstaboxApi, type FakeMachineRecord } from './fake-instabox-api.js';
 import { InstaboxApiError } from './instabox-client.js';
@@ -16,6 +16,7 @@ import {
   RESTORE_STAGE_ROLE,
   computerIdOfSnapshotName,
   restoreBackupNameFor,
+  restoreStageNameFor,
   sandboxNameFor,
   snapshotNameFor,
 } from './instabox-labels.js';
@@ -463,14 +464,33 @@ describe('InstaboxSandboxProvider — snapshots', () => {
     await api.delete(machine2.id);
 
     expect(await provider.listWorkspaces()).toEqual([{ botId: 'cmp2' }]);
+    const orphanedAt = Date.now();
     expect(
       await provider.retainWorkspace({
         botId: 'cmp2',
         orphaned: true,
-        now: Date.now(),
+        now: orphanedAt,
         retentionMs: DAY,
       }),
-    ).toBe('absent');
+    ).toBe('retained');
+    expect(api.snapshots.size).toBe(1);
+    expect(
+      await provider.retainWorkspace({
+        botId: 'cmp2',
+        orphaned: true,
+        now: orphanedAt + DAY - 1,
+        retentionMs: DAY,
+      }),
+    ).toBe('retained');
+    expect(api.snapshots.size).toBe(1);
+    expect(
+      await provider.retainWorkspace({
+        botId: 'cmp2',
+        orphaned: true,
+        now: orphanedAt + DAY,
+        retentionMs: DAY,
+      }),
+    ).toBe('deleted');
     expect(api.snapshots.size).toBe(0);
   });
 
@@ -515,7 +535,7 @@ describe('InstaboxSandboxProvider — snapshots', () => {
     expect(api.machines.has(stage.id)).toBe(true);
   });
 
-  it('surfaces missing images:* scope on snapshot routes while keeping workspace ops working', async () => {
+  it('surfaces missing images:* scope on save while status and workspace ops keep working', async () => {
     api.snapshotScopeError = new InstaboxApiError(
       403,
       'missing_scope',
@@ -524,12 +544,13 @@ describe('InstaboxSandboxProvider — snapshots', () => {
     );
     const provider = makeProvider();
 
-    await expect(provider.snapshots.inspect({ computerId: 'cmp1' })).rejects.toThrow(
-      HarnessSandboxAuthenticationError,
-    );
-    await expect(provider.snapshots.inspect({ computerId: 'cmp1' })).rejects.toThrow(
-      /images:read, images:write and images:delete/,
-    );
+    // Status reads as "nothing saved" rather than failing every request.
+    expect(await provider.snapshots.inspect({ computerId: 'cmp1' })).toEqual({
+      snapshot: null,
+      saving: false,
+      restoring: false,
+      lastError: null,
+    });
 
     // Non-snapshot workspace calls degrade gracefully instead of breaking machines:* keys.
     expect(await provider.inspectWorkspace({ botId: 'cmp1' })).toEqual({ exists: false });
@@ -543,6 +564,210 @@ describe('InstaboxSandboxProvider — snapshots', () => {
       }),
     ).toBe('absent');
     expect(logs.some((line) => line.includes('images:'))).toBe(true);
+
+    // Saving still says which scopes are missing, before touching the VM.
+    const machine = seedComputer('cmp2', 'suspended');
+    await expect(provider.snapshots.take({ computerId: 'cmp2' })).rejects.toThrow(
+      HarnessSandboxAuthenticationError,
+    );
+    await expect(provider.snapshots.take({ computerId: 'cmp2' })).rejects.toThrow(
+      /images:read, images:write and images:delete/,
+    );
+    expect(api.machines.get(machine.id)?.state).toBe('suspended');
+  });
+
+  it('keeps the source VM when staged restore hits a limit other than a full one-machine plan', async () => {
+    const machine = seedComputer('cmp1', 'suspended');
+    const provider = makeProvider();
+    await provider.snapshots.take({ computerId: 'cmp1' });
+
+    for (const refusal of [
+      new InstaboxApiError(429, 'rate_limited', 'slow down'),
+      new InstaboxApiError(402, 'credit_exhausted', 'out of credit'),
+      // A machine-count limit on a plan that is not known to hold one machine.
+      new InstaboxApiError(429, 'quota_exceeded', 'machine quota exceeded'),
+    ]) {
+      api.createFromSnapshot = () => Promise.reject(refusal);
+      await expect(
+        provider.snapshots.restore({ computerId: 'cmp1', keepProfiles: [] }),
+      ).rejects.toThrow(refusal.message);
+      expect(await api.findByName(sandboxNameFor('cmp1'))).toMatchObject({ id: machine.id });
+      expect(api.machines.size).toBe(1);
+    }
+  });
+
+  it('discards a ready recreate stage stranded before its rename and recreates the computer', async () => {
+    const snapshot = api.seedSnapshot({
+      name: snapshotNameFor('cmp1', '00000001'),
+      sourceMachineId: 'm_gone',
+    });
+    const stranded = api.seed({
+      id: 'm_stranded',
+      name: restoreStageNameFor('recreate:cmp1', snapshot.id),
+      state: 'running',
+      metadata: {
+        [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE,
+        [RESTORE_COMPUTER_LABEL]: 'cmp1',
+        [RESTORE_READY_LABEL]: 'true',
+        [ORPHANED_AT_LABEL]: String(Date.now()),
+        [IMAGE_LABEL]: IMAGE,
+      },
+    });
+    const provider = makeProvider();
+    expect(await provider.attachSession({ sessionId: 'cmp1' })).toBeNull();
+
+    const session = await provider.createSession({
+      sessionId: 'cmp1',
+      requireExistingWorkspace: true,
+      snapshotProfiles: () => Promise.resolve([]),
+    });
+
+    expect(api.machines.has(stranded.id)).toBe(false);
+    expect([...api.machines.values()]).toMatchObject([
+      { id: session.containerId, name: sandboxNameFor('cmp1') },
+    ]);
+  });
+
+  it('treats a capture still pending past the save timeout as failed so saving can resume', async () => {
+    const machine = seedComputer('cmp1', 'stopped');
+    const overdue = api.seedSnapshot({
+      name: snapshotNameFor('cmp1', '00000001'),
+      sourceMachineId: machine.id,
+      status: 'pending',
+      createdAt: Date.now() - 10_000,
+    });
+    const provider = makeProvider({ snapshotTimeoutMs: 2_000 });
+
+    const observed = await provider.snapshots.inspect({ computerId: 'cmp1' });
+    expect(observed.saving).toBe(false);
+    expect(observed.lastError).not.toBeNull();
+
+    await provider.snapshots.take({ computerId: 'cmp1' });
+    expect(api.snapshots.has(overdue.id)).toBe(false);
+    expect([...api.snapshots.values()]).toMatchObject([{ status: 'ready' }]);
+  });
+
+  it('pauses the stage instead of leaving it running when a restore is aborted', async () => {
+    const machine = seedComputer('cmp1', 'suspended');
+    const provider = makeProvider();
+    await provider.snapshots.take({ computerId: 'cmp1' });
+
+    const controller = new AbortController();
+    const baseExec = api.execHandler;
+    api.execHandler = (id, cmd, envs) => {
+      if (cmd.includes("home = Path('/home/bot')")) controller.abort();
+      return baseExec!(id, cmd, envs);
+    };
+
+    await expect(
+      provider.snapshots.restore({
+        computerId: 'cmp1',
+        keepProfiles: [],
+        leaveRunning: true,
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toThrow();
+
+    expect(await api.findByName(sandboxNameFor('cmp1'))).toMatchObject({ id: machine.id });
+    const stages = [...api.machines.values()].filter(
+      (m) => m.metadata[COMPUTER_LABEL.key] === RESTORE_STAGE_ROLE,
+    );
+    expect(stages).toHaveLength(1);
+    expect(stages[0]?.state).toBe('suspended');
+  });
+
+  it('reports a long-running stranded stage to orphan cleanup, which pauses it', async () => {
+    seedComputer('cmp1', 'suspended');
+    const stranded = api.seed({
+      id: 'm_stranded',
+      name: 'crewaid-restore-0123456789abcdef0123',
+      state: 'running',
+      metadata: {
+        [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE,
+        [RESTORE_COMPUTER_LABEL]: 'cmp1',
+        [RESTORE_READY_LABEL]: 'false',
+        [ORPHANED_AT_LABEL]: String(Date.now() - 2 * 60 * 60_000),
+      },
+    });
+    api.seed({
+      id: 'm_fresh_stage',
+      name: 'crewaid-restore-fedcba9876543210fedc',
+      state: 'running',
+      metadata: {
+        [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE,
+        [RESTORE_COMPUTER_LABEL]: 'cmp1',
+        [RESTORE_READY_LABEL]: 'false',
+        [ORPHANED_AT_LABEL]: String(Date.now()),
+      },
+    });
+    const provider = makeProvider();
+
+    const sessions = await provider.listManagedSessions();
+    expect(sessions).toContainEqual({
+      containerId: stranded.id,
+      sessionId: null,
+      botId: null,
+      running: true,
+      workspace: null,
+    });
+    expect(sessions.map((s) => s.containerId)).not.toContain('m_fresh_stage');
+
+    await provider.removeManagedSession({ containerId: stranded.id });
+    expect(api.machines.get(stranded.id)?.state).toBe('suspended');
+  });
+
+  it('cleans up a backup whose replacement was itself replaced by a later restore', async () => {
+    const canonical = seedComputer('cmp1', 'suspended');
+    const superseded = api.seed({
+      id: 'm_first_source',
+      name: restoreBackupNameFor('m_first_source'),
+      state: 'suspended',
+      metadata: {
+        [COMPUTER_LABEL.key]: RESTORE_BACKUP_ROLE,
+        [RESTORE_COMPUTER_LABEL]: 'cmp1',
+        [RESTORE_REPLACEMENT_LABEL]: 'm_first_stage_gone',
+      },
+    });
+
+    await makeProvider().retainWorkspace({
+      botId: 'cmp1',
+      orphaned: false,
+      now: Date.now(),
+      retentionMs: 30 * DAY,
+    });
+
+    expect(api.machines.has(superseded.id)).toBe(false);
+    expect(api.machines.has(canonical.id)).toBe(true);
+  });
+
+  it("lists other computers when one computer's restore recovery is incomplete", async () => {
+    seedComputer('cmp-ok', 'suspended');
+    const backup = api.seed({
+      id: 'm_bk',
+      name: restoreBackupNameFor('m_bk'),
+      state: 'suspended',
+      metadata: {
+        [COMPUTER_LABEL.key]: RESTORE_BACKUP_ROLE,
+        [RESTORE_COMPUTER_LABEL]: 'cmp-bad',
+        [RESTORE_REPLACEMENT_LABEL]: 'm_other',
+      },
+    });
+    api.seed({
+      id: 'm_st',
+      name: 'crewaid-restore-0123456789abcdef0123',
+      state: 'suspended',
+      metadata: {
+        [COMPUTER_LABEL.key]: RESTORE_STAGE_ROLE,
+        [RESTORE_COMPUTER_LABEL]: 'cmp-bad',
+        [RESTORE_SOURCE_LABEL]: backup.id,
+        [RESTORE_READY_LABEL]: 'true',
+      },
+    });
+    const provider = makeProvider();
+
+    expect((await provider.listManagedSessions()).map((s) => s.sessionId)).toEqual(['cmp-ok']);
+    expect(await provider.listWorkspaces()).toEqual([{ botId: 'cmp-ok' }]);
+    expect(logs.some((line) => line.includes('cmp-bad'))).toBe(true);
   });
 
   it('matches UUID computer IDs cleanly in snapshot names under Instabox 63-char limit', () => {
@@ -551,7 +776,5 @@ describe('InstaboxSandboxProvider — snapshots', () => {
     expect(name.length).toBeLessThanOrEqual(63);
     expect(computerIdOfSnapshotName(name)).toBe(uuid);
     expect(computerIdOfSnapshotName('unrelated-snapshot')).toBeNull();
-    // Silence unused-import warning if vi is only used in future tests.
-    expect(vi).toBeDefined();
   });
 });

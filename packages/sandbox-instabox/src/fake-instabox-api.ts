@@ -385,6 +385,11 @@ export class FakeInstaboxApi implements InstaboxApi {
     return Promise.resolve();
   }
 
+  machineLimit(): Promise<number | null> {
+    this.#checkError();
+    return Promise.resolve(Number.isFinite(this.maxMachines) ? this.maxMachines : null);
+  }
+
   pause(id: string): Promise<void> {
     this.#checkError();
     const record = this.machines.get(id);

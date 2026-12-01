@@ -152,6 +152,8 @@ export interface InstaboxApi {
   createSnapshot(id: string, spec: InstaboxCreateSnapshotSpec): Promise<InstaboxSnapshot>;
   /** Deletes a snapshot; missing snapshots succeed. */
   deleteSnapshot(id: string): Promise<void>;
+  /** The account's machine-count ceiling (`usage.limits.maxMachines`); null when unknown. */
+  machineLimit(): Promise<number | null>;
   /** Suspends memory and disks (`POST /suspend`). */
   pause(id: string): Promise<void>;
   /** Resumes a suspended VM from memory or starts a stopped VM from disk. */
@@ -374,6 +376,12 @@ export class SdkInstaboxApi implements InstaboxApi {
   deleteSnapshot = (id: string): Promise<void> =>
     translated(async () => {
       await Sandbox.deleteSnapshot(id, this.#conn);
+    });
+
+  machineLimit = (): Promise<number | null> =>
+    translated(async () => {
+      const { limits } = await Sandbox.usage(this.#conn);
+      return Number.isFinite(limits.maxMachines) ? limits.maxMachines : null;
     });
 
   async #createSandbox(
@@ -798,8 +806,14 @@ function snapshotOf(raw: Snapshot): InstaboxSnapshot {
       : 0;
   const total = root + data;
   const parsedCreated = Date.parse(raw.createdAt);
+  // Only `ready` (or no status, from servers before snapshot status existed)
+  // is usable. Any other state is never allowed to supersede a ready copy.
   const status: InstaboxSnapshotStatus =
-    raw.status === 'pending' ? 'pending' : raw.status === 'failed' ? 'failed' : 'ready';
+    raw.status === undefined || raw.status === 'ready'
+      ? 'ready'
+      : raw.status === 'pending'
+        ? 'pending'
+        : 'failed';
   return {
     id: raw.id,
     name: raw.name,
