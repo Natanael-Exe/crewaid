@@ -100,25 +100,9 @@ export class TanStackExecutionBackend implements ExecutionBackend {
 
     try {
       if (controller.signal.aborted) {
-        // Close the run row immediately on pre-start abort so the bot's activeKey
-        // fence does not stay locked until lease recovery.
+        // An already-cancelled request resolves no provider and opens no persistence;
+        // the owned execution wrapper closes the run row immediately on return.
         state.status = 'aborted';
-        try {
-          const persistence = await this.deps.openPersistence(request);
-          state.runtime = persistence;
-          await close('aborted', () =>
-            persistence.persistence.stores.runs.update(request.runId, {
-              status: 'aborted',
-              finishedAt: Date.now(),
-            }),
-          );
-        } catch (closeError) {
-          this.deps.logger.warn('turn.prestart.abort.close.failed', {
-            runId: request.runId,
-            botId: request.botId,
-            errorName: closeError instanceof Error ? closeError.name : typeof closeError,
-          });
-        }
       } else {
         await this.runPersisted(request, ports, state, crashCheckpoint, close, append, controller);
       }

@@ -136,11 +136,11 @@ export function toolInputValidator(schema: ToolInputSchema): ArgumentValidator {
 }
 
 export function toolInputJsonSchema(schema: ToolInputSchema): Record<string, Json> {
-  const raw =
-    schema instanceof z.ZodType
-      ? JsonSchemaObjectSchema.parse(z.toJSONSchema(schema, { target: 'draft-07', io: 'input' }))
-      : schema.jsonSchema;
-  return inlineJsonSchemaRefs(raw);
+  return schema instanceof z.ZodType
+    ? inlineJsonSchemaRefs(
+        JsonSchemaObjectSchema.parse(z.toJSONSchema(schema, { target: 'draft-07', io: 'input' })),
+      )
+    : schema.jsonSchema;
 }
 
 const MAX_SCHEMA_REF_DEPTH = 4;

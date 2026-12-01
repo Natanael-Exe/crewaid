@@ -49,52 +49,18 @@ describe('P0 Commit 3: atomic admission, cross-replica cancel, and settlement ra
     });
   });
 
-  describe('TanStackExecutionBackend pre-start abort closure', () => {
-    it('closes the run row to aborted in persistence when signal is already aborted before runPersisted', async () => {
+  describe('TanStackExecutionBackend pre-start abort contract', () => {
+    it('returns aborted immediately without resolving a model or opening persistence when signal is already aborted', async () => {
       const f = toolFixture([], [], { mode: 'FULL' });
-      const closedUpdates: Array<{ runId: string; status: string }> = [];
-      const boundarySpy = vi.fn(async (next: string, op: () => Promise<void>) => {
-        await op();
-        return next;
+      const openPersistence = vi.fn(async () => {
+        throw new Error('must not open persistence inside backend on pre-aborted run');
+      });
+      const resolveModel = vi.fn(async () => {
+        throw new Error('must not resolve model on pre-aborted run');
       });
       const backend = new TanStackExecutionBackend({
-        resolveModel: vi.fn(async () => {
-          throw new Error('must not resolve model on pre-aborted run');
-        }),
-        openPersistence: vi.fn(
-          async (input: ExecutionRequest): Promise<TanStackExecutionPersistence> => ({
-            persistence: {
-              ...f.persistence,
-              stores: {
-                ...f.persistence.stores,
-                runs: {
-                  ...f.persistence.stores.runs,
-                  update: async (runId, patch) => {
-                    closedUpdates.push({ runId, status: String(patch.status) });
-                  },
-                },
-              },
-            },
-            reserve: vi.fn(async () => undefined),
-            withdraw: vi.fn(async () => undefined),
-            assertLive: vi.fn(async () => undefined),
-            boundary: boundarySpy,
-            progress: async () => undefined,
-            authorizeResume: f.authorizeResume,
-            budget: {
-              steps: 0,
-              workingMs: 0,
-              usage: {
-                inputTokens: 0,
-                outputTokens: 0,
-                cachedInputTokens: 0,
-                cacheCreationTokens: 0,
-                reportedCalls: 0,
-                unreportedCalls: 0,
-              },
-            },
-          }),
-        ),
+        resolveModel,
+        openPersistence,
         loadAttachments: vi.fn(async () => new Map()),
         logger: { warn: vi.fn() },
       });
@@ -126,7 +92,8 @@ describe('P0 Commit 3: atomic admission, cross-replica cancel, and settlement ra
       );
 
       expect(outcome.status).toBe('aborted');
-      expect(closedUpdates).toEqual([{ runId: 'run-pre-aborted', status: 'aborted' }]);
+      expect(resolveModel).not.toHaveBeenCalled();
+      expect(openPersistence).not.toHaveBeenCalled();
     });
   });
 

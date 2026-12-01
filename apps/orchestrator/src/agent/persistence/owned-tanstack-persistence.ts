@@ -297,6 +297,7 @@ export async function executeOwned(input: {
     },
     (error) => controller.abort(error),
   );
+  let boundaryClosed = false;
   const bufferedPersistence = {
     ...persistence,
     boundary: async <T>(
@@ -304,7 +305,9 @@ export async function executeOwned(input: {
       operation: () => Promise<T>,
     ) => {
       await events.flush();
-      return persistence.boundary(next, operation);
+      const result = await persistence.boundary(next, operation);
+      boundaryClosed = true;
+      return result;
     },
   };
   try {
@@ -317,6 +320,19 @@ export async function executeOwned(input: {
       },
     });
     await events.flush();
+    if (outcome.status === 'aborted' && !boundaryClosed) {
+      // A pre-start abort returns from the backend without opening persistence;
+      // close the run row here so activeKey is released immediately instead of
+      // waiting for lease recovery.
+      await persistence
+        .boundary('aborted', () =>
+          persistence.persistence.stores.runs.update(lease.runId, {
+            status: 'aborted',
+            finishedAt: Date.now(),
+          }),
+        )
+        .catch(() => undefined);
+    }
     return outcome;
   } catch (error) {
     // A failed buffer must not prevent the database from releasing the busy

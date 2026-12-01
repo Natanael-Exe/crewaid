@@ -98,7 +98,13 @@ export function playwrightBrowserPage(
     // Only top-level navigation invalidates the page's snapshot references;
     // background ad/analytics/OAuth iframes navigating must not wipe main-frame refs.
     page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame()) invalidate();
+      if (
+        frame === undefined ||
+        typeof page.mainFrame !== 'function' ||
+        frame === page.mainFrame()
+      ) {
+        invalidate();
+      }
     });
     page.on('close', invalidate);
     page.on('popup', (popup) => {

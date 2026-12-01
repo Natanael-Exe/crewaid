@@ -1,6 +1,10 @@
 import { toolDefinition } from '@tanstack/ai';
 import { JsonSchema } from '@crewaid/shared';
-import { toolInputJsonSchema, type ToolSet } from '../tool-contract.js';
+import {
+  inlineJsonSchemaRefs,
+  toolInputJsonSchema,
+  type ToolSet,
+} from '../tool-contract.js';
 
 /** TanStack owns execution framing; dispatch remains inside registry guards. */
 export function tanstackTools(definitions: ToolSet) {
@@ -9,7 +13,7 @@ export function tanstackTools(definitions: ToolSet) {
     return toolDefinition({
       name,
       description: definition.description ?? name,
-      inputSchema: toolInputJsonSchema(definition.inputSchema),
+      inputSchema: inlineJsonSchemaRefs(toolInputJsonSchema(definition.inputSchema)),
       outputSchema: JsonSchema,
     }).server(async (input, context) => {
       if (execute === undefined) throw new Error('TOOL_UNAVAILABLE: no server implementation.');
