@@ -136,9 +136,81 @@ export function toolInputValidator(schema: ToolInputSchema): ArgumentValidator {
 }
 
 export function toolInputJsonSchema(schema: ToolInputSchema): Record<string, Json> {
-  return schema instanceof z.ZodType
-    ? JsonSchemaObjectSchema.parse(z.toJSONSchema(schema, { target: 'draft-07', io: 'input' }))
-    : schema.jsonSchema;
+  const raw =
+    schema instanceof z.ZodType
+      ? JsonSchemaObjectSchema.parse(z.toJSONSchema(schema, { target: 'draft-07', io: 'input' }))
+      : schema.jsonSchema;
+  return inlineJsonSchemaRefs(raw);
+}
+
+const MAX_SCHEMA_REF_DEPTH = 4;
+
+/**
+ * Inlines internal `#/definitions/*` and `#/$defs/*` `$ref` pointers and strips
+ * top-level `definitions`/`$defs` so provider adapters that drop those keys
+ * (notably `@tanstack/ai-anthropic`) never send dangling `$ref` schemas.
+ * Self-recursive or deeply nested cycles resolve cleanly to `{}` (any JSON).
+ */
+export function inlineJsonSchemaRefs(schema: Record<string, Json>): Record<string, Json> {
+  const defs = new Map<string, Json>();
+  for (const containerKey of ['definitions', '$defs'] as const) {
+    const container = schema[containerKey];
+    if (container !== null && typeof container === 'object' && !Array.isArray(container)) {
+      for (const [name, def] of Object.entries(container)) {
+        defs.set(`#/${containerKey}/${name}`, def);
+      }
+    }
+  }
+  if (defs.size === 0 && !JSON.stringify(schema).includes('"$ref"')) {
+    return schema;
+  }
+
+  const expand = (node: Json, stack: ReadonlySet<string>, depth: number): Json => {
+    if (Array.isArray(node)) {
+      return node.map((item) => expand(item, stack, depth));
+    }
+    if (node === null || typeof node !== 'object') {
+      return node;
+    }
+    const ref = node['$ref'];
+    if (typeof ref === 'string') {
+      const target = defs.get(ref);
+      if (target === undefined || stack.has(ref) || depth >= MAX_SCHEMA_REF_DEPTH) {
+        // Cyclic or unresolved ref falls back to an unconstrained JSON value,
+        // preserving sibling metadata such as `description`.
+        const fallback: Record<string, Json> = {};
+        for (const [k, v] of Object.entries(node)) {
+          if (k === '$ref') continue;
+          fallback[k] = expand(v, stack, depth + 1);
+        }
+        return fallback;
+      }
+      const nextStack = new Set(stack);
+      nextStack.add(ref);
+      const expandedTarget = expand(target, nextStack, depth + 1);
+      if (
+        expandedTarget !== null &&
+        typeof expandedTarget === 'object' &&
+        !Array.isArray(expandedTarget)
+      ) {
+        const merged: Record<string, Json> = { ...expandedTarget };
+        for (const [k, v] of Object.entries(node)) {
+          if (k === '$ref') continue;
+          merged[k] = expand(v, nextStack, depth + 1);
+        }
+        return merged;
+      }
+      return expandedTarget;
+    }
+    const out: Record<string, Json> = {};
+    for (const [k, v] of Object.entries(node)) {
+      if (depth === 0 && (k === 'definitions' || k === '$defs')) continue;
+      out[k] = expand(v, stack, depth + 1);
+    }
+    return out;
+  };
+
+  return JsonSchemaObjectSchema.parse(expand(schema, new Set(), 0));
 }
 
 /** Remote schemas use the same bounded Ajv validator as final policy dispatch. */

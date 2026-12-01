@@ -34,10 +34,11 @@ import { MACHINE_HOME } from './workspace-paths.js';
  * What the script is
  *
  * The same module the runner executes for recorded skills: a default-exported
- * async function receiving `(ctx, params)`, with `ctx.browser` (CDP), `ctx.page`
- * helpers and `ctx.waitFor(predicate, timeoutMs)` — and NO `sleep(` or
- * `setTimeout(`, which are refused by name, because a skill that waits for a
- * guessed duration is the failure the timing rule exists to end.
+ * async function receiving `(ctx, params)`, with `ctx.page` (Playwright page),
+ * desktop helpers (`ctx.click`, `ctx.doubleClick`, `ctx.type`, `ctx.key`,
+ * `ctx.screenshot`, `ctx.log`), and `ctx.waitFor(predicate, timeoutMs)` — and
+ * NO `sleep(` or `setTimeout(`, which are refused by name, because a skill
+ * that waits for a guessed duration is the failure the timing rule exists to end.
  */
 const SCRIPT_MAX_CHARS = 256_000;
 
@@ -73,9 +74,10 @@ export function skillAuthoringTools(deps: {
             'run again with run_skill instead of re-deriving it every time (the exact clicks ' +
             'a stubborn page needs, the steps that survive a tricky flow). Write it as a ' +
             'TypeScript module: `export default async function (ctx, params) { ... }` using ' +
-            'ctx.browser (CDP) and ctx.waitFor(predicate, timeoutMs) for every wait — never ' +
-            'sleep or setTimeout. Saving needs the user’s approval (they see the script), and ' +
-            'once approved you can run it by name.',
+            'ctx.page (Playwright page), desktop helpers (ctx.click, ctx.type, ctx.key, ' +
+            'ctx.screenshot, ctx.log), and ctx.waitFor(predicate, timeoutMs) for every wait — ' +
+            'never sleep or setTimeout. Saving needs the user’s approval (they see the script), ' +
+            'and once approved you can run it by name.',
           inputSchema: NativeToolInputs.save_skill,
           execute: async (input: {
             name: string;
