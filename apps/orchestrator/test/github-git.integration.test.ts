@@ -491,10 +491,14 @@ describe.skipIf(!process.env['DATABASE_URL'])(
           owner.userId,
           botId,
         );
-        const registered = plugins.deferred.find((t) => t.name === 'github__crewaid_git_push');
-        if (!registered) throw new Error('Missing deferred tool');
-        const args = { checkoutId: checkout.id, branch: 'fix' },
-          commit = await registered.commitAdapter?.proposal(args);
+        // Classified the way a real call is: through the bridge's unwrap.
+        const name = 'github__crewaid_git_push';
+        const args = { checkoutId: checkout.id, branch: 'fix' };
+        const registered = plugins.tools
+          .find((t) => t.name === 'use_plugin_tool')
+          ?.unwrap?.({ tool: name, arguments: args });
+        if (registered?.behavior === undefined) throw new Error('Missing bridged tool');
+        const commit = await registered.commitAdapter?.proposal(args);
         const snapshot = {
           mode,
           rules: [],
@@ -505,7 +509,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         };
         expect(
           assessPolicy({
-            name: registered.name,
+            name,
             args,
             behavior: registered.behavior,
             snapshot,
@@ -515,7 +519,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         ).toBe(mode === 'FULL' ? 'allow' : 'ask');
         expect(
           assessPolicy({
-            name: registered.name,
+            name,
             args,
             behavior: registered.behavior,
             snapshot: { ...snapshot, rules: [{ toolPattern: '*', decision: 'deny' }] },
@@ -523,10 +527,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
             commit,
           }).decision,
         ).toBe('deny');
-        const bridge = plugins.tools
-          .find((t) => t.name === 'use_plugin_tool')
-          ?.unwrap?.({ tool: registered.name, arguments: args });
-        expect(bridge?.commitAdapter).toBeDefined();
+        expect(registered.commitAdapter).toBeDefined();
       },
     );
     async function remoteTool(name: string) {
@@ -580,7 +581,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
     it('offers draft clone/fetch and a commit adapter through the discovery bridge', async () => {
       const plugins = new BotPluginsService(prisma, gateway as never, service);
       const set = await plugins.toolsForBot(owner.userId, botId);
-      expect(set.deferred.length).toBeGreaterThan(0);
+      expect(set.tools.map((t) => t.name)).toEqual(['find_plugin_tools', 'use_plugin_tool']);
       const descriptor = gitToolDescriptors()[0];
       if (!descriptor) throw new Error('Missing clone descriptor');
       const binding = bindMcpTool(

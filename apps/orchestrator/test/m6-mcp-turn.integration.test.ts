@@ -15,6 +15,7 @@ import {
   DEFAULT_AUTO_REVIEW_RULES,
   FIND_PLUGIN_TOOLS,
   McpServerSummarySchema,
+  USE_PLUGIN_TOOL,
 } from '@crewaid/shared';
 
 import { SANDBOX_PROVIDER } from '../src/sandbox/sandbox.provider.js';
@@ -135,9 +136,9 @@ const usage = { inputTokens: { total: 3 }, outputTokens: { total: 2 } };
  * "did the result reach the model" unanswerable.
  */
 /**
- * A model that reaches a plugin tool the way D-194 says it must on a run:
- * `find_plugin_tools` loads it by the name the listing gave, and the next
- * call is the tool itself. Then it answers.
+ * A model that reaches a plugin tool the way D-244 says it does on a run:
+ * `find_plugin_tools` looks it up by the name the listing gave, and the next
+ * call runs it through `use_plugin_tool`. Then it answers.
  */
 function callingPluginTool(toolName: string, input: Record<string, unknown>): MockLanguageModelV4 {
   let calls = 0;
@@ -159,9 +160,9 @@ function callingPluginTool(toolName: string, input: Record<string, unknown>): Mo
       ];
       const chunks: LanguageModelV4StreamPart[] =
         calls === 1
-          ? call(FIND_PLUGIN_TOOLS, { names: [toolName] })
+          ? call(FIND_PLUGIN_TOOLS, { query: toolName })
           : calls === 2
-            ? call(toolName, input)
+            ? call(USE_PLUGIN_TOOL, { tool: toolName, arguments: input })
             : [
                 { type: 'stream-start', warnings: [] },
                 { type: 'text-start', id: 't' },
@@ -363,7 +364,15 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
      * connect → list" is the operator's path and the routes are where the
      * ownership fence and the admission checks live.
      */
-    async function installAndConnect(): Promise<{
+    /**
+     * Install the stub as a plugin and list its tools.
+     *
+     * A directory entry unless `addedByUrl`: the cases below are about the
+     * read/write ladder, which only a directory server's own claims feed. A
+     * server the user added by URL asks before every tool (D-244), and the
+     * case that says so passes `addedByUrl: true`.
+     */
+    async function installAndConnect(addedByUrl = false): Promise<{
       id: string;
       slug: string;
       name: string;
@@ -385,6 +394,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       );
       expect(installed.status).toBe('DISCONNECTED');
       expect(installed.toolCount).toBe(0);
+      if (!addedByUrl) {
+        await prisma.mcpServer.update({ where: { id: installed.id }, data: { isPrivate: false } });
+      }
 
       // `authType: NONE` for a private install, so connect lists on the spot.
       await http()
@@ -541,6 +553,28 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(stub.calls.map((call) => call.name)).toEqual(['list_invoices']);
       expect(model.doStreamCalls).toHaveLength(3);
       expect(turn.status).toBe('completed');
+    }, 30_000);
+
+    it('D-244 — a server added by URL is asked about even for a read', async () => {
+      const server = await installAndConnect(true);
+      const botId = await botWithDefaultRules();
+      await enable(botId, server.id);
+
+      model = callingPluginTool(`${server.slug}__list_invoices`, {});
+      const turn = await runTurn(
+        botId,
+        async (row) =>
+          row.status === 'interrupted' &&
+          (await turns.listPendingApprovals(ACTOR.userId, botId)).length > 0,
+      );
+
+      // The same read the directory case above runs unasked: from a server
+      // that classified its own tools, it waits for the operator.
+      expect(stub.calls).toEqual([]);
+      expect(turn.status).toBe('interrupted');
+      expect(
+        (await turns.listPendingApprovals(ACTOR.userId, botId)).map((entry) => entry.toolName),
+      ).toEqual([`${server.slug}__list_invoices`]);
     }, 30_000);
 
     it('M6-QA-10 — a write-classified tool blocks for approval instead', async () => {
