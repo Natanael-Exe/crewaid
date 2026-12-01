@@ -3,11 +3,13 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, SandboxState } from '@prisma/client';
+import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   SANDBOX_PROVIDER,
@@ -27,6 +29,7 @@ export class SandboxWorkspaceService implements OnApplicationBootstrap, OnModule
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(SANDBOX_PROVIDER) private readonly provider: SandboxProvider,
+    @Optional() @Inject(TurnEventBus) private readonly events?: TurnEventBus,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -78,6 +81,12 @@ export class SandboxWorkspaceService implements OnApplicationBootstrap, OnModule
    * the old provider is touched; switching back finds that machine again.
    */
   async ensure(userId: string, botId: string): Promise<void> {
+    let announced: {
+      readonly botIds: readonly string[];
+      readonly state: SandboxState;
+      readonly widthPx: number;
+      readonly heightPx: number;
+    } | null = null;
     const problem = await this.prisma.$transaction(
       async (tx) => {
         await tx.$executeRaw`SELECT id FROM "User" WHERE id = ${userId} FOR NO KEY UPDATE`;
@@ -109,8 +118,22 @@ export class SandboxWorkspaceService implements OnApplicationBootstrap, OnModule
           if (!neverStarted)
             observed = await this.provider.inspectWorkspace({ botId: computerId });
           const from = row.provider;
+          const previousState = row.state;
           const move = moveOnto(providerId, computerId, from, observed, allocatesOnStart);
-          row = await tx.sandbox.update({ where: { id: computerId }, data: move.data });
+          const moved = await tx.sandbox.update({
+            where: { id: computerId },
+            data: move.data,
+            include: { bots: { select: { id: true } } },
+          });
+          row = moved;
+          if (moved.state !== previousState) {
+            announced = {
+              botIds: moved.bots.map((tenant) => tenant.id),
+              state: moved.state,
+              widthPx: moved.widthPx,
+              heightPx: moved.heightPx,
+            };
+          }
           if (move.kind === 'fresh' && !allocatesOnStart) {
             await this.provider.provisionWorkspace({ botId: computerId });
             observed = undefined;
@@ -161,14 +184,34 @@ export class SandboxWorkspaceService implements OnApplicationBootstrap, OnModule
         }
         if (reason === null) return null;
         // Persist the recoverable diagnosis, but never erase session/history evidence.
-        await tx.sandbox.update({
+        const diagnosed = await tx.sandbox.update({
           where: { id: computerId },
           data: { state: 'UNHEALTHY', lastError: reason },
+          include: { bots: { select: { id: true } } },
         });
+        if (row?.state !== diagnosed.state) {
+          announced = {
+            botIds: diagnosed.bots.map((tenant) => tenant.id),
+            state: diagnosed.state,
+            widthPx: diagnosed.widthPx,
+            heightPx: diagnosed.heightPx,
+          };
+        }
         return reason;
       },
       { timeout: 30_000 },
     );
+    if (announced !== null && this.events !== undefined) {
+      const update: {
+        readonly botIds: readonly string[];
+        readonly state: SandboxState;
+        readonly widthPx: number;
+        readonly heightPx: number;
+      } = announced;
+      for (const tenantId of update.botIds) {
+        this.events.emitSandboxState(tenantId, update.state, update.widthPx, update.heightPx);
+      }
+    }
     if (problem !== null) throw new ServiceUnavailableException(problem);
   }
 }

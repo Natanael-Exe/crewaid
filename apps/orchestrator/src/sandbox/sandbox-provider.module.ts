@@ -13,6 +13,7 @@ import { InstaboxSandboxProvider, instaboxApiKeyConfigured } from '@crewaid/sand
 import { RuntimeSandboxProvider, runtimeApiKeyConfigured } from '@crewaid/sandbox-runtime';
 import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox.provider.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
+import { TurnEventsModule } from '../agent/turn-events.module.js';
 import { SandboxWorkspaceService } from './sandbox-workspace.service.js';
 import { SeatService } from './seat.service.js';
 import { IdentityController } from './identity.controller.js';
@@ -76,7 +77,7 @@ function createSandboxProvider(): SandboxProvider {
  * module exists to avoid.
  */
 @Module({
-  imports: [PrismaModule, LoggingModule, SeatControlModule],
+  imports: [PrismaModule, LoggingModule, SeatControlModule, TurnEventsModule],
   controllers: [IdentityController],
   providers: [
     IdentityHandoffService,
