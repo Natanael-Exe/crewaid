@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect, createServer, type AddressInfo, type Server } from 'node:net';
 import { PassThrough } from 'node:stream';
 
@@ -233,6 +234,197 @@ describe('relayThroughChannel', () => {
       await new Promise((resolve) => setTimeout(resolve, 60));
     } finally {
       await closeServer(server);
+    }
+  });
+});
+
+describe('SdkInstaboxApi snapshot and rename routes', () => {
+  const originalKey = process.env['INSTABOX_API_KEY'];
+
+  afterEach(() => {
+    if (originalKey === undefined) {
+      delete process.env['INSTABOX_API_KEY'];
+    } else {
+      process.env['INSTABOX_API_KEY'] = originalKey;
+    }
+  });
+
+  it('calls Instabox snapshot, createFromSnapshot (with Free-tier fallback), and PATCH rename routes', async () => {
+    process.env['INSTABOX_API_KEY'] = 'ibk_test_key';
+    const requests: { method: string; path: string; body: unknown }[] = [];
+    const machinePayload = {
+      id: 'm_abc123',
+      name: 'crewaid-cmp1',
+      desiredState: 'running',
+      state: 'stopped',
+      revision: 1,
+      operationId: null,
+      template: { id: 'agent-browser', version: '1', digest: 'sha256:1' },
+      spec: { vcpus: 4, memMiB: 8192, persistentDiskGiB: 20 },
+      storage: { sizeGiB: 20, mountPath: '/data', persistent: true, synced: true },
+      runtime: { ready: false },
+      metadata: { crewaid: 'computer' },
+      vault: false,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+    const snapId = 'sn_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const snapshotPayload = {
+      id: snapId,
+      name: 'crewaid-snap-cmp1-00000001',
+      description: 'Crewaid computer snapshot',
+      sourceMachineId: 'm_abc123',
+      sourceSnapshotSeq: 1,
+      template: { id: 'agent-browser', version: '1', digest: 'sha256:1' },
+      rootSizeBytes: 1_000,
+      dataSizeBytes: 2_500,
+      status: 'ready',
+      createdAt: '2026-12-01T12:00:00.000Z',
+    };
+
+    const server = createHttpServer((req: IncomingMessage, res: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const body: unknown = raw.length > 0 ? JSON.parse(raw) : undefined;
+        const path = req.url ?? '/';
+        requests.push({ method: req.method ?? 'GET', path, body });
+        res.setHeader('Content-Type', 'application/json');
+
+        if (req.method === 'GET' && path === '/v1/machines/m_abc123') {
+          res.end(JSON.stringify(machinePayload));
+          return;
+        }
+        if (req.method === 'POST' && path === '/v1/machines/m_abc123/snapshots') {
+          res.statusCode = 201;
+          res.end(JSON.stringify(snapshotPayload));
+          return;
+        }
+        if (req.method === 'GET' && path === '/v1/snapshots') {
+          res.end(JSON.stringify({ snapshots: [snapshotPayload] }));
+          return;
+        }
+        if (req.method === 'GET' && path === `/v1/snapshots/${snapId}`) {
+          res.end(JSON.stringify(snapshotPayload));
+          return;
+        }
+        if (req.method === 'GET' && path === '/v1/snapshots/sn_errored') {
+          res.end(JSON.stringify({ ...snapshotPayload, id: 'sn_errored', status: 'error' }));
+          return;
+        }
+        if (req.method === 'GET' && path === '/v1/snapshots/sn_missing') {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ error: { code: 'not_found', message: 'not found' } }));
+          return;
+        }
+        if (req.method === 'DELETE' && path === `/v1/snapshots/${snapId}`) {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+        if (req.method === 'PATCH' && path === '/v1/machines/m_abc123') {
+          res.end(JSON.stringify({ ...machinePayload, name: 'crewaid-renamed' }));
+          return;
+        }
+        if (req.method === 'POST' && path === '/v1/machines') {
+          const parsed = body as { autoSuspendAfterSeconds?: number; snapshotId?: string };
+          if (parsed.autoSuspendAfterSeconds === 0) {
+            res.statusCode = 400;
+            res.end(
+              JSON.stringify({
+                error: { code: 'spec_not_allowed', message: 'auto-suspend cannot be 0 on free plan' },
+              }),
+            );
+            return;
+          }
+          res.statusCode = 202;
+          res.end(
+            JSON.stringify({
+              id: 'op_1',
+              machineId: 'm_restored',
+              type: 'create',
+              state: 'succeeded',
+              error: null,
+              createdAt: '2026-12-01T12:00:00Z',
+              updatedAt: '2026-12-01T12:00:00Z',
+            }),
+          );
+          return;
+        }
+        if (req.method === 'GET' && path === '/v1/machines/m_restored') {
+          res.end(
+            JSON.stringify({
+              ...machinePayload,
+              id: 'm_restored',
+              name: 'crewaid-restore-stage',
+              state: 'running',
+              runtime: { ready: true },
+            }),
+          );
+          return;
+        }
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: { code: 'not_found', message: `unhandled ${path}` } }));
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const client = new SdkInstaboxApi({ apiUrl: `http://127.0.0.1:${port}` });
+
+      const created = await client.createSnapshot('m_abc123', {
+        name: 'crewaid-snap-cmp1-00000001',
+        description: 'Crewaid computer snapshot',
+      });
+      expect(created).toEqual({
+        id: snapId,
+        name: 'crewaid-snap-cmp1-00000001',
+        description: 'Crewaid computer snapshot',
+        sourceMachineId: 'm_abc123',
+        status: 'ready',
+        sizeBytes: 3_500,
+        createdAt: Date.parse('2026-12-01T12:00:00.000Z'),
+      });
+
+      expect(await client.listSnapshots()).toEqual([created]);
+      expect(await client.getSnapshot(snapId)).toEqual(created);
+      expect(await client.getSnapshot('sn_missing')).toBeNull();
+      // A status this client does not know is never mistaken for a usable copy.
+      expect((await client.getSnapshot('sn_errored'))?.status).toBe('failed');
+
+      const restored = await client.createFromSnapshot(snapId, {
+        name: 'crewaid-restore-stage',
+        metadata: { crewaid: 'restore-stage' },
+        autoSuspendMs: 0,
+      });
+      expect(restored.id).toBe('m_restored');
+      expect(restored.vault).toBe(false);
+      // Verify snapshotId was sent with vault=false and no explicit vcpus/memMiB.
+      const createBodies = requests
+        .filter((r) => r.method === 'POST' && r.path === '/v1/machines')
+        .map((r) => r.body as Record<string, unknown>);
+      expect(createBodies).toHaveLength(2);
+      expect(createBodies[1]).toMatchObject({
+        name: 'crewaid-restore-stage',
+        snapshotId: snapId,
+        vault: false,
+      });
+      expect(createBodies[1]).not.toHaveProperty('vcpus');
+      expect(createBodies[1]).not.toHaveProperty('memMiB');
+
+      await client.rename('m_abc123', 'crewaid-renamed');
+      expect(
+        requests.find((r) => r.method === 'PATCH' && r.path === '/v1/machines/m_abc123')?.body,
+      ).toEqual({ name: 'crewaid-renamed' });
+
+      await client.deleteSnapshot(snapId);
+      expect(
+        requests.some((r) => r.method === 'DELETE' && r.path === `/v1/snapshots/${snapId}`),
+      ).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });
