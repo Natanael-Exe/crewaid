@@ -31,6 +31,8 @@ export type ModelAttachment = {
   kind: AttachmentKind;
   /** Present only for images sent to a vision-capable model. */
   data?: Uint8Array;
+  /** True when the historical object blob is missing from storage so the turn can degrade gracefully. */
+  unavailable?: boolean;
 };
 
 /**
@@ -286,7 +288,17 @@ export class AttachmentsService {
         // bytes. The upload limit already bounds each image to 25 MiB.
         const attachment = await this.findReadable(userId, row.id);
         const data = await this.artifacts.get(attachment.storageKey);
-        if (data === null) throw this.vanished(attachment);
+        if (data === null) {
+          this.logger.warn(
+            `historical attachment ${attachment.id} missing at ${attachment.storageKey}; degrading to unavailable stub`,
+          );
+          return {
+            filename: row.filename,
+            mimeType: row.mimeType,
+            kind: row.kind,
+            unavailable: true,
+          };
+        }
         return { filename: row.filename, mimeType: row.mimeType, kind: row.kind, data };
       }),
     );

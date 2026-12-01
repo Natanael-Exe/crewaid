@@ -97,6 +97,12 @@ export const SPOKEN_NOTE =
   'conversationally and keep code, tables and links to what they asked for.)';
 
 function fileContent(attachment: ModelAttachment): ContentPart {
+  if (attachment.unavailable === true) {
+    return {
+      type: 'text',
+      content: `Attachment ${JSON.stringify(attachment.filename)} (${attachment.mimeType}) is no longer available in storage.`,
+    };
+  }
   return attachment.data !== undefined && attachment.mimeType.startsWith('image/')
     ? {
         type: 'image',
