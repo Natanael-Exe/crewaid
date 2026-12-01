@@ -195,9 +195,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # setup-node v5 caches the package manager named in the root package.json
+      # (pnpm) by default and fails when it is not installed. This job installs
+      # nothing: scripts/publish.mjs uses only Node's built-ins.
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          package-manager-cache: false
 
       - uses: actions/download-artifact@v4
         with:
