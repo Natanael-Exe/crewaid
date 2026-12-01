@@ -20,7 +20,6 @@ import {
   type McpToolCaller,
   type McpToolServer,
 } from './mcp-tool-binding.js';
-import { deferredPluginTools } from './mcp-deferred-tools.js';
 import { indirectPluginTools, type CatalogueEntry } from './mcp-indirect-tools.js';
 
 /**
@@ -243,8 +242,7 @@ export class BotPluginsService implements TurnPluginSource {
       where: { id: botId, userId },
       select: { id: true },
     });
-    if (owned === null)
-      return { tools: [], deferred: [], refusals: [], unavailable: [], servers: [] };
+    if (owned === null) return { tools: [], refusals: [], unavailable: [], servers: [] };
     // Every ENABLED server, connected or not. The status filter is applied in
     // memory rather than in the query because both halves of the answer are
     // needed: §6/M6 asks for the tools of the ones that work AND a note naming
@@ -391,17 +389,12 @@ export class BotPluginsService implements TurnPluginSource {
             call,
           );
 
-    const deferred = deferredPluginTools(
-      bound.map((entry) => entry.catalogue),
-      bound.map((entry) => entry.tool),
-    );
-
     if (refusals.length > 0) {
       this.logger.warn(
         `bot ${botId}: ${String(refusals.length)} plugin tool(s) not offered this turn`,
       );
     }
-    return { tools, deferred, refusals, unavailable, servers: active };
+    return { tools, refusals, unavailable, servers: active };
   }
 
   /**

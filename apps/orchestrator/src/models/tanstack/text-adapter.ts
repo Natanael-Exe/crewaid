@@ -6,10 +6,10 @@ import {
   type OpenAIChatModel,
   type OpenAITextProviderOptions,
 } from '@tanstack/ai-openai';
-import { OpenRouterTextAdapter } from '@tanstack/ai-openrouter';
 import { z } from 'zod';
 import { createGuardedFetch, type AddressResolver } from '../../providers/endpoint-guard.js';
 import { ProviderConfigError, type ProviderBinding } from '../provider-factory.js';
+import { CacheAwareOpenRouterTextAdapter } from './cache-aware-openrouter.js';
 
 /**
  * One connection, one TanStack text adapter: the TanStack half of
@@ -97,7 +97,7 @@ export function buildTextAdapter(
     case 'openrouter':
       return {
         kind: 'openrouter',
-        adapter: new OpenRouterTextAdapter(
+        adapter: new CacheAwareOpenRouterTextAdapter(
           {
             apiKey: binding.apiKey,
             ...(deps.baseURL === undefined ? {} : { serverURL: deps.baseURL }),

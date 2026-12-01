@@ -1,9 +1,5 @@
 import type { MemoryService, MemorySearchHit } from '../memory/memory.service.js';
-import {
-  eligibleForInjection,
-  renderBlock,
-  selectForInjection,
-} from '../memory/memory-select.js';
+import { eligibleForInjection, renderBlock, selectForInjection } from '../memory/memory-select.js';
 
 /**
  * How well a memory must match the user's message before it is volunteered.
@@ -39,14 +35,27 @@ export type MemoryReader = Pick<MemoryService, 'candidatesForInjection' | 'searc
  * the user just mentioned the thing. Behind a rank floor, so "are you
  * there?" retrieves nothing.
  *
- * Returns `undefined` rather than an empty string when there is nothing, so
+ * The two parts go to different places. STANDING is the same on most turns,
+ * so it sits in the system prompt just after the cached prefix. TRIGGERED
+ * depends on what was just said, so it rides in the turn tail after the
+ * history: in the system prompt it would sit above every message, and a
+ * different hit each turn would make the whole conversation uncacheable.
+ *
+ * Returns `undefined` rather than two nulls when there is nothing, so
  * `agentInstructions` appends no heading for a section with no content.
  */
+export type TurnMemory = {
+  /** The standing block, for the system prompt. */
+  readonly standing: string | null;
+  /** Memories this turn's message pulled in, for the turn tail. */
+  readonly triggered: string | null;
+};
+
 export async function buildMemoryBlock(
   memories: MemoryReader,
   budgetChars: number,
   input: { readonly userId: string; readonly botId: string; readonly triggerContent: string },
-): Promise<string | undefined> {
+): Promise<TurnMemory | undefined> {
   const { userId, botId, triggerContent } = input;
   if (budgetChars === 0) return undefined;
 
@@ -91,18 +100,43 @@ export async function buildMemoryBlock(
 
   if (selected.length === 0 && triggered.length === 0) return undefined;
 
+  return {
+    // A standing block that selected nothing still says what it left out.
+    standing:
+      selected.length === 0 && droppedCount === 0
+        ? null
+        : standingBlock(renderBlock(selected, authorNames), droppedCount),
+    triggered:
+      triggered.length === 0
+        ? null
+        : // Its own delimiter: it arrives after the conversation, as a row of
+          // its own, and has to read as a record rather than as something the
+          // user said.
+          [
+            TRIGGERED_MEMORY_HEADING,
+            '<memory>',
+            renderBlock(triggered, authorNames).trimEnd(),
+            '</memory>',
+          ].join('\n\n'),
+  };
+}
+
+/** How the triggered block introduces itself in the turn tail. */
+export const TRIGGERED_MEMORY_HEADING =
+  'From your memory, possibly relevant to what was just said:';
+
+function standingBlock(rendered: string, droppedCount: number): string {
   // Delimited, because a memory is a RECORD and the model
   // has to be able to tell where the record stops. The instructions say what
   // the delimiter means; repeating that here would pay for the sentence on
   // every step instead of once in the cacheable prefix.
-  const lines: string[] = ['What you already know:', '<memory>'];
-  if (selected.length > 0) lines.push(renderBlock(selected, authorNames).trimEnd());
-  if (triggered.length > 0) {
-    lines.push(
-      `Possibly relevant to what was just said:\n${renderBlock(triggered, authorNames).trimEnd()}`,
-    );
-  }
-  lines.push('</memory>');
+  const record = rendered.trimEnd();
+  const lines: string[] = [
+    'What you already know:',
+    '<memory>',
+    ...(record === '' ? [] : [record]),
+    '</memory>',
+  ];
   if (droppedCount > 0) {
     // Say that this is a SUBSET. A model shown part of a memory with no
     // sign that there is more will answer as though it has seen all of it.

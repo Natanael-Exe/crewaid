@@ -10,12 +10,21 @@ import {
 } from './tool-history-projection.js';
 import type { ExecutionRequest } from './execution-backend.port.js';
 import type { PrivacyVault } from './privacy-vault.js';
+import { EPHEMERAL_CACHE, sendsCacheBreakpoints } from './prompt-cache.js';
 
-/** Provider envelopes change; the prompt text and memory-last prefix come from one builder. */
+/**
+ * Provider envelopes change; the prompt text and memory-last prefix come from one builder.
+ *
+ * `upstreamModelId` decides whether an OpenRouter model is sent the prefix
+ * breakpoint (Claude and Gemini need one; the rest cache on their own). It is
+ * optional so a caller that only knows the provider family still gets the
+ * plain prompt rather than a marker a model may not understand.
+ */
 export function executionSystemPrompts(
   request: ExecutionRequest,
   kind: BuiltTextAdapter['kind'],
   vault?: PrivacyVault,
+  upstreamModelId = '',
 ): SystemPrompt[] {
   const redact = (value: string): string => (vault === undefined ? value : vault.redactText(value));
   // after the persona and after memory, so a continuation changes
@@ -23,10 +32,12 @@ export function executionSystemPrompts(
   // cost the whole prompt its cache hit.
   const carryOn: SystemPrompt[] =
     request.continuation === undefined ? [] : [{ content: redact(request.continuation) }];
-  if (kind !== 'anthropic') return [redact(agentInstructions(request.instructions)), ...carryOn];
+  if (!sendsCacheBreakpoints({ kind, upstreamModelId })) {
+    return [redact(agentInstructions(request.instructions)), ...carryOn];
+  }
   const { prefix, memory } = agentInstructionBlocks(request.instructions);
   return [
-    { content: redact(prefix), metadata: { cache_control: { type: 'ephemeral' } } },
+    { content: redact(prefix), metadata: { cache_control: EPHEMERAL_CACHE } },
     ...(memory === null ? [] : [redact(memory)]),
     ...carryOn,
   ];
@@ -137,18 +148,16 @@ export function fromFirstUserTurn(messages: readonly ModelMessage[]): ModelMessa
 /**
  * The library's providerMessages seam avoids mutating the canonical persistence input.
  *
- * `readNotices` hands back the run's pending one-shot notices (a budget
- * wrap-up, a stall warning) to append to THIS call's provider copy: a
- * `user`-role row at the very end, so everything above it — the cached
- * prefix, the memory block, the conversation — stays byte-identical,
- * and the canonical transcript never records a sentence nobody said.
+ * This builds the HISTORY only. What changes per call — memory found for this
+ * turn, one-shot notices — is appended after it by `promptCacheTail`, which
+ * runs after compaction, so the tail can never be compacted into the history
+ * or land above a breakpoint.
  */
 export function providerContext(
   request: ExecutionRequest,
   model: { readonly kind: BuiltTextAdapter['kind']; readonly vision: boolean },
   loadAttachments: ClaimedAttachmentLoader,
   loadSenders?: TeammateNameLoader,
-  readNotices?: () => readonly string[],
   vault?: PrivacyVault,
 ): ChatMiddleware {
   const { vision } = model;
@@ -188,20 +197,9 @@ export function providerContext(
             }
           : message,
       );
-      const providerMessages =
-        vault === undefined ? rawProviderMessages : vault.redactMessages(rawProviderMessages);
-      const notices = readNotices?.() ?? [];
       return {
         providerMessages:
-          notices.length === 0
-            ? providerMessages
-            : [
-                ...providerMessages,
-                ...notices.map((content): ModelMessage => ({
-                  role: 'user',
-                  content: vault === undefined ? content : vault.redactText(content),
-                })),
-              ],
+          vault === undefined ? rawProviderMessages : vault.redactMessages(rawProviderMessages),
       };
     },
   };

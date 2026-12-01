@@ -29,7 +29,7 @@ import {
   type TeammateNameLoader,
 } from './provider-context.js';
 import { tanstackTools } from './tanstack-tools.js';
-import { deferredTools } from './deferred-tools.js';
+import { promptCacheTail } from './prompt-cache.js';
 import { providerCompaction } from './context-compaction.js';
 import { publicEventWriter } from './ag-ui-events.js';
 import { PrivacyVault, type StreamTokenRehydrator } from './privacy-vault.js';
@@ -255,7 +255,12 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           threadId: request.threadId,
           runId: request.runId,
           messages: [],
-          systemPrompts: executionSystemPrompts(request, resolved.kind, vault),
+          systemPrompts: executionSystemPrompts(
+            request,
+            resolved.kind,
+            vault,
+            resolved.upstreamModelId,
+          ),
           tools: runTools,
           interrupts: [toolApproval],
           ...(request.resume === undefined ? {} : { resume: [...request.resume] }),
@@ -283,7 +288,6 @@ export class TanStackExecutionBackend implements ExecutionBackend {
               { kind: resolved.kind, vision: resolved.capabilities.vision },
               this.deps.loadAttachments,
               this.deps.loadSenders,
-              () => state.drainNotices(),
               vault,
             ),
             // Runs after providerContext so compaction bounds only the provider copy.
@@ -296,17 +300,17 @@ export class TanStackExecutionBackend implements ExecutionBackend {
                   ...info,
                 }),
             }),
-            // Runs last so it inspects the history loaded by the middleware above.
-            ...(!resolved.capabilities.tools || request.deferredTools === undefined
-              ? []
-              : [
-                  deferredTools({
-                    tools: runTools,
-                    discovery: request.deferredTools.discovery,
-                    names: new Set(request.deferredTools.names),
-                    enabled: () => state.stall === undefined,
-                  }),
-                ]),
+            // Runs last: the breakpoint and the turn tail go on the provider copy
+            // compaction has already finished with.
+            promptCacheTail({
+              target: { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId },
+              readTail: () => [
+                ...(request.turnContext === undefined ? [] : [request.turnContext]),
+                ...state.drainNotices(),
+              ],
+              vault,
+              cacheKey: request.botId,
+            }),
           ],
         })) {
           await consumeStreamChunk(

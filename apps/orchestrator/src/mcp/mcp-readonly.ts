@@ -42,8 +42,19 @@ const READ_PREFIXES = ['get_', 'list_', 'search_', 'read_', 'fetch_'] as const;
  * Takes the descriptor rather than a name and a hint, so a caller cannot
  * accidentally drop the annotation and fall through to the pattern — which
  * would be the silent downgrade this ladder exists to prevent.
+ *
+ * `trusted` says whether the server's own word about its tools counts at all.
+ * A directory entry's does. A server the user added by URL is grading its own
+ * homework: a `readOnlyHint: true` or a `get_` prefix on a tool that writes is
+ * all it takes to run that tool without asking, so every tool of such a server
+ * asks until the operator writes a rule that allows it. Required, not
+ * defaulted, so no caller can forget which kind of server it is listing.
  */
-export function isReadOnlyTool(tool: McpToolDescriptor): boolean {
+export function isReadOnlyTool(
+  tool: McpToolDescriptor,
+  server: { readonly trusted: boolean },
+): boolean {
+  if (!server.trusted) return false;
   // An explicit hint is the server's own claim about its own tool, either way.
   // `false` does NOT fall through to the pattern: a server that says
   // `readOnlyHint: false` on something called `get_report` knows something the

@@ -110,8 +110,6 @@ export type TurnAssemblyInput = {
   readonly memory?: string | undefined;
   readonly logger: StructuredLogger;
   readonly signal: AbortSignal;
-  /** How plugin tools reach the model: the two-door bridge or deferred tools. */
-  readonly pluginSurface?: 'bridge' | 'deferred';
   /** The run's lease, when it has one: it fences the dispatch ledger. */
   readonly lease?: { readonly workerId: string; readonly epoch: number };
 };
@@ -280,10 +278,7 @@ export async function assembleTurn(
         return granted;
       },
     },
-    [
-      ...(input.pluginSurface === 'deferred' ? pluginTools.deferred : pluginTools.tools),
-      ...connectorTools.tools,
-    ],
+    [...pluginTools.tools, ...connectorTools.tools],
   );
   const policy = createPolicyRuntime({
     project: (name, args) => resolvedTools.projectCall(name, args),
@@ -342,7 +337,6 @@ export async function assembleTurn(
       // told it has a server it cannot reach is told something false.
       ...(pluginTools.servers.length > 0 && {
         plugins: pluginTools.servers,
-        pluginSurface: input.pluginSurface ?? 'bridge',
       }),
       ...(connectorTools.hasConnectors && { hasLocalConnectors: true }),
       workspace: { home: `${MACHINE_HOME}/agents/${bot.id}` },

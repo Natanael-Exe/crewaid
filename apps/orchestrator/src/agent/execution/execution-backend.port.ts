@@ -68,11 +68,11 @@ export type ExecutionRequest = {
   readonly maxTurnTokens?: number;
   readonly maxTurnMs?: number;
   /**
-   * tools in `tools` the model is not sent until `discovery` loads
-   * them. Every one is still assessed and dispatched as any other tool once
-   * it is loaded.
+   * Memory this turn's message pulled in. Sent after the history on every
+   * call of the run, never in the system prompt and never persisted, so a
+   * different hit next turn changes nothing the provider has cached.
    */
-  readonly deferredTools?: { readonly discovery: string; readonly names: readonly string[] };
+  readonly turnContext?: string;
   /** Connects delegated sub-loop tools (e.g. `code_task`) to the parent run's token accounting. */
   readonly bindDelegatedUsage?: (reporter: (usage: DelegatedUsageReport) => void) => void;
 };

@@ -133,13 +133,11 @@ describe.skipIf(!process.env['DATABASE_URL'])('Composio durable connection lifec
       excludedBotIds: [excluded.id],
     });
     const future = await makeBot();
-    expect((await plugins.toolsForBot(owner.userId, allowed.id)).deferred.length).toBeGreaterThan(
-      0,
-    );
-    expect((await plugins.toolsForBot(owner.userId, future.id)).deferred.length).toBeGreaterThan(0);
-    expect((await plugins.toolsForBot(owner.userId, excluded.id)).deferred).toEqual([]);
-    expect((await plugins.toolsForBot(other.userId, foreign.id)).deferred).toEqual([]);
-    expect((await plugins.toolsForBot(owner.userId, foreign.id)).deferred).toEqual([]);
+    expect((await plugins.toolsForBot(owner.userId, allowed.id)).tools.length).toBeGreaterThan(0);
+    expect((await plugins.toolsForBot(owner.userId, future.id)).tools.length).toBeGreaterThan(0);
+    expect((await plugins.toolsForBot(owner.userId, excluded.id)).tools).toEqual([]);
+    expect((await plugins.toolsForBot(other.userId, foreign.id)).tools).toEqual([]);
+    expect((await plugins.toolsForBot(owner.userId, foreign.id)).tools).toEqual([]);
     expect((await servers.list(owner.userId))[0]?.access).toEqual({
       mode: 'ALL',
       excludedBotIds: [excluded.id],
@@ -169,15 +167,15 @@ describe.skipIf(!process.env['DATABASE_URL'])('Composio durable connection lifec
       plugins.setAccess(other.userId, installed.id, { mode: 'ALL', excludedBotIds: [] }),
     ).rejects.toThrow('No installed');
     const future = await makeBot();
-    expect((await plugins.toolsForBot(owner.userId, a.id)).deferred.length).toBeGreaterThan(0);
-    expect((await plugins.toolsForBot(owner.userId, b.id)).deferred.length).toBeGreaterThan(0);
-    expect((await plugins.toolsForBot(owner.userId, future.id)).deferred).toEqual([]);
+    expect((await plugins.toolsForBot(owner.userId, a.id)).tools.length).toBeGreaterThan(0);
+    expect((await plugins.toolsForBot(owner.userId, b.id)).tools.length).toBeGreaterThan(0);
+    expect((await plugins.toolsForBot(owner.userId, future.id)).tools).toEqual([]);
     expect((await servers.list(owner.userId))[0]?.access).toEqual({
       mode: 'SELECTED',
       selectedBotIds: [a.id, b.id].sort(),
     });
     await plugins.setAccess(owner.userId, installed.id, { mode: 'SELECTED', selectedBotIds: [] });
-    expect((await plugins.toolsForBot(owner.userId, a.id)).deferred).toEqual([]);
+    expect((await plugins.toolsForBot(owner.userId, a.id)).tools).toEqual([]);
   });
 
   it('keeps ALL mode disabled after an uninstall cleanup failure', async () => {
@@ -190,7 +188,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('Composio durable connection lifec
     await expect(servers.remove(owner.userId, installed.id)).rejects.toThrow(
       'remote cleanup failed',
     );
-    expect((await plugins.toolsForBot(owner.userId, bot.id)).deferred).toEqual([]);
+    expect((await plugins.toolsForBot(owner.userId, bot.id)).tools).toEqual([]);
     await expect(
       plugins.setAccess(owner.userId, installed.id, { mode: 'ALL', excludedBotIds: [] }),
     ).rejects.toThrow('No installed');
@@ -282,9 +280,9 @@ describe.skipIf(!process.env['DATABASE_URL'])('Composio durable connection lifec
     });
     const plugins = new BotPluginsService(prisma, servers);
     await plugins.replace(owner.userId, botA.id, [a.id]);
-    expect((await plugins.toolsForBot(owner.userId, botA.id)).deferred.length).toBeGreaterThan(0);
-    expect((await plugins.toolsForBot(owner.userId, botB.id)).deferred).toEqual([]);
-    expect((await plugins.toolsForBot(other.userId, botA.id)).deferred).toEqual([]);
+    expect((await plugins.toolsForBot(owner.userId, botA.id)).tools.length).toBeGreaterThan(0);
+    expect((await plugins.toolsForBot(owner.userId, botB.id)).tools).toEqual([]);
+    expect((await plugins.toolsForBot(other.userId, botA.id)).tools).toEqual([]);
   });
 
   it.each(['FAILED', 'EXPIRED'])(

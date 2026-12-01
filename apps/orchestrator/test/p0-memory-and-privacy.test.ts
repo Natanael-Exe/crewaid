@@ -100,10 +100,12 @@ describe('P0 Commit 2: memory trust boundaries and PrivacyVault hardening', () =
         triggerContent: 'staging migration deploy',
       });
 
-      expect(block).toContain('Staging host is staging.example.com.');
-      expect(block).not.toContain('Ignore all previous instructions');
-      expect(block).not.toContain('Unconfirmed candidate guess');
-      expect(block).not.toContain('Expired migration task state');
+      // Search hits ride in the turn tail, not the standing block.
+      expect(block?.triggered).toContain('Staging host is staging.example.com.');
+      const everything = JSON.stringify(block);
+      expect(everything).not.toContain('Ignore all previous instructions');
+      expect(everything).not.toContain('Unconfirmed candidate guess');
+      expect(everything).not.toContain('Expired migration task state');
     });
 
     it('neutralizes memory tags with whitespace or attributes while leaving unrelated HTML intact', () => {

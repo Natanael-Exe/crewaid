@@ -30,12 +30,6 @@ export type BotPluginTools = {
    */
   readonly tools: readonly RegisteredTool[];
   /**
-   * The same catalogue for a TanStack run — `find_plugin_tools` that
-   * loads, then every plugin tool as itself, sent only once loaded. Names and
-   * bindings are the ones `tools` reaches through the bridge.
-   */
-  readonly deferred: readonly RegisteredTool[];
-  /**
    * Tools a bot has but is not being offered this turn, each with the reason.
    *
    * Carried rather than dropped because a capability a bot silently does not
@@ -85,7 +79,6 @@ export type UnavailableServer = {
 /** Nothing offered, nothing refused. What a turn gets before M6 is wired. */
 export const NO_PLUGIN_TOOLS: BotPluginTools = {
   tools: [],
-  deferred: [],
   refusals: [],
   unavailable: [],
   servers: [],
