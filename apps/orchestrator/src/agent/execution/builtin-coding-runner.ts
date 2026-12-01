@@ -34,6 +34,7 @@ import type { MachineProcessPort } from '../../sandbox/machine-process.service.j
 import { parseToolInput, tool, type ToolDefinition, type ToolSet } from '../tool-contract.js';
 import { OBSERVING_BUILTIN, type RegisteredTool, type ToolContext } from '../tool-registry.js';
 import { withCappedOutputs } from '../tool-result-projection.js';
+import { projectToolHistory } from './tool-history-projection.js';
 import {
   createTurnLimitAccount,
   wrapUpCopy,
@@ -711,7 +712,8 @@ export class BuiltInCodingRunner implements CodingRunner {
       subToolSet[entry.name] = wrapped;
     }
 
-    const cappedTools = tanstackTools(withCappedOutputs(subToolSet));
+    const cappedToolSet = withCappedOutputs(subToolSet);
+    const cappedTools = tanstackTools(cappedToolSet);
     const finishOnlyTools = cappedTools.filter((item) => item.name === FINISH_TASK_TOOL);
 
     const limits = createTurnLimitAccount(
@@ -731,7 +733,7 @@ export class BuiltInCodingRunner implements CodingRunner {
 
     const codingLifecycleMiddleware: ChatMiddleware = {
       name: 'crewaid-coding-lifecycle',
-      onConfig(ctx, config) {
+      async onConfig(ctx, config) {
         if (ctx.phase !== 'beforeModel') return;
         lastMessages = config.messages;
 
@@ -751,8 +753,9 @@ export class BuiltInCodingRunner implements CodingRunner {
         callStarts.set(ctx.iteration, now());
 
         const baseMessages = config.providerMessages ?? config.messages;
+        const projected = await projectToolHistory(baseMessages, cappedToolSet);
         const redacted =
-          vault === undefined ? [...baseMessages] : vault.redactMessages(baseMessages);
+          vault === undefined ? [...projected] : vault.redactMessages(projected);
         const notices = pendingNotices.splice(0, pendingNotices.length);
         const providerMessages: ModelMessage[] =
           notices.length === 0

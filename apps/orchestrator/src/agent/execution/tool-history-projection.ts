@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { JsonSchema } from '@crewaid/shared';
 import type { BuiltTextAdapter } from '../../models/tanstack/text-adapter.js';
 import type { ModelToolOutput, ToolSet } from '../tool-contract.js';
+import { capToolOutput } from '../tool-result-projection.js';
 
 const FileSchema = z.object({
   type: z.literal('file'),
@@ -54,8 +55,14 @@ export async function projectToolHistory(
       if (message.role !== 'tool' || message.toolCallId === undefined) return { ...message };
       const call = calls.get(message.toolCallId);
       const project = call === undefined ? undefined : tools[call.name]?.toModelOutput;
-      if (call === undefined || project === undefined || typeof message.content !== 'string')
-        return { ...message };
+      if (typeof message.content !== 'string') return { ...message };
+      if (call === undefined || project === undefined) {
+        const capped = capToolOutput({ type: 'text', value: message.content });
+        return {
+          ...message,
+          content: capped.type === 'text' ? capped.value : message.content,
+        };
+      }
       let output: unknown = message.content;
       try {
         output = JsonSchema.parse(JSON.parse(message.content));

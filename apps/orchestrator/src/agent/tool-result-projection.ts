@@ -48,6 +48,8 @@ type RegisteredDefinition = ToolSet[string];
  * within the codebase is worth more than picking the other reading.
  */
 export const MODEL_RESULT_MAX_BYTES = 100 * 1024;
+/** Ceiling on non-text (e.g. image) items in a single `content` tool result. */
+const MAX_CONTENT_FILE_ITEMS = 8;
 
 /**
  * What the model is told in place of the bytes it did not get.
@@ -194,17 +196,52 @@ export function capToolOutput(
       };
     }
     case 'content': {
-      // The budget is the whole result's, not each item's: a result of fifty
-      // text items is as expensive as one long one, so the remaining budget
-      // is carried across items and an item that arrives with none left is
-      // dropped to its marker rather than sent whole.
+      // The budget is the whole result's, not each item's: once remaining hits 0,
+      // omit further text items and emit one single summary marker instead of one
+      // marker per item, and bound non-text items to avoid unbounded image lists.
       let remaining = budget;
-      const value = output.value.map((item): ContentItem => {
-        if (item.type !== 'text') return item;
-        const capped = capText(item.text, Math.max(remaining, 0));
-        remaining -= Buffer.byteLength(item.text, 'utf8');
-        return capped === item.text ? item : { type: 'text', text: capped };
-      });
+      let omittedTextItems = 0;
+      let omittedTextBytes = 0;
+      let keptFiles = 0;
+      let omittedFiles = 0;
+      const value: ContentItem[] = [];
+      for (const item of output.value) {
+        if (item.type !== 'text') {
+          if (keptFiles < MAX_CONTENT_FILE_ITEMS) {
+            value.push(item);
+            keptFiles += 1;
+          } else {
+            omittedFiles += 1;
+          }
+          continue;
+        }
+        const itemBytes = Buffer.byteLength(item.text, 'utf8');
+        if (remaining <= 0) {
+          omittedTextItems += 1;
+          omittedTextBytes += itemBytes;
+          continue;
+        }
+        const capped = capText(item.text, remaining);
+        remaining = Math.max(0, remaining - itemBytes);
+        value.push(capped === item.text ? item : { type: 'text', text: capped });
+      }
+      if (omittedTextItems > 0) {
+        value.push({
+          type: 'text',
+          text:
+            `[truncated: ${omittedTextItems.toLocaleString('en-US')} additional text ` +
+            `${omittedTextItems === 1 ? 'item' : 'items'} (${omittedTextBytes.toLocaleString('en-US')} bytes) ` +
+            'omitted after reaching the output budget.]',
+        });
+      }
+      if (omittedFiles > 0) {
+        value.push({
+          type: 'text',
+          text:
+            `[truncated: ${omittedFiles.toLocaleString('en-US')} additional media ` +
+            `${omittedFiles === 1 ? 'item' : 'items'} omitted (max ${MAX_CONTENT_FILE_ITEMS}).]`,
+        });
+      }
       return { type: 'content', value };
     }
     default:
