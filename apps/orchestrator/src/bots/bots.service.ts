@@ -533,7 +533,11 @@ export class BotsService {
         if (sandbox !== null && siblings === 0) {
           await tx.sandbox.update({
             where: { id: sandbox.id },
-            data: { state: 'STARTING' },
+            // The heartbeat makes the fence a held lease to anything that
+            // respects one, so a start or the workspace pass waits for the
+            // teardown instead of reading an old lease as abandoned.
+            // `lastStartedAt`, the fencing token, is left alone.
+            data: { state: 'STARTING', lastActiveAt: new Date() },
           });
           return {
             kind: 'teardown',

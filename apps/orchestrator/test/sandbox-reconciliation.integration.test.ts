@@ -6,6 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import { BotsService } from '../src/bots/bots.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { SandboxReconciliationService } from '../src/sandbox/sandbox-reconciliation.service.js';
+import { SandboxWorkspaceService } from '../src/sandbox/sandbox-workspace.service.js';
 import {
   SANDBOX_PROVIDER,
   type SandboxRuntimeObservation,
@@ -363,6 +364,144 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       ).resolves.toMatchObject({
         state: 'STARTING',
         lastStartedAt: startedAt,
+      });
+    });
+
+    describe('after SANDBOX_PROVIDER changes', () => {
+      const elsewhere = 'crewaid-runtime';
+      const longAgo = () => new Date(Date.now() - 600_000);
+      const row = () => prisma.sandbox.findFirstOrThrow({ where: { id: botId } });
+
+      /** Runs the workspace pass after reconciliation has read its rows. */
+      function moveAfterSnapshot(): void {
+        const snapshot = vi.spyOn(prisma.sandbox, 'findMany');
+        const read = snapshot.getMockImplementation();
+        if (read === undefined) throw new Error('the suite scopes findMany');
+        snapshot.mockImplementationOnce(((args: Parameters<typeof read>[0]) =>
+          read(args).then(async (rows) => {
+            await workspaces().ensure(USER_ID, botId);
+            return rows;
+          })) as unknown as typeof read);
+      }
+      const workspaces = () => app.get(SandboxWorkspaceService);
+
+      it('keeps a computer moved onto this provider stopped, not missing its runtime', async () => {
+        await prisma.sandbox.create({
+          data: {
+            id: botId,
+            userId: USER_ID,
+            bots: { connect: { id: botId } },
+            provider: elsewhere,
+            sessionId: botId,
+            lastStartedAt: longAgo(),
+          },
+        });
+        provider.workspaces.delete(botId);
+        await workspaces().ensure(USER_ID, botId);
+
+        await reconciliation.sweep();
+
+        await expect(row()).resolves.toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+          lastError: null,
+        });
+      });
+
+      it("leaves another provider's computer to the workspace pass", async () => {
+        await prisma.sandbox.create({
+          data: {
+            id: botId,
+            userId: USER_ID,
+            bots: { connect: { id: botId } },
+            provider: elsewhere,
+            sessionId: botId,
+            lastStartedAt: longAgo(),
+          },
+        });
+        provider.workspaces.delete(botId);
+
+        await reconciliation.sweep();
+
+        await expect(row()).resolves.toMatchObject({
+          provider: elsewhere,
+          state: 'STOPPED',
+          lastError: null,
+        });
+      });
+
+      it('does not mark a computer the workspace pass moved underneath it', async () => {
+        provider.workspaceOnFirstStart = true;
+        await prisma.sandbox.create({
+          data: { id: botId, userId: USER_ID, bots: { connect: { id: botId } } },
+        });
+        provider.workspaces.delete(botId);
+        moveAfterSnapshot();
+
+        await reconciliation.sweep();
+
+        await expect(row()).resolves.toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+          workspacePending: true,
+          lastError: null,
+        });
+      });
+
+      it('records this provider on a runtime it adopts, so the workspace pass keeps it', async () => {
+        await prisma.sandbox.create({
+          data: {
+            id: botId,
+            userId: USER_ID,
+            bots: { connect: { id: botId } },
+            provider: elsewhere,
+            state: 'RUNNING',
+            sessionId: botId,
+            containerId: 'runtime-vm',
+            lastStartedAt: longAgo(),
+          },
+        });
+        provider.runtimes.push(runtimeFor(botId));
+        provider.existing = true;
+
+        await reconciliation.sweep();
+        await workspaces().ensure(USER_ID, botId);
+
+        await expect(row()).resolves.toMatchObject({
+          provider: provider.providerId,
+          state: 'RUNNING',
+          containerId: `container-${botId}`,
+        });
+      });
+
+      it('adopts a runtime here even when the workspace pass moved its row first', async () => {
+        await prisma.sandbox.create({
+          data: {
+            id: botId,
+            userId: USER_ID,
+            bots: { connect: { id: botId } },
+            provider: elsewhere,
+            state: 'RUNNING',
+            sessionId: botId,
+            containerId: 'runtime-vm',
+            lastStartedAt: longAgo(),
+          },
+        });
+        provider.runtimes.push(runtimeFor(botId));
+        provider.existing = true;
+        moveAfterSnapshot();
+
+        await reconciliation.sweep();
+
+        // The row now says STOPPED, so the machine left running here is
+        // stopped rather than left running where nothing tracks it.
+        expect(provider.stopCallsFor(botId)).toBe(1);
+        await expect(row()).resolves.toMatchObject({
+          provider: provider.providerId,
+          state: 'STOPPED',
+          workspacePending: false,
+          containerId: `container-${botId}`,
+        });
       });
     });
   },

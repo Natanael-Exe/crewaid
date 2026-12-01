@@ -7,9 +7,15 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox.provider.js';
+import {
+  SANDBOX_PROVIDER,
+  type SandboxProvider,
+  type SandboxWorkspaceObservation,
+} from './sandbox.provider.js';
 import { attachToComputer } from './attached-computer.js';
+import { SANDBOX_LOCK_LEASE_MS, lifecycleLeaseFresh } from './lifecycle-lease.js';
 
 /** Backfill and on-demand repair share the deletion lock order: Bot, then Sandbox. */
 @Injectable()
@@ -56,11 +62,20 @@ export class SandboxWorkspaceService implements OnApplicationBootstrap, OnModule
   /**
    * Make sure this bot has a machine with usable storage.
    *
-   * Two jobs since D-046, and the order matters: attach the bot to its user's
-   * computer — creating that computer and its volume the first time — and then
-   * diagnose that computer's workspace. A bot that joins an existing machine
-   * therefore provisions nothing, which is the cost saving the decision was
-   * about.
+   * Three jobs, and the order matters: attach the bot to its user's
+   * computer — creating that computer and its volume the first time — then
+   * move that computer onto this deployment's provider if it was made on
+   * another, and only then diagnose its workspace. A bot that joins an
+   * existing machine therefore provisions nothing, which is the cost saving
+   * D-046 was about.
+   *
+   * The move comes before the diagnosis because the two read the same
+   * evidence differently. A machine missing from the provider that made it
+   * is storage that went away, and refusing to paper over that is D-031. A
+   * machine missing from a provider that never had it is just a deployment
+   * that changed SANDBOX_PROVIDER, which cannot reach the old machine at all,
+   * so the computer starts over here. Nothing is copied across and nothing on
+   * the old provider is touched; switching back finds that machine again.
    */
   async ensure(userId: string, botId: string): Promise<void> {
     const problem = await this.prisma.$transaction(
@@ -75,7 +90,42 @@ export class SandboxWorkspaceService implements OnApplicationBootstrap, OnModule
         const computerId =
           bot.sandboxId ?? (await attachToComputer(tx, userId, botId, this.provider));
         await tx.$executeRaw`SELECT 1 FROM "Sandbox" WHERE id = ${computerId} FOR UPDATE`;
-        const row = await tx.sandbox.findUnique({ where: { id: computerId } });
+        let row = await tx.sandbox.findUnique({ where: { id: computerId } });
+        const providerId = this.provider.providerId;
+        const allocatesOnStart = this.provider.workspaceOnFirstStart === true;
+        // What this provider holds for the computer, once asked; reused below.
+        let observed: SandboxWorkspaceObservation | undefined;
+        if (row !== null && row.provider !== providerId) {
+          // A start, or a deletion's fence, still holding its lease owns the
+          // row. Once it settles or lapses, the next pass decides.
+          if (
+            row.state === 'STARTING' &&
+            lifecycleLeaseFresh(row, Date.now(), SANDBOX_LOCK_LEASE_MS)
+          )
+            return null;
+          // A never-started computer from before providers were recorded holds
+          // nothing anywhere yet, so there is nothing to ask about.
+          const neverStarted = row.provider === null && row.workspacePending && allocatesOnStart;
+          if (!neverStarted)
+            observed = await this.provider.inspectWorkspace({ botId: computerId });
+          const from = row.provider;
+          const move = moveOnto(providerId, computerId, from, observed, allocatesOnStart);
+          row = await tx.sandbox.update({ where: { id: computerId }, data: move.data });
+          if (move.kind === 'fresh' && !allocatesOnStart) {
+            await this.provider.provisionWorkspace({ botId: computerId });
+            observed = undefined;
+          }
+          if (move.kind === 'fresh')
+            this.logger.warn(
+              `Computer ${computerId} was on ${from ?? 'an unrecorded provider'}; it starts ` +
+                `fresh on ${providerId}. Its machine there, if any, was left as it was.`,
+            );
+          if (move.kind === 'return')
+            this.logger.warn(
+              `Computer ${computerId} was on ${from ?? 'an unrecorded provider'}; it returns ` +
+                `to the storage ${providerId} still has for it.`,
+            );
+        }
         // A lifecycle holder already owns Docker I/O. Never inspect/mount around it.
         if (row?.workspacePending || row?.pausePending) return null;
         if (row?.state === 'RUNNING') return null;
@@ -86,7 +136,8 @@ export class SandboxWorkspaceService implements OnApplicationBootstrap, OnModule
         // workspace here is a machine whose storage went away underneath it,
         // which is the recoverable diagnosis below rather than a reason to
         // silently make a new empty one.
-        const workspace = await this.provider.inspectWorkspace({ botId: computerId });
+        const workspace =
+          observed ?? (await this.provider.inspectWorkspace({ botId: computerId }));
 
         let reason: string | null = null;
         if (!workspace.exists)
@@ -120,6 +171,57 @@ export class SandboxWorkspaceService implements OnApplicationBootstrap, OnModule
     );
     if (problem !== null) throw new ServiceUnavailableException(problem);
   }
+}
+
+/**
+ * What becomes of a computer recorded on another provider, or on none.
+ *
+ * - `stamp`: its machine is already here (a row from before providers were
+ *   recorded), or it never had one anywhere. Only the record changes.
+ * - `return`: this provider still has its storage from an earlier stint. The
+ *   other provider's session, ports and errors go; the storage's start history
+ *   stays, and the session id is the computer's own so the next start resumes
+ *   or restores that storage rather than refusing it as unknown provenance.
+ * - `fresh`: nothing here. It starts over exactly like a computer just
+ *   created, including no start history, so reconciliation does not read the
+ *   other provider's starts as a runtime that went missing here.
+ */
+function moveOnto(
+  providerId: string,
+  computerId: string,
+  from: string | null,
+  observed: SandboxWorkspaceObservation | undefined,
+  allocatesOnStart: boolean,
+): { kind: 'stamp' | 'return' | 'fresh'; data: Prisma.SandboxUpdateInput } {
+  if (observed === undefined || (observed.exists && from === null))
+    return { kind: 'stamp', data: { provider: providerId } };
+  const settled = {
+    provider: providerId,
+    state: 'STOPPED',
+    // The old provider's pause can no longer be confirmed from here.
+    pausePending: false,
+    containerId: null,
+    vncPort: null,
+    cdpPort: null,
+    bridgePort: null,
+    lastError: null,
+    keepRunningUntil: null,
+  } satisfies Prisma.SandboxUpdateInput;
+  if (observed.exists)
+    return {
+      kind: 'return',
+      data: { ...settled, workspacePending: false, sessionId: computerId },
+    };
+  return {
+    kind: 'fresh',
+    data: {
+      ...settled,
+      workspacePending: allocatesOnStart,
+      sessionId: null,
+      lastStartedAt: null,
+      lastActiveAt: null,
+    },
+  };
 }
 
 function messageOf(error: unknown): string {
