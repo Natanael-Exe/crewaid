@@ -17,6 +17,7 @@ on:
       - apps/desktop/electron-builder*.yml
       - apps/desktop/package.json
       - apps/desktop/scripts/package.mjs
+      - apps/desktop/scripts/notarize.mjs
 
 permissions:
   contents: read
@@ -64,7 +65,10 @@ jobs:
           - platform: linux
             os: ubuntu-latest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # A macOS release notarizes two apps one after the other, each waiting up
+    # to 30 minutes for Apple (WAIT_TIMEOUT in scripts/notarize.mjs). The job
+    # must outlast both waits, or a slow Apple ends it with no explanation.
+    timeout-minutes: ${{ matrix.platform == 'mac' && 90 || 45 }}
     defaults:
       run:
         shell: bash
@@ -88,12 +92,12 @@ jobs:
       - name: Build the app and the packages it imports
         run: pnpm exec turbo run build --filter=@crewaid/desktop...
 
-      # @electron/notarize takes the App Store Connect key as a PATH to the .p8
-      # file, not its contents, so the secret is written to the runner's temp
-      # directory (deleted with the runner) and its path exported.
+      # notarytool (run by scripts/notarize.mjs) takes the App Store Connect key
+      # as a PATH to the .p8 file, not its contents, so the secret is written to
+      # the runner's temp directory (deleted with the runner) and its path exported.
       #
       # Signing material reaches TAG builds only. A pull request runs code the
-      # pull request itself can change — `scripts/package.mjs` is in the paths
+      # pull request itself can change — the packaging scripts are in the paths
       # above — so a key handed to it is a key any branch can copy out and sign
       # anything with as Crewaid. Pull requests package ad-hoc signed instead.
       - name: Load required macOS notarization key

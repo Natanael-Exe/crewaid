@@ -6221,7 +6221,13 @@ the update feeds the app reads therefore live in an R2 bucket behind a Worker on
 - **Signing is switched on by secrets, not by editing config.** With `MAC_CSC_LINK` (+ password)
   the macOS build is signed with that Developer ID, and with the App Store Connect key
   (`APPLE_API_KEY` — the `.p8` contents, written to a file on the runner because
-  `@electron/notarize` takes a path — plus `_ID` and `_ISSUER`) it is also notarized. They reach the
+  `notarytool` takes a path — plus `_ID` and `_ISSUER`) it is also notarized. **Amended 2026-12-01:**
+  notarization runs in the `afterSign` hook `scripts/notarize.mjs`, not electron-builder's built-in
+  `@electron/notarize`, which waited on Apple with no time limit and logged nothing; a new team's
+  first submissions took over 37 minutes and every release job timed out at 45. The hook verifies
+  the signature, submits with `--no-wait`, annotates the run with the submission id, waits at most
+  30 minutes per app, prints Apple's log on rejection and retries the staple; macOS jobs get 90
+  minutes. They reach the
   macOS jobs only: electron-builder's Windows signer falls back to `CSC_LINK`. Without them `package.mjs` passes
   `mac.identity=-` and `mac.hardenedRuntime=false`, explicitly ad-hoc signing the finished bundle
   without selecting an identity from the runner's keychain. **Amended 2026-10-15:** skipping signing
