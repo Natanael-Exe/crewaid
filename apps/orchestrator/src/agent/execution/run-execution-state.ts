@@ -14,6 +14,7 @@ import { failureCopy } from '../../models/failure-copy.js';
 import type { createPrismaMessageStore } from '../persistence/prisma-message-store.js';
 import type { ClosingRunStatus } from '../persistence/owned-run-boundary.js';
 import type { TurnLimitAccount } from '../turn-limits.js';
+import type { DelegatedUsageReport } from '../tool-registry.js';
 import type { StallDetail } from './stall-guard.js';
 import type { ToolResumeAuthorizer } from './tanstack-policy.js';
 import type {
@@ -147,6 +148,16 @@ export class RunExecutionState {
       cachedInputTokens: this.usage.cachedInputTokens + normalized.cachedInputTokens,
       cacheCreationTokens: this.usage.cacheCreationTokens + normalized.cacheCreationTokens,
       reportedCalls: this.usage.reportedCalls + 1,
+    };
+  }
+
+  recordDelegatedUsage(delegated: DelegatedUsageReport): void {
+    this.usage = {
+      ...this.usage,
+      inputTokens: this.usage.inputTokens + delegated.inputTokens,
+      outputTokens: this.usage.outputTokens + delegated.outputTokens,
+      cachedInputTokens: this.usage.cachedInputTokens + (delegated.cachedInputTokens ?? 0),
+      cacheCreationTokens: this.usage.cacheCreationTokens + (delegated.cacheCreationTokens ?? 0),
     };
   }
 

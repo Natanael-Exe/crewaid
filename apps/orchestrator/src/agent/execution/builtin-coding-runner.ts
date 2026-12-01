@@ -644,13 +644,30 @@ export class BuiltInCodingRunner implements CodingRunner {
                 policyState.snapshot.mode === 'ASK'
                   ? { ...policyState.snapshot, mode: 'AUTO' as const }
                   : policyState.snapshot;
-              const verdict = assessPolicy({
+              let verdict = assessPolicy({
                 name: entry.name,
                 args: validatedArgs,
                 behavior: entry.behavior,
                 snapshot: effectiveSnapshot,
                 memory: [],
               });
+              // `process_start` runs a shell command inside an already-approved
+              // `code_task`; when no explicit `process_start` rule matched, evaluate
+              // its command against `shell` rules so benign dev servers/watchers work
+              // while destructive commands and deny rules stay blocked.
+              if (
+                entry.name === 'process_start' &&
+                verdict.decision === 'ask' &&
+                verdict.source === 'default'
+              ) {
+                verdict = assessPolicy({
+                  name: 'shell',
+                  args: validatedArgs,
+                  behavior: entry.behavior,
+                  snapshot: effectiveSnapshot,
+                  memory: [],
+                });
+              }
               if (verdict.decision === 'deny') {
                 const reason = verdict.code ?? 'POLICY_DENIED';
                 blockedActions.push({

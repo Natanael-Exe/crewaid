@@ -206,6 +206,10 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       },
     );
     limits.resume();
+    request.bindDelegatedUsage?.((usage) => {
+      state.recordDelegatedUsage(usage);
+      state.syncInputTokens(limits);
+    });
 
     const checkpointer = createRunCheckpointer({
       state,

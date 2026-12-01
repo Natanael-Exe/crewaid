@@ -166,6 +166,7 @@ export class RunProducerService {
       ...(trigger.parentRunId === undefined ? {} : { parentRunId: trigger.parentRunId }),
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
       language: assembled.language,
+      bindDelegatedUsage: assembled.bindDelegatedUsage,
     };
     const ports: ExecutionPorts = {
       signal: controller.signal,

@@ -166,6 +166,13 @@ export function toolReach(behavior: ToolBehavior, identity: string | null = null
     : 'sensitive';
 }
 
+export type DelegatedUsageReport = {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens?: number;
+  readonly cacheCreationTokens?: number;
+};
+
 /**
  * What a tool needs from the turn it is running in.
  *
@@ -253,6 +260,8 @@ export type ToolContext = {
    * is known, and absent where no person is behind the call; both read English.
    */
   readonly language?: Locale | null;
+  /** Charges delegated sub-loop token usage (e.g. `code_task`) back to the parent turn's budget. */
+  readonly reportDelegatedUsage?: (usage: DelegatedUsageReport) => void;
 };
 
 /** One tool as registered: how to build it for a turn, and everything else. */

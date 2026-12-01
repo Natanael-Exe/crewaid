@@ -266,6 +266,14 @@ export function codeTaskTool(deps: CodeTaskToolDeps): RegisteredTool {
                 },
               },
             );
+            if (result.usage !== undefined) {
+              context.reportDelegatedUsage?.({
+                inputTokens: result.usage.inputTokens,
+                outputTokens: result.usage.outputTokens,
+                cachedInputTokens: result.usage.cachedInputTokens,
+                cacheCreationTokens: result.usage.cacheCreationTokens,
+              });
+            }
             return formatCodingResult(verdict.path, result);
           } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);

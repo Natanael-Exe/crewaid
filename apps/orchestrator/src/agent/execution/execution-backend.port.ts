@@ -1,6 +1,7 @@
 import type { BotStatus, Json, Locale, ModelErrorCode, ToolApprovalAnswer } from '@crewaid/shared';
 import type { AgentInstructionsInput } from '../agent-instructions.js';
 import type { ToolSet } from '../tool-contract.js';
+import type { DelegatedUsageReport } from '../tool-registry.js';
 import type { PendingToolApproval, ToolApprovalHook } from '../tool-approval.js';
 import type { PolicyPrompt } from '../policy/runtime.js';
 import type { TurnLimitStop } from '../turn-limits.js';
@@ -72,6 +73,8 @@ export type ExecutionRequest = {
    * it is loaded.
    */
   readonly deferredTools?: { readonly discovery: string; readonly names: readonly string[] };
+  /** Connects delegated sub-loop tools (e.g. `code_task`) to the parent run's token accounting. */
+  readonly bindDelegatedUsage?: (reporter: (usage: DelegatedUsageReport) => void) => void;
 };
 export type ExecutionUsage = {
   readonly modelId: string;
