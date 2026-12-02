@@ -5,7 +5,11 @@ import { PRESENT_VISUAL_JSON_SCHEMA } from '@crewaid/shared';
 
 import { agentInstructions } from '../src/agent/agent-instructions.js';
 import { botTools } from '../src/agent/bot-tools.js';
-import { namespaceSnapshot, playwrightBrowserPage } from '../src/agent/browser-page.js';
+import {
+  namespaceSnapshot,
+  playwrightBrowserPage,
+  selectorReference,
+} from '../src/agent/browser-page.js';
 import { browserTools } from '../src/agent/browser-tools.js';
 import { promptCacheTail } from '../src/agent/execution/prompt-cache.js';
 import { formatPlanForTail, planTools, TURN_PLAN_EVENT } from '../src/agent/plan-tool.js';
@@ -205,6 +209,48 @@ describe('PR 1.3 — browser ergonomics, compact refs, pagination & new primitiv
     const page2 = namespaceSnapshot(big, 'r3', { startLine: 501 });
     expect(page2.text).toContain('B504');
     expect(page2.text).not.toContain('B0');
+  });
+
+  it('reads the part of the page a snapshot reference names, bare or as printed', async () => {
+    const { driver, tab0 } = makeFakePlaywright('- main:\n  - button "Save" [ref=e2]');
+    const full = await driver.read();
+    const reference = /button "Save" \[ref=([^\]]+)\]/.exec(full)?.[1] ?? '';
+    expect(selectorReference(reference)).toBe(reference);
+    expect(selectorReference(` [ref=${reference}] `)).toBe(reference);
+    expect(selectorReference('#save')).toBeUndefined();
+    expect(selectorReference('main > button.primary')).toBeUndefined();
+
+    const scoped = await driver.read(undefined, { selector: `[ref=${reference}]` });
+    expect(tab0.locator).toHaveBeenLastCalledWith('aria-ref=e2');
+    expect(scoped).toContain('ScopedRef');
+
+    // That read replaced the snapshot, so the reference is no longer live: it is
+    // refused at once, never tried as a CSS selector that waits out the timeout.
+    await expect(driver.read(undefined, { selector: `[ref=${reference}]` })).rejects.toThrow(
+      /STALE_REFERENCE/,
+    );
+    expect(tab0.locator).not.toHaveBeenCalledWith(`[ref=${reference}]`);
+  });
+
+  it('names each snapshot by its count on that page plus symbols a page cannot predict', async () => {
+    const tree = '- button "Save" [ref=e2]';
+    const namespaceOf = (snapshot: string) => /\[ref=(r[0-9a-z]+)_e2\]/.exec(snapshot)?.[1] ?? '';
+    const first = makeFakePlaywright(tree).driver;
+    const second = makeFakePlaywright(tree).driver;
+    const shapes = [
+      namespaceOf(await first.read()),
+      namespaceOf(await first.read()),
+      namespaceOf(await second.read()),
+    ];
+    // Counted per page: another page's first snapshot is number 1 again,
+    // whatever other pages in this process have done.
+    expect(shapes[0]).toMatch(/^r1[a-z2-9]{4}$/);
+    expect(shapes[1]).toMatch(/^r2[a-z2-9]{4}$/);
+    expect(shapes[2]).toMatch(/^r1[a-z2-9]{4}$/);
+
+    const tags = new Set<string>();
+    for (let i = 0; i < 40; i += 1) tags.add(namespaceOf(await first.read()).slice(-4));
+    expect(tags.size).toBe(40);
   });
 
   it('supports readAfter, scroll, press_key, wait, select, and tabs primitives', async () => {

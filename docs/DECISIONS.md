@@ -10416,9 +10416,13 @@ Completes Phase 1 harness efficiency and tool ergonomics (PR 1.3):
 - **Tighter system prompt & AXTree-first browser guidance.** Trims ~30% of static prose in
   `agent-instructions.ts` while retaining all identity, anti-sycophancy, and prompt-injection anchors,
   steering web tasks to `browser_read` + compact refs first and desktop capture for resistant targets.
-- **Browser ergonomics & compact refs.** Shortens snapshot refs to `r<rev>_<native>` (still scoped per
-  `BrowserPage` instance, revision, and seat epoch so stale refs fail closed with `STALE_REFERENCE`),
-  adds pagination/filtering (`selector`, `startLine`, `interactiveOnly`) to `browser_read`, optional
+- **Browser ergonomics & compact refs.** Shortens snapshot refs to `r<n><tag>_<native>`, where `n`
+  counts that page's snapshots and `tag` is four random symbols (20 bits). A ref still resolves only
+  against the latest snapshot of its `BrowserPage` in the current seat epoch, so a stale one fails
+  closed with `STALE_REFERENCE`; the random part keeps a page from printing a ref that resolves, and
+  counting per page keeps one account's activity out of another's refs. Adds pagination/filtering
+  (`selector`, which takes a CSS selector or a snapshot ref, `startLine`, `interactiveOnly`) to
+  `browser_read`, optional
   `readAfter` on navigation/click/type, and five primitives (`browser_scroll`, `browser_press_key`,
   `browser_wait`, `browser_select`, `browser_tabs`).
 - **Live turn checklist (`update_plan`).** Adds an `update_plan` tool emitting AG-UI `CUSTOM`

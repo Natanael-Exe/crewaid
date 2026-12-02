@@ -471,7 +471,9 @@ export const NativeToolInputs = {
       .string()
       .max(200)
       .optional()
-      .describe('Optional CSS selector or [ref=...] to scope the snapshot to a subtree.'),
+      .describe(
+        'Optional CSS selector, or a reference from the latest snapshot, to read only that part of the page.',
+      ),
     startLine: z
       .number()
       .int()
