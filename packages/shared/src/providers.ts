@@ -278,6 +278,12 @@ export const UserSettingsSchema = z.object({
   defaultModelId: CuidSchema.nullable(),
   /** Optional account-wide coding model for `code_task`; null means each bot uses its own model. */
   codingModelId: CuidSchema.nullable().default(null),
+  /**
+   * The model background work runs on — compaction summaries and the like.
+   * Null picks one: the plan's utility model where there is a plan, else the
+   * default model.
+   */
+  utilityModelId: CuidSchema.nullable().default(null),
   language: LocaleSchema.nullable(),
   timezone: TimezoneSchema.nullable(),
   systemLanguage: LocaleSchema.nullable(),

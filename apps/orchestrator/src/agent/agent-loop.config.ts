@@ -50,7 +50,7 @@ export function readMaxSteps(raw: string | undefined): number {
  * it buys a larger context per call until the provider's own limit refuses
  * the turn outright.
  */
-export const DEFAULT_CONTEXT_TRIM_TOKENS = 100_000;
+export const DEFAULT_CONTEXT_TRIM_TOKENS = 60_000;
 
 /** `AGENT_CONTEXT_TRIM_TOKENS` — the input-token size a step trims above. */
 export function readContextTrimTokens(raw: string | undefined): number {

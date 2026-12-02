@@ -23,6 +23,12 @@ export interface IncludedModels {
    * Throws `ModelAllowanceExhaustedError` when the allowance is already spent.
    */
   textAdapter(userId: string, upstreamModelId: string): Promise<AnyTextAdapter>;
+  /**
+   * The included model background work should run on (compaction summaries),
+   * when the plan names one. A cheap, fast model: this is work nobody reads
+   * directly, and it is billed against the same allowance as the turns.
+   */
+  readonly utilityUpstreamModelId?: string;
 }
 
 export const INCLUDED_MODELS = Symbol('INCLUDED_MODELS');

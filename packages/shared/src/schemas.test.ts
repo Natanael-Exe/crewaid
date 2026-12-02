@@ -1126,6 +1126,13 @@ const pairs: Record<string, Pair> = {
     valid: 'FULL',
     invalid: 'YOLO',
   },
+  ReasoningEffortSchema: {
+    schema: shared.ReasoningEffortSchema,
+    valid: 'medium',
+    validEach: ['off', 'low', 'high'],
+    invalid: 'maximum',
+    invalidEach: ['MEDIUM', ''],
+  },
   AutoReviewRulesSchema: {
     schema: shared.AutoReviewRulesSchema,
     valid: [{ toolPattern: 'gmail__*', argMatch: 'draft', decision: 'allow' }],
@@ -1334,6 +1341,8 @@ const pairs: Record<string, Pair> = {
       { defaultModelId: null },
       { codingModelId: CUID_3 },
       { codingModelId: null },
+      { utilityModelId: CUID_3 },
+      { utilityModelId: null },
       { language: 'fr', timezone: 'Europe/Paris' },
       { language: null, timezone: null },
       { systemLanguage: 'zh-Hant', systemTimezone: 'UTC' },
@@ -1343,6 +1352,7 @@ const pairs: Record<string, Pair> = {
       { defaultModelId: 42 },
       { codingModelId: 42 },
       { codingModelId: '' },
+      { utilityModelId: 42 },
       { language: 'fr-FR' },
       // Shaped like a zone, but not one the runtime can schedule in.
       { timezone: 'Mars/Olympus_Mons' },
@@ -2365,8 +2375,14 @@ const pairs: Record<string, Pair> = {
     schema: UpdateBotBodySchema,
     valid: { pinned: true },
     // D-131: null moves a bot out of every group, so it is a value, not an absence.
-    validEach: [{ groupId: CUID }, { groupId: null }],
-    invalidEach: [{ groupId: '' }],
+    validEach: [
+      { groupId: CUID },
+      { groupId: null },
+      { reasoningEffort: 'high' },
+      // Null returns the bot to the default for each kind of turn.
+      { reasoningEffort: null },
+    ],
+    invalidEach: [{ groupId: '' }, { reasoningEffort: 'max' }],
     invalid: {},
   },
   MarkBotReadBodySchema: {

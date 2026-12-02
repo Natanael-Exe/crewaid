@@ -264,6 +264,7 @@ export class BotsService {
             systemPrompt: input.systemPrompt,
             modelId: input.modelId ?? 'default',
             ...(input.codingModelId !== undefined && { codingModelId: input.codingModelId }),
+            ...(input.reasoningEffort !== undefined && { reasoningEffort: input.reasoningEffort }),
             autoReviewRules: input.autoReviewRules ?? DEFAULT_AUTO_REVIEW_RULES,
             ...(input.approvalMode !== undefined && { approvalMode: input.approvalMode }),
           },
@@ -358,6 +359,7 @@ export class BotsService {
           ...(input.systemPrompt !== undefined && { systemPrompt: input.systemPrompt }),
           ...(input.modelId !== undefined && { modelId: input.modelId }),
           ...(input.codingModelId !== undefined && { codingModelId: input.codingModelId }),
+          ...(input.reasoningEffort !== undefined && { reasoningEffort: input.reasoningEffort }),
           ...(input.sortOrder !== undefined && { sortOrder: input.sortOrder }),
           ...(input.pinned !== undefined && { pinned: input.pinned }),
           ...(input.hiddenFromSidebar !== undefined && {
@@ -421,6 +423,7 @@ export class BotsService {
             systemPrompt: source.systemPrompt,
             modelId: source.modelId,
             codingModelId: source.codingModelId,
+            reasoningEffort: source.reasoningEffort,
             // A second worker on the same material belongs where the first is.
             groupId: source.groupId,
             // Json column default "[]" means this is never null in storage, but

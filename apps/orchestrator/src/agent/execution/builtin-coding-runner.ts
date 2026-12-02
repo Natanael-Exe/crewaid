@@ -10,7 +10,7 @@ import { JsonSchema, projectPublicSpeech, type Json } from '@crewaid/shared';
 import type { ToolSandboxSession } from '@crewaid/sandbox-core';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
-import { historyBudget } from '../../models/context-budget.js';
+import { compactionBudget } from '../../models/context-budget.js';
 import { normalizeModelError, normalizeRunError } from '../../models/normalize-error.js';
 import { normalizeUsage, type NormalizedUsage } from '../../models/tanstack/usage.js';
 import {
@@ -59,6 +59,7 @@ import type {
 } from '../coding/coding-runner.port.js';
 import { providerCompaction } from './context-compaction.js';
 import { PrivacyVault } from './privacy-vault.js';
+import { reasoningModelOptions } from '../../models/reasoning-policy.js';
 import {
   EPHEMERAL_CACHE,
   promptCacheTail,
@@ -749,7 +750,7 @@ export class BuiltInCodingRunner implements CodingRunner {
     );
     limits.resume();
 
-    const historyTokens = historyBudget(
+    const budget = compactionBudget(
       resolved.contextWindow,
       readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
     );
@@ -883,13 +884,15 @@ export class BuiltInCodingRunner implements CodingRunner {
         messages: [initialUserMessage],
         systemPrompts,
         tools: cappedTools,
+        ...reasoningModelOptions(resolved, 'coding', invocation.reasoningEffort),
         abortController: controller,
         agentLoopStrategy: ({ lastTurnToolCallCount }) =>
           lastTurnToolCallCount > 0 && finishedReport === undefined,
         middleware: [
           codingLifecycleMiddleware,
           providerCompaction({
-            maxTokens: historyTokens,
+            maxTokens: budget.maxTokens,
+            targetTokens: budget.targetTokens,
             onCompact: (info) =>
               logger.info?.('coding.task.context.compacted', {
                 sessionId: invocation.sessionId,

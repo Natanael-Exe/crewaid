@@ -252,6 +252,7 @@ export function codeTaskTool(deps: CodeTaskToolDeps): RegisteredTool {
                 parentRunId: context.runId,
                 parentModelRef: context.botModelId ?? MODEL_REF_DEFAULT,
                 codingModelRef: context.codingModelId ?? null,
+                reasoningEffort: context.reasoningEffort ?? null,
                 maxSteps: resolveMaxSteps(),
                 maxDurationMs: resolveMaxDurationMs(),
                 maxTokens: resolveMaxTokens(),

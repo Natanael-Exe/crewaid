@@ -149,6 +149,44 @@ export class ModelResolutionService {
     };
   }
 
+  /**
+   * The model background work runs on: compaction summaries now, and
+   * whatever else needs a cheap call rather than the bot's own model.
+   *
+   * The account's choice when there is one. Otherwise the plan's utility model
+   * where the server has a plan — included models are billed per call, and a
+   * summary on the bot's strongest model is the most expensive way to say
+   * less. Otherwise the default model, so a self-hosted server with one key
+   * still compacts with the model it has.
+   */
+  async resolveUtility(userId: string): Promise<ResolvedTextModel> {
+    const settings = await this.prisma.userSettings.findFirst({
+      where: { userId },
+      select: { utilityModelId: true },
+    });
+    const chosen = settings?.utilityModelId;
+    if (chosen !== undefined && chosen !== null) return this.resolveText(userId, chosen);
+
+    const planned = this.included?.utilityUpstreamModelId;
+    if (planned !== undefined) {
+      try {
+        await this.included?.ensureFor(userId);
+        const row = await this.prisma.providerModel.findFirst({
+          where: {
+            upstreamModelId: planned,
+            connection: { userId, kind: 'CREWAID', state: 'ACTIVE' },
+          },
+          select: { id: true },
+        });
+        if (row !== null) return await this.resolveText(userId, row.id);
+      } catch {
+        // An exhausted plan allowance or unavailable included connection falls
+        // back to the account's own default model instead of failing summaries.
+      }
+    }
+    return this.resolveText(userId, MODEL_REF_DEFAULT);
+  }
+
   private async rowFor(userId: string, modelRef: string) {
     const modelId =
       modelRef === MODEL_REF_DEFAULT ? await this.defaultModelIdFor(userId) : modelRef;
