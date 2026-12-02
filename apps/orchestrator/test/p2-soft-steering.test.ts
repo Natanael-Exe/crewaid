@@ -12,7 +12,7 @@ import type { ExecutionRequest } from '../src/agent/execution/execution-backend.
 import type { RunCheckpointer } from '../src/agent/execution/run-checkpoint.js';
 import { createTurnLimitAccount } from '../src/agent/turn-limits.js';
 import { toTranscriptRow } from '../src/agent/persistence/transcript.js';
-import { ChatSendService } from '../src/chat/chat-send.service.js';
+import { ChatSendService, REDIRECTED_APPROVAL_RESULT } from '../src/chat/chat-send.service.js';
 import { RunSettlementService } from '../src/chat/run-settlement.service.js';
 import { TanStackTurns } from '../src/agent/tanstack-turns.js';
 import type { RunLease } from '../src/agent/persistence/run-lease.js';
@@ -631,9 +631,9 @@ describe('PR 2.1 (D-248): Live Soft-Steering Inbox & Approval-Text Steering', ()
       // CRITICAL sequence invariant: TOOL denial row MUST be created BEFORE the new USER row.
       expect(h.createdMessages).toHaveLength(2);
       expect(h.createdMessages[0]?.['author']).toBe('TOOL');
-      expect(String(h.createdMessages[0]?.['content'])).toContain(
-        'Skip deleting tmp, just list it',
-      );
+      // The declined call says what happened to it; the user's words are the next row, said once.
+      expect(h.createdMessages[0]?.['content']).toBe(REDIRECTED_APPROVAL_RESULT);
+      expect(String(h.createdMessages[0]?.['content'])).not.toContain('Skip deleting tmp');
       expect(h.createdMessages[1]?.['author']).toBe('USER');
       expect(h.createdMessages[1]?.['id']).toBe('msg-redirect');
       // WebSocket clients are notified that the pending approval was resolved with user guidance.

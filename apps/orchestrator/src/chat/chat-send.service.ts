@@ -59,6 +59,16 @@ function isEmptyState(state: unknown): boolean {
  * in-flight producers for immediate Stop cancellation, and delegates execution,
  * post-run settlement, and expired-lease recovery.
  */
+
+/**
+ * The result of a call whose approval the user answered by writing instead
+ * (D-248). It says only what happened to the call: the user's message is the
+ * next row and speaks for itself, so quoting it here would have the model read
+ * it twice, once cut short and in the voice of a tool.
+ */
+export const REDIRECTED_APPROVAL_RESULT =
+  'APPROVAL_DECLINED: this call was not run. Instead of answering the approval, the user sent a new message, which follows.';
+
 @Injectable()
 export class ChatSendService implements OnModuleInit, OnModuleDestroy {
   private readonly leases: RunLeaseService;
@@ -338,7 +348,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
             parkedRunIds,
             primaryParkedRunId,
             'aborted',
-            `Approval declined — user redirected with new instructions: ${guidance}`,
+            REDIRECTED_APPROVAL_RESULT,
           );
           await tx.agentTurn.updateMany({
             where: { id: { in: parkedRunIds }, botId, status: 'interrupted', bot: { userId } },

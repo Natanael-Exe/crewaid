@@ -10470,8 +10470,10 @@ Adds live mid-run course correction without aborting in-flight tool work or inva
 - **Approval-text steering (eliminating `409 THREAD_AWAITING_APPROVAL` on user chat sends).** When a
   thread is parked with pending approval interrupts (`pendingInterrupts > 0`, `running === null`) and
   the user sends a text message instead of clicking Approve/Deny, `ChatSendService.admit` atomically
-  declines the pending interrupts with the user's message as guidance, closes the parked `interrupted`
-  run, settles unanswered tool calls via `settleUnansweredToolResultsTx` **before** inserting the new
+  declines the pending interrupts (the user's message is the `reason` on `approval.resolved`), closes
+  the parked `interrupted` run, settles each unanswered call with `APPROVAL_DECLINED: this call was not
+  run…` — the user's message follows as itself rather than being quoted into the tool result, where the
+  model would read it twice — via `settleUnansweredToolResultsTx` **before** inserting the new
   `USER` message (preserving strict `assistant(tool_call) -> tool_result -> user` sequence order for
   all providers), emits `approval.resolved`, and immediately claims and starts the new run.
 - **Background `process_start` services survive explicit run cancellation.** Explicit `Stop` or
