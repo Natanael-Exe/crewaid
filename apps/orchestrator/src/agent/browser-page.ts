@@ -68,8 +68,41 @@ const MAX_SNAPSHOT_LINES = 500;
 const MAX_SNAPSHOT_BYTES = 60_000;
 const STALE = 'STALE_REFERENCE: read the page again and use a reference from that snapshot.';
 
-/** Monotonic counter combined with 1 random byte for compact, unique snapshot namespaces (`r1a4_e2`). */
-let nextSnapshotSeq = 0;
+/** 32 symbols, so each random byte maps onto one without bias. */
+const NAMESPACE_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
+
+/**
+ * A snapshot's reference namespace: `r`, how many snapshots this page has
+ * taken, then four random symbols (`r1k7f2`, so a reference reads `r1k7f2_e12`).
+ *
+ * References only resolve against the latest snapshot of the page that took
+ * it, so the namespace has two jobs. It must not repeat, which the count
+ * guarantees. And a page must not be able to print a reference that resolves:
+ * page text is untrusted, and a label that spells a live reference could aim a
+ * copied click at another element — which the 20 random bits make a guess,
+ * also for a reference left in a transcript from before a restart. The count
+ * is per page, not per process, so it tells nobody how busy anyone else is.
+ */
+function snapshotNamespace(count: number): string {
+  const tag = [...randomBytes(4)]
+    .map((byte) => NAMESPACE_ALPHABET.charAt(byte % NAMESPACE_ALPHABET.length))
+    .join('');
+  return `r${count.toString(36)}${tag}`;
+}
+
+const REFERENCE_SHAPE = /^r[0-9a-z]+_(?:f\d+)*e\d+$/;
+
+/**
+ * The snapshot reference a `browser_read` selector names, if it names one.
+ * Accepted bare or as the snapshot prints it (`[ref=r1k7f2_e12]`): the model
+ * copies what it sees. Nothing a CSS selector can be has this shape — a custom
+ * element name needs a hyphen — so it is never mistaken for one.
+ */
+export function selectorReference(selector: string): string | undefined {
+  const trimmed = selector.trim();
+  const inner = /^\[ref=([^\]\s]+)\]$/.exec(trimmed)?.[1] ?? trimmed;
+  return REFERENCE_SHAPE.test(inner) ? inner : undefined;
+}
 
 const INTERACTIVE_ROLES = new Set([
   'button',
@@ -206,6 +239,7 @@ export function playwrightBrowserPage(
   let selected = context.pages()[0];
   if (selected === undefined) throw new Error('The existing browser has no page.');
   let revision = 0;
+  let snapshots = 0;
   let observedEpoch: number | undefined;
   let references = new Map<string, string>();
   let tail: Promise<unknown> = Promise.resolve();
@@ -315,8 +349,12 @@ export function playwrightBrowserPage(
     read: (signal, readOptions) =>
       serial(signal, async () => {
         const page = current();
-        const priorRef =
-          readOptions?.selector !== undefined ? references.get(readOptions.selector) : undefined;
+        const reference =
+          readOptions?.selector === undefined ? undefined : selectorReference(readOptions.selector);
+        const priorRef = reference === undefined ? undefined : references.get(reference);
+        // A reference that is no longer live says so now, rather than being
+        // tried as CSS and waiting out the timeout for a match that cannot come.
+        if (reference !== undefined && priorRef === undefined) throw new Error(STALE);
         invalidate();
         const started = scope();
         const version = revision;
@@ -327,7 +365,8 @@ export function playwrightBrowserPage(
               ? page.locator(`aria-ref=${priorRef}`)
               : page.locator(readOptions.selector).first();
         const snapshot = await snapshotTarget.ariaSnapshot({ ...options(signal), mode: 'ai' });
-        const namespace = `r${(++nextSnapshotSeq).toString(36)}${randomBytes(1).toString('hex')}`;
+        snapshots += 1;
+        const namespace = snapshotNamespace(snapshots);
         const result = namespaceSnapshot(snapshot, namespace, {
           ...(readOptions?.startLine === undefined ? {} : { startLine: readOptions.startLine }),
           ...(readOptions?.interactiveOnly === undefined

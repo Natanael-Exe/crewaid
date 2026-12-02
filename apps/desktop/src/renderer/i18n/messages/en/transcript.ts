@@ -36,6 +36,8 @@ export const transcript = {
   'working.messagingTeam': 'Messaging teammates',
   'working.preparingSummary': 'Preparing a summary',
   'working.updatingWork': 'Updating work',
+  'working.updatingPlan': 'Updating the steps',
+  'turnPlan.title': 'Steps',
   'working.usingTool': 'Using {source}',
   'working.for': '{phase} for {elapsed}',
   'working.seconds': '{s}s',

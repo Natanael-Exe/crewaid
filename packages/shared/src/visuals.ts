@@ -856,12 +856,7 @@ export function formatVisualSummary(payload: VisualPayload): string {
           lines.push('', 'Ready to review:');
           for (const item of block.readyToReview) {
             const ver = item.version !== undefined ? ` (v${item.version})` : '';
-            const tag =
-              item.status === 'unpublished'
-                ? ' [Unpublished]'
-                : item.status === 'superseded'
-                  ? ' [Superseded]'
-                  : '';
+            const tag = item.status === 'unpublished' ? ' [Unpublished]' : item.status === 'superseded' ? ' [Superseded]' : '';
             const owner = item.owner !== undefined ? ` — ${item.owner}` : '';
             lines.push(`• ${item.label}${ver}${tag}${owner}`);
           }

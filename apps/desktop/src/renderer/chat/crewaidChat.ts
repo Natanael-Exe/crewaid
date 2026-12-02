@@ -412,7 +412,10 @@ export class CrewaidChat {
   readonly loadOlderMessages = async (): Promise<void> => {
     if (this.cursor !== undefined) await this.hydrate(this.cursor);
   };
-  readonly sendMessage = async (text: string, data?: SendMessageOptions): Promise<string> => {
+  readonly sendMessage = async (
+    text: string,
+    data?: SendMessageOptions,
+  ): Promise<string> => {
     await this.hydration;
     if (this.lifetime.signal.aborted) throw new AdmissionError('The conversation was closed.');
     const message: Message = {
@@ -468,7 +471,10 @@ export class CrewaidChat {
       if (at !== -1) this.sentWhileReading.splice(at, 1);
       this.setMessages(this.agent.messages.filter((row) => row.id !== message.id));
       const refusal = error instanceof RefusedAdmission ? error.failure.code : undefined;
-      if (error instanceof RefusedAdmission && error.failure.code === 'TARGET_RUN_CHANGED') {
+      if (
+        error instanceof RefusedAdmission &&
+        error.failure.code === 'TARGET_RUN_CHANGED'
+      ) {
         this.lastFailedSend = null;
         this.changed(true);
         throw new TargetRunChangedError(error.failure.message, error.activeRunId);

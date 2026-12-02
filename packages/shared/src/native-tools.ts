@@ -302,9 +302,7 @@ export const NativeToolInputs = {
       .int()
       .min(1)
       .optional()
-      .describe(
-        '1-based ending line number (inclusive). Omit to read up to the 16k-character cap.',
-      ),
+      .describe('1-based ending line number (inclusive). Omit to read up to the 16k-character cap.'),
   }),
   fs_write: z.object({
     path: z.string().describe('An absolute path, or one relative to your own area'),
@@ -324,7 +322,10 @@ export const NativeToolInputs = {
   }),
   fs_grep: z.object({
     pattern: z.string().min(1).describe('Text or regex pattern to search for'),
-    path: z.string().optional().describe('File or directory to search (defaults to your own area)'),
+    path: z
+      .string()
+      .optional()
+      .describe('File or directory to search (defaults to your own area)'),
     glob: z.string().optional().describe('Optional filename glob filter, e.g. "*.ts"'),
     fixedStrings: z
       .boolean()
@@ -471,7 +472,9 @@ export const NativeToolInputs = {
       .string()
       .max(200)
       .optional()
-      .describe('Optional CSS selector or [ref=...] to scope the snapshot to a subtree.'),
+      .describe(
+        'Optional CSS selector, or a reference from the latest snapshot, to read only that part of the page.',
+      ),
     startLine: z
       .number()
       .int()

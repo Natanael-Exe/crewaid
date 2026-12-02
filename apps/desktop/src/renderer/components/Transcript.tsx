@@ -1,10 +1,4 @@
-import type {
-  Bot,
-  Json,
-  ProviderExplanation,
-  ToolInfo,
-  WorkflowChainSummary,
-} from '@crewaid/shared';
+import type { Bot, Json, ProviderExplanation, ToolInfo, WorkflowChainSummary } from '@crewaid/shared';
 import { Button, ScrollShadow } from '@heroui/react';
 import { IconArrowLeft } from '@tabler/icons-react';
 import { useEffect, useMemo } from 'react';
@@ -428,7 +422,7 @@ export function Transcript({
                 data-turn-plan
                 className="mb-1.5 rounded-lg border border-border/60 bg-surface/60 px-3 py-2 text-caption"
               >
-                <div className="mb-1 font-medium text-muted">{t('account.plan')}</div>
+                <div className="mb-1 font-medium text-muted">{t('turnPlan.title')}</div>
                 <ul className="space-y-0.5">
                   {turnPlan.map((step, index) => (
                     <li

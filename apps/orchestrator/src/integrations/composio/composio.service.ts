@@ -29,6 +29,16 @@ const CATALOG_TTL_MS = 10 * 60_000;
 const VERIFY_ACTIVE_TTL_MS = 60_000;
 /** Move a repeatedly failing Composio server to ERROR after 3 consecutive failures. */
 const COMPOSIO_STRIKE_LIMIT = 3;
+/**
+ * The failures that say the app itself is broken. A rate limit passes on its
+ * own, and one step's parallel calls meet it together, so counting it would
+ * take an app out for a burst. A configuration failure is the deployment's
+ * Composio key, which no refresh of the user's app can fix.
+ */
+const STRIKING_FAILURES: ReadonlySet<ComposioFailure['kind']> = new Set([
+  'SERVICE',
+  'INVALID_RESULT',
+]);
 
 @Injectable()
 export class ComposioService {
@@ -408,7 +418,7 @@ export class ComposioService {
       const failure = safeComposioFailure(error, signal);
       if (failure.kind === 'SCOPE' && expectedRevision !== undefined) {
         await this.invalidate(userId, serverId, failure.message, expectedRevision);
-      } else if (!signal.aborted) {
+      } else if (!signal.aborted && STRIKING_FAILURES.has(failure.kind)) {
         await this.recordCallStrike(userId, serverId, failure.message);
       }
       throw failure;

@@ -414,9 +414,7 @@ function AppShell({ session }: { session: LaunchSession }) {
             if (match !== undefined) {
               nav.openDeliverable(match, false);
             } else {
-              setBotActionFailure(
-                t('visuals.handoff.unavailableArtifact', { label: target.label }),
-              );
+              setBotActionFailure(t('visuals.handoff.unavailableArtifact', { label: target.label }));
             }
           })
           .catch(() => {
