@@ -117,7 +117,7 @@ export function statusLabelForTool(toolName: string, tools?: readonly ToolInfo[]
     case 'present_visual':
       return t('working.preparingSummary');
     case 'update_plan':
-      return t('working.updatingWork');
+      return t('working.updatingPlan');
     default: {
       if (
         toolName.startsWith('browser_') ||
