@@ -71,12 +71,16 @@ export class ChatDeliveryController {
     this.assertWireVersion(req, res);
     const params = await this.send.parse(body);
     const admitted = await this.send.admit(principal.userId, botId, params);
-    if (admitted.kind === 'deferred') {
-      // Valid SSE with nothing in it: the message is stored, and the run that
-      // answers it announces itself with `run.started`.
+    if (admitted.kind === 'deferred' || admitted.kind === 'steered') {
+      // Valid SSE with nothing in it: either deferred for the next run (which
+      // announces itself with `run.started`) or queued into the active run's
+      // step-boundary soft-steering inbox (D-248).
       res.statusCode = 202;
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('X-Accel-Buffering', 'no');
+      if (admitted.kind === 'steered') {
+        res.setHeader('X-Crewaid-Steered-Run-Id', admitted.targetRunId);
+      }
       res.end();
       return;
     }

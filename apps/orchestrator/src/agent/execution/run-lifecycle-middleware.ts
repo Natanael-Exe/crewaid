@@ -25,6 +25,9 @@ import type { ExecutionPorts, ExecutionRequest } from './execution-backend.port.
 import type { RunExecutionState, TanStackExecutionPersistence } from './run-execution-state.js';
 import type { CloseRunBoundary, RunCheckpointer } from './run-checkpoint.js';
 
+/** AG-UI custom event emitted when live steering messages are folded in at a step boundary (D-248). */
+export const TURN_STEERED_EVENT = 'crewaid.turn.steered' as const;
+
 type ModelCallRecorder = {
   readonly markStart: (iteration: number) => void;
   readonly record: (
@@ -153,7 +156,7 @@ export function buildLifecycleMiddleware(input: {
     async onStart() {
       await ports.status('THINKING');
     },
-    async onConfig(ctx) {
+    async onConfig(ctx, config) {
       if (ctx.phase !== 'beforeModel') return;
       request.policy.invalidateCache?.();
       await persistence.assertLive();
@@ -168,10 +171,32 @@ export function buildLifecycleMiddleware(input: {
       if (limits.check() !== undefined) {
         controller.abort('Execution budget exhausted.');
         ctx.abort('Execution budget exhausted.');
-      } else {
-        state.observedIterations.add(ctx.iteration);
-        callRecorder.markStart(ctx.iteration);
+        return;
       }
+      state.observedIterations.add(ctx.iteration);
+      callRecorder.markStart(ctx.iteration);
+      // Drain soft-steering messages queued while this run was executing (D-248).
+      // Appended strictly at the tail of `config.messages` so earlier KV-cache prefixes stay intact.
+      const drained = await persistence.drainSteeredMessages?.();
+      if (drained !== undefined && drained.length > 0) {
+        const existingIds = new Set(
+          config.messages.flatMap((message) => (message.id === undefined ? [] : [message.id])),
+        );
+        const injected = drained.filter(
+          (message) => message.id === undefined || !existingIds.has(message.id),
+        );
+        const messageIds = drained.flatMap((message) =>
+          message.id === undefined ? [] : [message.id],
+        );
+        ctx.emitCustomEvent(TURN_STEERED_EVENT, {
+          messageIds,
+          count: drained.length,
+        });
+        if (injected.length > 0) {
+          return { messages: [...config.messages, ...injected] };
+        }
+      }
+      return;
     },
     onIteration(ctx, info) {
       // The engine updates ctx.iteration after this hook; info names the new iteration.

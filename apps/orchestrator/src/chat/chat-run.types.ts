@@ -9,7 +9,9 @@ export type AdmittedTurn =
   /** A repeat of a live run: its log is joined rather than a second run started. */
   | { readonly kind: 'joined'; readonly runId: string }
   /** Stored for the run that answers it; this request has no stream of its own. */
-  | { readonly kind: 'deferred' };
+  | { readonly kind: 'deferred' }
+  /** Queued into an active run's step-boundary soft-steering inbox (D-248). */
+  | { readonly kind: 'steered'; readonly messageId: string; readonly targetRunId: string };
 
 /** Everything one run needs about the trigger it answers. */
 export type ProducedTrigger = {

@@ -150,6 +150,51 @@ export async function openOwnedTanStackPersistence(
     budget,
     readCompactionState: messages.readCompactionState,
     saveCompactionState: (input) => messages.saveCompactionState(lease.threadId, input),
+    drainSteeredMessages: () =>
+      boundary.transaction(async (tx) => {
+        await boundary.fence(tx);
+        const rows = await tx.message.findMany({
+          where: {
+            conversationId: lease.threadId,
+            steeredByRunId: lease.runId,
+            steeredAt: null,
+            author: 'USER',
+            conversation: { bot: { id: lease.botId, userId: lease.userId } },
+          },
+          orderBy: { sequence: 'asc' },
+          select: {
+            id: true,
+            author: true,
+            fromBotId: true,
+            runId: true,
+            content: true,
+            parts: true,
+            createdAt: true,
+          },
+        });
+        if (rows.length === 0) return [];
+        const ids = rows.map((row) => row.id);
+        await tx.message.updateMany({
+          where: {
+            id: { in: ids },
+            conversationId: lease.threadId,
+            steeredByRunId: lease.runId,
+            steeredAt: null,
+            conversation: { bot: { id: lease.botId, userId: lease.userId } },
+          },
+          data: { steeredAt: new Date() },
+        });
+        const drained: ModelMessage[] = [];
+        for (const row of rows) {
+          const parsed = fromTranscriptRow(row, lease.botId);
+          if (parsed.ok && parsed.value !== null) {
+            drained.push(parsed.value);
+          } else {
+            drained.push({ id: row.id, role: 'user', content: row.content });
+          }
+        }
+        return drained;
+      }),
   };
 }
 
@@ -659,6 +704,7 @@ export async function settleUnansweredToolResultsTx(
   runIds: readonly string[],
   resultRunId: string,
   reason: Exclude<ClosingRunStatus, 'interrupted'>,
+  customContent?: string,
 ): Promise<void> {
   if (runIds.length === 0) return;
   const owned = await tx.$queryRaw<Array<{ id: string }>>`
@@ -724,7 +770,7 @@ export async function settleUnansweredToolResultsTx(
         id,
         role: 'tool',
         toolCallId: call.id,
-        content: UNANSWERED_TOOL_MESSAGE[reason],
+        content: customContent ?? UNANSWERED_TOOL_MESSAGE[reason],
       },
       { threadBotId: scope.botId, runId: resultRunId },
     );

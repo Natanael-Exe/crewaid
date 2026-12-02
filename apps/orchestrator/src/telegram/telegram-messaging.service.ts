@@ -243,6 +243,11 @@ export class TelegramMessagingService {
           connection,
           `${bot.name} is working. Your message is queued for the next reply.`,
         );
+      else if (admitted.kind === 'steered')
+        await this.text(
+          connection,
+          `${bot.name} is working — your note will be picked up on the next step.`,
+        );
     } catch (error) {
       if (error instanceof HttpException && error.getStatus() < 500) {
         await this.text(

@@ -18,6 +18,7 @@ import type { ChatEndpoint } from './chatEndpoint';
 import { admissionFailure, conflictActiveRunId, runFailure } from './chatFailure';
 import { parseCodingProgress, type CodingTaskProgress } from './codingProgress';
 import { parseTurnPlan, type TurnPlanStep } from './turnPlan';
+import { parseTurnSteered } from './turnSteered';
 import { t } from '../i18n/i18n';
 
 export type RunAnnouncements = {
@@ -146,11 +147,14 @@ export type ChatSnapshot = {
   readonly codingProgress: ReadonlyMap<string, CodingTaskProgress>;
   /** Latest live step checklist emitted by `update_plan` during the active turn. */
   readonly turnPlan: readonly TurnPlanStep[];
+  /** Mid-run user message ids folded into the active turn via soft-steering (D-248). */
+  readonly steeredMessageIds: ReadonlySet<string>;
   /** Already worded for the person; rendered as given. */
   readonly error: ChatError | undefined;
 };
 const EMPTY_CODING_PROGRESS: ReadonlyMap<string, CodingTaskProgress> = new Map();
 const EMPTY_TURN_PLAN: readonly TurnPlanStep[] = [];
+const EMPTY_STEERED_MESSAGE_IDS: ReadonlySet<string> = new Set();
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -180,6 +184,7 @@ export class CrewaidChat {
   private readonly runStarts = new Map<string, number>();
   private readonly codingProgressByCall = new Map<string, CodingTaskProgress>();
   private activeTurnPlan: readonly TurnPlanStep[] = EMPTY_TURN_PLAN;
+  private readonly steeredIds = new Set<string>();
   private hydrated = false;
   private hydration: Promise<void> | undefined;
   private admitting = 0;
@@ -271,6 +276,8 @@ export class CrewaidChat {
           ? EMPTY_CODING_PROGRESS
           : new Map(this.codingProgressByCall),
       turnPlan: this.activeTurnPlan,
+      steeredMessageIds:
+        this.steeredIds.size === 0 ? EMPTY_STEERED_MESSAGE_IDS : new Set(this.steeredIds),
       error: this.error,
     };
   }
@@ -323,6 +330,7 @@ export class CrewaidChat {
     this.runStarts.clear();
     this.codingProgressByCall.clear();
     this.activeTurnPlan = EMPTY_TURN_PLAN;
+    this.steeredIds.clear();
   }
   readonly stop = (): void => {
     void this.agent.detachActiveRun();
@@ -598,6 +606,14 @@ export class CrewaidChat {
         void response.body?.cancel();
         return;
       }
+      // Approval-text steering (D-248): a plain user message sent while parked on
+      // pending approvals resolves those interrupts server-side and immediately
+      // streams the replacement run, so clear local pending interrupts right away.
+      if (resume === undefined && this.agent.pendingInterrupts.length > 0) {
+        this.agent.pendingInterrupts = [];
+        this.pausedRunId = undefined;
+        for (const key of Object.keys(this.answers)) delete this.answers[key];
+      }
       this.waiting.push({
         runId,
         response,
@@ -712,6 +728,11 @@ export class CrewaidChat {
                   this.activeTurnPlan = plan;
                   this.changed();
                 }
+                const steered = parseTurnSteered(custom.name, custom.value);
+                if (steered !== undefined && steered.messageIds.length > 0) {
+                  for (const id of steered.messageIds) this.steeredIds.add(id);
+                  this.changed();
+                }
               }
             }),
             concatWith(
@@ -753,6 +774,7 @@ export class CrewaidChat {
           this.reader = undefined;
           this.readingRunId = undefined;
           this.activeTurnPlan = EMPTY_TURN_PLAN;
+          this.steeredIds.clear();
           // Own sends first: they were typed before any held row could be
           // announced for them, and the held copy of one then dedupes by id.
           const sent = this.sentWhileReading.splice(0);
