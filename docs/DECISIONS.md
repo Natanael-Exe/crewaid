@@ -10429,3 +10429,8 @@ Completes Phase 1 harness efficiency and tool ergonomics (PR 1.3):
   `prepare`, `answer`, and `fence` rechecks), pools direct MCP connections per turn, caches Composio
   `verifyActive` checks for 60s with a 3-strike circuit breaker, and serializes mutating seat/file tool
   calls per turn while keeping read-only tools parallel.
+- **A pooled MCP connection serves one call at a time.** A step's tool calls run in parallel, and a
+  shared connection can be neither closed after one call fails (it aborts the others) nor trusted about
+  a 401 (each call would read it as its own, and one that succeeded could run again after the token is
+  refreshed). Parallel calls open their own connections; a finished call hands its connection back,
+  kept idle when healthy (up to 4 per server) and closed when it failed or saw a 401.

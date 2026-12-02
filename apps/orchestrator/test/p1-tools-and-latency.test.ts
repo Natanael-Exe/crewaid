@@ -21,7 +21,8 @@ import { visualTools } from '../src/agent/visual-tools.js';
 import { templateTools } from '../src/experience/template-tools.js';
 import { ComposioService } from '../src/integrations/composio/composio.service.js';
 import type { ComposioPort } from '../src/integrations/composio/sdk.js';
-import { McpConnectionPool } from '../src/mcp/mcp-servers.service.js';
+import { McpConnectionPool, McpServersService } from '../src/mcp/mcp-servers.service.js';
+import { startStubMcpServer, stubFetchTo } from './mcp-stub.js';
 import type { McpConnection } from '../src/mcp/mcp-connection.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import type { TurnEventBus } from '../src/agent/turn-event.bus.js';
@@ -375,31 +376,133 @@ describe('PR 1.3 — latency pooling: PolicyState step cache, MCP pool, Composio
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it('reuses a pooled direct MCP connection across calls and closes on closeAll()', async () => {
-    const close1 = vi.fn(async () => undefined);
-    const conn1 = { close: close1 } as unknown as McpConnection;
+  it('hands a pooled MCP connection to one call at a time and keeps only healthy ones', async () => {
     const pool = new McpConnectionPool({ warn: vi.fn() });
+    const fake = () => {
+      const close = vi.fn(async () => undefined);
+      return { close, connection: { close } as unknown as McpConnection };
+    };
+    const key = 'HTTP:https://mcp.example:tok1';
+    const one = fake();
+    await pool.release(pool.track('srv_1', key, 'Example', one.connection, { seen: false }), true);
 
-    await pool.store('srv_1', 'HTTP:https://mcp.example:tok1', 'Example', conn1, { seen: false });
-    const hit = await pool.acquire('srv_1', 'HTTP:https://mcp.example:tok1');
-    expect(hit?.connection).toBe(conn1);
-    expect(close1).not.toHaveBeenCalled();
+    const taken = await pool.take('srv_1', key);
+    expect(taken?.connection).toBe(one.connection);
+    // While a call holds it, a parallel call is given nothing and opens its own.
+    await expect(pool.take('srv_1', key)).resolves.toBeUndefined();
 
-    // Key change (e.g. rotated token) evicts and closes the old connection.
-    const miss = await pool.acquire('srv_1', 'HTTP:https://mcp.example:tok2');
-    expect(miss).toBeUndefined();
-    expect(close1).toHaveBeenCalledTimes(1);
-
-    const close2 = vi.fn(async () => undefined);
-    await pool.store(
-      'srv_2',
-      'HTTP:https://mcp2.example',
-      'Two',
-      { close: close2 } as unknown as McpConnection,
-      { seen: false },
+    // A connection whose call failed is closed, never handed out again…
+    const failed = fake();
+    await pool.release(
+      pool.track('srv_1', key, 'Example', failed.connection, { seen: false }),
+      false,
     );
+    expect(failed.close).toHaveBeenCalledTimes(1);
+    // …and so is one that saw a 401.
+    const rejected = fake();
+    await pool.release(
+      pool.track('srv_1', key, 'Example', rejected.connection, { seen: true }),
+      true,
+    );
+    expect(rejected.close).toHaveBeenCalledTimes(1);
+
+    if (taken !== undefined) await pool.release(taken, true);
+    expect(one.close).not.toHaveBeenCalled();
+
+    // A changed key (a rotated token) closes what was opened under the old one.
+    await expect(pool.take('srv_1', 'HTTP:https://mcp.example:tok2')).resolves.toBeUndefined();
+    expect(one.close).toHaveBeenCalledTimes(1);
+
+    // The end of the turn closes idle connections and ones a call still holds, once.
+    const idle = fake();
+    const held = fake();
+    await pool.release(pool.track('srv_2', 'k', 'Two', idle.connection, { seen: false }), true);
+    const holding = pool.track('srv_2', 'k', 'Two', held.connection, { seen: false });
     await pool.closeAll();
-    expect(close2).toHaveBeenCalledTimes(1);
+    await pool.release(holding, true);
+    expect(idle.close).toHaveBeenCalledTimes(1);
+    expect(held.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a parallel MCP call alive when its sibling on the same server times out', async () => {
+    const stub = await startStubMcpServer();
+    try {
+      const toStub = stubFetchTo(stub, new Set(['mcp.example.test']));
+      const delays = new Map([
+        ['slow', 400],
+        ['stuck', 3_000],
+      ]);
+      let handshakes = 0;
+      const wait = (ms: number, signal: AbortSignal | null | undefined) =>
+        new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, ms);
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
+            },
+            { once: true },
+          );
+        });
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        if (body !== null && typeof body === 'object' && 'method' in body) {
+          if (body.method === 'server/discover') handshakes += 1;
+          if (body.method === 'tools/call' && 'params' in body) {
+            const ms = delays.get(String((body.params as { name?: unknown }).name));
+            if (ms !== undefined) await wait(ms, init?.signal);
+          }
+        }
+        return toStub(input, init);
+      };
+      const row = {
+        id: 'srv_1',
+        userId: 'u1',
+        name: 'Stub',
+        backend: 'DIRECT',
+        url: 'https://mcp.example.test/mcp',
+        transport: 'HTTP',
+        authType: 'NONE',
+        status: 'CONNECTED',
+        _count: { tools: 3 },
+        bots: [],
+      };
+      const prisma = {
+        mcpServer: { findFirst: vi.fn(async () => row), update: vi.fn(async () => row) },
+      } as unknown as PrismaService;
+      const service = new McpServersService(
+        prisma,
+        { emitMcpStatus: vi.fn() } as unknown as TurnEventBus,
+        new ToolRegistry(),
+        {} as unknown as ComposioService,
+      );
+      service.setMcpFetchForTests(fetchImpl);
+      const pool = service.createTurnPool();
+      const call = (name: string, timeoutMs: number) =>
+        service.callTool('u1', 'srv_1', name, {}, timeoutMs, undefined, undefined, pool);
+
+      // An earlier step left one idle connection.
+      await call('fast', 5_000);
+      expect(handshakes).toBe(1);
+
+      // One step, two parallel calls: one takes the idle connection, the other opens its own.
+      const [sibling, doomed] = await Promise.allSettled([call('slow', 5_000), call('stuck', 150)]);
+      expect(doomed.status).toBe('rejected');
+      expect(sibling).toMatchObject({
+        status: 'fulfilled',
+        value: { content: [{ type: 'text', text: 'called slow' }] },
+      });
+      expect(handshakes).toBe(2);
+
+      // The healthy connection went back to the pool; the timed-out one did not.
+      await call('fast', 5_000);
+      await call('fast', 5_000);
+      expect(handshakes).toBe(2);
+      await pool.closeAll();
+    } finally {
+      await stub.close();
+    }
   });
 
   it('caches Composio verifyActive for 60s and trips a 3-strike circuit breaker with sanitized error copy', async () => {
