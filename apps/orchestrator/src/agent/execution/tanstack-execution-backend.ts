@@ -258,11 +258,10 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           },
         );
         if (throughMessageId === undefined) return;
-        const canonical =
-          vault === undefined
-            ? pendingCompactionCheckpoint.compacted
-            : vault.resolveMessages(pendingCompactionCheckpoint.compacted);
-        await persistence.saveCompactionState({ throughMessageId, compacted: canonical });
+        await persistence.saveCompactionState({
+          throughMessageId,
+          compacted: resolveForStorage(pendingCompactionCheckpoint.compacted, vault),
+        });
       },
     });
 
@@ -507,19 +506,31 @@ function sanitizeAssistantControlTags(messages: readonly ModelMessage[]): ModelM
   return changed ? next : [...messages];
 }
 
+/**
+ * Messages as they are written to storage: vault tokens resolved back to what
+ * they stand for, except that `AGENT_PRIVACY_MASK_SECRETS=true` keeps secrets,
+ * one-time codes, card and SSN numbers masked. Every stored copy of the
+ * conversation goes through here — the transcript and the saved compaction —
+ * so none keeps a value the operator asked never to be stored.
+ */
+function resolveForStorage(
+  messages: readonly ModelMessage[],
+  vault: PrivacyVault | undefined,
+): ModelMessage[] {
+  if (vault === undefined) return [...messages];
+  const maskSecrets = process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true';
+  return vault.resolveMessages(messages, maskSecrets ? { maskSecrets: true } : undefined);
+}
+
 function wrapMessageStore(
   store: TanStackExecutionPersistence['persistence']['stores']['messages'],
   vault: PrivacyVault | undefined,
 ): TanStackExecutionPersistence['persistence']['stores']['messages'] {
-  const maskSecrets = process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true';
   return new Proxy(store, {
     get(target, prop, receiver): unknown {
       if (prop === 'saveThread') {
         return (tid: string, messages: Parameters<typeof target.saveThread>[1]) => {
-          const resolved =
-            vault === undefined
-              ? messages
-              : vault.resolveMessages(messages, maskSecrets ? { maskSecrets: true } : undefined);
+          const resolved = resolveForStorage(messages, vault);
           return target.saveThread(tid, sanitizeAssistantControlTags(resolved));
         };
       }
