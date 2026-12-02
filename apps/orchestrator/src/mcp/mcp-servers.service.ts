@@ -50,6 +50,7 @@ import {
   assertCallableTool,
   attemptWithBearer,
   bounded,
+  buildAttemptDeps,
   buildConnectionDeps,
   closeQuietly,
   combineCallSignal,
@@ -81,6 +82,95 @@ export { McpTimeoutError } from './mcp-helpers.js';
 /** End-to-end bound on handshake, paginated tool listing, and close. */
 const LIST_TOOLS_TIMEOUT_MS = 10_000;
 
+/** Idle connections kept per server: enough for one step's parallel calls to reuse. */
+const MAX_IDLE_PER_SERVER = 4;
+
+/** One live connection the pool knows about, idle or in a call's hands. */
+export type PooledMcpConnection = {
+  readonly serverId: string;
+  /** Endpoint (and bearer token): a connection opened under another key is never reused. */
+  readonly key: string;
+  readonly serverName: string;
+  readonly connection: McpConnection;
+  /** Set by the connection's fetch on a 401; such a connection is closed, never reused. */
+  readonly unauthorized: { readonly seen: boolean };
+};
+
+/**
+ * Per-turn pool of live direct MCP connections (D-247).
+ *
+ * Saves the TLS and MCP initialize handshakes when one turn calls the same
+ * server again. A connection belongs to one call at a time: a step's tool
+ * calls run in parallel, and a connection two calls share can be neither
+ * retired after one call fails — closing it aborts the other — nor trusted
+ * about a 401, which would be read by both calls as their own and could make
+ * one that succeeded run again after the token is refreshed. Parallel calls
+ * therefore open their own connections, and each finished call hands its
+ * connection back: kept idle when healthy, closed when it failed or saw a 401.
+ */
+export class McpConnectionPool {
+  private readonly idle = new Map<string, PooledMcpConnection[]>();
+  private readonly taken = new Set<PooledMcpConnection>();
+  private closed = false;
+
+  constructor(private readonly logger: Pick<Logger, 'warn'>) {}
+
+  /** An idle connection opened under `key`, now the caller's alone; `undefined` when there is none. */
+  async take(serverId: string, key: string): Promise<PooledMcpConnection | undefined> {
+    // Everything up to the first await runs in one go, so two parallel callers
+    // can never be handed the same connection.
+    const idle = this.idle.get(serverId) ?? [];
+    const stale = idle.filter((entry) => entry.key !== key);
+    const usable = idle.filter((entry) => entry.key === key);
+    const entry = usable.pop();
+    if (usable.length === 0) this.idle.delete(serverId);
+    else this.idle.set(serverId, usable);
+    if (entry !== undefined) this.taken.add(entry);
+    // A changed key means a rotated token or a moved endpoint.
+    await Promise.all(stale.map((old) => this.close(old)));
+    return entry;
+  }
+
+  /** Records a connection a call just opened, so `closeAll` reaches it while the call runs. */
+  track(
+    serverId: string,
+    key: string,
+    serverName: string,
+    connection: McpConnection,
+    unauthorized: { readonly seen: boolean },
+  ): PooledMcpConnection {
+    const entry = { serverId, key, serverName, connection, unauthorized };
+    this.taken.add(entry);
+    return entry;
+  }
+
+  /** Hands a connection back when its call is done; only a healthy one is kept. */
+  async release(entry: PooledMcpConnection, healthy: boolean): Promise<void> {
+    // Already closed by `closeAll`, or released once before.
+    if (!this.taken.delete(entry)) return;
+    const idle = this.idle.get(entry.serverId) ?? [];
+    if (!healthy || entry.unauthorized.seen || this.closed || idle.length >= MAX_IDLE_PER_SERVER) {
+      await this.close(entry);
+      return;
+    }
+    idle.push(entry);
+    this.idle.set(entry.serverId, idle);
+  }
+
+  /** Closes every connection at the end of the turn, including any a call still holds. */
+  async closeAll(): Promise<void> {
+    this.closed = true;
+    const entries = [...[...this.idle.values()].flat(), ...this.taken];
+    this.idle.clear();
+    this.taken.clear();
+    await Promise.all(entries.map((entry) => this.close(entry)));
+  }
+
+  private close(entry: PooledMcpConnection): Promise<void> {
+    return closeQuietly(entry.connection, entry.serverName, this.logger);
+  }
+}
+
 /**
  * Owns MCP server lifecycle, authorized connections, token renewal, tool-cache
  * refresh, and circuit-breaker strikes. Sole caller of `mcp-credentials.ts`.
@@ -108,6 +198,11 @@ export class McpServersService {
 
   setMcpFetchForTests(impl: typeof fetch | undefined): void {
     this.mcpFetch = impl;
+  }
+
+  /** Creates a turn-scoped pool that reuses direct MCP connections until `closeAll()`. */
+  createTurnPool(): McpConnectionPool {
+    return new McpConnectionPool(this.logger);
   }
 
   // Directory & installation
@@ -303,6 +398,7 @@ export class McpServersService {
     timeoutMs: number,
     signal?: AbortSignal,
     beforeRequest?: () => Promise<void>,
+    pool?: McpConnectionPool,
   ): Promise<CallToolResult> {
     signal?.throwIfAborted();
     const server = await this.findOwned(userId, serverId);
@@ -323,6 +419,7 @@ export class McpServersService {
             (connection) => invokeMcpTool(connection, server.name, toolName, args, callSignal),
             replayAllowed,
             beforeRequest,
+            pool,
           ),
         ),
         timeoutMs,
@@ -462,20 +559,42 @@ export class McpServersService {
   }
 
   /**
-   * Opens a fresh connection per call (so revocation via DELETE takes immediate
-   * effect), renews expiring OAuth bearers, and retries a 401 at most once.
+   * Opens a fresh connection per call (or reuses a turn-scoped pooled connection
+   * after re-checking ownership and status), renews expiring OAuth bearers, and
+   * retries a 401 at most once.
    */
   private async withAuthorizedConnection<T>(
     server: OwnedMcpServer,
     run: (connection: McpConnection) => Promise<T>,
     replayAllowed = true,
     beforeRequest?: () => Promise<void>,
+    pool?: McpConnectionPool,
   ): Promise<T> {
     if (server.backend !== 'DIRECT' || server.url === null || server.transport === null)
       throw new ConflictException('This app does not use an MCP connection.');
     const endpoint = { url: server.url, transport: server.transport };
 
     if (server.authType === 'NONE') {
+      if (pool !== undefined) {
+        const key = `${endpoint.transport}:${endpoint.url}`;
+        const entry =
+          (await pool.take(server.id, key)) ??
+          pool.track(
+            server.id,
+            key,
+            server.name,
+            await openMcpConnection(endpoint, buildConnectionDeps(this.mcpFetch, this.resolver)),
+            { seen: false },
+          );
+        let healthy = false;
+        try {
+          const value = await run(entry.connection);
+          healthy = true;
+          return value;
+        } finally {
+          await pool.release(entry, healthy);
+        }
+      }
       const connection = await openMcpConnection(
         endpoint,
         buildConnectionDeps(this.mcpFetch, this.resolver),
@@ -494,15 +613,44 @@ export class McpServersService {
       beforeRequest,
     };
 
+    const runWithBearer = async (accessToken: string) => {
+      if (pool === undefined || beforeRequest !== undefined) {
+        return attemptWithBearer(server.name, endpoint, accessToken, run, bearerDeps);
+      }
+      const key = `${endpoint.transport}:${endpoint.url}:${accessToken}`;
+      let entry = await pool.take(server.id, key);
+      if (entry === undefined) {
+        const unauthorized = { seen: false };
+        let connection: McpConnection;
+        try {
+          connection = await openMcpConnection(
+            { ...endpoint, headers: { authorization: `Bearer ${accessToken}` } },
+            buildAttemptDeps(this.mcpFetch, this.resolver, unauthorized),
+          );
+        } catch (error: unknown) {
+          if (!unauthorized.seen) throw error;
+          return { ok: false as const, dispatched: false };
+        }
+        entry = pool.track(server.id, key, server.name, connection, unauthorized);
+      }
+      // The connection is this call's alone, so a 401 it saw was this call's answer.
+      let healthy = false;
+      try {
+        const value = await run(entry.connection);
+        if (entry.unauthorized.seen) return { ok: false as const, dispatched: true };
+        healthy = true;
+        return { ok: true as const, value };
+      } catch (error: unknown) {
+        if (!entry.unauthorized.seen) throw error;
+        return { ok: false as const, dispatched: true };
+      } finally {
+        await pool.release(entry, healthy);
+      }
+    };
+
     if (server.authType === 'HEADER') {
       const credential = await this.credentialFor(server);
-      const attempt = await attemptWithBearer(
-        server.name,
-        endpoint,
-        credential.accessToken,
-        run,
-        bearerDeps,
-      );
+      const attempt = await runWithBearer(credential.accessToken);
       if (attempt.ok) return attempt.value;
       return this.refuseReauth(
         server,
@@ -518,13 +666,7 @@ export class McpServersService {
     }
 
     for (;;) {
-      const attempt = await attemptWithBearer(
-        server.name,
-        endpoint,
-        credential.accessToken,
-        run,
-        bearerDeps,
-      );
+      const attempt = await runWithBearer(credential.accessToken);
       if (attempt.ok) return attempt.value;
       if (attempt.dispatched && !replayAllowed)
         return this.refuseReauth(

@@ -12,6 +12,7 @@ import type { DelegatedUsageReport } from '../tool-registry.js';
 import type { PendingToolApproval, ToolApprovalHook } from '../tool-approval.js';
 import type { PolicyPrompt } from '../policy/runtime.js';
 import type { TurnLimitStop } from '../turn-limits.js';
+import type { TurnPlanStep } from '../plan-tool.js';
 import type { StallDetail } from './stall-guard.js';
 
 /** no provider client, credential, SDK transcript or caller history crosses this seam. */
@@ -34,6 +35,8 @@ export type ExecutionPolicy = {
   readonly prompt: (pending: PendingToolApproval) => PolicyPrompt;
   /** Rebuilds a resumed run's plans from the parent's durable proposals. */
   readonly restore: () => Promise<void>;
+  /** Clears any per-step policy state cache when a new model step begins. */
+  readonly invalidateCache?: () => void;
 };
 
 /** The trigger is already admitted once to this owned thread. History is loaded by the backend. */
@@ -84,6 +87,8 @@ export type ExecutionRequest = {
   readonly reasoningEffort?: ReasoningEffort | null;
   /** Connects delegated sub-loop tools (e.g. `code_task`) to the parent run's token accounting. */
   readonly bindDelegatedUsage?: (reporter: (usage: DelegatedUsageReport) => void) => void;
+  /** Reads the turn's live `update_plan` checklist for the ephemeral `promptCacheTail`. */
+  readonly readPlan?: () => readonly TurnPlanStep[] | undefined;
 };
 export type ExecutionUsage = {
   readonly modelId: string;

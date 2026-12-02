@@ -90,6 +90,7 @@ export function botTools(deps: {
     {
       name: 'create_bot',
       behavior: AUTHORITY_BUILTIN,
+      mainOnly: true,
       build: (context: ToolContext) =>
         tool({
           description:
@@ -123,6 +124,7 @@ export function botTools(deps: {
     {
       name: 'edit_bot',
       behavior: AUTHORITY_BUILTIN,
+      mainOnly: true,
       build: (context: ToolContext) =>
         tool({
           description:
@@ -158,6 +160,7 @@ export function botTools(deps: {
     {
       name: 'delete_bot',
       behavior: AUTHORITY_BUILTIN,
+      mainOnly: true,
       build: (context: ToolContext) =>
         tool({
           description:

@@ -2342,6 +2342,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/integrations/composio/composio.service.ts',
+    scope: 'ComposioService.recordCallStrike',
+    receiver: 'prisma',
+    model: 'mcpServer',
+    operation: 'updateMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/integrations/composio/composio.service.ts',
     scope: 'ComposioService.refresh',
     receiver: 'prisma',
     model: 'mcpServer',

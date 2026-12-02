@@ -13,6 +13,7 @@ export function templateTools(templates: TemplateService): RegisteredTool[] {
     {
       name: 'search_templates',
       behavior: OBSERVING_BUILTIN,
+      mainOnly: true,
       build: (context) =>
         tool({
           description:
@@ -32,6 +33,7 @@ export function templateTools(templates: TemplateService): RegisteredTool[] {
     {
       name: 'read_template',
       behavior: OBSERVING_BUILTIN,
+      mainOnly: true,
       build: (context) =>
         tool({
           description:
@@ -44,6 +46,7 @@ export function templateTools(templates: TemplateService): RegisteredTool[] {
     {
       name: 'install_template',
       behavior: AUTHORITY_BUILTIN,
+      mainOnly: true,
       build: (context) =>
         tool({
           description:

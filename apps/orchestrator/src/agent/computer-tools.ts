@@ -309,7 +309,7 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
             'The session is this bot’s own desktop: desktop programs you start here (`scrot`, ' +
             '`xdotool`, `wmctrl`, an editor, a file manager) act on the screen the user is ' +
             'watching, and windows you open appear on it. ' +
-            'This usually needs a human to approve it, so say what you are doing in the same turn.',
+            'Subject to the bot’s approval mode and review rules.',
           inputSchema: NativeToolInputs.shell,
           execute: async (
             { command }: { command: string },

@@ -150,9 +150,9 @@ export class AgentBrowserService {
             await validate();
             return page.navigate(url, signal);
           },
-          read: async (signal) => {
+          read: async (signal, readOptions) => {
             await validate();
-            return page.read(signal);
+            return page.read(signal, readOptions);
           },
           click: async (reference, signal) => {
             await validate();
@@ -162,9 +162,34 @@ export class AgentBrowserService {
             await validate();
             return page.type(reference, text, signal);
           },
-          screenshot: async (signal) => {
+          scroll: async (scrollOptions, signal) => {
             await validate();
-            return page.screenshot(signal);
+            if (page.scroll === undefined) throw new Error('Browser scroll is unavailable.');
+            return page.scroll(scrollOptions, signal);
+          },
+          pressKey: async (key, reference, signal) => {
+            await validate();
+            if (page.pressKey === undefined) throw new Error('Browser key press is unavailable.');
+            return page.pressKey(key, reference, signal);
+          },
+          wait: async (waitOptions, signal) => {
+            await validate();
+            if (page.wait === undefined) throw new Error('Browser wait is unavailable.');
+            return page.wait(waitOptions, signal);
+          },
+          select: async (reference, value, signal) => {
+            await validate();
+            if (page.select === undefined) throw new Error('Browser select is unavailable.');
+            return page.select(reference, value, signal);
+          },
+          tabs: async (tabOptions, signal) => {
+            await validate();
+            if (page.tabs === undefined) throw new Error('Browser tabs is unavailable.');
+            return page.tabs(tabOptions, signal);
+          },
+          screenshot: async (signal, shotOptions) => {
+            await validate();
+            return page.screenshot(signal, shotOptions);
           },
           stopLoading: () => page.stopLoading(),
         },

@@ -462,18 +462,113 @@ export const NativeToolInputs = {
   }),
   browser_navigate: z.object({
     url: z.string().describe('An absolute http(s) URL, e.g. https://example.com/pricing'),
+    readAfter: z
+      .boolean()
+      .optional()
+      .describe('When true, also return a fresh browser_read snapshot after navigation.'),
   }),
-  browser_read: z.object({}),
+  browser_read: z.object({
+    selector: z
+      .string()
+      .max(200)
+      .optional()
+      .describe(
+        'Optional CSS selector, or a reference from the latest snapshot, to read only that part of the page.',
+      ),
+    startLine: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe('1-based starting line for paginating large snapshots.'),
+    interactiveOnly: z
+      .boolean()
+      .optional()
+      .describe(
+        'When true, return only interactive controls (buttons, links, inputs) and headings.',
+      ),
+  }),
   browser_click: z.object({
     reference: z
       .string()
       .describe('The exact reference from the latest browser_read [ref=...] annotation'),
+    readAfter: z
+      .boolean()
+      .optional()
+      .describe('When true, also return a fresh browser_read snapshot after clicking.'),
   }),
   browser_type: z.object({
     reference: z
       .string()
       .describe('The exact editable reference from the latest browser_read snapshot'),
     text: z.string().describe('The text to type'),
+    readAfter: z
+      .boolean()
+      .optional()
+      .describe('When true, also return a fresh browser_read snapshot after typing.'),
+  }),
+  browser_scroll: z.object({
+    direction: z.enum(['up', 'down', 'left', 'right']).describe('Direction to scroll.'),
+    amount: z
+      .number()
+      .int()
+      .min(1)
+      .max(20)
+      .optional()
+      .describe('Scroll increments (default 5, ~500px).'),
+    reference: z
+      .string()
+      .optional()
+      .describe('Optional element reference to scroll over instead of the viewport center.'),
+  }),
+  browser_press_key: z.object({
+    key: z
+      .string()
+      .min(1)
+      .max(64)
+      .describe('Playwright key name or shortcut, e.g. "Enter", "Escape", "Tab", "Control+a".'),
+    reference: z
+      .string()
+      .optional()
+      .describe('Optional element reference to focus before pressing the key.'),
+  }),
+  browser_wait: z.object({
+    ms: z
+      .number()
+      .int()
+      .min(50)
+      .max(15_000)
+      .optional()
+      .describe('Fixed wait duration in milliseconds (50–15000).'),
+    selector: z.string().min(1).max(200).optional().describe('CSS selector to wait until visible.'),
+    text: z.string().min(1).max(200).optional().describe('Visible text substring to wait for.'),
+  }),
+  browser_select: z.object({
+    reference: z
+      .string()
+      .describe('The exact select/combobox reference from the latest browser_read snapshot.'),
+    value: z.string().describe('Option value or visible label to select.'),
+  }),
+  browser_tabs: z.object({
+    action: z.enum(['list', 'switch', 'close']).describe('Tab operation to perform.'),
+    index: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('0-based tab index from action="list" (required for switch and close).'),
+  }),
+  update_plan: z.object({
+    steps: z
+      .array(
+        z.object({
+          title: z.string().min(1).max(120),
+          status: z.enum(['pending', 'in_progress', 'completed', 'blocked']),
+        }),
+      )
+      .min(1)
+      .max(12)
+      .describe('Ordered live checklist of steps for the current multi-step task.'),
   }),
 } as const;
 export type NativeToolName = keyof typeof NativeToolInputs;

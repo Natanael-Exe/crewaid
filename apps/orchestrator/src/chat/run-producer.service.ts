@@ -86,55 +86,56 @@ export class RunProducerService {
     logger: StructuredLogger,
     hooks: ProducerHooks,
   ): Promise<ExecutionOutcome> {
-    // A bot that cannot reach memory still answers rather than failing the turn.
-    let memory: TurnMemory | undefined;
-    try {
-      memory = await buildMemoryBlock(this.memories, this.memoryBudgetChars, {
+    // Run memory selection and turn assembly concurrently so pre-flight DB lookups overlap (D-247).
+    const [memory, assembled] = await Promise.all([
+      buildMemoryBlock(this.memories, this.memoryBudgetChars, {
         userId: lease.userId,
         botId: bot.id,
         triggerContent: trigger.triggerContent,
-      });
-    } catch (error) {
-      logger.warn('turn.memory.unavailable', {
-        detail: error instanceof Error ? error.message : 'unknown',
-      });
-    }
-    const resumeToolNames = await this.readResumedDefinitionNames(lease.userId, trigger.resume);
-    const assembled = await assembleTurn(
-      {
-        prisma: this.prisma,
-        tools: this.tools,
-        plugins: this.plugins,
-        connectors: this.connectors,
-        computers: this.computers,
-        browsers: this.browsers,
-        sessions: this.sessions,
-        identities: this.identities,
-        seats: this.seats,
-        policyState: this.policyState,
-        approvalHub: this.approvalHub,
-        seatControl: this.seatControl,
-      },
-      {
-        userId: lease.userId,
-        bot,
-        threadId: lease.threadId,
-        runId: lease.runId,
-        trigger: {
-          id: trigger.triggerMessageId,
-          chainId: trigger.chainId,
-          hopCount: trigger.hopCount,
-        },
-        // Tool attachments claim the tool-result row reserved when the call started.
-        attachmentHost: (toolCallId) =>
-          this.attachmentHostFor(lease, trigger.parentRunId, toolCallId),
-        ...(memory?.standing == null ? {} : { memory: memory.standing }),
-        logger,
-        signal: controller.signal,
-        lease,
-        ...(resumeToolNames.size === 0 ? {} : { resumeToolNames }),
-      },
-    );
+      }).catch((error: unknown): TurnMemory | undefined => {
+        logger.warn('turn.memory.unavailable', {
+          detail: error instanceof Error ? error.message : 'unknown',
+        });
+        return undefined;
+      }),
+      // Assembly waits only for the resumed tool names, which it binds; memory runs alongside.
+      this.readResumedDefinitionNames(lease.userId, trigger.resume).then((resumeToolNames) =>
+        assembleTurn(
+          {
+            prisma: this.prisma,
+            tools: this.tools,
+            plugins: this.plugins,
+            connectors: this.connectors,
+            computers: this.computers,
+            browsers: this.browsers,
+            sessions: this.sessions,
+            identities: this.identities,
+            seats: this.seats,
+            policyState: this.policyState,
+            approvalHub: this.approvalHub,
+            seatControl: this.seatControl,
+          },
+          {
+            userId: lease.userId,
+            bot,
+            threadId: lease.threadId,
+            runId: lease.runId,
+            trigger: {
+              id: trigger.triggerMessageId,
+              chainId: trigger.chainId,
+              hopCount: trigger.hopCount,
+            },
+            // Tool attachments claim the tool-result row reserved when the call started.
+            attachmentHost: (toolCallId) =>
+              this.attachmentHostFor(lease, trigger.parentRunId, toolCallId),
+            logger,
+            signal: controller.signal,
+            lease,
+            ...(resumeToolNames.size === 0 ? {} : { resumeToolNames }),
+          },
+        ),
+      ),
+    ]);
     await this.notePluginsUnavailable(
       bot.id,
       assembled.pluginTools.unavailable,
@@ -142,6 +143,10 @@ export class RunProducerService {
       hooks.postSystemMessage,
     );
     const toolSet = assembled.resolvedTools.toolSet;
+    const instructions =
+      memory?.standing == null
+        ? assembled.instructions
+        : { ...assembled.instructions, memory: memory.standing };
     const request: ExecutionRequest = {
       model: { userId: lease.userId, modelRef: bot.modelId },
       botId: bot.id,
@@ -149,7 +154,7 @@ export class RunProducerService {
       runId: lease.runId,
       triggerMessageId: trigger.triggerMessageId,
       chain: { chainId: trigger.chainId, hopCount: trigger.hopCount },
-      instructions: assembled.instructions,
+      instructions,
       tools: toolSet,
       observationTools: Object.keys(toolSet).filter(
         (name) => assembled.resolvedTools.behaviorOf(name)?.effect === 'read',
@@ -165,6 +170,7 @@ export class RunProducerService {
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
       language: assembled.language,
       bindDelegatedUsage: assembled.bindDelegatedUsage,
+      readPlan: assembled.readPlan,
     };
     const ports: ExecutionPorts = {
       signal: controller.signal,

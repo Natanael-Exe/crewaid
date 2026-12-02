@@ -49,6 +49,17 @@ type Plan = {
   skillRevision: string | undefined;
 };
 
+const STEP_POLICY_CACHE_TTL_MS = 2_000;
+
+function isStepCacheableBuiltin(call: PolicyCall): boolean {
+  return (
+    call.behavior?.origin.kind === 'builtin' &&
+    call.behavior.effect !== 'seat' &&
+    call.name !== 'run_skill' &&
+    call.commitAdapter === undefined
+  );
+}
+
 /** One run's policy ports. No SDK, Nest, database driver or transport is required. */
 export function createPolicyRuntime(deps: {
   readonly project: (name: string, args: unknown) => ToolCallProjection;
@@ -59,19 +70,67 @@ export function createPolicyRuntime(deps: {
   readonly afterIdentity?: () => Promise<PolicyState | null>;
   /** The run's dispatch ledger. Absent, nothing is recorded (unit tests). */
   readonly dispatches?: DispatchLedger;
+  /** Coalesces/caches plain builtin `PolicyState` reads within a single step (D-247). */
+  readonly stepCache?: boolean;
 }): TurnApprovalPolicy &
   ToolDispatchPort & {
     readonly prompt: (pending: PendingToolApproval) => PolicyPrompt;
     readonly answer: (id: string, reply: ApprovalDecision) => Promise<ApprovalDecision | null>;
     readonly cancel: (id: string) => Promise<void>;
     readonly restore: () => Promise<void>;
+    readonly invalidateCache: () => void;
   } {
   const plans = new Map<string, Plan>();
   const proposals = new Map<string, Plan>();
   const evaluating = new Set<string>();
-  async function assessment(call: PolicyCall, prepare: boolean) {
-    const state = await deps.read(call, prepare);
-    const validation = await state.validate?.(call.args);
+  let cachedState: { readonly promise: Promise<PolicyState>; readonly at: number } | undefined;
+  let cachedMemory:
+    | {
+        readonly promise: Promise<Awaited<ReturnType<PolicyProposalStore['memory']>>>;
+        readonly at: number;
+      }
+    | undefined;
+  const invalidateCache = (): void => {
+    cachedState = undefined;
+    cachedMemory = undefined;
+  };
+  const readState = (
+    call: PolicyCall,
+    prepare: boolean,
+    allowStepCache: boolean,
+  ): Promise<PolicyState> => {
+    if (!deps.stepCache || !allowStepCache || !isStepCacheableBuiltin(call)) {
+      return deps.read(call, prepare);
+    }
+    const now = Date.now();
+    if (cachedState !== undefined && now - cachedState.at < STEP_POLICY_CACHE_TTL_MS) {
+      return cachedState.promise;
+    }
+    const promise = deps.read(call, prepare).catch((error: unknown) => {
+      if (cachedState?.promise === promise) cachedState = undefined;
+      throw error;
+    });
+    cachedState = { promise, at: now };
+    return promise;
+  };
+  const readMemory = (allowStepCache: boolean) => {
+    if (!deps.stepCache || !allowStepCache) return deps.store.memory();
+    const now = Date.now();
+    if (cachedMemory !== undefined && now - cachedMemory.at < STEP_POLICY_CACHE_TTL_MS) {
+      return cachedMemory.promise;
+    }
+    const promise = deps.store.memory().catch((error: unknown) => {
+      if (cachedMemory?.promise === promise) cachedMemory = undefined;
+      throw error;
+    });
+    cachedMemory = { promise, at: now };
+    return promise;
+  };
+  async function assessment(call: PolicyCall, prepare: boolean, allowStepCache = false) {
+    const state = await readState(call, prepare, allowStepCache);
+    // Use the call's own validator when reusing a cached plain-builtin PolicyState.
+    const validator = allowStepCache ? (call.validate ?? state.validate) : state.validate;
+    const validation = await validator?.(call.args);
     if (validation?.ok === false) throw new Error(`INVALID_ARGUMENTS: ${validation.reason}`);
     if (validation?.ok === true && !sameJson(call.args, validation.value))
       throw new Error(
@@ -84,7 +143,7 @@ export function createPolicyRuntime(deps: {
         args: call.args,
         behavior: call.behavior,
         snapshot: state.snapshot,
-        memory: await deps.store.memory(),
+        memory: await readMemory(allowStepCache),
         ...(call.commitAdapter !== undefined && {
           commit: await call.commitAdapter.proposal(call.args),
         }),
@@ -94,7 +153,12 @@ export function createPolicyRuntime(deps: {
   async function fence(plan: Plan): Promise<void> {
     if (!(await deps.store.assertLive()))
       throw new Error('APPROVAL_STALE: this run is no longer active.');
-    const { policy } = await assessment(plan.call, false);
+    const canReuseStepCache =
+      plan.proposalId === null &&
+      !plan.authority &&
+      isStepCacheableBuiltin(plan.call) &&
+      (plan.call.behavior?.effect === 'read' || plan.call.behavior?.effect === 'draft');
+    const { policy } = await assessment(plan.call, false, canReuseStepCache);
     const check = recheckPolicy(plan.binding, policy);
     if (!check.ok) throw new Error(`${check.code}: propose a fresh call for approval.`);
   }
@@ -135,7 +199,7 @@ export function createPolicyRuntime(deps: {
         const rawArgs = JsonSchema.parse(toolCall.input);
         const projected = deps.project(toolCall.toolName, rawArgs);
         const call = { ...projected, args: JsonSchema.parse(projected.args) };
-        const { state, policy } = await assessment(call, true);
+        const { state, policy } = await assessment(call, true, true);
         if (policy.decision === 'deny' || policy.binding === null) {
           return {
             type: 'denied',
@@ -223,6 +287,7 @@ export function createPolicyRuntime(deps: {
       };
     },
     async answer(id, reply) {
+      invalidateCache();
       const plan = proposals.get(id);
       if (plan === undefined || plan.consumed || (await deps.store.read(id)) === null) return null;
       let approved = reply.approved;
@@ -280,6 +345,7 @@ export function createPolicyRuntime(deps: {
      * may have happened, so it is never run again.
      */
     async restore() {
+      invalidateCache();
       for (const staged of await deps.store.staged()) {
         const { proposal, resolution } = staged;
         // Policy-approved rows belong to calls the resumed step decides afresh.
@@ -339,10 +405,12 @@ export function createPolicyRuntime(deps: {
       }
     },
     async cancel(id) {
+      invalidateCache();
       await deps.store.cancel(id);
       const plan = proposals.get(id);
       if (plan !== undefined) plan.authorized = false;
     },
+    invalidateCache,
     async execute(name, args, id, action) {
       const plan = plans.get(id);
       if (
@@ -436,6 +504,7 @@ export function createPolicyRuntime(deps: {
           plan.mode === 'AUTO' &&
           deps.afterIdentity !== undefined
         ) {
+          invalidateCache();
           try {
             const state = await deps.afterIdentity();
             if (state !== null) {

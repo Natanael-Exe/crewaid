@@ -35,6 +35,7 @@ import {
 } from './turn-connectors.js';
 import { NO_PLUGIN_TOOLS, type BotPluginTools, type TurnPlugins } from './turn-plugins.js';
 import { MACHINE_HOME } from './workspace-paths.js';
+import type { TurnPlanStep } from './plan-tool.js';
 import type { AgentInstructionsInput } from './agent-instructions.js';
 import {
   languageName,
@@ -131,6 +132,7 @@ export type AssembledTurn = {
   readonly policy: PolicyRuntime;
   readonly computer: TurnComputer;
   readonly bindDelegatedUsage: (reporter: (usage: DelegatedUsageReport) => void) => void;
+  readonly readPlan: () => readonly TurnPlanStep[] | undefined;
   readonly browser: TurnBrowser;
   readonly pluginTools: BotPluginTools;
   /** Tools withheld from this turn, for the log: a name this build cannot use, a spent budget. */
@@ -162,18 +164,40 @@ export async function assembleTurn(
   // audit that is supposed to prove every call is scoped.
   const { userId, bot, logger } = input;
   const prisma = services.prisma;
-  // The roster the team block names, ordered the way
-  // `send_message`'s refusals order it, so the team reads the same in the
-  // prompt and in a failed send. `sandboxId` rides along because the block
-  // says different things about a file depending on whether the teammate
-  // shares this machine.
-  const teammates = (
-    await prisma.bot.findMany({
+  // Run independent pre-flight reads concurrently (teammates, plugins, connectors)
+  // so turn startup pays the max latency instead of their sum (D-247).
+  const [teammateRows, pluginTools, connectorTools] = await Promise.all([
+    prisma.bot.findMany({
       where: { userId, id: { not: bot.id } },
       select: { id: true, name: true, role: true, sandboxId: true, groupId: true },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-    })
-  ).map((row) => ({
+    }),
+    // M6-BE-07, non-fatal for the reason §6/M6 states first: one broken plugin
+    // must never fail a turn, and a database this cannot reach is a worse
+    // version of the same event. Spread over the empty value so a source that
+    // answers with fewer fields than this build reads cannot take the turn down.
+    services.plugins
+      .toolsForBot(userId, bot.id)
+      .then((loaded): BotPluginTools => ({ ...NO_PLUGIN_TOOLS, ...loaded }))
+      .catch((error: unknown): BotPluginTools => {
+        logger.warn('turn.plugins.unavailable', {
+          detail: error instanceof Error ? error.message : 'unknown',
+        });
+        return NO_PLUGIN_TOOLS;
+      }),
+    services.connectors === undefined
+      ? Promise.resolve<TurnConnectorTools>(NO_CONNECTOR_TOOLS)
+      : services.connectors
+          .toolsForTurn(userId, bot.id, bot.name)
+          .then((loaded): TurnConnectorTools => ({ ...NO_CONNECTOR_TOOLS, ...loaded }))
+          .catch((error: unknown): TurnConnectorTools => {
+            logger.warn('turn.connectors.unavailable', {
+              detail: error instanceof Error ? error.message : 'unknown',
+            });
+            return NO_CONNECTOR_TOOLS;
+          }),
+  ]);
+  const teammates = teammateRows.map((row) => ({
     id: row.id,
     name: row.name,
     role: row.role,
@@ -192,33 +216,6 @@ export async function assembleTurn(
             .filter((mate) => mate.groupId === botGroup.id)
             .map(({ id, name, role, onThisMachine }) => ({ id, name, role, onThisMachine })),
         };
-
-  // M6-BE-07, non-fatal for the reason §6/M6 states first: one broken plugin
-  // must never fail a turn, and a database this cannot reach is a worse
-  // version of the same event. Spread over the empty value so a source that
-  // answers with fewer fields than this build reads cannot take the turn down.
-  let pluginTools: BotPluginTools = NO_PLUGIN_TOOLS;
-  try {
-    pluginTools = { ...NO_PLUGIN_TOOLS, ...(await services.plugins.toolsForBot(userId, bot.id)) };
-  } catch (error) {
-    logger.warn('turn.plugins.unavailable', {
-      detail: error instanceof Error ? error.message : 'unknown',
-    });
-  }
-
-  let connectorTools: TurnConnectorTools = NO_CONNECTOR_TOOLS;
-  if (services.connectors !== undefined) {
-    try {
-      connectorTools = {
-        ...NO_CONNECTOR_TOOLS,
-        ...(await services.connectors.toolsForTurn(userId, bot.id, bot.name)),
-      };
-    } catch (error) {
-      logger.warn('turn.connectors.unavailable', {
-        detail: error instanceof Error ? error.message : 'unknown',
-      });
-    }
-  }
 
   // Created here and disposed by `dispose`, so completion,
   // cancellation, a refusal and a failure all release the same way.
@@ -240,6 +237,7 @@ export async function assembleTurn(
   };
   let identitySelected = false;
   let delegatedUsageReporter: ((usage: DelegatedUsageReport) => void) | undefined;
+  let activePlan: readonly TurnPlanStep[] | undefined;
   const preferences = userPreferences(bot.user?.settings);
   const bridgeNames = new Set(pluginTools.tools.map((tool) => tool.name));
   const resumedDirectTools =
@@ -253,9 +251,13 @@ export async function assembleTurn(
       userId,
       language: preferences.language,
       reportDelegatedUsage: (usage) => delegatedUsageReporter?.(usage),
+      updatePlan: (steps) => {
+        activePlan = steps;
+      },
       policy: dispatch,
       seat: services.seatControl?.portFor(bot.id),
       botId: bot.id,
+      botKind: bot.kind ?? 'STANDARD',
       runId: input.runId,
       botModelId: bot.modelId,
       codingModelId: bot.codingModelId ?? bot.user?.settings?.codingModelId ?? null,
@@ -298,6 +300,7 @@ export async function assembleTurn(
     [...pluginTools.tools, ...resumedDirectTools, ...connectorTools.tools],
   );
   const policy = createPolicyRuntime({
+    stepCache: true,
     project: (name, args) => resolvedTools.projectCall(name, args),
     onProposal: (id) => services.approvalHub.register(scope, id, policy.answer, policy.cancel),
     store: createPolicyProposalStore(prisma, scope),
@@ -370,18 +373,22 @@ export async function assembleTurn(
     bindDelegatedUsage: (reporter) => {
       delegatedUsageReporter = reporter;
     },
+    readPlan: () => activePlan,
     browser,
     pluginTools,
     withheld: [...pluginTools.refusals, ...resolvedTools.refusals],
     dispose: async () => {
       if (released) return;
       released = true;
-      // The browser first: it sits on top of the computer, so dropping the
-      // socket while the container is still up is a clean close.
+      // Close pooled MCP connections and the browser before tearing down the computer.
       try {
-        await browser.dispose();
+        await pluginTools.dispose?.().catch(() => undefined);
       } finally {
-        await computer.dispose();
+        try {
+          await browser.dispose();
+        } finally {
+          await computer.dispose();
+        }
       }
     },
   };

@@ -64,6 +64,8 @@ export type BotPluginTools = {
    * plugins is built from the same resolution that decided which ones work.
    */
   readonly servers: readonly ActivePlugin[];
+  /** Closes any pooled per-turn MCP connections opened during tool calls. */
+  readonly dispose?: () => Promise<void>;
 };
 
 /** A connected plugin whose tools this turn can reach. */

@@ -808,6 +808,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     }}
                     approvals={view.approvals}
                     codingProgress={view.codingProgress}
+                    turnPlan={view.turnPlan}
                     onApprovalRespond={view.respondToApproval}
                     onReachTop={view.loadOlder}
                     focusMessageId={view.resolvedFocusMessageId}

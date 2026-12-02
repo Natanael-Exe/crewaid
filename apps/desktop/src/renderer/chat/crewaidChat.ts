@@ -17,6 +17,7 @@ import type { ChatError } from '../state/chatReducer';
 import type { ChatEndpoint } from './chatEndpoint';
 import { admissionFailure, conflictActiveRunId, runFailure } from './chatFailure';
 import { parseCodingProgress, type CodingTaskProgress } from './codingProgress';
+import { parseTurnPlan, type TurnPlanStep } from './turnPlan';
 import { t } from '../i18n/i18n';
 
 export type RunAnnouncements = {
@@ -143,10 +144,13 @@ export type ChatSnapshot = {
   readonly hasOlderMessages: boolean;
   /** Latest live progress event per active `code_task` call id. */
   readonly codingProgress: ReadonlyMap<string, CodingTaskProgress>;
+  /** Latest live step checklist emitted by `update_plan` during the active turn. */
+  readonly turnPlan: readonly TurnPlanStep[];
   /** Already worded for the person; rendered as given. */
   readonly error: ChatError | undefined;
 };
 const EMPTY_CODING_PROGRESS: ReadonlyMap<string, CodingTaskProgress> = new Map();
+const EMPTY_TURN_PLAN: readonly TurnPlanStep[] = [];
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -175,6 +179,7 @@ export class CrewaidChat {
   private readonly sentWhileReading: Message[] = [];
   private readonly runStarts = new Map<string, number>();
   private readonly codingProgressByCall = new Map<string, CodingTaskProgress>();
+  private activeTurnPlan: readonly TurnPlanStep[] = EMPTY_TURN_PLAN;
   private hydrated = false;
   private hydration: Promise<void> | undefined;
   private admitting = 0;
@@ -265,6 +270,7 @@ export class CrewaidChat {
         this.codingProgressByCall.size === 0
           ? EMPTY_CODING_PROGRESS
           : new Map(this.codingProgressByCall),
+      turnPlan: this.activeTurnPlan,
       error: this.error,
     };
   }
@@ -316,6 +322,7 @@ export class CrewaidChat {
     this.opened.clear();
     this.runStarts.clear();
     this.codingProgressByCall.clear();
+    this.activeTurnPlan = EMPTY_TURN_PLAN;
   }
   readonly stop = (): void => {
     void this.agent.detachActiveRun();
@@ -706,6 +713,11 @@ export class CrewaidChat {
                   this.codingProgressByCall.set(progress.toolCallId, progress);
                   this.changed();
                 }
+                const plan = parseTurnPlan(custom.name, custom.value);
+                if (plan !== undefined) {
+                  this.activeTurnPlan = plan;
+                  this.changed();
+                }
               }
             }),
             concatWith(
@@ -746,6 +758,7 @@ export class CrewaidChat {
           reader.abort();
           this.reader = undefined;
           this.readingRunId = undefined;
+          this.activeTurnPlan = EMPTY_TURN_PLAN;
           // Own sends first: they were typed before any held row could be
           // announced for them, and the held copy of one then dedupes by id.
           const sent = this.sentWhileReading.splice(0);

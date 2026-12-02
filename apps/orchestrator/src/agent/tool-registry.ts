@@ -188,6 +188,8 @@ export type ToolContext = {
   readonly userId: string;
   /** The bot acting. Which skills are reachable and whose computer is used. */
   readonly botId: string;
+  /** Bot role kind (`MAIN` vs `STANDARD`); omits `mainOnly` tools for non-MAIN bots when set. */
+  readonly botKind?: string;
   /** The active run id, when executing inside a turn (tags background processes for cancel cleanup). */
   readonly runId?: string;
   /** Optional workspace-scoped working directory for relative file paths and commands (used by `code_task`). */
@@ -264,6 +266,13 @@ export type ToolContext = {
   readonly language?: Locale | null;
   /** Charges delegated sub-loop token usage (e.g. `code_task`) back to the parent turn's budget. */
   readonly reportDelegatedUsage?: (usage: DelegatedUsageReport) => void;
+  /** Updates the active turn's live checklist (`update_plan`), pinned in the ephemeral tail. */
+  readonly updatePlan?: (
+    steps: readonly {
+      readonly title: string;
+      readonly status: 'pending' | 'in_progress' | 'completed' | 'blocked';
+    }[],
+  ) => void;
 };
 
 /** One tool as registered: how to build it for a turn, and everything else. */
@@ -282,6 +291,8 @@ export type RegisteredTool = {
   readonly build: (context: ToolContext) => ToolDefinition;
   /** Out-of-band metadata. Never merged into the definition. */
   readonly behavior: ToolBehavior;
+  /** Restricts this tool to the permanent `MAIN` assistant bot (D-247). */
+  readonly mainOnly?: boolean;
   readonly skillId?: string;
   readonly commitAdapter?: CommitAdapter;
   readonly validate?: ArgumentValidator;
@@ -339,6 +350,29 @@ export type UnwrappedToolCall = {
   readonly resource?: { readonly toolName: string; readonly revision: string };
   readonly repackArgs?: (args: Json) => Json;
 };
+
+/**
+ * Seat and workspace mutation tools serialized per turn so parallel tool calls
+ * from one model step never race on files, shell state, or the browser display,
+ * while read-only tools (`fs_read`, `fs_grep`, `browser_read`, etc.) run in parallel.
+ */
+const SERIALIZED_MUTATING_TOOLS: ReadonlySet<string> = new Set([
+  'fs_write',
+  'fs_edit',
+  'shell',
+  'mouse_move',
+  'mouse_click',
+  'mouse_scroll',
+  'keyboard',
+  'browser_navigate',
+  'browser_click',
+  'browser_type',
+  'browser_scroll',
+  'browser_press_key',
+  'browser_select',
+  'browser_tabs',
+  'use_identity',
+]);
 
 /**
  * The tool-name shape the model providers accept (Anthropic's documented
@@ -522,10 +556,16 @@ export class ToolRegistry {
    * Invalid or shadowing extras are collected in `refusals` instead of failing the turn.
    */
   resolveFor(context: ToolContext, extras: readonly RegisteredTool[] = []): ResolvedTools {
-    const entries = new Map<string, RegisteredTool>(this.tools);
+    const isNonMain = context.botKind !== undefined && context.botKind !== 'MAIN';
+    const entries = new Map<string, RegisteredTool>();
+    for (const [name, entry] of this.tools) {
+      if (isNonMain && entry.mainOnly === true) continue;
+      entries.set(name, entry);
+    }
     const refusals: ToolRefusal[] = [];
 
     for (const extra of extras) {
+      if (isNonMain && extra.mainOnly === true) continue;
       const refusal = refuseExtra(extra, entries);
       if (refusal !== undefined) {
         refusals.push(refusal);
@@ -535,19 +575,36 @@ export class ToolRegistry {
     }
 
     const set: ToolSet = {};
+    let mutationTail: Promise<unknown> = Promise.resolve();
+    const runSerialized = <T>(work: () => Promise<T>): Promise<T> => {
+      const next = mutationTail.then(work, work);
+      mutationTail = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    };
     for (const [name, entry] of entries) {
       const definition = entry.build(context);
       set[name] = definition;
       const policyPort = context.policy;
-      if (policyPort !== undefined && definition.execute !== undefined) {
+      const serialize =
+        (policyPort !== undefined || context.seat !== undefined) &&
+        SERIALIZED_MUTATING_TOOLS.has(name);
+      if ((policyPort !== undefined || serialize) && definition.execute !== undefined) {
         const execute = definition.execute;
         set[name] = {
           ...definition,
-          execute: async (args, options) =>
-            policyPort.execute(name, args, options.toolCallId, async (finalArgs) => {
-              const output: unknown = await execute(finalArgs, options);
-              return output;
-            }),
+          execute: async (args, options) => {
+            const dispatch = async () =>
+              policyPort !== undefined
+                ? policyPort.execute(name, args, options.toolCallId, async (finalArgs) => {
+                    const output: unknown = await execute(finalArgs, options);
+                    return output;
+                  })
+                : await execute(args, options);
+            return serialize ? runSerialized(dispatch) : dispatch();
+          },
         };
       }
     }

@@ -25,6 +25,20 @@ import {
 const CONNECT_TTL_MS = 10 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const CATALOG_TTL_MS = 10 * 60_000;
+/** Cache verified active account checks for 60s per (userId, serverId, revision) (D-247). */
+const VERIFY_ACTIVE_TTL_MS = 60_000;
+/** Move a repeatedly failing Composio server to ERROR after 3 consecutive failures. */
+const COMPOSIO_STRIKE_LIMIT = 3;
+/**
+ * The failures that say the app itself is broken. A rate limit passes on its
+ * own, and one step's parallel calls meet it together, so counting it would
+ * take an app out for a burst. A configuration failure is the deployment's
+ * Composio key, which no refresh of the user's app can fix.
+ */
+const STRIKING_FAILURES: ReadonlySet<ComposioFailure['kind']> = new Set([
+  'SERVICE',
+  'INVALID_RESULT',
+]);
 
 @Injectable()
 export class ComposioService {
@@ -33,6 +47,11 @@ export class ComposioService {
   private readonly polls = new Map<string, Promise<void>>();
   /** The vendor catalog, served stale when a listing fails. */
   private catalog: { entries: CatalogToolkit[]; fetchedAt: number } | null = null;
+  private readonly verifiedActive = new Map<
+    string,
+    { readonly revision: number; readonly verifiedAt: number }
+  >();
+  private readonly strikes = new Map<string, number>();
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -42,6 +61,13 @@ export class ComposioService {
   setPortForTests(port: ComposioPort): void {
     this.port = port;
     this.catalog = null;
+    this.verifiedActive.clear();
+    this.strikes.clear();
+  }
+
+  private clearServerCache(userId: string, serverId: string): void {
+    this.verifiedActive.delete(`${userId}:${serverId}`);
+    this.strikes.delete(serverId);
   }
 
   async directory(): Promise<McpDirectoryEntry[]> {
@@ -101,6 +127,7 @@ export class ComposioService {
   }
 
   async connect(userId: string, serverId: string): Promise<{ authorizeUrl: string }> {
+    this.clearServerCache(userId, serverId);
     const server = await this.owned(userId, serverId);
     const connection = server.composioConnection;
     if (connection === null || connection.removing)
@@ -237,7 +264,7 @@ export class ComposioService {
         } else if (server.status === 'CONNECTING' && connection.accountId !== null) {
           await this.refresh(userId, server.id);
         } else if (server.status === 'CONNECTED' && connection.accountId !== null) {
-          await this.verifyActive(userId, server.id);
+          await this.verifyActive(userId, server.id, AbortSignal.timeout(REQUEST_TIMEOUT_MS), true);
         }
         await this.cleanup(userId, server.id);
       } catch (error: unknown) {
@@ -257,6 +284,7 @@ export class ComposioService {
   }
 
   async refresh(userId: string, serverId: string): Promise<void> {
+    this.clearServerCache(userId, serverId);
     let expectedRevision = (await this.owned(userId, serverId)).composioConnection?.revision;
     try {
       const server = await this.verifyActive(userId, serverId);
@@ -380,6 +408,7 @@ export class ComposioService {
         args,
         signal,
       );
+      this.strikes.delete(serverId);
       return {
         content: [{ type: 'text', text: JSON.stringify(result.data) }],
         ...(result.failed && { isError: true }),
@@ -387,13 +416,33 @@ export class ComposioService {
     } catch (error: unknown) {
       if (error instanceof ConflictException || error instanceof NotFoundException) throw error;
       const failure = safeComposioFailure(error, signal);
-      if (failure.kind === 'SCOPE' && expectedRevision !== undefined)
+      if (failure.kind === 'SCOPE' && expectedRevision !== undefined) {
         await this.invalidate(userId, serverId, failure.message, expectedRevision);
+      } else if (!signal.aborted && STRIKING_FAILURES.has(failure.kind)) {
+        await this.recordCallStrike(userId, serverId, failure.message);
+      }
       throw failure;
     }
   }
 
+  private async recordCallStrike(userId: string, serverId: string, detail: string): Promise<void> {
+    const count = (this.strikes.get(serverId) ?? 0) + 1;
+    this.strikes.set(serverId, count);
+    if (count < COMPOSIO_STRIKE_LIMIT) return;
+    this.strikes.delete(serverId);
+    this.verifiedActive.delete(`${userId}:${serverId}`);
+    const message = `App failed ${String(count)} calls in a row — ${detail}`;
+    await this.prisma.mcpServer
+      .updateMany({
+        where: { id: serverId, userId, backend: 'COMPOSIO' },
+        data: { status: 'ERROR', lastError: message },
+      })
+      .catch(() => undefined);
+    this.events.emitMcpStatus(userId, serverId, 'ERROR', 0, message);
+  }
+
   async remove(userId: string, serverId: string): Promise<void> {
+    this.clearServerCache(userId, serverId);
     const server = await this.owned(userId, serverId);
     const connection = server.composioConnection;
     if (connection === null) throw new ConflictException('The app connection is missing.');
@@ -524,6 +573,7 @@ export class ComposioService {
     userId: string,
     serverId: string,
     signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    skipCache = false,
   ) {
     const server = await this.owned(userId, serverId);
     const connection = server.composioConnection;
@@ -534,6 +584,16 @@ export class ComposioService {
       connection.accountId === null
     )
       throw new ConflictException('Connect this app in Plugins before using it.');
+    const cacheKey = `${userId}:${serverId}`;
+    const cached = this.verifiedActive.get(cacheKey);
+    if (
+      !skipCache &&
+      cached !== undefined &&
+      cached.revision === connection.revision &&
+      Date.now() - cached.verifiedAt < VERIFY_ACTIVE_TTL_MS
+    ) {
+      return server;
+    }
     // The auth config is the row's own, provisioned at install: the
     // account must still be ACTIVE under it, not disabled, and owned.
     const account = await this.sdk().account(
@@ -558,10 +618,15 @@ export class ComposioService {
       );
       throw new ConflictException('The app grant is missing or revoked. Reconnect it in Plugins.');
     }
+    this.verifiedActive.set(cacheKey, {
+      revision: connection.revision,
+      verifiedAt: Date.now(),
+    });
     return server;
   }
 
   private async invalidate(userId: string, serverId: string, message: string, revision: number) {
+    this.clearServerCache(userId, serverId);
     const server = await this.owned(userId, serverId);
     const connection = server.composioConnection;
     if (connection === null || connection.revision !== revision)

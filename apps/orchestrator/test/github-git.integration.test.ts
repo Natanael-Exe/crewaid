@@ -15,6 +15,7 @@ import { bindMcpTool } from '../src/mcp/mcp-tool-binding.js';
 import { enabledPluginWhere } from '../src/mcp/plugin-access.js';
 import { assessPolicy, policyHash } from '../src/agent/policy/policy.js';
 import { BotPluginsService } from '../src/mcp/bot-plugins.service.js';
+import { McpConnectionPool } from '../src/mcp/mcp-servers.service.js';
 import type { GitHttpForward, GitProcessSpec } from '@crewaid/sandbox-core';
 import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
 
@@ -183,6 +184,8 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         if (loseWriteResponse) throw new Error('Response lost after creation');
         return { content: [{ type: 'text', text: 'Created' }] };
       },
+      // `toolsForBot` opens a per-turn connection pool; this fake's `callTool` never uses it.
+      createTurnPool: () => new McpConnectionPool({ warn: () => undefined }),
       githubGit: async (
         userId: string,
         bot: string,

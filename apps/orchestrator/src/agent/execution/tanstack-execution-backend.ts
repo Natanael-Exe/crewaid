@@ -35,6 +35,7 @@ import {
   type TeammateNameLoader,
 } from './provider-context.js';
 import { tanstackTools } from './tanstack-tools.js';
+import { formatPlanForTail } from '../plan-tool.js';
 import { promptCacheTail } from './prompt-cache.js';
 import { createSessionSummarizer } from './session-summary.js';
 import { reasoningModelOptions } from '../../models/reasoning-policy.js';
@@ -355,10 +356,14 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             // compaction has already finished with.
             promptCacheTail({
               target: { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId },
-              readTail: () => [
-                ...(request.turnContext === undefined ? [] : [request.turnContext]),
-                ...state.drainNotices(),
-              ],
+              readTail: () => {
+                const plan = request.readPlan?.();
+                return [
+                  ...(request.turnContext === undefined ? [] : [request.turnContext]),
+                  ...(plan !== undefined && plan.length > 0 ? [formatPlanForTail(plan)] : []),
+                  ...state.drainNotices(),
+                ];
+              },
               vault,
               cacheKey: request.botId,
             }),

@@ -281,6 +281,7 @@ export class BotPluginsService implements TurnPluginSource {
     // is behind it. Counted from the cached rows, so the number a bot reads
     // is the number this turn can actually reach.
     const active: ActivePlugin[] = [];
+    const pool = this.servers.createTurnPool();
     const call: McpToolCaller = (request) =>
       this.servers.callTool(
         userId,
@@ -292,6 +293,8 @@ export class BotPluginsService implements TurnPluginSource {
         // advertises is the number the socket is held to.
         request.timeoutMs,
         request.abortSignal,
+        undefined,
+        pool,
       );
 
     for (const row of rows) {
@@ -400,6 +403,7 @@ export class BotPluginsService implements TurnPluginSource {
       refusals,
       unavailable,
       servers: active,
+      dispose: () => pool.closeAll(),
     };
   }
 
