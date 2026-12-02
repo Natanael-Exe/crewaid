@@ -599,6 +599,66 @@ describe('PR 1.3 — latency pooling: PolicyState step cache, MCP pool, Composio
     expect(emitMcpStatus).toHaveBeenCalledWith('u1', 'srv_c1', 'ERROR', 0, expect.any(String));
   });
 
+  it.each([
+    ['rate limits', Object.assign(new Error('Too Many Requests'), { status: 429 })],
+    [
+      'the deployment key',
+      { error: { error: { slug: 'APIKey_InsufficientPermissions' } }, message: 'denied' },
+    ],
+  ])('does not take an app out for %s', async (_label, thrown) => {
+    const serverRow = {
+      id: 'srv_c2',
+      userId: 'u1',
+      backend: 'COMPOSIO',
+      status: 'CONNECTED',
+      composioConnection: {
+        toolkit: 'gmail',
+        authConfigId: 'ac_1',
+        accountId: 'acc_1',
+        sessionId: 'sess_1',
+        revision: 3,
+        removing: false,
+        pendingExpiresAt: null,
+        pendingAccountId: null,
+        cleanupAccounts: [],
+        cleanupSessions: [],
+      },
+    };
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const prisma = {
+      mcpServer: { findFirst: vi.fn(async () => serverRow), updateMany },
+      mcpTool: {
+        findFirst: vi.fn(async () => ({ name: 'gmail_list', inputSchema: { type: 'object' } })),
+      },
+    } as unknown as PrismaService;
+    const emitMcpStatus = vi.fn();
+    const service = new ComposioService(prisma, { emitMcpStatus } as unknown as TurnEventBus);
+    service.setPortForTests({
+      account: vi.fn(async () => ({
+        id: 'acc_1',
+        status: 'ACTIVE',
+        disabled: false,
+        toolkit: 'gmail',
+        authConfigId: 'ac_1',
+      })),
+      execute: vi.fn(async () => {
+        throw thrown;
+      }),
+    } as unknown as ComposioPort);
+
+    // One step's parallel calls meet the failure together, then the next step's do too.
+    for (let step = 0; step < 2; step += 1) {
+      const results = await Promise.allSettled(
+        [0, 1, 2].map(() =>
+          service.call('u1', 'srv_c2', 'gmail_list', {}, AbortSignal.timeout(5_000)),
+        ),
+      );
+      expect(results.every((result) => result.status === 'rejected')).toBe(true);
+    }
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(emitMcpStatus).not.toHaveBeenCalled();
+  });
+
   it('serializes mutating seat/file tools while keeping read-only tools parallel', async () => {
     const events: string[] = [];
     const registry = new ToolRegistry();

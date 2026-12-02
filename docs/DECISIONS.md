@@ -10436,3 +10436,6 @@ Completes Phase 1 harness efficiency and tool ergonomics (PR 1.3):
   a 401 (each call would read it as its own, and one that succeeded could run again after the token is
   refreshed). Parallel calls open their own connections; a finished call hands its connection back,
   kept idle when healthy (up to 4 per server) and closed when it failed or saw a 401.
+- **Only the app's own failures strike it.** The Composio breaker counts service failures and invalid
+  results. A rate limit passes, and one step's parallel calls meet it together; a configuration
+  failure is the deployment's Composio key, which no refresh of the user's app can fix.
