@@ -394,7 +394,13 @@ export class BotPluginsService implements TurnPluginSource {
         `bot ${botId}: ${String(refusals.length)} plugin tool(s) not offered this turn`,
       );
     }
-    return { tools, refusals, unavailable, servers: active };
+    return {
+      tools,
+      directTools: bound.map((entry) => entry.tool),
+      refusals,
+      unavailable,
+      servers: active,
+    };
   }
 
   /**

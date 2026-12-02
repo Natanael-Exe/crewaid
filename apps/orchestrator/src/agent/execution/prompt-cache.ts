@@ -61,12 +61,16 @@ export function cacheProviderOptions(
  * assistant row that carries tool calls, so the marker walks back to the
  * nearest user or tool row instead.
  */
-export function withCacheBreakpoint(messages: readonly ModelMessage[]): ModelMessage[] {
+export function withCacheBreakpoint(
+  messages: readonly ModelMessage[],
+  options?: { readonly textOnly?: boolean },
+): ModelMessage[] {
+  const textOnly = options?.textOnly === true;
   const normalized = messages.map(asParts);
   for (let index = normalized.length - 1; index >= 0; index -= 1) {
     const message = normalized[index];
     if (message === undefined || message.role === 'assistant') continue;
-    const marked = markLastPart(message);
+    const marked = markLastPart(message, textOnly);
     if (marked === undefined) continue;
     normalized[index] = marked;
     break;
@@ -80,18 +84,26 @@ function asParts(message: ModelMessage): ModelMessage {
   return { ...message, content: [{ type: 'text', content: message.content }] };
 }
 
-function markLastPart(message: ModelMessage): ModelMessage | undefined {
+function markLastPart(message: ModelMessage, textOnly: boolean): ModelMessage | undefined {
   if (!Array.isArray(message.content)) return undefined;
   const parts: ContentPart[] = [...message.content];
-  const last = parts.at(-1);
-  if (last === undefined) return undefined;
-  if (last.type !== 'text' && last.type !== 'image') return undefined;
-  if (last.type === 'text' && last.content === '') return undefined;
-  parts[parts.length - 1] = {
-    ...last,
-    metadata: { ...(last.metadata ?? {}), cache_control: EPHEMERAL_CACHE },
-  };
-  return { ...message, content: parts };
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const part = parts[index];
+    if (part === undefined) continue;
+    if (part.type === 'text') {
+      if (part.content === '') continue;
+    } else if (part.type === 'image') {
+      if (textOnly) continue;
+    } else {
+      continue;
+    }
+    parts[index] = {
+      ...part,
+      metadata: { ...(part.metadata ?? {}), cache_control: EPHEMERAL_CACHE },
+    };
+    return { ...message, content: parts };
+  }
+  return undefined;
 }
 
 /**
@@ -103,9 +115,10 @@ function markLastPart(message: ModelMessage): ModelMessage | undefined {
  *
  * `readTail` answers, per model call, what goes after the history: memory
  * found for this turn and any one-shot notices. Each is a `user` row at the
- * very end, redacted after the history so the vault numbers the history's
- * values first and the tail can never renumber them. Nothing here is
- * persisted, so the next turn's history never carries this turn's tail.
+ * very end, redacted via the vault's ephemeral counter namespace so tail PII
+ * can never shift the token numbers assigned to persisted history on later
+ * steps or turns. Nothing here is persisted, so the next turn's history never
+ * carries this turn's tail.
  *
  * `cacheKey` names the requests that share a prefix, for a provider that
  * routes its automatic cache by one (see `cacheProviderOptions`).
@@ -117,19 +130,23 @@ export function promptCacheTail(input: {
   readonly cacheKey?: string | undefined;
 }): ChatMiddleware {
   const breakpoints = sendsCacheBreakpoints(input.target);
+  const textOnly = input.target.kind === 'openrouter';
   const options =
     input.cacheKey === undefined ? undefined : cacheProviderOptions(input.target, input.cacheKey);
   return {
     name: 'crewaid-prompt-cache-tail',
     onConfig(ctx, config) {
-      if (ctx.phase === 'init') return;
+      if (ctx.phase !== 'beforeModel') return;
       const history = config.providerMessages ?? config.messages;
       const tail = input.readTail().map((content): ModelMessage => ({
         role: 'user',
-        content: input.vault === undefined ? content : input.vault.redactText(content),
+        content: input.vault === undefined ? content : input.vault.redactEphemeralText(content),
       }));
       return {
-        providerMessages: [...(breakpoints ? withCacheBreakpoint(history) : history), ...tail],
+        providerMessages: [
+          ...(breakpoints ? withCacheBreakpoint(history, { textOnly }) : history),
+          ...tail,
+        ],
         ...(options === undefined ? {} : { modelOptions: { ...config.modelOptions, ...options } }),
       };
     },

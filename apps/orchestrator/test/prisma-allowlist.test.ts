@@ -1764,6 +1764,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/chat/run-producer.service.ts',
+    scope: 'RunProducerService.readResumedDefinitionNames',
+    receiver: 'prisma',
+    model: 'runInterrupt',
+    operation: 'findMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/chat/run-producer.service.ts',
     scope: 'RunProducerService.senderNameLoader',
     receiver: 'prisma',
     model: 'bot',

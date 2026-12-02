@@ -1,5 +1,4 @@
 import type { AnyTextAdapter, TextOptions } from '@tanstack/ai';
-import { AnthropicTextAdapter } from '@tanstack/ai-anthropic';
 import {
   OpenAIChatCompletionsTextAdapter,
   OpenAITextAdapter,
@@ -9,6 +8,7 @@ import {
 import { z } from 'zod';
 import { createGuardedFetch, type AddressResolver } from '../../providers/endpoint-guard.js';
 import { ProviderConfigError, type ProviderBinding } from '../provider-factory.js';
+import { CacheAwareAnthropicTextAdapter } from './cache-aware-anthropic.js';
 import { CacheAwareOpenRouterTextAdapter } from './cache-aware-openrouter.js';
 
 /**
@@ -89,7 +89,7 @@ export function buildTextAdapter(
     case 'anthropic':
       return {
         kind: 'anthropic',
-        adapter: new AnthropicTextAdapter(
+        adapter: new CacheAwareAnthropicTextAdapter(
           { apiKey: binding.apiKey, ...baseURL },
           catalogModel(model),
         ),

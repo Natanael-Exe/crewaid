@@ -30,6 +30,12 @@ export type BotPluginTools = {
    */
   readonly tools: readonly RegisteredTool[];
   /**
+   * Bound direct plugin tool definitions, kept off the model's normal tool list
+   * (D-244) and consulted only when resuming an in-flight pre-D-244 approval
+   * whose pending call targeted a direct tool name rather than `use_plugin_tool`.
+   */
+  readonly directTools?: readonly RegisteredTool[];
+  /**
    * Tools a bot has but is not being offered this turn, each with the reason.
    *
    * Carried rather than dropped because a capability a bot silently does not
