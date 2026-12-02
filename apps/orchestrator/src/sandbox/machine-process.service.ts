@@ -249,7 +249,10 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
   async list(botId: string): Promise<readonly ManagedProcessInfo[]> {
     const sessionId = await this.runningSessionId(botId);
     if (sessionId === null) return [];
-    const reply = await this.bridge(sessionId, `/processes?botId=${encodeURIComponent(botId)}`);
+    const reply = await this.bridge(
+      sessionId,
+      `/processes?botId=${encodeURIComponent(botId)}`,
+    );
     return reply?.processes ?? [];
   }
 

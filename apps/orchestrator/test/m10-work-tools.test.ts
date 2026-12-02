@@ -18,7 +18,7 @@ import { workTools } from '../src/work/work-tools.js';
  * characters a token), over name, description and JSON schema.
  */
 const CHARS_PER_TOKEN = 4;
-// Expanded in D-249 to include compact project_list, goal_list, goal_read, goal_update tools.
+// D-249 raised it from 500 for project_list, goal_list, goal_read and goal_update.
 const BUDGET_TOKENS = 800;
 
 const context = {

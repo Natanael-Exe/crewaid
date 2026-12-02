@@ -14,6 +14,23 @@ import {
   type WorkToolsService,
 } from './work-tools.service.js';
 
+/**
+ * The Work tools: list, read, create and update the user's tasks, list and
+ * create projects, and list, read and update goals. The reads are observing
+ * and the writes `contained`, so the shipped rules run them without asking —
+ * they read and write records, and none of them starts anything.
+ *
+ * Why the definitions are this short
+ *
+ * They are sent with every step of every turn of every bot, whether or not
+ * that bot ever touches a task, so PRD-WORK §8 caps all of them together
+ * (800 estimated tokens since D-249 added the project and goal tools; 500
+ * before) and `m10-work-tools.test.ts` measures it. What guidance there is
+ * follows §6.1: these are the user's tasks, use them when asked or when your
+ * work came from one, suggest a split before making one, and a note on a
+ * status change helps whoever reads the task later.
+ */
+
 type Port = Pick<
   WorkToolsService,
   | 'actor'
