@@ -10371,3 +10371,32 @@ whenever a tool loaded, which invalidates everything after it.
   compressed screenshots. Compacted text is conversation content and must be sealed at rest like
   `Message.content`, and a partial load changes PrivacyVault's first-seen numbering; both need
   their own design.
+
+## D-246 — Sealed cross-turn compaction checkpoints, incremental persistence, batched images, and JPEG screenshots (2026-12-01)
+
+**Status:** accepted · **Builds on:** D-165, D-244, D-245
+
+Completes the persistence and payload half of Phase 1 compaction (PR 1.2b):
+
+- **`Conversation.compactionState`, sealed at rest.** Persists a validated cross-turn compaction
+  checkpoint (`version`, `topicStartSequence`, `throughSequence`, `throughMessageId`, and
+  image-stripped `compacted` messages) atomically inside the run's closing `completed` transaction
+  (never on `waiting`/`failed`/`aborted`). `messageSealing` seals and opens
+  `Conversation.compactionState` under the dedicated `'conversation.compactionState'` domain, and
+  `sealStoredMessages` rotates it alongside `Message` and `RunEvent`.
+- **`PrivacyVault` cross-turn continuity.** Before persisting `compactionState`, the run resolves
+  its `PrivacyVault` tokens back to canonical text (then encrypted at rest by `messageSealing`).
+  On the next turn, `loadForModel` loads only `Message` rows with `sequence > throughSequence`
+  (when `topicStartSequence` and `throughMessageId` still match), and `providerContext` prepends
+  the persisted compacted head **before** `vault.redactMessages(...)`. That keeps placeholder
+  numbering deterministic across turns and guarantees every `[[EMAIL_N]]` inside `<session_state>`
+  remains resolvable in tool arguments and streamed replies.
+- **Incremental `saveThread`.** `createPrismaMessageStore` tracks canonical `parts` fingerprints +
+  owner `runId` per loaded/saved message id and skips `findMany` + AES-GCM decryption for
+  unchanged rows while still running `lockOwnedThread` on every save.
+- **Batched model image hydration.** `AttachmentsService.forModelBatch` fetches attachment metadata
+  for all user messages in one ownership-scoped query and reads binary bytes only for the newest 2
+  images; older images degrade to a compact text note without touching object storage.
+- **Compressed screenshots.** Browser (`screenshot`) and desktop (`capture_screen`) captures encode
+  as JPEG quality 80 (`image/jpeg`), cutting DB and provider payload sizes ~5–15× while preserving
+  `image/png` fallback projection for historical rows written before this change.

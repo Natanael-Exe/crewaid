@@ -1,12 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 
+export type ScreenshotOptions = {
+  readonly format?: 'png' | 'jpeg';
+  /** 1..100, applied only when `format === 'jpeg'`. */
+  readonly quality?: number;
+};
+
 export interface BrowserPage {
   navigate(url: string, signal?: AbortSignal): Promise<{ readonly url: string }>;
   read(signal?: AbortSignal): Promise<string>;
   click(reference: string, signal?: AbortSignal): Promise<void>;
   type(reference: string, text: string, signal?: AbortSignal): Promise<void>;
-  screenshot(signal?: AbortSignal): Promise<Buffer>;
+  screenshot(signal?: AbortSignal, options?: ScreenshotOptions): Promise<Buffer>;
   /** Best effort recovery of a navigation that never committed. */
   stopLoading(): Promise<void>;
 }
@@ -245,8 +251,15 @@ export function playwrightBrowserPage(
           );
         }
       }),
-    screenshot: (signal) =>
-      serial(signal, () => current().screenshot({ ...options(signal), type: 'png' })),
+    screenshot: (signal, shotOptions) =>
+      serial(signal, () => {
+        const format = shotOptions?.format ?? 'png';
+        return current().screenshot({
+          ...options(signal),
+          type: format,
+          ...(format === 'jpeg' ? { quality: shotOptions?.quality ?? 80 } : {}),
+        });
+      }),
     stopLoading,
   };
 }

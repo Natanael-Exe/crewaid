@@ -148,6 +148,8 @@ export async function openOwnedTanStackPersistence(
         if (written.count !== 1) throw new RunOwnershipError('STALE_WORKER');
       }),
     budget,
+    readCompactionState: messages.readCompactionState,
+    saveCompactionState: (input) => messages.saveCompactionState(lease.threadId, input),
   };
 }
 

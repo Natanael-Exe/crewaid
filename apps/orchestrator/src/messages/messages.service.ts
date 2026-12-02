@@ -255,6 +255,13 @@ export class MessagesService {
           select: { storageKey: true },
         });
         await tx.message.deleteMany({ where: target });
+        // Nor by compaction: a saved compaction holds the text of every
+        // message it covers, and the next turn would send it again. Any
+        // delete drops it — the next long turn compacts afresh.
+        await tx.conversation.updateMany({
+          where: { botId, bot: { userId } },
+          data: { compactionState: Prisma.DbNull },
+        });
         // A deleted message must not come back by replay,
         // so the event log of every run that wrote or answered it goes with
         // it, and a clear takes the thread's whole log and its open pauses.

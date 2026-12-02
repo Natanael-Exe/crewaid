@@ -1,4 +1,4 @@
-import { EventType, type StreamChunk } from '@tanstack/ai';
+import { EventType, type ModelMessage, type StreamChunk } from '@tanstack/ai';
 import type { ChatWithInterruptsPersistence } from '@tanstack/ai-persistence';
 import type {
   BotStatus,
@@ -15,6 +15,7 @@ import type { createPrismaMessageStore } from '../persistence/prisma-message-sto
 import type { ClosingRunStatus } from '../persistence/owned-run-boundary.js';
 import type { TurnLimitAccount } from '../turn-limits.js';
 import type { DelegatedUsageReport } from '../tool-registry.js';
+import type { PersistedCompactionState } from './compaction-state.js';
 import type { StallDetail } from './stall-guard.js';
 import type { ToolResumeAuthorizer } from './tanstack-policy.js';
 import type {
@@ -45,6 +46,13 @@ export type TanStackExecutionPersistence = {
     readonly workingMs: number;
     readonly usage: Omit<ExecutionUsage, 'modelId'>;
   };
+  /** Cross-turn compacted prefix loaded with this thread, if valid for the current topic. */
+  readonly readCompactionState?: () => PersistedCompactionState | null;
+  /** Persist a new sealed compaction checkpoint atomically inside the run's closing boundary. */
+  readonly saveCompactionState?: (input: {
+    readonly throughMessageId: string;
+    readonly compacted: readonly ModelMessage[];
+  }) => Promise<void>;
 };
 
 /**

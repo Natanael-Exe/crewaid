@@ -1178,6 +1178,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/attachments/attachments.service.ts',
+    scope: 'AttachmentsService.forModelBatch',
+    receiver: 'prisma',
+    model: 'attachment',
+    operation: 'findMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/attachments/attachments.service.ts',
     scope: 'AttachmentsService.removeUnclaimed',
     receiver: 'prisma',
     model: 'attachment',
@@ -3102,6 +3111,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     receiver: 'tx',
     model: 'attachment',
     operation: 'findMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/messages/messages.service.ts',
+    scope: 'MessagesService.deleteMessages',
+    receiver: 'tx',
+    model: 'conversation',
+    operation: 'updateMany',
     policy: 'scoped',
     ownershipToken: 'userId',
   },
@@ -6357,6 +6375,16 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     scope: 'loadForModel',
     receiver: 'prisma',
     model: 'message',
+    operation: 'findFirst',
+    policy: 'exempt',
+    reason:
+      'D-246: validates the persisted compaction checkpoint boundary row inside the conversation ownedThread just authorized for scope.userId.',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/prisma-message-store.ts',
+    scope: 'loadForModel',
+    receiver: 'prisma',
+    model: 'message',
     operation: 'findMany',
     policy: 'exempt',
     reason:
@@ -6411,6 +6439,26 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'D-168: validates a reservation id under the owned-thread lock; foreign-thread ids and incompatible roles are refused.',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/prisma-message-store.ts',
+    scope: 'saveCompactionState',
+    receiver: 'tx',
+    model: 'conversation',
+    operation: 'update',
+    policy: 'exempt',
+    reason:
+      'D-246: persists sealed compactionState on the conversation lockOwnedThread authorized and locked for scope.userId in the same transaction.',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/prisma-message-store.ts',
+    scope: 'saveCompactionState',
+    receiver: 'tx',
+    model: 'message',
+    operation: 'findFirst',
+    policy: 'exempt',
+    reason:
+      'D-246: resolves the boundary message sequence inside the thread lockOwnedThread authorized and locked for scope.userId in the same transaction.',
   },
   {
     file: 'apps/orchestrator/src/agent/persistence/prisma-message-store.ts',
@@ -7490,6 +7538,17 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     scope: 'sealStoredMessages',
     receiver: 'prisma',
     model: '$client',
+    operation: '$executeRaw',
+    occurrence: 3,
+    policy: 'exempt',
+    reason:
+      'D-246 sealing pass: rewrites one conversation compactionState, by the id the pass just read, with the same checkpoint sealed, and only if the row still holds what was read.',
+  },
+  {
+    file: 'apps/orchestrator/src/messages/seal-stored-messages.ts',
+    scope: 'sealStoredMessages',
+    receiver: 'prisma',
+    model: '$client',
     operation: '$queryRaw',
     policy: 'exempt',
     reason:
@@ -7505,6 +7564,17 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'D-236 sealing pass: the same pass over the run delivery log, outside any request. It returns no row to a caller.',
+  },
+  {
+    file: 'apps/orchestrator/src/messages/seal-stored-messages.ts',
+    scope: 'sealStoredMessages',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
+    occurrence: 3,
+    policy: 'exempt',
+    reason:
+      'D-246 sealing pass: the same pass over persisted conversation compaction checkpoints, outside any request. It returns no row to a caller.',
   },
   {
     file: 'apps/orchestrator/src/messages/transcript-search.ts',

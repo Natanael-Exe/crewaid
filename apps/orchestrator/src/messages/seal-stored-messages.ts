@@ -39,6 +39,7 @@ const BATCH = 500;
 export type SealStoredResult = {
   readonly messages: number;
   readonly runEvents: number;
+  readonly compactionStates: number;
   /** Rows sealed under a key the ring no longer holds; left untouched. */
   readonly unreadable: number;
 };
@@ -124,7 +125,39 @@ export async function sealStoredMessages(
     }
     after = rows.at(-1)?.id ?? after;
   }
-  return { messages, runEvents, unreadable };
+
+  let compactionStates = 0;
+  for (let after = ''; ;) {
+    const rows = await prisma.$queryRaw<{ id: string; compactionState: unknown }[]>`
+      SELECT id, "compactionState" FROM "Conversation"
+      WHERE id > ${after}
+        AND "compactionState" IS NOT NULL
+        AND (jsonb_typeof("compactionState") <> 'string' OR "compactionState" #>> '{}' NOT LIKE ${current})
+      ORDER BY id ASC
+      LIMIT ${BATCH}
+    `;
+    if (rows.length === 0) break;
+    for (const row of rows) {
+      let state: string;
+      try {
+        state = sealJson(
+          openJson(row.compactionState, 'conversation.compactionState', keyring) as SealableJson,
+          'conversation.compactionState',
+          keyring,
+        );
+      } catch (error: unknown) {
+        if (!(error instanceof MessageDecryptError)) throw error;
+        unreadable += 1;
+        continue;
+      }
+      compactionStates += await prisma.$executeRaw`
+        UPDATE "Conversation" SET "compactionState" = ${jsonb(state)}::jsonb
+        WHERE id = ${row.id} AND "compactionState" = ${jsonb(row.compactionState)}::jsonb
+      `;
+    }
+    after = rows.at(-1)?.id ?? after;
+  }
+  return { messages, runEvents, compactionStates, unreadable };
 }
 
 function isCurrent(stored: unknown, keyring: Keyring): boolean {

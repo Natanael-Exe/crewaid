@@ -58,7 +58,10 @@ const RECORD_MAX_SECONDS = 600;
 const RECORD_STOP_WAIT_ROUNDS = 150;
 
 /** Per-bot recording pid and log paths inside the shared container. */
-function recordingFilesForBot(botId: string): { readonly pidFile: string; readonly logFile: string } {
+function recordingFilesForBot(botId: string): {
+  readonly pidFile: string;
+  readonly logFile: string;
+} {
   const safeId = botId.replace(/[^A-Za-z0-9_-]/g, '_');
   return {
     pidFile: `/tmp/crewaid-recording-${safeId}.pid`,
@@ -151,9 +154,10 @@ export function machineTools(deps: {
               // kind of evidence and now lands beside them.
               const dir = `${MACHINE_HOME}/agents/${context.botId}/screenshots`;
               const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-              const path = `${dir}/screen-${stamp}-${randomUUID()}.png`;
+              const path = `${dir}/screen-${stamp}-${randomUUID()}.jpg`;
               const captured = await session.run({
-                command: `mkdir -p ${shellQuote(dir)} || exit 1; scrot ${shellQuote(path)}`,
+                // JPEG quality 80 cuts desktop capture payload size by ~5–15× vs PNG.
+                command: `mkdir -p ${shellQuote(dir)} || exit 1; scrot -q 80 ${shellQuote(path)}`,
                 env: seatEnv(seat),
                 ...(options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
               });
@@ -174,6 +178,7 @@ export function machineTools(deps: {
               return {
                 bytes: bytes.byteLength,
                 base64: Buffer.from(bytes).toString('base64'),
+                mediaType: 'image/jpeg' as const,
                 path,
                 widthPx: seat.widthPx,
                 heightPx: seat.heightPx,
@@ -187,7 +192,14 @@ export function machineTools(deps: {
           }: {
             output:
               | string
-              | { bytes: number; base64: string; path: string; widthPx: number; heightPx: number };
+              | {
+                  bytes: number;
+                  base64: string;
+                  mediaType?: string;
+                  path: string;
+                  widthPx: number;
+                  heightPx: number;
+                };
           }) => {
             // Failures are strings and travel as text; a capture is an image
             // the provider receives as a file part, plus one line that makes
@@ -200,7 +212,8 @@ export function machineTools(deps: {
                 {
                   type: 'file' as const,
                   data: { type: 'data' as const, data: output.base64 },
-                  mediaType: 'image/png',
+                  // Historical captures written before JPEG compression omitted `mediaType` and were PNG.
+                  mediaType: output.mediaType ?? 'image/png',
                 },
                 {
                   type: 'text' as const,

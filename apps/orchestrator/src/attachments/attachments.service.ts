@@ -33,7 +33,12 @@ export type ModelAttachment = {
   data?: Uint8Array;
   /** True when the historical object blob is missing from storage so the turn can degrade gracefully. */
   unavailable?: boolean;
+  /** True when an older historical image was intentionally omitted from bytes loading to bound context. */
+  omitted?: boolean;
 };
+
+/** Maximum user-attached image blobs hydrated per model call (newest kept verbatim). */
+export const MAX_HYDRATED_MODEL_IMAGES = 2;
 
 /**
  * the audio a voice message records as, or a spoken reply is made in.
@@ -302,6 +307,99 @@ export class AttachmentsService {
         return { filename: row.filename, mimeType: row.mimeType, kind: row.kind, data };
       }),
     );
+  }
+
+  /**
+   * Batched model attachment loader: fetches metadata for all `messageIds` in ONE
+   * ownership-scoped query and reads binary image bytes only for the newest
+   * `maxImages` image attachments (default 2), omitting older image bytes.
+   */
+  async forModelBatch(
+    userId: string,
+    botId: string,
+    messageIds: readonly string[],
+    options: { readonly includeImages: boolean; readonly maxImages?: number },
+  ): Promise<ReadonlyMap<string, readonly ModelAttachment[]>> {
+    const out = new Map<string, ModelAttachment[]>(messageIds.map((id) => [id, []]));
+    if (messageIds.length === 0) return out;
+    const rows = await this.prisma.attachment.findMany({
+      where: {
+        messageId: { in: [...messageIds] },
+        message: { conversation: { botId, bot: { userId } } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        messageId: true,
+        filename: true,
+        mimeType: true,
+        kind: true,
+        storageKey: true,
+      },
+    });
+    if (rows.length === 0) return out;
+
+    // Order rows chronologically by the caller's message order, then by attachment order.
+    const order = new Map(messageIds.map((id, index) => [id, index]));
+    const sorted = [...rows].sort((a, b) => {
+      const aPos = order.get(a.messageId ?? '') ?? 0;
+      const bPos = order.get(b.messageId ?? '') ?? 0;
+      return aPos - bPos;
+    });
+
+    const maxImages = options.maxImages ?? MAX_HYDRATED_MODEL_IMAGES;
+    const hydrateIds = new Set<string>();
+    if (options.includeImages && maxImages > 0) {
+      for (let i = sorted.length - 1; i >= 0 && hydrateIds.size < maxImages; i -= 1) {
+        const row = sorted[i];
+        if (row !== undefined && row.mimeType.startsWith('image/')) {
+          hydrateIds.add(row.id);
+        }
+      }
+    }
+
+    const hydrated = await Promise.all(
+      sorted.map(async (row): Promise<{ messageId: string; item: ModelAttachment }> => {
+        const messageId = row.messageId ?? '';
+        if (!row.mimeType.startsWith('image/') || !options.includeImages) {
+          return {
+            messageId,
+            item: { filename: row.filename, mimeType: row.mimeType, kind: row.kind },
+          };
+        }
+        if (!hydrateIds.has(row.id)) {
+          return {
+            messageId,
+            item: { filename: row.filename, mimeType: row.mimeType, kind: row.kind, omitted: true },
+          };
+        }
+        const data = await this.artifacts.get(row.storageKey);
+        if (data === null) {
+          this.logger.warn(
+            `historical attachment ${row.id} missing at ${row.storageKey}; degrading to unavailable stub`,
+          );
+          return {
+            messageId,
+            item: {
+              filename: row.filename,
+              mimeType: row.mimeType,
+              kind: row.kind,
+              unavailable: true,
+            },
+          };
+        }
+        return {
+          messageId,
+          item: { filename: row.filename, mimeType: row.mimeType, kind: row.kind, data },
+        };
+      }),
+    );
+
+    for (const { messageId, item } of hydrated) {
+      const list = out.get(messageId);
+      if (list !== undefined) list.push(item);
+    }
+    return out;
   }
 
   /**

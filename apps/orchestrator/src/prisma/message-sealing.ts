@@ -38,6 +38,7 @@ import type { Keyring } from '../credentials/keyring.js';
 
 const MESSAGE = 'Message';
 const RUN_EVENT = 'RunEvent';
+const CONVERSATION = 'Conversation';
 
 /** Operations whose result holds rows, and so possibly a sealed value. */
 const ROW_RESULTS: ReadonlySet<string> = new Set([
@@ -103,14 +104,20 @@ export function openStoredMessageText(stored: string): string {
 function sealArguments<A>(model: string, args: A, keyring: Keyring | null): A {
   if (!isRow(args)) return args;
   if (model === MESSAGE) refuseContentComparison(args['where']);
-  if (model !== MESSAGE && model !== RUN_EVENT) {
+  if (model !== MESSAGE && model !== RUN_EVENT && model !== CONVERSATION) {
     refuseNestedWrite(model, args['data']);
     refuseNestedWrite(model, args['create']);
     refuseNestedWrite(model, args['update']);
     return args;
   }
+  if (model === CONVERSATION) {
+    refuseNestedWrite(model, args['data']);
+    refuseNestedWrite(model, args['create']);
+    refuseNestedWrite(model, args['update']);
+  }
   if (keyring === null) return args;
-  const seal = model === MESSAGE ? sealMessage : sealRunEvent;
+  const seal =
+    model === MESSAGE ? sealMessage : model === RUN_EVENT ? sealRunEvent : sealConversation;
   const sealed: Row = { ...args };
   for (const key of ['data', 'create', 'update']) {
     const value = args[key];
@@ -143,6 +150,13 @@ function sealRunEvent(data: Row, keyring: Keyring): Row {
   return isJsonValue(chunk) ? { ...data, chunk: sealJson(chunk, 'runEvent.chunk', keyring) } : data;
 }
 
+function sealConversation(data: Row, keyring: Keyring): Row {
+  const state = data['compactionState'];
+  return isJsonValue(state)
+    ? { ...data, compactionState: sealJson(state, 'conversation.compactionState', keyring) }
+    : data;
+}
+
 /** A value for a `Json` column, as opposed to "leave it" or one of Prisma's nulls. */
 function isJsonValue(value: unknown): value is SealableJson {
   if (value === undefined || value === null) return false;
@@ -165,6 +179,12 @@ function openRows(model: string, value: unknown, keyring: Keyring | null): unkno
     }
   } else if (model === RUN_EVENT && value['chunk'] !== undefined) {
     value['chunk'] = openJson(value['chunk'], 'runEvent.chunk', keyring);
+  } else if (model === CONVERSATION && value['compactionState'] !== undefined) {
+    value['compactionState'] = openJson(
+      value['compactionState'],
+      'conversation.compactionState',
+      keyring,
+    );
   }
   for (const [field, target] of RELATIONS.get(model) ?? []) {
     const related = value[field];
@@ -221,11 +241,25 @@ function refuseNestedWrite(model: string, data: unknown): void {
       // `update`, `upsert` and `connectOrCreate` wrap the data one level down.
       for (const entry of Array.isArray(written) ? written : [written]) {
         if (!isRow(entry)) continue;
+        if (target === CONVERSATION && writesCompactionState(entry)) {
+          throw new Error(
+            `Conversation.compactionState is sealed by conversation writes. Write it with conversation.update, not nested under ${model}.`,
+          );
+        }
         refuseNestedWrite(target, entry);
         for (const key of ['data', 'create', 'update']) refuseNestedWrite(target, entry[key]);
       }
     }
   }
+}
+
+function writesCompactionState(entry: Row): boolean {
+  if (entry['compactionState'] !== undefined) return true;
+  for (const key of ['data', 'create', 'update']) {
+    const nested = entry[key];
+    if (isRow(nested) && nested['compactionState'] !== undefined) return true;
+  }
+  return false;
 }
 
 function isRow(value: unknown): value is Row {

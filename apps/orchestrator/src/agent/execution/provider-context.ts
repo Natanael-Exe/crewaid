@@ -52,14 +52,7 @@ export type ClaimedAttachmentLoader = (
 /** All reads remain message/bot/principal scoped through the existing attachment service. */
 export function claimedAttachmentLoader(service: AttachmentsService): ClaimedAttachmentLoader {
   return async (request, ids, vision) =>
-    new Map(
-      await Promise.all(
-        ids.map(
-          async (id) =>
-            [id, await service.forModel(request.model.userId, request.botId, id, vision)] as const,
-        ),
-      ),
-    );
+    service.forModelBatch(request.model.userId, request.botId, ids, { includeImages: vision });
 }
 
 /**
@@ -114,6 +107,12 @@ function fileContent(attachment: ModelAttachment): ContentPart {
       content: `Attachment ${JSON.stringify(attachment.filename)} (${attachment.mimeType}) is no longer available in storage.`,
     };
   }
+  if (attachment.omitted === true) {
+    return {
+      type: 'text',
+      content: `Earlier image attachment ${JSON.stringify(attachment.filename)} was omitted to save context.`,
+    };
+  }
   return attachment.data !== undefined && attachment.mimeType.startsWith('image/')
     ? {
         type: 'image',
@@ -159,6 +158,7 @@ export function providerContext(
   loadAttachments: ClaimedAttachmentLoader,
   loadSenders?: TeammateNameLoader,
   vault?: PrivacyVault,
+  readCompactedHead?: () => readonly ModelMessage[] | undefined,
 ): ChatMiddleware {
   const { vision } = model;
   const placement = toolImagePlacement(model.kind, vision);
@@ -181,9 +181,10 @@ export function providerContext(
         const named = await loadSenders?.(request, missing);
         for (const id of missing) senders.set(id, named?.get(id));
       }
+      const head = readCompactedHead?.() ?? [];
       const projected = await projectToolHistory(config.messages, request.tools);
-      const rawProviderMessages: ModelMessage[] = placeToolImages(
-        fromFirstUserTurn(projected),
+      const freshProviderMessages: ModelMessage[] = placeToolImages(
+        head.length === 0 ? fromFirstUserTurn(projected) : projected,
         placement,
       ).map((message) =>
         message.role === 'user' && typeof message.content === 'string'
@@ -197,6 +198,8 @@ export function providerContext(
             }
           : message,
       );
+      const rawProviderMessages =
+        head.length === 0 ? freshProviderMessages : [...head, ...freshProviderMessages];
       return {
         providerMessages:
           vault === undefined ? rawProviderMessages : vault.redactMessages(rawProviderMessages),

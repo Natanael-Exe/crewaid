@@ -202,7 +202,14 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'updatedAt',
   ],
   // D-131: `lastReadAt` is what unread counts are measured from.
-  Conversation: ['id', 'botId', 'createdAt', 'lastReadAt'],
+  Conversation: [
+    'id',
+    'botId',
+    'createdAt',
+    'lastReadAt',
+    // D-246: sealed cross-turn compaction checkpoint.
+    'compactionState',
+  ],
   Message: [
     'id',
     'conversationId',

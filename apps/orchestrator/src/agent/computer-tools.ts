@@ -247,16 +247,25 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
             'Prefer browser_read: text is cheaper and you can act on it directly.',
           // A tool with no arguments still needs a schema the providers accept.
           inputSchema: NativeToolInputs.screenshot,
-          execute: async () => {
+          execute: async (_input, options) => {
             const observed = context.seat?.beginObservation();
             const page = await context.browser();
-            const png = await page.screenshot();
+            // Compressed JPEG cuts per-screenshot DB and provider payload size by ~5–15×
+            // compared to lossless PNG without losing readability for UI inspection.
+            const jpeg = await page.screenshot(options?.abortSignal, {
+              format: 'jpeg',
+              quality: 80,
+            });
             observed?.();
             // The full typed result for our own code; `toModelOutput` below
             // decides what the MODEL gets. That is the separation M5-BE-12
             // asks for — truncation and projection must not destroy the value
             // the orchestrator still needs.
-            return { bytes: png.byteLength, base64: png.toString('base64') };
+            return {
+              bytes: jpeg.byteLength,
+              base64: jpeg.toString('base64'),
+              mediaType: 'image/jpeg' as const,
+            };
           },
           // "returns an image part to the model". The SDK's own
           // mechanism, so the image reaches the provider as a file part rather
@@ -264,13 +273,18 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
           // `@ai-sdk/provider`'s tagged file data — read off the live V4 union
           // rather than the V2 one that still ships beside it, which spells
           // the same thing `{type:'media', data}` and does not compile.
-          toModelOutput: ({ output }: { output: { bytes: number; base64: string } }) => ({
+          toModelOutput: ({
+            output,
+          }: {
+            output: { bytes: number; base64: string; mediaType?: string };
+          }) => ({
             type: 'content' as const,
             value: [
               {
                 type: 'file' as const,
                 data: { type: 'data' as const, data: output.base64 },
-                mediaType: 'image/png',
+                // Historical rows stored before JPEG compression omitted `mediaType` and were PNG.
+                mediaType: output.mediaType ?? 'image/png',
               },
             ],
           }),
