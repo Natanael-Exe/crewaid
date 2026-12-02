@@ -15,6 +15,7 @@ type Row = {
   fromBotId: string | null;
   expectReply: boolean;
   runId: string | null;
+  steeredAt: Date | null;
   chainId: string | null;
   hopCount: number;
   content: string;
@@ -64,11 +65,7 @@ function harness(rows: Row[], claimedTriggers: string[]) {
     },
     workflowChainState: { findMany: async () => [] },
   } as unknown as PrismaService;
-  const service = new RunSettlementService(
-    prisma,
-    {} as TurnEventBus,
-    {} as MessagesService,
-  );
+  const service = new RunSettlementService(prisma, {} as TurnEventBus, {} as MessagesService);
   const runStored: StoredTriggerStarter = async (_userId, _bot, _thread, trigger) => {
     started.push(trigger.id);
     return { settled: Promise.resolve() };
@@ -106,6 +103,7 @@ const user = (id: string, sequence: number): Row => ({
   fromBotId: null,
   expectReply: true,
   runId: null,
+  steeredAt: null,
   chainId: null,
   hopCount: 0,
   content: id,
@@ -118,6 +116,7 @@ const peer = (id: string, sequence: number, expectReply = true): Row => ({
   fromBotId: 'bot_b',
   expectReply,
   runId: null,
+  steeredAt: null,
   chainId: 'chain_1',
   hopCount: 1,
   content: id,
@@ -125,17 +124,17 @@ const peer = (id: string, sequence: number, expectReply = true): Row => ({
 
 describe('RunSettlementService waiting-trigger selection', () => {
   it('answers a peer message that arrived mid-run even when older user messages exist', async () => {
-    const { answer, started } = harness(
-      [user('u1', 1), user('u2', 3), peer('m', 5)],
-      ['u1', 'u2'],
-    );
+    const { answer, started } = harness([user('u1', 1), user('u2', 3), peer('m', 5)], ['u1', 'u2']);
     await expect(answer('u2')).resolves.toBe(true);
     expect(started).toEqual(['m']);
   });
 
   it('never re-answers an older message an earlier run already folded in', async () => {
     // u2 was folded into u3's run (no AgentTurn of its own); nothing is newer than u3.
-    const { answer, started } = harness([user('u1', 1), user('u2', 2), user('u3', 3)], ['u1', 'u3']);
+    const { answer, started } = harness(
+      [user('u1', 1), user('u2', 2), user('u3', 3)],
+      ['u1', 'u3'],
+    );
     await expect(answer('u3')).resolves.toBe(false);
     expect(started).toEqual([]);
   });

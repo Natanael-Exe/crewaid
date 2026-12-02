@@ -25,6 +25,9 @@ import type { ExecutionPorts, ExecutionRequest } from './execution-backend.port.
 import type { RunExecutionState, TanStackExecutionPersistence } from './run-execution-state.js';
 import type { CloseRunBoundary, RunCheckpointer } from './run-checkpoint.js';
 
+/** AG-UI custom event emitted when live steering messages are folded in at a step boundary (D-248). */
+export const TURN_STEERED_EVENT = 'crewaid.turn.steered' as const;
+
 type ModelCallRecorder = {
   readonly markStart: (iteration: number) => void;
   readonly record: (
@@ -153,7 +156,7 @@ export function buildLifecycleMiddleware(input: {
     async onStart() {
       await ports.status('THINKING');
     },
-    async onConfig(ctx) {
+    async onConfig(ctx, config) {
       if (ctx.phase !== 'beforeModel') return;
       request.policy.invalidateCache?.();
       await persistence.assertLive();
@@ -168,10 +171,45 @@ export function buildLifecycleMiddleware(input: {
       if (limits.check() !== undefined) {
         controller.abort('Execution budget exhausted.');
         ctx.abort('Execution budget exhausted.');
-      } else {
-        state.observedIterations.add(ctx.iteration);
-        callRecorder.markStart(ctx.iteration);
+        return;
       }
+      state.observedIterations.add(ctx.iteration);
+      callRecorder.markStart(ctx.iteration);
+      // Drain soft-steering messages queued while this run was executing (D-248).
+      // Appended strictly at the tail of `config.messages` so earlier KV-cache prefixes stay intact.
+      const drained = await persistence.drainSteeredMessages?.();
+      if (drained !== undefined && drained.length > 0) {
+        // A drained message the history already holds moves to the end rather
+        // than staying put. A continuation loads the rows of the run it resumes,
+        // where a message aimed at that run sorts straight after the parked tool
+        // call — its result's row is a reservation no reader loads — and the
+        // engine appends that result after it. Left there, the call and its
+        // result would have a user message between them, which providers refuse.
+        const drainedIds = new Set(
+          drained.flatMap((message) => (message.id === undefined ? [] : [message.id])),
+        );
+        const held = new Map(
+          config.messages.flatMap((message) =>
+            message.id !== undefined && drainedIds.has(message.id) ? [[message.id, message]] : [],
+          ),
+        );
+        const kept = config.messages.filter(
+          (message) => message.id === undefined || !drainedIds.has(message.id),
+        );
+        ctx.emitCustomEvent(TURN_STEERED_EVENT, {
+          messageIds: [...drainedIds],
+          count: drained.length,
+        });
+        return {
+          messages: [
+            ...kept,
+            ...drained.map((message) =>
+              message.id === undefined ? message : (held.get(message.id) ?? message),
+            ),
+          ],
+        };
+      }
+      return;
     },
     onIteration(ctx, info) {
       // The engine updates ctx.iteration after this hook; info names the new iteration.

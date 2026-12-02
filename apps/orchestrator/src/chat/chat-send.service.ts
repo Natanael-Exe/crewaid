@@ -59,6 +59,16 @@ function isEmptyState(state: unknown): boolean {
  * in-flight producers for immediate Stop cancellation, and delegates execution,
  * post-run settlement, and expired-lease recovery.
  */
+
+/**
+ * The result of a call whose approval the user answered by writing instead
+ * (D-248). It says only what happened to the call: the user's message is the
+ * next row and speaks for itself, so quoting it here would have the model read
+ * it twice, once cut short and in the voice of a tool.
+ */
+export const REDIRECTED_APPROVAL_RESULT =
+  'APPROVAL_DECLINED: this call was not run. Instead of answering the approval, the user sent a new message, which follows.';
+
 @Injectable()
 export class ChatSendService implements OnModuleInit, OnModuleDestroy {
   private readonly leases: RunLeaseService;
@@ -169,7 +179,11 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       const candidate = [...incoming]
         .reverse()
         .find((message) => typeof message.id === 'string' && storedIds.has(message.id));
-      if (candidate !== undefined && candidate.role === 'user' && typeof candidate.id === 'string') {
+      if (
+        candidate !== undefined &&
+        candidate.role === 'user' &&
+        typeof candidate.id === 'string'
+      ) {
         const storedRow = await this.prisma.message.findFirst({
           where: {
             id: candidate.id,
@@ -177,7 +191,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
             author: 'USER',
             conversation: { bot: { id: botId, userId } },
           },
-          select: { id: true, content: true },
+          select: { id: true, content: true, steeredByRunId: true, steeredAt: true },
         });
         if (storedRow !== null) {
           const existingRun = await this.prisma.agentTurn.findFirst({
@@ -192,6 +206,13 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
           });
           if (existingRun !== null) {
             return { kind: 'joined', runId: existingRun.id };
+          }
+          if (storedRow.steeredByRunId !== null && storedRow.steeredAt !== null) {
+            return {
+              kind: 'steered',
+              messageId: storedRow.id,
+              targetRunId: storedRow.steeredByRunId,
+            };
           }
           trigger = candidate;
           alreadyStored = true;
@@ -218,19 +239,28 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     const interruptRunId = forwarded.data.interruptRunId;
     const row = alreadyStored
       ? null
-      : toTranscriptRow(
-          { id, role: 'user', content },
-          { threadBotId: botId, runId: null },
-        );
+      : toTranscriptRow({ id, role: 'user', content }, { threadBotId: botId, runId: null });
     if (row !== null && !row.ok) throw new BadRequestException({ code: 'INVALID_MESSAGE' });
 
-    // Lock Bot -> Conversation once so live-state check, message persistence,
-    // priority tagging, and run claim execute atomically without a TOCTOU window.
+    // Lock Bot -> Conversation once so live-state check, approval-text steering,
+    // message persistence, soft-steering / priority tagging, and run claim execute
+    // atomically without a TOCTOU window.
+    type ResolvedInterruptNotice = {
+      readonly runId: string;
+      readonly interruptId: string;
+      readonly reason: string;
+    };
     let admitted:
       | {
           readonly kind: 'deferred';
           readonly stored: (Message & { attachments: Attachment[] }) | null;
           readonly cancelTargetRunId?: string;
+        }
+      | {
+          readonly kind: 'steered';
+          readonly messageId: string;
+          readonly targetRunId: string;
+          readonly stored: (Message & { attachments: Attachment[] }) | null;
         }
       | {
           readonly kind: 'joined';
@@ -241,6 +271,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
           readonly kind: 'claimed';
           readonly lease: RunLease;
           readonly stored: (Message & { attachments: Attachment[] }) | null;
+          readonly resolvedInterrupts?: readonly ResolvedInterruptNotice[];
         };
     try {
       admitted = await this.prisma.$transaction(async (tx) => {
@@ -256,26 +287,89 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
           where: { botId, conversationId: threadId, status: 'running', bot: { userId } },
           select: { id: true },
         });
-        const pendingInterrupts = await tx.runInterrupt.count({
+        const pendingInterrupts = await tx.runInterrupt.findMany({
           where: {
             conversationId: threadId,
             userId,
             status: 'pending',
             run: { botId, bot: { userId } },
           },
+          select: { id: true, runId: true },
         });
-        if (pendingInterrupts > 0)
+        if (pendingInterrupts.length > 0 && running !== null)
           throw new ConflictException({ code: 'THREAD_AWAITING_APPROVAL' });
-        if (
-          interruptRunId !== undefined &&
-          running !== null &&
-          running.id !== interruptRunId
-        ) {
+        if (interruptRunId !== undefined && running !== null && running.id !== interruptRunId) {
           throw new ConflictException({
             code: 'TARGET_RUN_CHANGED',
             activeRunId: running.id,
           });
         }
+
+        let resolvedInterrupts: readonly ResolvedInterruptNotice[] | undefined;
+        if (pendingInterrupts.length > 0) {
+          // Approval-text steering (D-248): sending a chat message while parked on approval
+          // declines pending interrupts with the user's guidance, settles unanswered tool calls
+          // BEFORE inserting the new USER row (preserving strict provider sequence order),
+          // closes the parked run(s), and immediately starts a new turn.
+          const rawGuidance = content.trim();
+          const guidance =
+            rawGuidance === ''
+              ? 'User sent new instructions.'
+              : rawGuidance.length > 500
+                ? `${rawGuidance.slice(0, 497)}...`
+                : rawGuidance;
+          const now = new Date();
+          const parkedRunIds = [...new Set(pendingInterrupts.map((entry) => entry.runId))];
+          const primaryParkedRunId = parkedRunIds[0]!;
+          await tx.runInterrupt.updateMany({
+            where: {
+              runId: { in: parkedRunIds },
+              conversationId: threadId,
+              userId,
+              status: 'pending',
+              run: { botId, bot: { userId } },
+            },
+            data: { status: 'cancelled', resolvedAt: now },
+          });
+          await tx.runInterrupt.updateMany({
+            where: {
+              runId: { in: parkedRunIds },
+              conversationId: threadId,
+              userId,
+              nativeInterruptId: { not: null },
+              nativeStatus: 'pending',
+              run: { botId, bot: { userId } },
+            },
+            data: { nativeStatus: 'cancelled', nativeResolvedAt: now },
+          });
+          await settleUnansweredToolResultsTx(
+            tx,
+            { userId, botId, threadId },
+            parkedRunIds,
+            primaryParkedRunId,
+            'aborted',
+            REDIRECTED_APPROVAL_RESULT,
+          );
+          await tx.agentTurn.updateMany({
+            where: { id: { in: parkedRunIds }, botId, status: 'interrupted', bot: { userId } },
+            data: {
+              status: 'aborted',
+              endedAt: now,
+              activeKey: null,
+              workerId: null,
+              leaseExpiresAt: null,
+            },
+          });
+          resolvedInterrupts = pendingInterrupts.map((entry) => ({
+            runId: entry.runId,
+            interruptId: entry.id,
+            reason: guidance,
+          }));
+        }
+
+        const isStopAndSend =
+          running !== null && interruptRunId !== undefined && running.id === interruptRunId;
+        const steeredTargetRunId = running !== null && !isStopAndSend ? running.id : null;
 
         let stored: (Message & { attachments: Attachment[] }) | null = null;
         if (row !== null && row.ok) {
@@ -292,7 +386,11 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
             if (claimedAttachments.length !== attachmentIds.length) throw new NotFoundException();
           }
           const message = await tx.message.create({
-            data: { conversationId: threadId, ...row.value },
+            data: {
+              conversationId: threadId,
+              ...row.value,
+              ...(steeredTargetRunId === null ? {} : { steeredByRunId: steeredTargetRunId }),
+            },
           });
           if (attachmentIds.length > 0) {
             await tx.attachment.updateMany({
@@ -312,20 +410,36 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
               messageId: message.id,
             })),
           };
+        } else if (alreadyStored && steeredTargetRunId !== null) {
+          await tx.message.updateMany({
+            where: {
+              id,
+              conversationId: threadId,
+              author: 'USER',
+              steeredAt: null,
+              conversation: { bot: { id: botId, userId } },
+            },
+            data: { steeredByRunId: steeredTargetRunId },
+          });
         }
 
         if (running !== null) {
-          const isStopAndSend = interruptRunId !== undefined && running.id === interruptRunId;
           if (isStopAndSend) {
             await tx.agentTurn.updateMany({
               where: { id: running.id, botId, status: 'running', bot: { userId } },
               data: { priorityTriggerId: id, cancelRequested: true },
             });
+            return {
+              kind: 'deferred' as const,
+              stored,
+              cancelTargetRunId: running.id,
+            };
           }
           return {
-            kind: 'deferred' as const,
+            kind: 'steered' as const,
+            messageId: id,
+            targetRunId: running.id,
             stored,
-            ...(isStopAndSend ? { cancelTargetRunId: running.id } : {}),
           };
         }
 
@@ -339,7 +453,12 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
         if (claimed.kind === 'joined') {
           return { kind: 'joined' as const, runId: params.runId, stored };
         }
-        return { kind: 'claimed' as const, lease: claimed.lease, stored };
+        return {
+          kind: 'claimed' as const,
+          lease: claimed.lease,
+          stored,
+          ...(resolvedInterrupts === undefined ? {} : { resolvedInterrupts }),
+        };
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -348,8 +467,21 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       throw this.ownershipFailure(error);
     }
 
+    if (admitted.kind === 'claimed' && admitted.resolvedInterrupts !== undefined) {
+      for (const resolved of admitted.resolvedInterrupts) {
+        this.events.emitApprovalResolved(botId, {
+          turnId: resolved.runId,
+          toolCallId: resolved.interruptId,
+          approved: false,
+          reason: resolved.reason,
+        });
+      }
+    }
     if (admitted.stored !== null) {
       this.events.emitCreated(botId, admitted.stored);
+    }
+    if (admitted.kind === 'steered') {
+      return { kind: 'steered', messageId: admitted.messageId, targetRunId: admitted.targetRunId };
     }
     if (admitted.kind === 'deferred') {
       if (admitted.cancelTargetRunId !== undefined) {

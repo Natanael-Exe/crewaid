@@ -233,6 +233,9 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'routineId',
     // D-147: a `/new` boundary; the history seed starts after the newest one.
     'startsTopic',
+    // D-248: live soft-steering inbox target run and consumption timestamp.
+    'steeredByRunId',
+    'steeredAt',
     'createdAt',
   ],
   // ownerId (ownership from creation) and createdAt (TTL fence / reaper input)

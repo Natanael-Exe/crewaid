@@ -10450,3 +10450,38 @@ Completes Phase 1 harness efficiency and tool ergonomics (PR 1.3):
 - **Only the app's own failures strike it.** The Composio breaker counts service failures and invalid
   results. A rate limit passes, and one step's parallel calls meet it together; a configuration
   failure is the deployment's Composio key, which no refresh of the user's app can fix.
+
+## D-248 — Live step-boundary soft steering, approval-text redirection, and background process survival on cancel (2026-12-02)
+
+**Status:** accepted · **Builds on:** D-165, D-166, D-244, D-247
+
+Adds live mid-run course correction without aborting in-flight tool work or invalidating prompt caches (PR 2.1):
+
+- **Durable step-boundary soft-steering inbox (`Message.steeredByRunId`, `steeredAt`).** When a user
+  sends a message while a run is active (and does not pass `interruptRunId` for an explicit "Stop and
+  send"), `ChatSendService.admit` persists the `USER` row with `steeredByRunId = running.id` and
+  `steeredAt = null`, returning HTTP `202` (`kind: 'steered'`). At each subsequent `beforeModel` step
+  boundary, `buildLifecycleMiddleware` drains unconsumed rows for `runId` (stamping `steeredAt = now()`),
+  appends them cleanly to the end of `config.messages` (append-only, preserving KV cache), and emits
+  AG-UI `CUSTOM` event `crewaid.turn.steered`. If a steering message arrives after the final model call
+  and is never consumed (`steeredAt` remains `null`), `RunSettlementService.answerWaitingTrigger`
+  automatically starts a follow-up turn for it; consumed messages (`steeredAt != null`) are never
+  double-answered. A message is aimed at the run working when it arrived; if that run then stops for
+  an approval before a step can take it, the continuation that answers the approval takes it (a run
+  drains what was aimed at it and at each run it resumes, by `resumesRunId`), and its `run.settled`
+  names it. The continuation has loaded that message already — it sorts straight after the parked
+  tool call, whose result row is a reservation no reader loads — so the drain moves it to the end,
+  after the result the engine appends: a call and its result never have a user message between them.
+- **Approval-text steering (eliminating `409 THREAD_AWAITING_APPROVAL` on user chat sends).** When a
+  thread is parked with pending approval interrupts (`pendingInterrupts > 0`, `running === null`) and
+  the user sends a text message instead of clicking Approve/Deny, `ChatSendService.admit` atomically
+  declines the pending interrupts (the user's message is the `reason` on `approval.resolved`), closes
+  the parked `interrupted` run, settles each unanswered call with `APPROVAL_DECLINED: this call was not
+  run…` — the user's message follows as itself rather than being quoted into the tool result, where the
+  model would read it twice — via `settleUnansweredToolResultsTx` **before** inserting the new
+  `USER` message (preserving strict `assistant(tool_call) -> tool_result -> user` sequence order for
+  all providers), emits `approval.resolved`, and immediately claims and starts the new run.
+- **Background `process_start` services survive explicit run cancellation.** Explicit `Stop` or
+  "Stop and send" aborts the run's LLM call and in-flight tool execution without calling
+  `processes.stopRun()`, so dev servers and watchers launched via `process_start` stay alive across
+  user course corrections until explicitly stopped via `process_stop` or sandbox idle/TTL cleanup.

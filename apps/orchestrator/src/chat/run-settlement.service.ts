@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { projectPublicSpeech, type ModelErrorCode, type RunSettledOutcome } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { steeringTargets } from '../agent/persistence/steering-targets.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { MessagesService } from '../messages/messages.service.js';
@@ -246,7 +247,9 @@ export class RunSettlementService {
           ...(priorityTriggerId === undefined
             ? []
             : [{ id: priorityTriggerId, author: 'USER' as const }]),
-          { author: 'USER' },
+          // Steered rows already consumed (`steeredAt != null`) during this run do not spawn a
+          // duplicate follow-up turn; late-arriving rows (`steeredAt: null`) are still answered (D-248).
+          { author: 'USER', steeredAt: null },
           // Explicit null + negation avoids SQL three-valued NULL pitfalls on this bot's own replies.
           // Durable FYI messages (`expectReply: false`) never wake a deferred turn.
           {
@@ -362,6 +365,23 @@ export class RunSettlementService {
       const taken = new Set(claimed.map((row) => row.triggerMessageId));
       const boundary = older.findIndex((id) => taken.has(id));
       const folded = boundary === -1 ? older : older.slice(0, boundary);
+      // A continuation takes the messages steered at the run it resumes (D-248).
+      const targets = await this.prisma.$transaction((tx) =>
+        steeringTargets(tx, { userId, botId, runId: lease.runId }),
+      );
+      const steered = await this.prisma.message.findMany({
+        where: {
+          conversationId: threadId,
+          conversation: { bot: { id: botId, userId } },
+          steeredByRunId: { in: [...targets] },
+          steeredAt: { not: null },
+        },
+        orderBy: { sequence: 'asc' },
+        select: { id: true },
+      });
+      const settledMessageIds = [
+        ...new Set([trigger.triggerMessageId, ...folded, ...steered.map((row) => row.id)]),
+      ];
       // Look across all runs for this trigger: a run ending on a tool call may write no text.
       const reply = await this.prisma.message.findFirst({
         where: {
@@ -379,7 +399,7 @@ export class RunSettlementService {
         botId,
         threadId,
         runId: lease.runId,
-        messageIds: [trigger.triggerMessageId, ...folded],
+        messageIds: settledMessageIds,
         outcome,
         reply: projectedReply,
       });

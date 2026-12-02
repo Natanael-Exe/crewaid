@@ -563,6 +563,11 @@ model Message {
   // after the newest one, so an old subject stops riding along in every prompt
   // while the transcript keeps it. Deleting the row restores the context.
   startsTopic    Boolean       @default(false)
+  // D-248: live soft-steering inbox. When a user message arrives while a run is
+  // executing, `steeredByRunId` targets that active run and `steeredAt` records
+  // when the run consumed it at a step boundary (null until consumed).
+  steeredByRunId String?
+  steeredAt      DateTime?
   createdAt      DateTime      @default(now())
 
   attachments  Attachment[]
@@ -574,6 +579,7 @@ model Message {
 
   @@index([conversationId, createdAt])
   @@index([conversationId, sequence])
+  @@index([conversationId, steeredByRunId, steeredAt])
   @@index([taskId])
   @@index([runId])
 }

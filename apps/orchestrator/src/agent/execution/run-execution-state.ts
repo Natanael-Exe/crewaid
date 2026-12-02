@@ -53,6 +53,11 @@ export type TanStackExecutionPersistence = {
     readonly throughMessageId: string;
     readonly compacted: readonly ModelMessage[];
   }) => Promise<void>;
+  /**
+   * Atomically claim and return user messages queued to steer this live run
+   * at a `beforeModel` step boundary (D-248).
+   */
+  readonly drainSteeredMessages?: () => Promise<readonly ModelMessage[]>;
 };
 
 /**
