@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { projectPublicSpeech, type ModelErrorCode, type RunSettledOutcome } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { steeringTargets } from '../agent/persistence/steering-targets.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { MessagesService } from '../messages/messages.service.js';
@@ -364,11 +365,15 @@ export class RunSettlementService {
       const taken = new Set(claimed.map((row) => row.triggerMessageId));
       const boundary = older.findIndex((id) => taken.has(id));
       const folded = boundary === -1 ? older : older.slice(0, boundary);
+      // A continuation takes the messages steered at the run it resumes (D-248).
+      const targets = await this.prisma.$transaction((tx) =>
+        steeringTargets(tx, { userId, botId, runId: lease.runId }),
+      );
       const steered = await this.prisma.message.findMany({
         where: {
           conversationId: threadId,
           conversation: { bot: { id: botId, userId } },
-          steeredByRunId: lease.runId,
+          steeredByRunId: { in: [...targets] },
           steeredAt: { not: null },
         },
         orderBy: { sequence: 'asc' },

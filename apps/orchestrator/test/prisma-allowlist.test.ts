@@ -170,6 +170,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'lease.userId',
   },
   {
+    file: 'apps/orchestrator/src/agent/persistence/steering-targets.ts',
+    scope: 'steeringTargets',
+    receiver: 'tx',
+    model: 'agentTurn',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'scope.userId',
+  },
+  {
     file: 'apps/orchestrator/src/agent/persistence/owned-tanstack-persistence.ts',
     scope: 'drainSteeredMessages',
     receiver: 'tx',
@@ -1662,6 +1671,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     operation: 'findFirst',
     policy: 'scoped',
     ownershipToken: 'lease.userId',
+  },
+  {
+    file: 'apps/orchestrator/src/chat/run-settlement.service.ts',
+    scope: 'RunSettlementService.announceSettled',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$transaction',
+    policy: 'scoped',
+    ownershipToken: 'userId',
   },
   {
     file: 'apps/orchestrator/src/chat/run-settlement.service.ts',

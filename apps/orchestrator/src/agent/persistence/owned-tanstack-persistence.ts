@@ -39,6 +39,7 @@ import {
   type RunLease,
   type RunLeaseService,
 } from './run-lease.js';
+import { steeringTargets } from './steering-targets.js';
 
 type Budget = TanStackExecutionPersistence['budget'];
 
@@ -102,6 +103,7 @@ export async function openOwnedTanStackPersistence(
       }
       return result;
     });
+  let steeredTargets: readonly string[] | undefined;
   return {
     persistence: defineAIPersistence({ stores: { messages, runs, interrupts } }),
     reserve: messages.reserve,
@@ -153,10 +155,12 @@ export async function openOwnedTanStackPersistence(
     drainSteeredMessages: () =>
       boundary.transaction(async (tx) => {
         await boundary.fence(tx);
+        // The chain a continuation answers is fixed when the run starts.
+        steeredTargets ??= await steeringTargets(tx, lease);
         const rows = await tx.message.findMany({
           where: {
             conversationId: lease.threadId,
-            steeredByRunId: lease.runId,
+            steeredByRunId: { in: [...steeredTargets] },
             steeredAt: null,
             author: 'USER',
             conversation: { bot: { id: lease.botId, userId: lease.userId } },
@@ -178,7 +182,7 @@ export async function openOwnedTanStackPersistence(
           where: {
             id: { in: ids },
             conversationId: lease.threadId,
-            steeredByRunId: lease.runId,
+            steeredByRunId: { in: [...steeredTargets] },
             steeredAt: null,
             conversation: { bot: { id: lease.botId, userId: lease.userId } },
           },

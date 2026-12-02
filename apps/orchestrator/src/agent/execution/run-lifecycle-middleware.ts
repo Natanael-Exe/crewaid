@@ -179,22 +179,35 @@ export function buildLifecycleMiddleware(input: {
       // Appended strictly at the tail of `config.messages` so earlier KV-cache prefixes stay intact.
       const drained = await persistence.drainSteeredMessages?.();
       if (drained !== undefined && drained.length > 0) {
-        const existingIds = new Set(
-          config.messages.flatMap((message) => (message.id === undefined ? [] : [message.id])),
+        // A drained message the history already holds moves to the end rather
+        // than staying put. A continuation loads the rows of the run it resumes,
+        // where a message aimed at that run sorts straight after the parked tool
+        // call — its result's row is a reservation no reader loads — and the
+        // engine appends that result after it. Left there, the call and its
+        // result would have a user message between them, which providers refuse.
+        const drainedIds = new Set(
+          drained.flatMap((message) => (message.id === undefined ? [] : [message.id])),
         );
-        const injected = drained.filter(
-          (message) => message.id === undefined || !existingIds.has(message.id),
+        const held = new Map(
+          config.messages.flatMap((message) =>
+            message.id !== undefined && drainedIds.has(message.id) ? [[message.id, message]] : [],
+          ),
         );
-        const messageIds = drained.flatMap((message) =>
-          message.id === undefined ? [] : [message.id],
+        const kept = config.messages.filter(
+          (message) => message.id === undefined || !drainedIds.has(message.id),
         );
         ctx.emitCustomEvent(TURN_STEERED_EVENT, {
-          messageIds,
+          messageIds: [...drainedIds],
           count: drained.length,
         });
-        if (injected.length > 0) {
-          return { messages: [...config.messages, ...injected] };
-        }
+        return {
+          messages: [
+            ...kept,
+            ...drained.map((message) =>
+              message.id === undefined ? message : (held.get(message.id) ?? message),
+            ),
+          ],
+        };
       }
       return;
     },

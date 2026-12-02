@@ -10466,7 +10466,12 @@ Adds live mid-run course correction without aborting in-flight tool work or inva
   AG-UI `CUSTOM` event `crewaid.turn.steered`. If a steering message arrives after the final model call
   and is never consumed (`steeredAt` remains `null`), `RunSettlementService.answerWaitingTrigger`
   automatically starts a follow-up turn for it; consumed messages (`steeredAt != null`) are never
-  double-answered.
+  double-answered. A message is aimed at the run working when it arrived; if that run then stops for
+  an approval before a step can take it, the continuation that answers the approval takes it (a run
+  drains what was aimed at it and at each run it resumes, by `resumesRunId`), and its `run.settled`
+  names it. The continuation has loaded that message already — it sorts straight after the parked
+  tool call, whose result row is a reservation no reader loads — so the drain moves it to the end,
+  after the result the engine appends: a call and its result never have a user message between them.
 - **Approval-text steering (eliminating `409 THREAD_AWAITING_APPROVAL` on user chat sends).** When a
   thread is parked with pending approval interrupts (`pendingInterrupts > 0`, `running === null`) and
   the user sends a text message instead of clicking Approve/Deny, `ChatSendService.admit` atomically

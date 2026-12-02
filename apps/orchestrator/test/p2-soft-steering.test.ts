@@ -188,13 +188,46 @@ describe('PR 2.1 (D-248): Live Soft-Steering Inbox & Approval-Text Steering', ()
 
       const patch = await middleware.onConfig?.(ctx, config);
 
-      expect(patch).toBeUndefined();
+      // Held once, where it already was: last.
+      expect(patch?.messages?.map((message) => message.id)).toEqual(['m1', 'm2']);
       expect(ctx.emitted).toEqual([
         {
           name: TURN_STEERED_EVENT,
           value: { messageIds: ['m2'], count: 1 },
         },
       ]);
+    });
+
+    it('moves a held steered message after the tool result a continuation appended', async () => {
+      // A continuation loads the parked run's rows, where the message sorts
+      // straight after the tool call; the engine then appends the call's result.
+      const call: ModelMessage = {
+        id: 'a1',
+        role: 'assistant',
+        content: 'checking',
+        toolCalls: [
+          { id: 'call-1', type: 'function', function: { name: 'send_email', arguments: '{}' } },
+        ],
+      };
+      const steer: ModelMessage = { id: 'm2', role: 'user', content: 'and copy the team' };
+      const result: ModelMessage = { role: 'tool', toolCallId: 'call-1', content: 'sent' };
+      const { middleware } = makeMiddleware({ drained: [steer] });
+      const ctx = makeMiddlewareContext({ phase: 'beforeModel', iteration: 0 });
+      const config: ChatMiddlewareConfig = {
+        messages: [{ id: 'm1', role: 'user', content: 'gated please' }, call, steer, result],
+        systemPrompts: [],
+        tools: [],
+      };
+
+      const patch = await middleware.onConfig?.(ctx, config);
+
+      expect(patch?.messages?.map((message) => message.role)).toEqual([
+        'user',
+        'assistant',
+        'tool',
+        'user',
+      ]);
+      expect(patch?.messages?.at(-1)).toBe(steer);
     });
 
     it('does not drain steered messages when the execution budget is already exhausted', async () => {
@@ -274,8 +307,9 @@ describe('PR 2.1 (D-248): Live Soft-Steering Inbox & Approval-Text Steering', ()
             return null;
           },
           findMany: async ({ where }: { where: Record<string, unknown> }) => {
-            // Query for steered rows in announceSettled
-            if (where['steeredByRunId'] === 'run-1') {
+            // Query for steered rows in announceSettled: the run and the runs it resumes.
+            const target = where['steeredByRunId'] as { in?: unknown } | undefined;
+            if (Array.isArray(target?.in) && target.in.includes('run-1')) {
               return rows.filter((row) => row.steeredByRunId === 'run-1' && row.steeredAt !== null);
             }
             const seqFilter = where['sequence'] as { gt?: number } | undefined;
@@ -297,6 +331,8 @@ describe('PR 2.1 (D-248): Live Soft-Steering Inbox & Approval-Text Steering', ()
           findMany: async () => [{ triggerMessageId: 'u1' }],
         },
         workflowChainState: { findMany: async () => [] },
+        // `steeringTargets` walks the resume chain in a transaction; this run resumes none.
+        $transaction: async (work: (tx: unknown) => Promise<unknown>) => work(prisma),
       } as unknown as PrismaService;
 
       const service = new RunSettlementService(
