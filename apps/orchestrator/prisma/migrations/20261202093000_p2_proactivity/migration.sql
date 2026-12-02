@@ -58,6 +58,8 @@ CREATE TABLE "BotWebhook" (
     "promptTemplate" TEXT NOT NULL,
     "enabled" BOOLEAN NOT NULL DEFAULT true,
     "rateLimitPerHour" INTEGER NOT NULL DEFAULT 30,
+    "rateWindowStartedAt" TIMESTAMP(3),
+    "rateWindowCount" INTEGER NOT NULL DEFAULT 0,
     "lastFiredAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,

@@ -930,6 +930,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'promptTemplate',
     'enabled',
     'rateLimitPerHour',
+    'rateWindowStartedAt',
+    'rateWindowCount',
     'lastFiredAt',
     'createdAt',
     'updatedAt',

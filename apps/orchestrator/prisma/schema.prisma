@@ -1185,19 +1185,19 @@ model Routine {
   /// D-249: when true, no-action ticks record SUCCEEDED without posting chat/Telegram messages.
   silentOnNoAction Boolean       @default(true)
   skillId          String?
-  skillParams Json?
-  enabled     Boolean       @default(true)
-  lastRunAt   DateTime?
-  lastStatus  RunStatus?
+  skillParams      Json?
+  enabled          Boolean       @default(true)
+  lastRunAt        DateTime?
+  lastStatus       RunStatus?
   /// D-125 (M8-BE-08): who created it. A bot may schedule its own follow-ups,
   /// and the operator must be able to tell those apart from their own — the
   /// two are not equally trusted. Set once at creation; nothing updates it.
-  origin      RoutineOrigin @default(OPERATOR)
+  origin           RoutineOrigin @default(OPERATOR)
   /// D-133: the goal this routine works toward. SetNull: deleting a goal
   /// unlinks its routines and stops none of them.
-  goalId      String?
-  goal        Goal?         @relation(fields: [goalId], references: [id], onDelete: SetNull)
-  messages    Message[]
+  goalId           String?
+  goal             Goal?         @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  messages         Message[]
 
   @@index([goalId])
 }
@@ -2227,22 +2227,26 @@ model ManagedProcessWatch {
 
 /// D-249: HMAC-SHA256 authenticated inbound webhook endpoint for a bot (`POST /hooks/:botId/:hookId`).
 model BotWebhook {
-  id               String    @id @default(cuid())
-  userId           String
-  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  botId            String
-  bot              Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
-  name             String
+  id                  String    @id @default(cuid())
+  userId              String
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  botId               String
+  bot                 Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+  name                String
   /// AES-256-GCM sealed HMAC signing secret bound to `{ userId, connectionId: "webhook:<id>" }`.
-  secretCiphertext String    @db.Text
+  secretCiphertext    String    @db.Text
   /// SHA-256 hex digest of the signing secret.
-  secretHash       String
-  promptTemplate   String    @db.Text
-  enabled          Boolean   @default(true)
-  rateLimitPerHour Int       @default(30)
-  lastFiredAt      DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  secretHash          String
+  promptTemplate      String    @db.Text
+  enabled             Boolean   @default(true)
+  rateLimitPerHour    Int       @default(30)
+  /// Start of the current hour-long rate window and deliveries counted in it.
+  /// Kept on the row so every orchestrator process enforces one limit.
+  rateWindowStartedAt DateTime?
+  rateWindowCount     Int       @default(0)
+  lastFiredAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
   @@index([botId])
   @@index([userId])

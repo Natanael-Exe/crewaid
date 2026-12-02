@@ -765,6 +765,8 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
           promptTemplate: string;
           enabled: boolean;
           rateLimitPerHour: number;
+          rateWindowStartedAt: Date | null;
+          rateWindowCount: number;
           lastFiredAt: Date | null;
           createdAt: Date;
           updatedAt: Date;
@@ -794,6 +796,8 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
               promptTemplate: String(data['promptTemplate']),
               enabled: Boolean(data['enabled']),
               rateLimitPerHour: Number(data['rateLimitPerHour']),
+              rateWindowStartedAt: null,
+              rateWindowCount: 0,
               lastFiredAt: null,
               createdAt: now,
               updatedAt: now,
@@ -805,7 +809,49 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
             const row = store.get(where.id);
             return row !== undefined && row.botId === where.botId ? row : null;
           }),
-          updateMany: vi.fn(async () => ({ count: 1 })),
+          // The two conditional updates the rate window makes, and the
+          // lastFiredAt write; nothing else updates a hook here.
+          updateMany: vi.fn(
+            async ({
+              where,
+              data,
+            }: {
+              where: {
+                id: string;
+                OR?: unknown;
+                rateWindowStartedAt?: { gt: Date };
+                rateWindowCount?: { lt: number };
+              };
+              data: {
+                rateWindowStartedAt?: Date;
+                rateWindowCount?: number | { increment: number };
+              };
+            }) => {
+              const row = store.get(where.id);
+              if (row === undefined) return { count: 0 };
+              if (where.OR !== undefined) {
+                const cutoff = new Date(data.rateWindowStartedAt!.getTime() - 60 * 60 * 1_000);
+                if (row.rateWindowStartedAt !== null && row.rateWindowStartedAt > cutoff) {
+                  return { count: 0 };
+                }
+                row.rateWindowStartedAt = data.rateWindowStartedAt!;
+                row.rateWindowCount = 1;
+                return { count: 1 };
+              }
+              if (where.rateWindowCount !== undefined) {
+                if (
+                  row.rateWindowStartedAt === null ||
+                  row.rateWindowStartedAt <= where.rateWindowStartedAt!.gt ||
+                  row.rateWindowCount >= where.rateWindowCount.lt
+                ) {
+                  return { count: 0 };
+                }
+                row.rateWindowCount += 1;
+                return { count: 1 };
+              }
+              return { count: 1 };
+            },
+          ),
           deleteMany: vi.fn(async () => ({ count: 1 })),
         },
       } as unknown as PrismaService;
@@ -895,6 +941,38 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
       ).rejects.toSatisfy(
         (err: unknown) => err instanceof HttpException && err.getStatus() === 429,
       );
+
+      // The limit lives on the row: a second service instance (another
+      // orchestrator process, or this one after a restart) sees it too.
+      const restarted = new WebhooksService(
+        prisma,
+        messages,
+        { startStored } as unknown as TanStackTurns,
+        { emitCreated: vi.fn() } as unknown as TurnEventBus,
+        silentLogger(),
+        testCipher,
+      );
+      await expect(
+        restarted.trigger({
+          botId: 'b1',
+          hookId: created.id,
+          signatureHeader: validSig,
+          rawBody: payload,
+          now: new Date(now.getTime() + 3_000),
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof HttpException && err.getStatus() === 429,
+      );
+
+      // An hour after the window opened, a new one does.
+      await restarted.trigger({
+        botId: 'b1',
+        hookId: created.id,
+        signatureHeader: validSig,
+        rawBody: payload,
+        now: new Date(now.getTime() + 60 * 60 * 1_000 + 1),
+      });
+      expect(startStored).toHaveBeenCalledTimes(3);
     });
   });
 });

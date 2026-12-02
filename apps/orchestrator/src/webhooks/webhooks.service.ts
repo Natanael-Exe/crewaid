@@ -80,7 +80,6 @@ function formatWebhookPrompt(hookName: string, promptTemplate: string, rawPayloa
  */
 @Injectable()
 export class WebhooksService {
-  private readonly fireTimestamps = new Map<string, number[]>();
   private readonly cipher: WebhookSecretCipher;
 
   constructor(
@@ -164,7 +163,6 @@ export class WebhooksService {
       where: { id: hookId, botId, userId },
     });
     if (deleted.count !== 1) throw new NotFoundException('Webhook not found');
-    this.fireTimestamps.delete(hookId);
   }
 
   /**
@@ -198,7 +196,7 @@ export class WebhooksService {
     }
 
     const now = input.now ?? new Date();
-    this.assertRateLimit(hook.id, hook.rateLimitPerHour, now.getTime());
+    await this.takeRateSlot(hook, now);
 
     const payloadText =
       typeof input.rawBody === 'string' ? input.rawBody : input.rawBody.toString('utf8');
@@ -233,17 +231,39 @@ export class WebhooksService {
     return { accepted: true, messageId: created.id };
   }
 
-  private assertRateLimit(hookId: string, maxPerHour: number, nowMs: number): void {
-    const cutoff = nowMs - RATE_WINDOW_MS;
-    const recent = (this.fireTimestamps.get(hookId) ?? []).filter((ts) => ts > cutoff);
-    if (recent.length >= maxPerHour) {
-      this.fireTimestamps.set(hookId, recent);
-      throw new HttpException(
-        `Webhook rate limit exceeded (${maxPerHour} per hour).`,
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-    recent.push(nowMs);
-    this.fireTimestamps.set(hookId, recent);
+  /**
+   * Counts this delivery against the hook's hourly limit, on the row.
+   *
+   * On the row rather than in memory so the limit is one limit: a restart
+   * does not reset it and a second orchestrator process does not double it.
+   * A fixed window, opened by the first delivery after the last one closed.
+   * Each step is one conditional update, so two deliveries racing for the
+   * last slot cannot both take it: whichever writes second no longer matches.
+   */
+  private async takeRateSlot(hook: PrismaBotWebhook, now: Date): Promise<void> {
+    const windowOpenedAfter = new Date(now.getTime() - RATE_WINDOW_MS);
+    const opened = await this.prisma.botWebhook.updateMany({
+      where: {
+        id: hook.id,
+        userId: hook.userId,
+        OR: [{ rateWindowStartedAt: null }, { rateWindowStartedAt: { lte: windowOpenedAfter } }],
+      },
+      data: { rateWindowStartedAt: now, rateWindowCount: 1 },
+    });
+    if (opened.count === 1) return;
+    const counted = await this.prisma.botWebhook.updateMany({
+      where: {
+        id: hook.id,
+        userId: hook.userId,
+        rateWindowStartedAt: { gt: windowOpenedAfter },
+        rateWindowCount: { lt: hook.rateLimitPerHour },
+      },
+      data: { rateWindowCount: { increment: 1 } },
+    });
+    if (counted.count === 1) return;
+    throw new HttpException(
+      `Webhook rate limit exceeded (${hook.rateLimitPerHour} per hour).`,
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
   }
 }
