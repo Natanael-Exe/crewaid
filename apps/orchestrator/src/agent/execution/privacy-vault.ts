@@ -93,8 +93,8 @@ const FILE_EXTENSION_TLDS: ReadonlySet<string> = new Set([
 
 const SENSITIVE_MASK_KINDS: ReadonlySet<VaultKind> = new Set(['SECRET', 'OTP', 'CARD', 'SSN']);
 
-const EXISTING_TOKEN_RE = /\[\[(?:EMAIL|PHONE|CARD|SSN|OTP|SECRET)_\d+(?::[^\]\s]{1,80})?\]\]/g;
-const RESOLVE_TOKEN_RE = /\[\[((?:EMAIL|PHONE|CARD|SSN|OTP|SECRET)_\d+)(?::[^\]\s]{1,80})?\]\]/g;
+const EXISTING_TOKEN_RE = /\[\[(?:EMAIL|PHONE|CARD|SSN|OTP|SECRET)_T?\d+(?::[^\]\s]{1,80})?\]\]/g;
+const RESOLVE_TOKEN_RE = /\[\[((?:EMAIL|PHONE|CARD|SSN|OTP|SECRET)_T?\d+)(?::[^\]\s]{1,80})?\]\]/g;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b/g,
@@ -326,21 +326,47 @@ export class PrivacyVault {
     OTP: 0,
     SECRET: 0,
   };
+  private readonly ephemeralCounters: Record<VaultKind, number> = {
+    EMAIL: 0,
+    PHONE: 0,
+    CARD: 0,
+    SSN: 0,
+    OTP: 0,
+    SECRET: 0,
+  };
   private readonly byKey = new Map<string, VaultEntry>();
+  private readonly ephemeralByKey = new Map<string, VaultEntry>();
   private readonly byId = new Map<string, VaultEntry>();
   private readonly byBareHint = new Map<string, VaultEntry | 'ambiguous'>();
   private maxBareHintLen = 0;
 
   get size(): number {
-    return this.byKey.size;
+    return this.byId.size;
   }
 
   entries(): readonly VaultEntry[] {
-    return [...this.byKey.values()];
+    return [...this.byId.values()];
   }
 
   hasBareHints(): boolean {
     return this.maxBareHintLen > 0;
+  }
+
+  private recordBareHint(entry: VaultEntry): void {
+    if (entry.bareHint === undefined) return;
+    const hintKey = entry.bareHint.toLowerCase();
+    const existing = this.byBareHint.get(hintKey);
+    if (existing === undefined) {
+      this.byBareHint.set(hintKey, entry);
+    } else if (
+      existing !== 'ambiguous' &&
+      existing.original.toLowerCase() !== entry.original.toLowerCase()
+    ) {
+      this.byBareHint.set(hintKey, 'ambiguous');
+    }
+    if (entry.bareHint.length > this.maxBareHintLen) {
+      this.maxBareHintLen = entry.bareHint.length;
+    }
   }
 
   private register(kind: VaultKind, original: string): VaultEntry {
@@ -364,17 +390,39 @@ export class PrivacyVault {
 
     this.byKey.set(key, entry);
     this.byId.set(id, entry);
-    if (bareHint !== undefined) {
-      const hintKey = bareHint.toLowerCase();
-      this.byBareHint.set(hintKey, this.byBareHint.has(hintKey) ? 'ambiguous' : entry);
-      if (bareHint.length > this.maxBareHintLen) {
-        this.maxBareHintLen = bareHint.length;
-      }
-    }
+    this.recordBareHint(entry);
     return entry;
   }
 
-  redactText(text: string): string {
+  private registerEphemeral(kind: VaultKind, original: string): VaultEntry {
+    const key = `${kind}:${normalizeLookupKey(kind, original)}`;
+    const existing = this.ephemeralByKey.get(key) ?? this.byKey.get(key);
+    if (existing !== undefined) return existing;
+
+    const index = this.ephemeralCounters[kind] + 1;
+    this.ephemeralCounters[kind] = index;
+    const id = `${kind}_T${String(index)}`;
+    const { masked, bareHint } = formatMasked(kind, original);
+    const token = bareHint === undefined ? `[[${id}]]` : `[[${id}:${bareHint}]]`;
+    const entry: VaultEntry = {
+      kind,
+      index,
+      token,
+      original,
+      masked,
+      ...(bareHint === undefined ? {} : { bareHint }),
+    };
+
+    this.ephemeralByKey.set(key, entry);
+    this.byId.set(id, entry);
+    this.recordBareHint(entry);
+    return entry;
+  }
+
+  private redactWith(
+    text: string,
+    allocate: (kind: VaultKind, value: string) => VaultEntry,
+  ): string {
     if (text === '') return text;
     const spans = detectSpans(text);
     if (spans.length === 0) return text;
@@ -382,12 +430,28 @@ export class PrivacyVault {
     let cursor = 0;
     for (const span of spans) {
       out += text.slice(cursor, span.start);
-      const entry = this.register(span.kind, span.value);
+      const entry = allocate(span.kind, span.value);
       out += entry.token;
       cursor = span.end;
     }
     out += text.slice(cursor);
     return out;
+  }
+
+  redactText(text: string): string {
+    return this.redactWith(text, (kind, value) => this.register(kind, value));
+  }
+
+  /**
+   * Redacts unpersisted per-turn tail text (triggered memory, one-shot notices)
+   * without advancing the main history counters or polluting `byKey`.
+   *
+   * Reuses an existing history token when the value is already in `byKey`, and
+   * otherwise allocates a resolvable `[[KIND_T1]]` token so later steps and
+   * later turns assign identical token numbers to persisted history.
+   */
+  redactEphemeralText(text: string): string {
+    return this.redactWith(text, (kind, value) => this.registerEphemeral(kind, value));
   }
 
   redactValue(value: unknown): unknown {
@@ -451,14 +515,11 @@ export class PrivacyVault {
     return value;
   }
 
-  private redactContent(
-    content: ModelMessage['content'],
-  ): ModelMessage['content'] {
+  private redactContent(content: ModelMessage['content']): ModelMessage['content'] {
     if (typeof content === 'string') return this.redactText(content);
     if (!Array.isArray(content)) return content;
-    return content.map(
-      (part: ContentPart): ContentPart =>
-        part.type === 'text' ? { ...part, content: this.redactText(part.content) } : part,
+    return content.map((part: ContentPart): ContentPart =>
+      part.type === 'text' ? { ...part, content: this.redactText(part.content) } : part,
     );
   }
 
@@ -468,9 +529,8 @@ export class PrivacyVault {
   ): ModelMessage['content'] {
     if (typeof content === 'string') return this.resolveText(content, options);
     if (!Array.isArray(content)) return content;
-    return content.map(
-      (part: ContentPart): ContentPart =>
-        part.type === 'text' ? { ...part, content: this.resolveText(part.content, options) } : part,
+    return content.map((part: ContentPart): ContentPart =>
+      part.type === 'text' ? { ...part, content: this.resolveText(part.content, options) } : part,
     );
   }
 

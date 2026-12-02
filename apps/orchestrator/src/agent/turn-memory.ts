@@ -133,9 +133,7 @@ function standingBlock(rendered: string, droppedCount: number): string {
   const record = rendered.trimEnd();
   const lines: string[] = [
     'What you already know:',
-    '<memory>',
-    ...(record === '' ? [] : [record]),
-    '</memory>',
+    ...(record === '' ? [] : ['<memory>', record, '</memory>']),
   ];
   if (droppedCount > 0) {
     // Say that this is a SUBSET. A model shown part of a memory with no

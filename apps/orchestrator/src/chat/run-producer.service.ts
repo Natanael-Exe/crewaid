@@ -30,6 +30,7 @@ import type {
   ExecutionOutcome,
   ExecutionPorts,
   ExecutionRequest,
+  ExecutionResume,
 } from '../agent/execution/execution-backend.port.js';
 import { executeOwned } from '../agent/persistence/owned-tanstack-persistence.js';
 import { RunLeaseService, type RunLease } from '../agent/persistence/run-lease.js';
@@ -97,38 +98,42 @@ export class RunProducerService {
         });
         return undefined;
       }),
-      assembleTurn(
-        {
-          prisma: this.prisma,
-          tools: this.tools,
-          plugins: this.plugins,
-          connectors: this.connectors,
-          computers: this.computers,
-          browsers: this.browsers,
-          sessions: this.sessions,
-          identities: this.identities,
-          seats: this.seats,
-          policyState: this.policyState,
-          approvalHub: this.approvalHub,
-          seatControl: this.seatControl,
-        },
-        {
-          userId: lease.userId,
-          bot,
-          threadId: lease.threadId,
-          runId: lease.runId,
-          trigger: {
-            id: trigger.triggerMessageId,
-            chainId: trigger.chainId,
-            hopCount: trigger.hopCount,
+      // Assembly waits only for the resumed tool names, which it binds; memory runs alongside.
+      this.readResumedDefinitionNames(lease.userId, trigger.resume).then((resumeToolNames) =>
+        assembleTurn(
+          {
+            prisma: this.prisma,
+            tools: this.tools,
+            plugins: this.plugins,
+            connectors: this.connectors,
+            computers: this.computers,
+            browsers: this.browsers,
+            sessions: this.sessions,
+            identities: this.identities,
+            seats: this.seats,
+            policyState: this.policyState,
+            approvalHub: this.approvalHub,
+            seatControl: this.seatControl,
           },
-          // Tool attachments claim the tool-result row reserved when the call started.
-          attachmentHost: (toolCallId) =>
-            this.attachmentHostFor(lease, trigger.parentRunId, toolCallId),
-          logger,
-          signal: controller.signal,
-          lease,
-        },
+          {
+            userId: lease.userId,
+            bot,
+            threadId: lease.threadId,
+            runId: lease.runId,
+            trigger: {
+              id: trigger.triggerMessageId,
+              chainId: trigger.chainId,
+              hopCount: trigger.hopCount,
+            },
+            // Tool attachments claim the tool-result row reserved when the call started.
+            attachmentHost: (toolCallId) =>
+              this.attachmentHostFor(lease, trigger.parentRunId, toolCallId),
+            logger,
+            signal: controller.signal,
+            lease,
+            ...(resumeToolNames.size === 0 ? {} : { resumeToolNames }),
+          },
+        ),
       ),
     ]);
     await this.notePluginsUnavailable(
@@ -298,5 +303,30 @@ export class RunProducerService {
       select: { id: true },
     });
     return stored?.id ?? own;
+  }
+
+  /**
+   * Reads tool definition names for resumed interrupts so an in-flight
+   * pre-D-244 direct plugin approval can still execute across the deploy.
+   */
+  private async readResumedDefinitionNames(
+    userId: string,
+    resume: readonly ExecutionResume[] | undefined,
+  ): Promise<ReadonlySet<string>> {
+    if (resume === undefined || resume.length === 0) return new Set();
+    const ids = resume.map((entry) => entry.interruptId);
+    const rows = await this.prisma.runInterrupt.findMany({
+      where: { id: { in: ids }, userId },
+      select: { payload: true },
+    });
+    const names = new Set<string>();
+    for (const row of rows) {
+      if (typeof row.payload !== 'object' || row.payload === null) continue;
+      const definitionName = (row.payload as { readonly definitionName?: unknown }).definitionName;
+      if (typeof definitionName === 'string' && definitionName !== '') {
+        names.add(definitionName);
+      }
+    }
+    return names;
   }
 }

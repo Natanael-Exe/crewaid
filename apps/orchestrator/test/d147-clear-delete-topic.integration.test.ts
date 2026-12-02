@@ -370,6 +370,73 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       });
     });
 
+    describe('a saved compaction (D-246)', () => {
+      /**
+       * Save a compaction that covers the conversation so far, as a run
+       * that compacted it would. `[compacted]` marks its text, so a prompt
+       * that carries it is telling.
+       */
+      async function saveCompaction(botId: string, covered: readonly string[]) {
+        const conversation = await prisma.conversation.findUniqueOrThrow({
+          where: { botId },
+          select: { id: true },
+        });
+        const boundary = await prisma.message.findFirstOrThrow({
+          where: { conversationId: conversation.id },
+          orderBy: { sequence: 'desc' },
+          select: { id: true, sequence: true },
+        });
+        await prisma.conversation.update({
+          where: { id: conversation.id },
+          data: {
+            compactionState: {
+              version: 1,
+              topicStartSequence: 0,
+              throughSequence: boundary.sequence,
+              throughMessageId: boundary.id,
+              compacted: covered.map((text) => ({ role: 'user', content: `[compacted] ${text}` })),
+            },
+          },
+        });
+        return conversation.id;
+      }
+
+      const savedState = async (conversationId: string) =>
+        (
+          await prisma.conversation.findUniqueOrThrow({
+            where: { id: conversationId },
+            select: { compactionState: true },
+          })
+        ).compactionState;
+
+      it('never brings back a deleted message it covered', async () => {
+        const bot = await makeBot('d147-compacted-delete');
+        const { trigger } = await say(bot.id, 'My PIN is 4321.');
+        await say(bot.id, 'Keep this one.');
+        const conversationId = await saveCompaction(bot.id, ['My PIN is 4321.', 'Keep this one.']);
+
+        // Against a presence: the next prompt is built on the saved compaction.
+        await say(bot.id, 'check');
+        expect(lastExchange()).toContain('user: [compacted] My PIN is 4321.');
+
+        await messages.deleteMessages(USER_ID, bot.id, { messageId: trigger.id, forget: false });
+        await say(bot.id, 'next');
+
+        expect(lastExchange().join('\n')).not.toContain('4321');
+        expect(await savedState(conversationId)).toBeNull();
+      });
+
+      it('goes with the conversation when the chat is cleared', async () => {
+        const bot = await makeBot('d147-compacted-clear');
+        await say(bot.id, 'one');
+        const conversationId = await saveCompaction(bot.id, ['one']);
+
+        await messages.deleteMessages(USER_ID, bot.id, { forget: false });
+
+        expect(await savedState(conversationId)).toBeNull();
+      });
+    });
+
     describe('clear chat', () => {
       it('removes every message, and the next turn starts cold', async () => {
         const bot = await makeBot('d147-clear');

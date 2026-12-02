@@ -1,6 +1,5 @@
 import type { ChatMiddleware, ModelMessage, SystemPrompt } from '@tanstack/ai';
-import { AnthropicTextAdapter } from '@tanstack/ai-anthropic';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
 import { PrivacyVault } from '../src/agent/execution/privacy-vault.js';
@@ -15,7 +14,13 @@ import {
   providerContext,
 } from '../src/agent/execution/provider-context.js';
 import { pluginArgumentValidator } from '../src/agent/policy/validate-arguments.js';
+import {
+  assembleTurn,
+  type TurnAssemblyServices,
+  type TurnBot,
+} from '../src/agent/turn-assembly.js';
 import { buildMemoryBlock, type MemoryReader } from '../src/agent/turn-memory.js';
+import type { RegisteredTool, ToolRegistry } from '../src/agent/tool-registry.js';
 import { capDescription, listing, type CatalogueEntry } from '../src/mcp/mcp-indirect-tools.js';
 import { isReadOnlyTool } from '../src/mcp/mcp-readonly.js';
 import type { McpToolDescriptor } from '../src/mcp/mcp-tools.js';
@@ -52,9 +57,16 @@ async function runOnConfig(
   return config.providerMessages ?? config.messages;
 }
 
-/** The Anthropic request the real adapter would send, flattened to (role, block) pairs. */
-function anthropicBlocks(messages: ModelMessage[]): string[] {
-  const adapter = new AnthropicTextAdapter({ apiKey: 'test' }, 'claude-haiku-4-5');
+/** The Anthropic request the real adapter would send, as structured (role, block) pairs. */
+function anthropicMessageBlocks(
+  messages: ModelMessage[],
+): { readonly role: string; readonly block: Record<string, unknown> }[] {
+  const { adapter } = buildTextAdapter({
+    kind: 'anthropic',
+    apiKey: 'test',
+    endpoint: null,
+    upstreamModelId: 'claude-haiku-4-5',
+  });
   const mapper = adapter as unknown as {
     mapCommonOptionsToAnthropic(
       options: object,
@@ -67,9 +79,16 @@ function anthropicBlocks(messages: ModelMessage[]): string[] {
   );
   return request.messages.flatMap((message) =>
     (Array.isArray(message.content)
-      ? (message.content as unknown[])
+      ? (message.content as Record<string, unknown>[])
       : [{ type: 'text', text: message.content }]
-    ).map((block) => `${message.role}:${JSON.stringify(block)}`),
+    ).map((block) => ({ role: message.role, block })),
+  );
+}
+
+/** The Anthropic request the real adapter would send, flattened to (role, block) strings. */
+function anthropicBlocks(messages: ModelMessage[]): string[] {
+  return anthropicMessageBlocks(messages).map(
+    ({ role, block }) => `${role}:${JSON.stringify(block)}`,
   );
 }
 
@@ -185,6 +204,24 @@ describe('PR 1.1 — memory found for this turn leaves the system prompt', () =>
     expect(triggered?.triggered).toContain('<memory>');
     expect(triggered?.standing).not.toContain('Staging is staging.example.com.');
   });
+
+  it('omits an empty <memory> tag when all standing memories exceed budget but some were dropped', async () => {
+    const oversizedReader: MemoryReader = {
+      candidatesForInjection: () => Promise.resolve([row('s1', 'x'.repeat(2_000))]),
+      search: () => Promise.resolve([row('t1', 'Short triggered fact.')]),
+      namesFor: () => Promise.resolve(new Map()),
+    };
+    const out = await buildMemoryBlock(oversizedReader, 200, {
+      userId: 'user_1',
+      botId: 'bot_1',
+      triggerContent: 'short triggered',
+    });
+    expect(out?.standing).not.toBeNull();
+    expect(out?.standing).toContain('1 more not shown');
+    expect(out?.standing).not.toContain('<memory>');
+    expect(out?.standing).not.toContain('</memory>');
+    expect(out?.triggered).toContain('Short triggered fact.');
+  });
 });
 
 describe('PR 1.1 — the rolling breakpoint and the turn tail', () => {
@@ -280,6 +317,53 @@ describe('PR 1.1 — the rolling breakpoint and the turn tail', () => {
     expect(JSON.stringify(sent)).not.toContain('cache_control');
     expect(sent[0]?.content).toBe('hi');
   });
+
+  it('hoists Anthropic cache_control onto the outer tool_result block, never inside tool_result.content', async () => {
+    const tail = promptCacheTail({ target, readTail: () => [TAIL] });
+    const textResultStep = await runOnConfig(
+      [tail],
+      [user('u1', 'Find the bug'), call('c1'), result('c1', 'file one')],
+    );
+    const textBlocks = anthropicMessageBlocks(textResultStep);
+    const textToolResult = textBlocks.find(({ block }) => block['type'] === 'tool_result')?.block;
+    expect(textToolResult?.['cache_control']).toEqual(EPHEMERAL);
+    expect(JSON.stringify(textToolResult?.['content'])).not.toContain('cache_control');
+
+    const imageToolResultMessage: ModelMessage = {
+      role: 'tool',
+      toolCallId: 'c2',
+      content: [
+        { type: 'text', content: 'Captured screen' },
+        { type: 'image', source: { type: 'data', mimeType: 'image/png', value: 'iVBORw0KGgo=' } },
+      ],
+    };
+    const imageResultStep = await runOnConfig(
+      [tail],
+      [user('u1', 'Look at the screen'), call('c2'), imageToolResultMessage],
+    );
+    const imageBlocks = anthropicMessageBlocks(imageResultStep);
+    const imageToolResult = imageBlocks.find(({ block }) => block['type'] === 'tool_result')?.block;
+    expect(imageToolResult?.['cache_control']).toEqual(EPHEMERAL);
+    expect(JSON.stringify(imageToolResult?.['content'])).not.toContain('cache_control');
+  });
+
+  it('does not drain one-shot notices outside the beforeModel phase', async () => {
+    const notices = ['Wrap up now.'];
+    const tail = promptCacheTail({
+      target,
+      readTail: () => notices.splice(0, notices.length),
+    });
+    const structuredCtx = { phase: 'structuredOutput' } as Parameters<
+      NonNullable<ChatMiddleware['onConfig']>
+    >[0];
+    const out = await tail.onConfig?.(structuredCtx, {
+      messages: [user('u1', 'hi')],
+      systemPrompts: [],
+      tools: [],
+    });
+    expect(out).toBeUndefined();
+    expect(notices).toEqual(['Wrap up now.']);
+  });
 });
 
 describe('PR 1.1 — PrivacyVault numbering survives memory found for a later turn', () => {
@@ -322,6 +406,69 @@ describe('PR 1.1 — PrivacyVault numbering survives memory found for a later tu
     expect(text(two[0])).toBe(text(one[0]));
     expect(text(two.at(-1))).not.toContain('bob@example.com');
   });
+
+  it('keeps multi-step Turn 1 tool results identically numbered on Turn 2 even when the tail had PII', async () => {
+    const first = user('u1', 'Email alice@example.com first.');
+    const toolCall = call('c1');
+    const toolOut = result('c1', 'Sent to bob@gmail.com and carol@example.com.');
+    const tailText = `${TAIL}\n<memory>\n- Bob is bob@gmail.com\n</memory>`;
+
+    // Turn 1: two steps sharing ONE PrivacyVault, with Bob in the ephemeral tail on Step 1.
+    const turn1Vault = new PrivacyVault();
+    executionSystemPrompts(request, 'anthropic', turn1Vault);
+    const turn1Chain = [
+      providerContext(
+        request,
+        { kind: 'anthropic', vision: false },
+        noAttachments,
+        undefined,
+        turn1Vault,
+      ),
+      promptCacheTail({
+        target: { kind: 'anthropic', upstreamModelId: 'claude-haiku-4-5' },
+        readTail: () => [tailText],
+        vault: turn1Vault,
+      }),
+    ];
+    const turn1Step1 = await runOnConfig(turn1Chain, [first]);
+    const turn1Step2 = await runOnConfig(turn1Chain, [first, toolCall, toolOut]);
+
+    // Turn 2: fresh PrivacyVault, no Turn 1 tail.
+    const turn2 = await turn(
+      [first, toolCall, toolOut, { role: 'assistant', content: 'Done.' }, user('u2', 'Thanks')],
+      undefined,
+    );
+
+    const text = (message: ModelMessage | undefined) =>
+      withoutMarkers(JSON.stringify(message?.content));
+    expect(text(turn1Step2[0])).toBe(text(turn2[0]));
+    expect(text(turn1Step2[2])).toBe(text(turn2[2]));
+    expect(text(turn1Step1.at(-1))).toContain('[[EMAIL_T1:');
+
+    // Ephemeral tail tokens and bare consumer hints still resolve in replies/tool calls.
+    const tailToken = /(?<token>\[\[EMAIL_T1:[^\]]+\]\])/.exec(text(turn1Step1.at(-1)))?.groups?.[
+      'token'
+    ];
+    expect(tailToken).toBeDefined();
+    expect(turn1Vault.resolveText(`Reply to ${tailToken}`)).toBe('Reply to bob@gmail.com');
+    const rehydrator = turn1Vault.createStreamRehydrator();
+    expect(rehydrator.push('To ') + rehydrator.push(tailToken ?? '') + rehydrator.flush()).toBe(
+      'To bob@gmail.com',
+    );
+    // Same email appearing in both ephemeral tail and persisted history does not mark its bare hint ambiguous.
+    expect(turn1Vault.resolveText('Emailed b.....b@gmail.com')).toBe('Emailed bob@gmail.com');
+  });
+
+  it('activates StreamTokenRehydrator when the only PII in a turn came from the ephemeral tail', () => {
+    const vault = new PrivacyVault();
+    const redacted = vault.redactEphemeralText('Contact bob@example.com');
+    expect(redacted).toBe('Contact [[EMAIL_T1]]');
+    expect(vault.size).toBe(1);
+    const rehydrator = vault.createStreamRehydrator();
+    expect(
+      rehydrator.push('Sent to [[EMA') + rehydrator.push('IL_T1]]!') + rehydrator.flush(),
+    ).toBe('Sent to bob@example.com!');
+  });
 });
 
 describe('PR 1.1 — OpenRouter forwards breakpoints on messages', () => {
@@ -359,6 +506,139 @@ describe('PR 1.1 — OpenRouter forwards breakpoints on messages', () => {
     expect(
       convert.convertMessage({ role: 'user', content: [{ type: 'text', content: 'hi' }] }),
     ).toEqual({ role: 'user', content: 'hi' });
+  });
+
+  it('preserves a rolling breakpoint on OpenRouter when the last message ends in an image', async () => {
+    const tail = promptCacheTail({
+      target: { kind: 'openrouter', upstreamModelId: 'anthropic/claude-haiku-4.5' },
+      readTail: () => [],
+    });
+    const screenshotFollowUp: ModelMessage = {
+      role: 'user',
+      content: [
+        { type: 'text', content: 'The screenshot from the tool result above:' },
+        { type: 'image', source: { type: 'data', mimeType: 'image/png', value: 'iVBORw0KGgo=' } },
+      ],
+    };
+    const sent = await runOnConfig([tail], [user('u1', 'Click submit'), screenshotFollowUp]);
+    const convert = converter('anthropic/claude-haiku-4.5');
+    const converted = sent.map((message) => convert.convertMessage(message));
+    expect(converted[1]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: 'The screenshot from the tool result above:',
+          cacheControl: EPHEMERAL,
+        },
+        {
+          type: 'image_url',
+          imageUrl: { url: 'data:image/png;base64,iVBORw0KGgo=', detail: 'auto' },
+        },
+      ],
+    });
+
+    // A pure image-only message falls back to marking the previous message's text part.
+    const imageOnly: ModelMessage = {
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'data', mimeType: 'image/png', value: 'iVBORw0KGgo=' } },
+      ],
+    };
+    const fallbackSent = await runOnConfig([tail], [user('u1', 'Earlier text'), imageOnly]);
+    const fallbackConverted = fallbackSent.map((message) => convert.convertMessage(message));
+    expect(fallbackConverted[0]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'Earlier text', cacheControl: EPHEMERAL }],
+    });
+  });
+});
+
+describe('PR 1.1 — in-flight pre-D-244 direct plugin approvals resume cleanly', () => {
+  const fakeTool = (name: string): RegisteredTool =>
+    ({
+      name,
+      behavior: {
+        origin: { kind: 'builtin' },
+        failure: { kind: 'isolate' },
+        effect: 'read',
+        authority: false,
+      },
+      build: () => ({ name, description: name }),
+    }) as unknown as RegisteredTool;
+
+  async function extraToolNames(resumeToolNames?: ReadonlySet<string>): Promise<string[]> {
+    let seenExtras: readonly RegisteredTool[] = [];
+    const services = {
+      prisma: {
+        bot: { findMany: vi.fn().mockResolvedValue([]) },
+      },
+      tools: {
+        resolveFor: (_ctx: unknown, extras: readonly RegisteredTool[] = []) => {
+          seenExtras = extras;
+          return {
+            toolSet: {},
+            descriptors: [],
+            byName: new Map(),
+            refusals: [],
+            behaviorOf: () => undefined,
+            projectCall: () => ({ name: 'x', args: {}, behavior: undefined }),
+          };
+        },
+      } as unknown as ToolRegistry,
+      plugins: {
+        toolsForBot: vi.fn().mockResolvedValue({
+          tools: [fakeTool('find_plugin_tools'), fakeTool('use_plugin_tool')],
+          directTools: [fakeTool('gmail__send_email'), fakeTool('linear__create_issue')],
+          refusals: [],
+          unavailable: [],
+          servers: [],
+        }),
+      },
+      computers: {},
+      browsers: {},
+      sessions: {},
+      identities: {},
+      seats: {},
+      policyState: {},
+      approvalHub: {},
+    } as unknown as TurnAssemblyServices;
+
+    await assembleTurn(services, {
+      userId: 'user_1',
+      bot: {
+        id: 'bot_1',
+        name: 'Clara',
+        role: 'Assistant',
+        modelId: 'default',
+        systemPrompt: 'Help.',
+        autoReviewRules: [],
+        approvalMode: 'AUTO',
+        sandboxId: null,
+        group: null,
+      } as TurnBot,
+      threadId: 'conv_1',
+      runId: 'run_1',
+      trigger: { id: 'msg_1', chainId: null, hopCount: 0 },
+      attachmentHost: () => Promise.resolve('msg_1'),
+      logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() } as never,
+      signal: new AbortController().signal,
+      ...(resumeToolNames === undefined ? {} : { resumeToolNames }),
+    });
+    return seenExtras.map((entry) => entry.name);
+  }
+
+  it('offers only the bridge on normal turns, and binds only the pending direct tool on resume', async () => {
+    expect(await extraToolNames()).toEqual(['find_plugin_tools', 'use_plugin_tool']);
+    expect(await extraToolNames(new Set(['use_plugin_tool']))).toEqual([
+      'find_plugin_tools',
+      'use_plugin_tool',
+    ]);
+    expect(await extraToolNames(new Set(['gmail__send_email']))).toEqual([
+      'find_plugin_tools',
+      'use_plugin_tool',
+      'gmail__send_email',
+    ]);
   });
 });
 

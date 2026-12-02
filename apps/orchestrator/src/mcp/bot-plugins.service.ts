@@ -399,6 +399,7 @@ export class BotPluginsService implements TurnPluginSource {
     }
     return {
       tools,
+      directTools: bound.map((entry) => entry.tool),
       refusals,
       unavailable,
       servers: active,
