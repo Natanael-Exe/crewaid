@@ -308,8 +308,10 @@ export function buildPersistenceCommitMiddleware(input: {
   readonly limits: TurnLimitAccount;
   readonly checkpointer: RunCheckpointer;
   readonly close: CloseRunBoundary;
+  /** Runs inside the closing `completed` transaction after `saveThread` has persisted the turn. */
+  readonly onComplete?: () => Promise<void>;
 }): ChatMiddleware {
-  const { request, persistence, state, limits, checkpointer, close } = input;
+  const { request, persistence, state, limits, checkpointer, close, onComplete } = input;
   const persistenceMiddleware = withPersistence(persistence.persistence, {
     snapshotStreaming: false,
   });
@@ -369,6 +371,7 @@ export function buildPersistenceCommitMiddleware(input: {
       await close('completed', async () => {
         await checkpointer.checkpointStep(ctx, info.finishReason);
         await persistenceMiddleware.onFinish?.(ctx, info);
+        await onComplete?.();
       });
     },
     async onError(ctx, info) {

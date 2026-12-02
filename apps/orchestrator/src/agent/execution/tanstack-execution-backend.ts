@@ -1,4 +1,10 @@
-import { chat, EventType, RUN_CANCEL_REASON, type ModelMessage, type StreamChunk } from '@tanstack/ai';
+import {
+  chat,
+  EventType,
+  RUN_CANCEL_REASON,
+  type ModelMessage,
+  type StreamChunk,
+} from '@tanstack/ai';
 import {
   createPublicOutputGuard,
   JsonSchema,
@@ -32,6 +38,7 @@ import { tanstackTools } from './tanstack-tools.js';
 import { promptCacheTail } from './prompt-cache.js';
 import { createSessionSummarizer } from './session-summary.js';
 import { reasoningModelOptions } from '../../models/reasoning-policy.js';
+import { resolveCoveredMessageId } from './compaction-state.js';
 import { providerCompaction } from './context-compaction.js';
 import { publicEventWriter } from './ag-ui-events.js';
 import { PrivacyVault, type StreamTokenRehydrator } from './privacy-vault.js';
@@ -143,8 +150,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
     controller: AbortController,
   ): Promise<void> {
     const rawPersistence = await this.deps.openPersistence(request);
-    const vault =
-      process.env['AGENT_PRIVACY_VAULT'] === 'false' ? undefined : new PrivacyVault();
+    const vault = process.env['AGENT_PRIVACY_VAULT'] === 'false' ? undefined : new PrivacyVault();
     // Proxy saveThread once so canonical persistence (including TanStack's own
     // withPersistence hooks) always strips leaked model control tags and
     // resolves vault tokens before sealing at rest, without losing prototype
@@ -224,6 +230,12 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       telemetry: this.deps.telemetry,
       costResolver: this.deps.costResolver,
     });
+    let pendingCompactionCheckpoint:
+      | {
+          readonly compacted: readonly ModelMessage[];
+          readonly coveredMessages: readonly ModelMessage[];
+        }
+      | undefined;
     const persistenceCommit = buildPersistenceCommitMiddleware({
       request,
       persistence,
@@ -231,6 +243,27 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       limits,
       checkpointer,
       close,
+      onComplete: async () => {
+        if (
+          pendingCompactionCheckpoint === undefined ||
+          persistence.saveCompactionState === undefined
+        ) {
+          return;
+        }
+        const throughMessageId = resolveCoveredMessageId(
+          pendingCompactionCheckpoint.coveredMessages,
+          {
+            threadId: request.threadId,
+            runId: request.runId,
+          },
+        );
+        if (throughMessageId === undefined) return;
+        const canonical =
+          vault === undefined
+            ? pendingCompactionCheckpoint.compacted
+            : vault.resolveMessages(pendingCompactionCheckpoint.compacted);
+        await persistence.saveCompactionState({ throughMessageId, compacted: canonical });
+      },
     });
 
     try {
@@ -295,6 +328,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
               this.deps.loadAttachments,
               this.deps.loadSenders,
               vault,
+              () => persistence.readCompactionState?.()?.compacted,
             ),
             // Runs after providerContext so compaction bounds only the provider copy.
             providerCompaction({
@@ -308,6 +342,9 @@ export class TanStackExecutionBackend implements ExecutionBackend {
                       logger: this.deps.logger,
                     }),
                   }),
+              onCheckpoint: (checkpoint) => {
+                pendingCompactionCheckpoint = checkpoint;
+              },
               onCompact: (info) =>
                 this.deps.logger.info?.('turn.context.compacted', {
                   runId: request.runId,
@@ -518,9 +555,7 @@ interface StreamRehydratorRegistry {
   readonly flushToolArgs: (toolCallId: string) => string;
 }
 
-function createStreamRehydratorRegistry(
-  vault: PrivacyVault | undefined,
-): StreamRehydratorRegistry {
+function createStreamRehydratorRegistry(vault: PrivacyVault | undefined): StreamRehydratorRegistry {
   const maskSecrets = process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true';
   const textStreams = new Map<string, StreamTokenRehydrator>();
   const outputGuards = new Map<string, PublicOutputGuard>();
@@ -607,8 +642,7 @@ async function consumeStreamChunk(
           vault === undefined || vault.size === 0
             ? message.content
             : vault.resolveText(message.content, resolveOpts);
-        const cleaned =
-          message.role === 'assistant' ? projectPublicSpeech(rehydrated) : rehydrated;
+        const cleaned = message.role === 'assistant' ? projectPublicSpeech(rehydrated) : rehydrated;
         return cleaned === message.content ? message : { ...message, content: cleaned };
       });
     await append({ ...chunk, messages: filteredMessages });

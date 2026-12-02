@@ -514,8 +514,11 @@ model Conversation {
   createdAt  DateTime       @default(now())
   // D-131: the user has read every BOT message up to here. Null means never
   // marked, which counts every bot message as unread.
-  lastReadAt DateTime?
-  messages   Message[]
+  lastReadAt      DateTime?
+  // D-246: cross-turn compaction checkpoint (CompactionStateSchema), sealed
+  // at rest by `messageSealing` under `conversation.compactionState`.
+  compactionState Json?
+  messages        Message[]
   runs       AgentTurn[]
   interrupts RunInterrupt[]
   dispatches ToolDispatch[]

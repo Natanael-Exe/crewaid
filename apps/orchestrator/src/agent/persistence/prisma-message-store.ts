@@ -5,6 +5,12 @@ import { defineMessageStore, type MessagePage, type MessageStore } from '@tansta
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import {
+  COMPACTION_STATE_VERSION,
+  parsePersistedCompactionState,
+  stripImagesForCheckpoint,
+  type PersistedCompactionState,
+} from '../execution/compaction-state.js';
+import {
   assignTranscriptIds,
   fromTranscriptRow,
   fromTranscriptRowForOperator,
@@ -93,6 +99,13 @@ type Store = MessageStore & {
    * the bot's words after its text was already snapshotted.
    */
   readonly withdraw: (threadId: string, messageId: string) => Promise<void>;
+  /** Cross-turn compaction checkpoint validated during the last `loadThread` call. */
+  readonly readCompactionState: () => PersistedCompactionState | null;
+  /** Persist a new sealed compaction checkpoint on `Conversation.compactionState`. */
+  readonly saveCompactionState: (
+    threadId: string,
+    input: { readonly throughMessageId: string; readonly compacted: readonly ModelMessage[] },
+  ) => Promise<void>;
 };
 
 export function createPrismaMessageStore(
@@ -111,10 +124,19 @@ export function createPrismaMessageStore(
     scope.chain?.chainId == null
       ? {}
       : { chainId: scope.chain.chainId, hopCount: scope.chain.hopCount };
+  // Incremental save tracking: maps messageId -> canonical parts JSON + owner
+  // runId already known to match Postgres for `syncedThreadId`. Only new or
+  // changed messages are queried and decrypted in `saveThread`; `lockOwnedThread`
+  // still fences every save.
+  let syncedThreadId: string | undefined;
+  const syncedParts = new Map<string, { readonly parts: unknown; readonly runId: string | null }>();
+  let loadedCompactionState: PersistedCompactionState | null = null;
+  let loadedCheckpointSequence = 0;
+
   const ownedThread = async (threadId: string) => {
     const thread = await prisma.conversation.findFirst({
       where: { id: threadId, bot: { userId: scope.userId } },
-      select: { id: true, botId: true },
+      select: { id: true, botId: true, compactionState: true },
     });
     return thread;
   };
@@ -122,15 +144,46 @@ export function createPrismaMessageStore(
   /**
    * A turn's input: the conversation as the model reads it. Product rows are
    * dropped and no column travels with a message.
+   *
+   * When a valid `Conversation.compactionState` exists for the current topic,
+   * loads only rows with `sequence > throughSequence` and exposes the compacted
+   * head via `readCompactionState()`.
    */
   const loadForModel = async (threadId: string): Promise<ModelMessage[]> => {
     const thread = await ownedThread(threadId);
-    if (thread === null) return [];
+    if (thread === null) {
+      loadedCompactionState = null;
+      loadedCheckpointSequence = 0;
+      return [];
+    }
     const after = await topicStart(prisma, thread.id);
+    let effectiveAfter = after;
+    loadedCompactionState = null;
+    loadedCheckpointSequence = 0;
+    const candidate = parsePersistedCompactionState(thread.compactionState);
+    if (
+      candidate !== null &&
+      candidate.topicStartSequence === after &&
+      candidate.throughSequence > after
+    ) {
+      const boundary = await prisma.message.findFirst({
+        where: {
+          conversationId: thread.id,
+          id: candidate.throughMessageId,
+          sequence: candidate.throughSequence,
+        },
+        select: { id: true },
+      });
+      if (boundary !== null) {
+        loadedCompactionState = candidate;
+        loadedCheckpointSequence = candidate.throughSequence;
+        effectiveAfter = candidate.throughSequence;
+      }
+    }
     const rows = await prisma.message.findMany({
-      // A `/new` boundary is where the model's conversation starts.
-      // The rows before it stay in the transcript, and a save keeps them.
-      where: { conversationId: thread.id, sequence: { gt: after } },
+      // A `/new` boundary (or valid compaction checkpoint) is where the model's
+      // loaded tail starts. Earlier rows stay in the transcript, and a save keeps them.
+      where: { conversationId: thread.id, sequence: { gt: effectiveAfter } },
       orderBy: { sequence: 'asc' },
       select: {
         id: true,
@@ -142,6 +195,8 @@ export function createPrismaMessageStore(
         createdAt: true,
       },
     });
+    syncedThreadId = thread.id;
+    syncedParts.clear();
     const messages: ModelMessage[] = [];
     for (const row of rows) {
       // An ordering reservation is not output. In particular, it must not
@@ -151,7 +206,10 @@ export function createPrismaMessageStore(
       // A row that cannot be read is not skipped: a save of the shorter list
       // would then look like the thread losing a message.
       if (!read.ok) throw contract(read.violation, `message ${row.id}`);
-      if (read.value !== null) messages.push(read.value);
+      if (read.value !== null) {
+        messages.push(read.value);
+        syncedParts.set(row.id, { parts: row.parts, runId: row.runId });
+      }
     }
     return messages;
   };
@@ -249,85 +307,121 @@ export function createPrismaMessageStore(
   }
 
   const saveThread = async (threadId: string, messages: ModelMessage[]): Promise<void> => {
+    const newlySynced = new Map<
+      string,
+      { readonly parts: unknown; readonly runId: string | null }
+    >();
     await transaction(async (tx) => {
       const thread = await lockOwnedThread(tx, threadId, scope);
       const named = assignTranscriptIds(messages, { threadId, runId: scope.runId });
       if (!named.ok) throw contract(named.violation, 'a message in the save');
 
+      const sameThread = syncedThreadId === threadId;
       const ids = named.value.map((message) => message.id ?? '');
-      const prior = new Map(
-        (
-          await tx.message.findMany({
-            where: { id: { in: ids } },
-            select: {
-              id: true,
-              conversationId: true,
-              runId: true,
-              parts: true,
-              content: true,
-              author: true,
-              fromBotId: true,
-              createdAt: true,
-            },
-          })
-        ).map((row) => [row.id, row]),
-      );
-
+      // Skip querying/decrypting rows already synced in this store with identical
+      // canonical parts and provenance; validate any new or changed rows against DB.
+      const dirty: { readonly message: ModelMessage; readonly id: string }[] = [];
       for (const message of named.value) {
-        const existing = prior.get(message.id ?? '');
-        if (existing !== undefined && existing.conversationId !== threadId) {
-          // Ids are global; one that names another thread's row is never
-          // moved, overwritten or duplicated here.
-          throw new TranscriptStoreError(
-            'CONTRACT_VIOLATION',
-            `message ${existing.id} belongs to another thread`,
-          );
-        }
-        if (existing !== undefined) {
-          const reserved = reservationRole(existing, thread.botId);
-          const previous =
-            reserved === undefined ? fromTranscriptRow(existing, thread.botId) : undefined;
-          if (
-            reserved !== undefined
-              ? reserved !== message.role
-              : !previous?.ok || previous.value === null || previous.value.role !== message.role
-          ) {
-            throw new TranscriptStoreError(
-              'CONTRACT_VIOLATION',
-              'A save cannot change a stored message role.',
-            );
+        const messageId = message.id ?? '';
+        const priorSynced = sameThread ? syncedParts.get(messageId) : undefined;
+        if (priorSynced !== undefined) {
+          const candidate = toTranscriptRow(message, {
+            threadBotId: thread.botId,
+            runId: priorSynced.runId,
+          });
+          if (candidate.ok && isDeepStrictEqual(priorSynced.parts, candidate.value.parts)) {
+            continue;
           }
         }
-        const row = toTranscriptRow(message, {
-          threadBotId: thread.botId,
-          // A stored message keeps the run that wrote it; only a new one is
-          // this run's.
-          runId: existing === undefined ? scope.runId : existing.runId,
-        });
-        if (!row.ok) throw contract(row.violation, `message ${message.id ?? '(unnamed)'}`);
+        dirty.push({ message, id: messageId });
+      }
 
-        if (existing === undefined) {
-          await tx.message.create({
-            data: { conversationId: threadId, ...row.value, ...chainColumns },
+      if (dirty.length > 0) {
+        const dirtyIds = dirty.map((entry) => entry.id);
+        const prior = new Map(
+          (
+            await tx.message.findMany({
+              where: { id: { in: dirtyIds } },
+              select: {
+                id: true,
+                conversationId: true,
+                runId: true,
+                parts: true,
+                content: true,
+                author: true,
+                fromBotId: true,
+                createdAt: true,
+              },
+            })
+          ).map((row) => [row.id, row]),
+        );
+
+        for (const { message, id: messageId } of dirty) {
+          const existing = prior.get(messageId);
+          if (existing !== undefined && existing.conversationId !== threadId) {
+            // Ids are global; one that names another thread's row is never
+            // moved, overwritten or duplicated here.
+            throw new TranscriptStoreError(
+              'CONTRACT_VIOLATION',
+              `message ${existing.id} belongs to another thread`,
+            );
+          }
+          if (existing !== undefined) {
+            const reserved = reservationRole(existing, thread.botId);
+            const previous =
+              reserved === undefined ? fromTranscriptRow(existing, thread.botId) : undefined;
+            if (
+              reserved !== undefined
+                ? reserved !== message.role
+                : !previous?.ok || previous.value === null || previous.value.role !== message.role
+            ) {
+              throw new TranscriptStoreError(
+                'CONTRACT_VIOLATION',
+                'A save cannot change a stored message role.',
+              );
+            }
+          }
+          const ownerRunId = existing === undefined ? scope.runId : existing.runId;
+          const row = toTranscriptRow(message, {
+            threadBotId: thread.botId,
+            // A stored message keeps the run that wrote it; only a new one is
+            // this run's.
+            runId: ownerRunId,
           });
-        } else if (!isDeepStrictEqual(existing.parts, row.value.parts)) {
-          // The body only. Author, sender, run and every product column are
-          // the row's, written once by whoever created it.
-          await tx.message.update({
-            where: { id: existing.id },
-            data: { parts: row.value.parts, content: row.value.content },
+          if (!row.ok) throw contract(row.violation, `message ${message.id ?? '(unnamed)'}`);
+
+          if (existing === undefined) {
+            await tx.message.create({
+              data: { conversationId: threadId, ...row.value, ...chainColumns },
+            });
+          } else if (!isDeepStrictEqual(existing.parts, row.value.parts)) {
+            // The body only. Author, sender, run and every product column are
+            // the row's, written once by whoever created it.
+            await tx.message.update({
+              where: { id: existing.id },
+              data: { parts: row.value.parts, content: row.value.content },
+            });
+          }
+          newlySynced.set(messageId, {
+            parts: row.value.parts,
+            runId: row.value.runId,
           });
         }
       }
 
       // Only rows the model was shown can be missing from its save: the ones
-      // before the newest `/new` boundary were never loaded.
+      // before the newest `/new` boundary or persisted compaction checkpoint were
+      // never loaded.
+      const loadedFloor = Math.max(
+        await topicStart(tx, threadId),
+        sameThread ? loadedCheckpointSequence : 0,
+      );
       const left = await tx.message.count({
         where: {
           conversationId: threadId,
           author: { not: 'SYSTEM' },
           id: { notIn: ids },
-          sequence: { gt: await topicStart(tx, threadId) },
+          sequence: { gt: loadedFloor },
         },
       });
       if (left > 0) {
@@ -340,6 +434,11 @@ export function createPrismaMessageStore(
         });
       }
     });
+    if (syncedThreadId !== threadId) {
+      syncedThreadId = threadId;
+      syncedParts.clear();
+    }
+    for (const [id, fp] of newlySynced) syncedParts.set(id, fp);
   };
 
   const reserve: Store['reserve'] = async (threadId, message) => {
@@ -414,9 +513,41 @@ export function createPrismaMessageStore(
           'Only this run’s reply can be withdrawn.',
         );
     });
+    if (syncedThreadId === threadId) syncedParts.delete(messageId);
   };
 
-  return { ...defineMessageStore({ loadThread, saveThread }), reserve, withdraw };
+  const saveCompactionState: Store['saveCompactionState'] = async (threadId, input) => {
+    if (input.compacted.length === 0) return;
+    await transaction(async (tx) => {
+      await lockOwnedThread(tx, threadId, scope);
+      const boundary = await tx.message.findFirst({
+        where: { conversationId: threadId, id: input.throughMessageId },
+        select: { id: true, sequence: true },
+      });
+      if (boundary === null) return;
+      const topic = await topicStart(tx, threadId);
+      if (boundary.sequence <= topic) return;
+      const payload: PersistedCompactionState = {
+        version: COMPACTION_STATE_VERSION,
+        topicStartSequence: topic,
+        throughSequence: boundary.sequence,
+        throughMessageId: boundary.id,
+        compacted: stripImagesForCheckpoint(input.compacted),
+      };
+      await tx.conversation.update({
+        where: { id: threadId },
+        data: { compactionState: payload as unknown as Prisma.InputJsonValue },
+      });
+    });
+  };
+
+  return {
+    ...defineMessageStore({ loadThread, saveThread }),
+    reserve,
+    withdraw,
+    readCompactionState: () => loadedCompactionState,
+    saveCompactionState,
+  };
 }
 
 /** Only server-authored, run-owned empty rows can represent a reservation. */

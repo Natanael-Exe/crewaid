@@ -761,6 +761,11 @@ export function providerCompaction(input: {
   readonly targetTokens?: number;
   readonly summarize?: SessionSummarizer;
   readonly onCompact?: (info: CompactionReport) => void;
+  /** Called whenever a new compacted rendition is produced, with the covered canonical messages. */
+  readonly onCheckpoint?: (checkpoint: {
+    readonly compacted: readonly ModelMessage[];
+    readonly coveredMessages: readonly ModelMessage[];
+  }) => void;
 }): ChatMiddleware {
   const trigger = input.maxTokens;
   const target = Math.min(input.targetTokens ?? trigger, trigger);
@@ -785,6 +790,10 @@ export function providerCompaction(input: {
         digests: source.map(digest),
         compacted: result.messages,
       };
+      input.onCheckpoint?.({
+        compacted: result.messages,
+        coveredMessages: config.messages,
+      });
       input.onCompact?.({
         before,
         after: totalTokens(result.messages, estimateTokens),

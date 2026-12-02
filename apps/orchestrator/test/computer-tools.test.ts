@@ -537,7 +537,7 @@ describe('screenshot', () => {
     ).toModelOutput({ output, input: {}, toolCallId: 'screenshot-call' } as never);
 
     expect(projected.type).toBe('content');
-    expect(projected.value[0]).toMatchObject({ type: 'file', mediaType: 'image/png' });
+    expect(projected.value[0]).toMatchObject({ type: 'file', mediaType: 'image/jpeg' });
     // §6/M5: an image PART, not base64 buried in a JSON string no model sees.
     expect(JSON.stringify(projected)).toContain(png.toString('base64'));
   });

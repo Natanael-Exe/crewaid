@@ -154,7 +154,7 @@ describe('capture_screen', () => {
       value: Array<{ type: string; mediaType?: string; text?: string }>;
     };
     expect(modelOutput.type).toBe('content');
-    expect(modelOutput.value[0]?.mediaType).toBe('image/png');
+    expect(modelOutput.value[0]?.mediaType).toBe('image/jpeg');
     expect(modelOutput.value[1]?.text).toContain('1280x800');
   });
 
