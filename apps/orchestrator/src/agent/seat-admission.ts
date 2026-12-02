@@ -16,18 +16,23 @@ export const SEAT_TOOL_KINDS: Readonly<Record<string, SeatActionKind | 'observat
   // Acting on what is shown: a click, a field, a key, a pointer, a replay.
   browser_click: 'targeted',
   browser_type: 'targeted',
+  browser_scroll: 'targeted',
+  browser_press_key: 'targeted',
+  browser_select: 'targeted',
   mouse_move: 'targeted',
   mouse_click: 'targeted',
   mouse_scroll: 'targeted',
   keyboard: 'targeted',
   // Acting on the seat without aiming at what is shown.
   browser_navigate: 'untargeted',
+  browser_tabs: 'untargeted',
   // A shell can reach the display.
   shell: 'untargeted',
   // It replaces the seat's browser.
   use_identity: 'exclusive',
   // Looking.
   browser_read: 'observation',
+  browser_wait: 'observation',
   screenshot: 'observation',
   capture_screen: 'observation',
 };

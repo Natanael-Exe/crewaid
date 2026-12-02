@@ -155,6 +155,7 @@ export function buildLifecycleMiddleware(input: {
     },
     async onConfig(ctx) {
       if (ctx.phase !== 'beforeModel') return;
+      request.policy.invalidateCache?.();
       await persistence.assertLive();
       if (request.resume !== undefined && ctx.iteration === 0 && state.carried === 0) {
         await checkpointer.persistCarriedResumeStep(ctx);

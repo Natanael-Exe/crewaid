@@ -31,7 +31,7 @@ describe('M5-BE-04 what the model is told', () => {
     };
   }
 
-  it('registers exactly the four §6/M5 names as built-ins', () => {
+  it('registers the browser built-ins', () => {
     const tools = browserTools();
 
     expect(tools.map((t) => t.name)).toEqual([
@@ -39,6 +39,11 @@ describe('M5-BE-04 what the model is told', () => {
       'browser_read',
       'browser_click',
       'browser_type',
+      'browser_scroll',
+      'browser_press_key',
+      'browser_wait',
+      'browser_select',
+      'browser_tabs',
     ]);
     expect(tools.every((t) => t.behavior.origin.kind === 'builtin')).toBe(true);
     expect(tools.every((t) => t.behavior.failure.kind === 'isolate')).toBe(true);
@@ -122,10 +127,16 @@ describe('M5-BE-04 the four tools reach a real turn', () => {
     expect(registry.names()).toEqual([
       'preview_email',
       'present_visual',
+      'update_plan',
       'browser_navigate',
       'browser_read',
       'browser_click',
       'browser_type',
+      'browser_scroll',
+      'browser_press_key',
+      'browser_wait',
+      'browser_select',
+      'browser_tabs',
       'screenshot',
       'shell',
       'fs_read',
@@ -181,8 +192,13 @@ describe('M5-BE-04 the four tools reach a real turn', () => {
     expect(Object.keys(set).sort()).toEqual([
       'browser_click',
       'browser_navigate',
+      'browser_press_key',
       'browser_read',
+      'browser_scroll',
+      'browser_select',
+      'browser_tabs',
       'browser_type',
+      'browser_wait',
     ]);
     expect(woken).toBe(0);
   });

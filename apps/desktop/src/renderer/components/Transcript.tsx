@@ -1,4 +1,10 @@
-import type { Bot, Json, ProviderExplanation, ToolInfo, WorkflowChainSummary } from '@crewaid/shared';
+import type {
+  Bot,
+  Json,
+  ProviderExplanation,
+  ToolInfo,
+  WorkflowChainSummary,
+} from '@crewaid/shared';
 import { Button, ScrollShadow } from '@heroui/react';
 import { IconArrowLeft } from '@tabler/icons-react';
 import { useEffect, useMemo } from 'react';
@@ -21,6 +27,7 @@ import { Composer } from './composer/Composer';
 import type { ComposerVoice } from './composer/useVoiceCapture';
 import type { PartRenderContext } from './PartRenderer';
 import type { CodingTaskProgress } from '../chat/codingProgress';
+import type { TurnPlanStep } from '../chat/turnPlan';
 import { ApprovalPromptList } from './tools/ApprovalPrompt';
 import { TranscriptRow, type TranscriptWork } from './transcript/MessageGroup';
 import {
@@ -106,6 +113,7 @@ export interface TranscriptProps {
   retryingError?: boolean | undefined;
   approvals?: readonly PendingApproval[] | undefined;
   codingProgress?: ReadonlyMap<string, CodingTaskProgress> | undefined;
+  turnPlan?: readonly TurnPlanStep[] | undefined;
   onApprovalRespond?:
     ((toolCallId: string, approved: boolean, editedArgs?: Json) => void) | undefined;
   onReachTop?: (() => void) | undefined;
@@ -145,6 +153,7 @@ export function Transcript({
   retryingError = false,
   approvals,
   codingProgress,
+  turnPlan,
   onApprovalRespond,
   onReachTop,
   focusMessageId,
@@ -411,6 +420,53 @@ export function Transcript({
             {!writing && activity === undefined && !hasApprovals ? afterMessages : null}
 
             {/* Hidden while an approval prompt is open so the UI never claims the bot is still running. */}
+            {activity !== undefined &&
+            !hasApprovals &&
+            turnPlan !== undefined &&
+            turnPlan.length > 0 ? (
+              <div
+                data-turn-plan
+                className="mb-1.5 rounded-lg border border-border/60 bg-surface/60 px-3 py-2 text-caption"
+              >
+                <div className="mb-1 font-medium text-muted">{t('account.plan')}</div>
+                <ul className="space-y-0.5">
+                  {turnPlan.map((step, index) => (
+                    <li
+                      key={`${String(index)}-${step.title}`}
+                      data-plan-status={step.status}
+                      className="flex items-center gap-2 text-foreground/90"
+                    >
+                      <span
+                        aria-hidden
+                        className={
+                          step.status === 'completed'
+                            ? 'text-success'
+                            : step.status === 'blocked'
+                              ? 'text-danger'
+                              : step.status === 'in_progress'
+                                ? 'text-accent'
+                                : 'text-muted'
+                        }
+                      >
+                        {step.status === 'completed'
+                          ? '✓'
+                          : step.status === 'blocked'
+                            ? '!'
+                            : step.status === 'in_progress'
+                              ? '●'
+                              : '○'}
+                      </span>
+                      <span
+                        className={step.status === 'completed' ? 'text-muted line-through' : ''}
+                      >
+                        {step.title}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
             {activity !== undefined && !hasApprovals ? (
               <WorkingIndicator
                 bot={bot}

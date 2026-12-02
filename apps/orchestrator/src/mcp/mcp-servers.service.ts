@@ -50,6 +50,7 @@ import {
   assertCallableTool,
   attemptWithBearer,
   bounded,
+  buildAttemptDeps,
   buildConnectionDeps,
   closeQuietly,
   combineCallSignal,
@@ -81,6 +82,71 @@ export { McpTimeoutError } from './mcp-helpers.js';
 /** End-to-end bound on handshake, paginated tool listing, and close. */
 const LIST_TOOLS_TIMEOUT_MS = 10_000;
 
+type PooledMcpEntry = {
+  readonly key: string;
+  readonly serverName: string;
+  readonly connection: McpConnection;
+  readonly unauthorized: { seen: boolean };
+};
+
+/**
+ * Per-turn pool of live direct MCP connections (D-247).
+ *
+ * Keeps connections open across multiple tool calls to the same server within
+ * one turn (avoiding repeated TLS + MCP initialize handshakes) while still
+ * evicting immediately on auth/transport failure and closing on turn disposal.
+ */
+export class McpConnectionPool {
+  private readonly entries = new Map<string, PooledMcpEntry>();
+
+  constructor(private readonly logger: Pick<Logger, 'warn'>) {}
+
+  async acquire(
+    serverId: string,
+    key: string,
+  ): Promise<
+    { readonly connection: McpConnection; readonly unauthorized: { seen: boolean } } | undefined
+  > {
+    const existing = this.entries.get(serverId);
+    if (existing === undefined) return undefined;
+    if (existing.key !== key) {
+      await this.evict(serverId);
+      return undefined;
+    }
+    existing.unauthorized.seen = false;
+    return { connection: existing.connection, unauthorized: existing.unauthorized };
+  }
+
+  async store(
+    serverId: string,
+    key: string,
+    serverName: string,
+    connection: McpConnection,
+    unauthorized: { seen: boolean },
+  ): Promise<void> {
+    const existing = this.entries.get(serverId);
+    if (existing !== undefined && existing.connection !== connection) {
+      await closeQuietly(existing.connection, existing.serverName, this.logger);
+    }
+    this.entries.set(serverId, { key, serverName, connection, unauthorized });
+  }
+
+  async evict(serverId: string): Promise<void> {
+    const existing = this.entries.get(serverId);
+    if (existing === undefined) return;
+    this.entries.delete(serverId);
+    await closeQuietly(existing.connection, existing.serverName, this.logger);
+  }
+
+  async closeAll(): Promise<void> {
+    const entries = [...this.entries.values()];
+    this.entries.clear();
+    await Promise.all(
+      entries.map((entry) => closeQuietly(entry.connection, entry.serverName, this.logger)),
+    );
+  }
+}
+
 /**
  * Owns MCP server lifecycle, authorized connections, token renewal, tool-cache
  * refresh, and circuit-breaker strikes. Sole caller of `mcp-credentials.ts`.
@@ -108,6 +174,11 @@ export class McpServersService {
 
   setMcpFetchForTests(impl: typeof fetch | undefined): void {
     this.mcpFetch = impl;
+  }
+
+  /** Creates a turn-scoped pool that reuses direct MCP connections until `closeAll()`. */
+  createTurnPool(): McpConnectionPool {
+    return new McpConnectionPool(this.logger);
   }
 
   // Directory & installation
@@ -303,6 +374,7 @@ export class McpServersService {
     timeoutMs: number,
     signal?: AbortSignal,
     beforeRequest?: () => Promise<void>,
+    pool?: McpConnectionPool,
   ): Promise<CallToolResult> {
     signal?.throwIfAborted();
     const server = await this.findOwned(userId, serverId);
@@ -323,6 +395,7 @@ export class McpServersService {
             (connection) => invokeMcpTool(connection, server.name, toolName, args, callSignal),
             replayAllowed,
             beforeRequest,
+            pool,
           ),
         ),
         timeoutMs,
@@ -331,6 +404,7 @@ export class McpServersService {
       this.strikes.delete(server.id);
       return result;
     } catch (error: unknown) {
+      await pool?.evict(server.id);
       const failure =
         callSignal.aborted && !signal?.aborted ? new McpTimeoutError(timeoutMsg) : error;
       if (!signal?.aborted) await this.recordCallFailure(server, failure);
@@ -462,20 +536,46 @@ export class McpServersService {
   }
 
   /**
-   * Opens a fresh connection per call (so revocation via DELETE takes immediate
-   * effect), renews expiring OAuth bearers, and retries a 401 at most once.
+   * Opens a fresh connection per call (or reuses a turn-scoped pooled connection
+   * after re-checking ownership and status), renews expiring OAuth bearers, and
+   * retries a 401 at most once.
    */
   private async withAuthorizedConnection<T>(
     server: OwnedMcpServer,
     run: (connection: McpConnection) => Promise<T>,
     replayAllowed = true,
     beforeRequest?: () => Promise<void>,
+    pool?: McpConnectionPool,
   ): Promise<T> {
     if (server.backend !== 'DIRECT' || server.url === null || server.transport === null)
       throw new ConflictException('This app does not use an MCP connection.');
     const endpoint = { url: server.url, transport: server.transport };
 
     if (server.authType === 'NONE') {
+      if (pool !== undefined) {
+        const key = `${endpoint.transport}:${endpoint.url}`;
+        const existing = await pool.acquire(server.id, key);
+        if (existing !== undefined) {
+          try {
+            return await run(existing.connection);
+          } catch (error: unknown) {
+            await pool.evict(server.id);
+            throw error;
+          }
+        }
+        const connection = await openMcpConnection(
+          endpoint,
+          buildConnectionDeps(this.mcpFetch, this.resolver),
+        );
+        try {
+          const value = await run(connection);
+          await pool.store(server.id, key, server.name, connection, { seen: false });
+          return value;
+        } catch (error: unknown) {
+          await closeQuietly(connection, server.name, this.logger);
+          throw error;
+        }
+      }
       const connection = await openMcpConnection(
         endpoint,
         buildConnectionDeps(this.mcpFetch, this.resolver),
@@ -494,15 +594,50 @@ export class McpServersService {
       beforeRequest,
     };
 
+    const runWithBearer = async (accessToken: string) => {
+      if (pool === undefined || beforeRequest !== undefined) {
+        return attemptWithBearer(server.name, endpoint, accessToken, run, bearerDeps);
+      }
+      const key = `${endpoint.transport}:${endpoint.url}:${accessToken}`;
+      const existing = await pool.acquire(server.id, key);
+      if (existing !== undefined) {
+        try {
+          const value = await run(existing.connection);
+          if (!existing.unauthorized.seen) return { ok: true as const, value };
+          await pool.evict(server.id);
+          return { ok: false as const, dispatched: true };
+        } catch (error: unknown) {
+          const saw401 = existing.unauthorized.seen;
+          await pool.evict(server.id);
+          if (!saw401) throw error;
+          return { ok: false as const, dispatched: true };
+        }
+      }
+      const unauthorized = { seen: false };
+      let connection: McpConnection | undefined;
+      let dispatched = false;
+      try {
+        connection = await openMcpConnection(
+          { ...endpoint, headers: { authorization: `Bearer ${accessToken}` } },
+          buildAttemptDeps(this.mcpFetch, this.resolver, unauthorized),
+        );
+        dispatched = true;
+        const value = await run(connection);
+        if (!unauthorized.seen) {
+          await pool.store(server.id, key, server.name, connection, unauthorized);
+          return { ok: true as const, value };
+        }
+        await closeQuietly(connection, server.name, this.logger);
+      } catch (error: unknown) {
+        if (connection !== undefined) await closeQuietly(connection, server.name, this.logger);
+        if (!unauthorized.seen) throw error;
+      }
+      return { ok: false as const, dispatched };
+    };
+
     if (server.authType === 'HEADER') {
       const credential = await this.credentialFor(server);
-      const attempt = await attemptWithBearer(
-        server.name,
-        endpoint,
-        credential.accessToken,
-        run,
-        bearerDeps,
-      );
+      const attempt = await runWithBearer(credential.accessToken);
       if (attempt.ok) return attempt.value;
       return this.refuseReauth(
         server,
@@ -518,13 +653,7 @@ export class McpServersService {
     }
 
     for (;;) {
-      const attempt = await attemptWithBearer(
-        server.name,
-        endpoint,
-        credential.accessToken,
-        run,
-        bearerDeps,
-      );
+      const attempt = await runWithBearer(credential.accessToken);
       if (attempt.ok) return attempt.value;
       if (attempt.dispatched && !replayAllowed)
         return this.refuseReauth(

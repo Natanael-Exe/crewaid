@@ -159,6 +159,35 @@
     "valid": { "reference": "r1_e2", "text": "Report" },
     "invalid": { "reference": "r1_e2" }
   },
+  "browser_scroll": {
+    "valid": { "direction": "down", "amount": 4 },
+    "invalid": { "direction": "diagonal" }
+  },
+  "browser_press_key": {
+    "valid": { "key": "Enter" },
+    "invalid": { "key": "" }
+  },
+  "browser_wait": {
+    "valid": { "ms": 500 },
+    "invalid": { "ms": 999999 }
+  },
+  "browser_select": {
+    "valid": { "reference": "r1_e4", "value": "US" },
+    "invalid": { "reference": "r1_e4" }
+  },
+  "browser_tabs": {
+    "valid": { "action": "list" },
+    "invalid": { "action": "open" }
+  },
+  "update_plan": {
+    "valid": {
+      "steps": [
+        { "title": "Inspect schema", "status": "completed" },
+        { "title": "Apply migration", "status": "in_progress" }
+      ]
+    },
+    "invalid": { "steps": [] }
+  },
 
   "search_templates": {
     "valid": {

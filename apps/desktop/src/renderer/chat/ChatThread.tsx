@@ -6,6 +6,7 @@ import type { Message } from '@ag-ui/core';
 import type { ChatInterrupt } from './crewaidChat';
 import { TargetRunChangedError } from './crewaidChat';
 import type { CodingTaskProgress } from './codingProgress';
+import type { TurnPlanStep } from './turnPlan';
 import {
   ApprovalBindingSchema,
   ToolApprovalRequestSchema,
@@ -66,6 +67,7 @@ export type ChatThreadView = {
   readonly retry?: (() => void) | undefined;
   readonly approvals: readonly PendingApproval[];
   readonly codingProgress: ReadonlyMap<string, CodingTaskProgress>;
+  readonly turnPlan: readonly TurnPlanStep[];
   readonly respondToApproval: (toolCallId: string, approved: boolean, editedArgs?: Json) => void;
   /** The stored message's id once it is admitted; null when it was refused. */
   readonly send: (
@@ -631,6 +633,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     ...(chat.canRetry ? { retry } : {}),
     approvals,
     codingProgress: chat.codingProgress,
+    turnPlan: chat.turnPlan,
     respondToApproval,
     send,
     sendQueued,

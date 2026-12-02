@@ -414,7 +414,9 @@ function AppShell({ session }: { session: LaunchSession }) {
             if (match !== undefined) {
               nav.openDeliverable(match, false);
             } else {
-              setBotActionFailure(t('visuals.handoff.unavailableArtifact', { label: target.label }));
+              setBotActionFailure(
+                t('visuals.handoff.unavailableArtifact', { label: target.label }),
+              );
             }
           })
           .catch(() => {
@@ -808,6 +810,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     }}
                     approvals={view.approvals}
                     codingProgress={view.codingProgress}
+                    turnPlan={view.turnPlan}
                     onApprovalRespond={view.respondToApproval}
                     onReachTop={view.loadOlder}
                     focusMessageId={view.resolvedFocusMessageId}

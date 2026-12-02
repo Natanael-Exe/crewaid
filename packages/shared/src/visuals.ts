@@ -470,6 +470,100 @@ export const PresentVisualInputSchema = z
   .strict();
 export type PresentVisualInput = z.infer<typeof PresentVisualInputSchema>;
 
+/**
+ * Compact provider-facing JSON Schema (~1.9 KB vs ~7.4 KB expanded discriminated
+ * union) sent to model APIs on every turn. Runtime validation still enforces the
+ * full strict `PresentVisualInputSchema` Zod contract.
+ */
+export const PRESENT_VISUAL_JSON_SCHEMA: Readonly<Record<string, unknown>> = {
+  type: 'object',
+  required: ['blocks'],
+  additionalProperties: false,
+  properties: {
+    title: { type: 'string' },
+    subtitle: { type: 'string' },
+    blocks: {
+      type: 'array',
+      minItems: 1,
+      maxItems: VISUAL_MAX_BLOCKS,
+      description:
+        'Blocks by kind: metrics({items:[{label,value,delta?,trend?,note?,sparkline?}]}), ' +
+        'chart({chartType:"bar"|"hbar"|"line"|"area"|"donut",unit?,stacked?,x?,series?:[{name,y}],source?}), ' +
+        'table({cols?,rows?,align?,source?}), ' +
+        'comparison({options:[{name,badge?,highlight?,summary?,pros?,cons?}],criteria?:[{label,values}]}), ' +
+        'timeline({items:[{date,title,detail?,status?}]}), ' +
+        'callout({tone:"info"|"success"|"warning"|"danger",title,body,points?}), ' +
+        'handoff({outcome,revision?,readyToReview?,stillOpen?,waitingOnYou?}), ' +
+        'checks({items:[{label,result?,status?}]}), ' +
+        'diff({path,diff,language?}).',
+      items: {
+        type: 'object',
+        required: ['kind'],
+        properties: {
+          kind: {
+            type: 'string',
+            enum: [
+              'metrics',
+              'chart',
+              'table',
+              'comparison',
+              'timeline',
+              'callout',
+              'handoff',
+              'checks',
+              'diff',
+            ],
+          },
+          title: { type: 'string' },
+          items: { type: 'array', items: { type: 'object' } },
+          chartType: { type: 'string', enum: ['bar', 'hbar', 'line', 'area', 'donut'] },
+          unit: { type: 'string' },
+          stacked: { type: 'boolean' },
+          x: { type: 'array', items: { type: 'string' } },
+          series: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['name', 'y'],
+              properties: {
+                name: { type: 'string' },
+                y: { type: 'array', items: { type: ['number', 'null'] } },
+              },
+            },
+          },
+          cols: { type: 'array', items: { type: 'string' } },
+          rows: { type: 'array', items: { type: 'array' } },
+          align: { type: 'array', items: { type: 'string', enum: ['l', 'c', 'r'] } },
+          source: {
+            type: 'object',
+            required: ['file'],
+            properties: {
+              file: { type: 'string' },
+              x: { type: 'string' },
+              y: { type: 'array', items: { type: 'string' } },
+              cols: { type: 'array', items: { type: 'string' } },
+              limit: { type: 'integer' },
+            },
+          },
+          options: { type: 'array', items: { type: 'object' } },
+          criteria: { type: 'array', items: { type: 'object' } },
+          tone: { type: 'string', enum: ['info', 'success', 'warning', 'danger'] },
+          body: { type: 'string' },
+          points: { type: 'array', items: { type: 'string' } },
+          outcome: { type: 'string' },
+          revision: { type: 'integer' },
+          readyToReview: { type: 'array', items: { type: 'object' } },
+          stillOpen: { type: 'array', items: { type: 'object' } },
+          waitingOnYou: { type: 'array', items: { type: 'object' } },
+          path: { type: 'string' },
+          language: { type: 'string' },
+          diff: { type: 'string' },
+        },
+      },
+    },
+  },
+};
+
 /** Tool result stored only when at least one block used a workspace `source` file. */
 export const VisualResolvedOutputSchema = z
   .object({
@@ -762,7 +856,12 @@ export function formatVisualSummary(payload: VisualPayload): string {
           lines.push('', 'Ready to review:');
           for (const item of block.readyToReview) {
             const ver = item.version !== undefined ? ` (v${item.version})` : '';
-            const tag = item.status === 'unpublished' ? ' [Unpublished]' : item.status === 'superseded' ? ' [Superseded]' : '';
+            const tag =
+              item.status === 'unpublished'
+                ? ' [Unpublished]'
+                : item.status === 'superseded'
+                  ? ' [Superseded]'
+                  : '';
             const owner = item.owner !== undefined ? ` — ${item.owner}` : '';
             lines.push(`• ${item.label}${ver}${tag}${owner}`);
           }

@@ -47,6 +47,11 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
     label: 'Present visual',
     summary: 'Shows interactive charts, metrics, comparisons or tables in chat.',
   },
+  update_plan: {
+    alias: 'plan',
+    label: 'Update plan',
+    summary: 'Updates the live step checklist shown during multi-step work.',
+  },
   // The browser
   browser_navigate: {
     alias: 'open-page',
@@ -67,6 +72,31 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
     alias: 'type-on-page',
     label: 'Type on the page',
     summary: 'Fills an editable field from the latest page snapshot.',
+  },
+  browser_scroll: {
+    alias: 'scroll-page',
+    label: 'Scroll the page',
+    summary: 'Scrolls the browser viewport or a container element.',
+  },
+  browser_press_key: {
+    alias: 'press-key',
+    label: 'Press a key in browser',
+    summary: 'Presses a keyboard key or shortcut inside the browser.',
+  },
+  browser_wait: {
+    alias: 'wait-page',
+    label: 'Wait for page',
+    summary: 'Waits for text, an element, or a short delay in the browser.',
+  },
+  browser_select: {
+    alias: 'select-option',
+    label: 'Select an option',
+    summary: 'Selects an option in a dropdown from the latest page snapshot.',
+  },
+  browser_tabs: {
+    alias: 'browser-tabs',
+    label: 'Manage browser tabs',
+    summary: 'Lists, switches, or closes tabs in the bot’s browser.',
   },
   screenshot: {
     alias: 'page-shot',
@@ -115,7 +145,7 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
   shell: {
     alias: 'run-command',
     label: 'Run a command',
-    summary: 'Runs a shell command on the bot’s computer — always asks first.',
+    summary: 'Runs a shell command on the bot’s computer.',
   },
   fs_read: {
     alias: 'read-file',
@@ -145,7 +175,8 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
   process_start: {
     alias: 'start-process',
     label: 'Start a background process',
-    summary: 'Starts a managed background command (such as a dev server or long test run) — always asks first.',
+    summary:
+      'Starts a managed background command (such as a dev server or long test run) — always asks first.',
   },
   process_output: {
     alias: 'process-output',
@@ -165,12 +196,14 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
   list_local_connectors: {
     alias: 'local-connectors',
     label: 'List local connectors',
-    summary: 'Lists paired local repositories connected from your machine and their available coding harnesses.',
+    summary:
+      'Lists paired local repositories connected from your machine and their available coding harnesses.',
   },
   local_code_task: {
     alias: 'local-code-task',
     label: 'Run a local coding task',
-    summary: 'Delegates a coding task to a local harness on your machine via a paired connector — always asks first.',
+    summary:
+      'Delegates a coding task to a local harness on your machine via a paired connector — always asks first.',
   },
 
   // The team

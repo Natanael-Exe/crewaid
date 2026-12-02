@@ -1,6 +1,8 @@
 import type { ToolSandboxSession } from '@crewaid/sandbox-core';
 import {
+  JsonSchemaObjectSchema,
   NativeToolInputs,
+  PRESENT_VISUAL_JSON_SCHEMA,
   VISUAL_INLINE_ACK,
   VisualResolvedOutputSchema,
   hasVisualSource,
@@ -9,7 +11,7 @@ import {
   type VisualResolvedOutput,
   type VisualSourceResolvedBlock,
 } from '@crewaid/shared';
-import { tool } from './tool-contract.js';
+import { tool, type JsonToolSchema } from './tool-contract.js';
 import { OBSERVING_BUILTIN, type RegisteredTool, type ToolContext } from './tool-registry.js';
 import {
   parseVisualDataset,
@@ -34,6 +36,11 @@ function displayFilename(resolvedPath: string): string {
  * the file is size-checked and parsed server-side into a durable resolved
  * snapshot so the visual still renders after sandbox teardown.
  */
+const presentVisualToolSchema: JsonToolSchema<PresentVisualInput> = {
+  jsonSchema: JsonSchemaObjectSchema.parse(PRESENT_VISUAL_JSON_SCHEMA),
+  parse: (input) => NativeToolInputs.present_visual.parseAsync(input),
+};
+
 export function visualTools(): RegisteredTool[] {
   return [
     {
@@ -46,7 +53,7 @@ export function visualTools(): RegisteredTool[] {
             'sortable tables, side-by-side comparisons, timelines, callouts, completed-step checks, ' +
             'or structured handoffs). Bundle related blocks into one call, use columnar arrays ' +
             'for inline data, or pass `source` to plot a workspace CSV/TSV or JSON array directly.',
-          inputSchema: NativeToolInputs.present_visual,
+          inputSchema: presentVisualToolSchema,
           execute: async (input: PresentVisualInput): Promise<string | VisualResolvedOutput> => {
             if (!hasVisualSource(input)) {
               return VISUAL_INLINE_ACK;

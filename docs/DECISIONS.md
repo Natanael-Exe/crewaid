@@ -10400,3 +10400,32 @@ Completes the persistence and payload half of Phase 1 compaction (PR 1.2b):
 - **Compressed screenshots.** Browser (`screenshot`) and desktop (`capture_screen`) captures encode
   as JPEG quality 80 (`image/jpeg`), cutting DB and provider payload sizes ~5–15× while preserving
   `image/png` fallback projection for historical rows written before this change.
+
+## D-247 — Role-scoped tools, compact visual schema, browser ergonomics, live turn plans, and latency pooling (2026-12-01)
+
+**Status:** accepted · **Builds on:** D-094, D-113, D-244, D-245, D-246
+
+Completes Phase 1 harness efficiency and tool ergonomics (PR 1.3):
+
+- **Role-scoped built-in tools.** `search_templates`, `read_template`, `install_template`, `create_bot`,
+  `edit_bot`, and `delete_bot` declare `mainOnly: true` and are omitted by `ToolRegistry.resolveFor`
+  for non-`MAIN` bots, trimming 6 unused definitions from every specialist turn.
+- **Compact provider JSON Schema for `present_visual`.** `visual-tools.ts` exposes a compact (~2 KB vs
+  ~7.4 KB) Draft-07 JSON Schema (`PRESENT_VISUAL_JSON_SCHEMA`) to model providers while preserving
+  full strict Zod validation (`PresentVisualInputSchema`) at runtime and policy time.
+- **Tighter system prompt & AXTree-first browser guidance.** Trims ~30% of static prose in
+  `agent-instructions.ts` while retaining all identity, anti-sycophancy, and prompt-injection anchors,
+  steering web tasks to `browser_read` + compact refs first and desktop capture for resistant targets.
+- **Browser ergonomics & compact refs.** Shortens snapshot refs to `r<rev>_<native>` (still scoped per
+  `BrowserPage` instance, revision, and seat epoch so stale refs fail closed with `STALE_REFERENCE`),
+  adds pagination/filtering (`selector`, `startLine`, `interactiveOnly`) to `browser_read`, optional
+  `readAfter` on navigation/click/type, and five primitives (`browser_scroll`, `browser_press_key`,
+  `browser_wait`, `browser_select`, `browser_tabs`).
+- **Live turn checklist (`update_plan`).** Adds a contained `update_plan` tool emitting AG-UI `CUSTOM`
+  event `crewaid.turn.plan` for Desktop rendering and pinning the active checklist into the ephemeral
+  `promptCacheTail` (after the rolling cache breakpoint, never mutating the cached prefix or history).
+- **Latency pooling & serialization.** Parallelizes turn pre-flight reads (`memory`, `teammates`,
+  `plugins`, `connectors`), caches `PolicyState` within a short single-step window (bypassed on
+  `prepare`, `answer`, and `fence` rechecks), pools direct MCP connections per turn, caches Composio
+  `verifyActive` checks for 60s with a 3-strike circuit breaker, and serializes mutating seat/file tool
+  calls per turn while keeping read-only tools parallel.
