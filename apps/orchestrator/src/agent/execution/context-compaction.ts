@@ -387,8 +387,7 @@ function buildSemanticStub(
     }
     case 'shell': {
       const command = readStringArg(args, 'command');
-      const cmdPart =
-        command === null ? '' : ` ${JSON.stringify(previewInline(command))}`;
+      const cmdPart = command === null ? '' : ` ${JSON.stringify(previewInline(command))}`;
       const status = text === null ? { label: null, failed: false } : inspectShellResult(text);
       const detail = status.label === null ? size : `${status.label}, ${size}`;
       const header = `[earlier shell${cmdPart} (${detail}) cleared`;
@@ -405,8 +404,7 @@ function buildSemanticStub(
           : inspectProcessOutput(args, text);
       const idPart =
         inspected.processId === null ? '' : ` ${previewInline(inspected.processId, 40)}`;
-      const detail =
-        inspected.status.label === null ? size : `${inspected.status.label}, ${size}`;
+      const detail = inspected.status.label === null ? size : `${inspected.status.label}, ${size}`;
       const header = `[earlier process_output${idPart} (${detail}) cleared`;
       if (options.includeFailureTail && inspected.status.failed && text !== null) {
         const tail = extractTail(text);
@@ -419,8 +417,7 @@ function buildSemanticStub(
       const startedId = STARTED_PROCESS_RE.exec(firstLine)?.[1] ?? null;
       const command = readStringArg(args, 'command');
       const idPart = startedId === null ? '' : ` ${startedId}`;
-      const cmdPart =
-        command === null ? '' : ` ${JSON.stringify(previewInline(command, 60))}`;
+      const cmdPart = command === null ? '' : ` ${JSON.stringify(previewInline(command, 60))}`;
       return `[earlier process_start${idPart}${cmdPart} cleared (${size})]`;
     }
     case 'process_stop': {
@@ -572,8 +569,7 @@ function clearOlderToolResults(): CompactionStrategy {
       if (message === undefined) continue;
       if (isClearedStub(message.content)) continue;
 
-      const meta =
-        message.toolCallId === undefined ? undefined : callsById.get(message.toolCallId);
+      const meta = message.toolCallId === undefined ? undefined : callsById.get(message.toolCallId);
       if (
         meta !== undefined &&
         PRESERVED_RECEIPT_TOOLS.has(meta.name) &&
@@ -619,8 +615,7 @@ function escalateToolClearing(): CompactionStrategy {
       if (message === undefined) continue;
       if (isClearedStub(message.content)) continue;
 
-      const meta =
-        message.toolCallId === undefined ? undefined : callsById.get(message.toolCallId);
+      const meta = message.toolCallId === undefined ? undefined : callsById.get(message.toolCallId);
       if (
         meta !== undefined &&
         PRESERVED_RECEIPT_TOOLS.has(meta.name) &&
@@ -688,7 +683,10 @@ function dedupeBrowserSnapshots(): CompactionStrategy {
       const call = callsById.get(message?.toolCallId ?? '');
       if (call?.name !== 'browser_read' || message === undefined) continue;
       if (isClearedStub(message.content)) continue;
-      if (typeof message.content === 'string' && isRefusalOrFailure('browser_read', message.content))
+      if (
+        typeof message.content === 'string' &&
+        isRefusalOrFailure('browser_read', message.content)
+      )
         continue;
       snapshots.push(index);
     }
@@ -770,19 +768,18 @@ export function providerCompaction(input: {
   return {
     name: 'crewaid-compaction',
     async onConfig(ctx, config) {
-      if (ctx.phase === 'init') return;
+      if (ctx.phase !== 'beforeModel') return;
       const source = config.providerMessages ?? config.messages;
-      const reused = checkpoint !== undefined && covers(checkpoint, source) ? checkpoint : undefined;
+      const reused =
+        checkpoint !== undefined && covers(checkpoint, source) ? checkpoint : undefined;
       const working =
-        reused === undefined
-          ? source
-          : [...reused.compacted, ...source.slice(reused.sourceCount)];
+        reused === undefined ? source : [...reused.compacted, ...source.slice(reused.sourceCount)];
       const before = totalTokens(working, estimateTokens);
       if (before <= trigger) {
         return reused === undefined ? undefined : { providerMessages: working };
       }
 
-      const result = await compactTo(working, target, input.summarize, ctx.signal);
+      const result = await compactTo(working, trigger, target, input.summarize, ctx.signal);
       checkpoint = {
         sourceCount: source.length,
         digests: source.map(digest),
@@ -815,29 +812,44 @@ function digest(message: ModelMessage): string {
 
 async function compactTo(
   messages: readonly ModelMessage[],
+  trigger: number,
   target: number,
   summarize: SessionSummarizer | undefined,
   signal: AbortSignal | undefined,
 ): Promise<{ readonly messages: ModelMessage[]; readonly summarized: boolean }> {
   const ctx: CompactionContext = { maxTokens: target, estimate: estimateTokens };
   const cleared = (await clearToolOutput(messages, ctx)) ?? [...messages];
-  if (totalTokens(cleared, estimateTokens) <= target) {
+  const clearedTokens = totalTokens(cleared, estimateTokens);
+  if (clearedTokens <= target) {
     return { messages: cleared, summarized: false };
   }
   if (summarize !== undefined) {
     const summarized = await summarizeHead(cleared, target, summarize, signal);
-    if (summarized !== null) return { messages: summarized, summarized: true };
+    if (summarized !== null) {
+      const summarizedTokens = totalTokens(summarized, estimateTokens);
+      if (summarizedTokens < clearedTokens && summarizedTokens <= trigger) {
+        return { messages: summarized, summarized: true };
+      }
+      // Summary still exceeds the trigger (or failed to shrink): fall back to
+      // eviction so compaction always re-establishes hysteresis headroom.
+      const base = summarizedTokens < clearedTokens ? summarized : cleared;
+      return { messages: (await evictWithMarker(base, ctx)) ?? base, summarized: false };
+    }
   }
   return { messages: (await evictWithMarker(cleared, ctx)) ?? cleared, summarized: false };
 }
 
+/** Upper bound on a handoff summary so a rambling utility model cannot blow the budget. */
+const MAX_SUMMARY_CHARS = 8_000;
+
 /**
  * Replace the oldest messages with one `<session_state>` row.
  *
- * Keeps about half the target verbatim from the end, cut where a user turn
- * begins — a tool result is never kept without the call it answers, and the
- * summary never ends mid tool pair. Returns null when there is nothing to
- * summarize or the summarizer fails, so the caller falls back to eviction.
+ * Keeps about half the target verbatim from the end, preferring a user-turn
+ * boundary and falling back to any safe assistant boundary (zero pending tool
+ * calls) so long single-turn tool loops still summarize instead of dropping
+ * history. Returns null when there is nothing to summarize or the summarizer
+ * fails, so the caller falls back to eviction.
  */
 async function summarizeHead(
   messages: readonly ModelMessage[],
@@ -859,6 +871,10 @@ async function summarizeHead(
     return null;
   }
   if (summary === '') return null;
+  const maxChars = Math.min(MAX_SUMMARY_CHARS, Math.max(1_000, target * 2));
+  if (summary.length > maxChars) {
+    summary = `${summary.slice(0, maxChars - 1).trimEnd()}…`;
+  }
   return [
     {
       role: 'user',
@@ -882,19 +898,57 @@ function isSessionState(message: ModelMessage): boolean {
 }
 
 /**
- * The index the kept tail starts at: the latest user turn (not a tool result)
- * whose suffix fits `keepTokens`, or the earliest user turn after the first
- * message when even one turn does not fit.
+ * The index the kept tail starts at: prefers the latest safe `user` boundary
+ * whose suffix fits `keepTokens`, and falls back to safe `assistant` step
+ * boundaries (where no prior tool call is still awaiting its result) so long
+ * single-turn agent loops can still summarize without splitting a tool pair.
  */
 function keepFrom(messages: readonly ModelMessage[], keepTokens: number): number {
+  const safeUser = new Set<number>();
+  const safeAssistant = new Set<number>();
+  const pendingCalls = new Set<string>();
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message === undefined) continue;
+    if (index > 0 && pendingCalls.size === 0) {
+      if (message.role === 'user') safeUser.add(index);
+      else if (message.role === 'assistant') safeAssistant.add(index);
+    }
+    if (message.role === 'assistant') {
+      for (const call of message.toolCalls ?? []) pendingCalls.add(call.id);
+    } else if (message.role === 'tool' && message.toolCallId !== undefined) {
+      pendingCalls.delete(message.toolCallId);
+    }
+  }
+
+  // Prefer a user-turn cut when one fits inside `keepTokens`.
+  const userCut = pickCut(messages, keepTokens, safeUser, true);
+  if (userCut !== -1) return userCut;
+
+  // Otherwise allow any safe user or assistant step boundary (including inside
+  // a single-turn multi-step tool loop), keeping the suffix within `keepTokens`
+  // when possible or falling back to the latest safe boundary.
+  const anySafe = new Set<number>([...safeUser, ...safeAssistant]);
+  return pickCut(messages, keepTokens, anySafe, false);
+}
+
+function pickCut(
+  messages: readonly ModelMessage[],
+  keepTokens: number,
+  candidates: ReadonlySet<number>,
+  requireFit: boolean,
+): number {
   let suffix = 0;
   let best = -1;
   for (let index = messages.length - 1; index > 0; index -= 1) {
     const message = messages[index];
     if (message === undefined) continue;
     suffix += estimateTokens(message);
-    if (message.role !== 'user') continue;
-    if (suffix > keepTokens && best !== -1) break;
+    if (!candidates.has(index)) continue;
+    if (suffix > keepTokens) {
+      if (best !== -1 || requireFit) break;
+      return index;
+    }
     best = index;
   }
   return best;

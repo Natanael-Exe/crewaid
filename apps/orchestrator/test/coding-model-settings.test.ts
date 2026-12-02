@@ -133,6 +133,38 @@ describe('ProviderConnectionsService codingModelId & reference integrity', () =>
     await expect(serviceBothRef.removeModel(USER, MODEL_CODER)).rejects.toThrow(
       /still your default and coding model/,
     );
+
+    // Case 4: referenced by UserSettings.utilityModelId alone
+    const serviceUtilityRef = makeService({
+      providerModel,
+      bot: { findMany: vi.fn().mockResolvedValue([]) },
+      userSettings: {
+        findFirst: vi.fn().mockResolvedValue({
+          defaultModelId: null,
+          codingModelId: null,
+          utilityModelId: MODEL_CODER,
+        }),
+      },
+    });
+    await expect(serviceUtilityRef.removeModel(USER, MODEL_CODER)).rejects.toThrow(
+      /still your utility model/,
+    );
+
+    // Case 5: referenced by all three settings slots
+    const serviceAllRef = makeService({
+      providerModel,
+      bot: { findMany: vi.fn().mockResolvedValue([]) },
+      userSettings: {
+        findFirst: vi.fn().mockResolvedValue({
+          defaultModelId: MODEL_CODER,
+          codingModelId: MODEL_CODER,
+          utilityModelId: MODEL_CODER,
+        }),
+      },
+    });
+    await expect(serviceAllRef.removeModel(USER, MODEL_CODER)).rejects.toThrow(
+      /still your default, coding and utility model/,
+    );
   });
 });
 

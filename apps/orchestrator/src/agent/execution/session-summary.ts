@@ -34,6 +34,9 @@ const MESSAGE_CHARS = 2_000;
 /** The most transcript one summary call is sent; older text goes first. */
 const TRANSCRIPT_CHARS = 80_000;
 
+/** Default ceiling for one background summary call before falling back to eviction. */
+const DEFAULT_SUMMARY_TIMEOUT_MS = 20_000;
+
 /**
  * A `SessionSummarizer` on the account's utility model.
  *
@@ -46,13 +49,28 @@ const TRANSCRIPT_CHARS = 80_000;
 export function createSessionSummarizer(input: {
   readonly resolve: () => Promise<ResolvedTextModel>;
   readonly logger?: Pick<StructuredLogger, 'warn'> | undefined;
+  readonly timeoutMs?: number | undefined;
 }): SessionSummarizer {
+  const timeoutMs = input.timeoutMs ?? DEFAULT_SUMMARY_TIMEOUT_MS;
   return async (head, signal) => {
     try {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new Error('summary call aborted before start');
+      }
       const model = await input.resolve();
       const controller = new AbortController();
       const forward = () => controller.abort(signal?.reason);
-      signal?.addEventListener('abort', forward, { once: true });
+      if (signal?.aborted) {
+        controller.abort(signal.reason);
+      } else {
+        signal?.addEventListener('abort', forward, { once: true });
+      }
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => controller.abort(new Error('summary call timed out')), timeoutMs)
+          : undefined;
       try {
         let text = '';
         for await (const chunk of chat({
@@ -64,10 +82,19 @@ export function createSessionSummarizer(input: {
           ...reasoningModelOptions(model, 'utility'),
         })) {
           if (chunk.type === EventType.TEXT_MESSAGE_CONTENT) text += chunk.delta;
-          if (chunk.type === EventType.RUN_ERROR) throw new Error('summary call failed');
+          if (chunk.type === EventType.RUN_ERROR) {
+            const detail = chunk.error?.message ?? chunk.message ?? 'summary call failed';
+            throw new Error(detail);
+          }
+        }
+        if (controller.signal.aborted) {
+          throw controller.signal.reason instanceof Error
+            ? controller.signal.reason
+            : new Error('summary call aborted');
         }
         return text;
       } finally {
+        if (timer !== undefined) clearTimeout(timer);
         signal?.removeEventListener('abort', forward);
       }
     } catch (error) {

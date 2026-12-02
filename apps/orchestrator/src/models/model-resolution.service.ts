@@ -169,15 +169,20 @@ export class ModelResolutionService {
 
     const planned = this.included?.utilityUpstreamModelId;
     if (planned !== undefined) {
-      await this.included?.ensureFor(userId);
-      const row = await this.prisma.providerModel.findFirst({
-        where: {
-          upstreamModelId: planned,
-          connection: { userId, kind: 'CREWAID', state: 'ACTIVE' },
-        },
-        select: { id: true },
-      });
-      if (row !== null) return this.resolveText(userId, row.id);
+      try {
+        await this.included?.ensureFor(userId);
+        const row = await this.prisma.providerModel.findFirst({
+          where: {
+            upstreamModelId: planned,
+            connection: { userId, kind: 'CREWAID', state: 'ACTIVE' },
+          },
+          select: { id: true },
+        });
+        if (row !== null) return await this.resolveText(userId, row.id);
+      } catch {
+        // An exhausted plan allowance or unavailable included connection falls
+        // back to the account's own default model instead of failing summaries.
+      }
     }
     return this.resolveText(userId, MODEL_REF_DEFAULT);
   }

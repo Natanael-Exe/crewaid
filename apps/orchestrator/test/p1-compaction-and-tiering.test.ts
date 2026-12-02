@@ -14,7 +14,12 @@ import {
   renderTranscript,
   SESSION_STATE_PROMPT,
 } from '../src/agent/execution/session-summary.js';
-import type { ResolvedTextModel } from '../src/models/model-resolution.service.js';
+import {
+  ModelResolutionService,
+  type ResolvedTextModel,
+} from '../src/models/model-resolution.service.js';
+import type { CredentialService } from '../src/providers/credential.service.js';
+import type { PrismaService } from '../src/prisma/prisma.service.js';
 
 import {
   estimateTokens,
@@ -241,6 +246,65 @@ describe('PR 1.2 — session state instead of amnesia', () => {
     expect(JSON.stringify(out)).toContain('earlier message(s) omitted');
     expect(total(out)).toBeLessThanOrEqual(6_000);
   });
+
+  it('summarizes long single-turn tool loops at safe assistant boundaries without splitting tool pairs', async () => {
+    const summarize = vi.fn<SessionSummarizer>(
+      async () => 'Goal: refactor auth. Completed steps 0..14.',
+    );
+    // Single opening user message followed by 20 assistant/tool steps (no second user message).
+    const singleTurn: ModelMessage[] = [
+      { role: 'user', content: 'Goal: refactor the auth module cleanly.' },
+      ...Array.from({ length: 20 }, (_, i): ModelMessage[] => {
+        const id = `step_${String(i)}`;
+        return [
+          {
+            role: 'assistant',
+            content: words(180, `plan${String(i)}_`),
+            toolCalls: [{ id, type: 'function', function: { name: 'fs_write', arguments: '{}' } }],
+          },
+          { role: 'tool', toolCallId: id, content: `wrote file_${String(i)}.ts` },
+        ];
+      }).flat(),
+    ];
+    expect(total(singleTurn)).toBeGreaterThan(6_000);
+    const out = await step(
+      providerCompaction({ maxTokens: 6_000, targetTokens: 3_500, summarize }),
+      singleTurn,
+    );
+    expect(summarize).toHaveBeenCalledTimes(1);
+    expect(out[0]?.role).toBe('user');
+    expect(String(out[0]?.content)).toContain('<session_state>');
+    expect(out[1]?.role).toBe('assistant');
+    expect(pairsIntact(out)).toBe(true);
+    expect(total(out)).toBeLessThanOrEqual(3_500);
+  });
+
+  it('caps runaway summaries and guarantees output stays under the compaction trigger', async () => {
+    const summarize = vi.fn<SessionSummarizer>(async () => 'z'.repeat(40_000));
+    const out = await step(
+      providerCompaction({ maxTokens: 6_000, targetTokens: 3_500, summarize }),
+      talk(20),
+    );
+    expect(total(out)).toBeLessThanOrEqual(6_000);
+    expect(String(out[0]?.content).length).toBeLessThan(9_000);
+  });
+
+  it('ignores non-beforeModel phases such as structuredOutput', async () => {
+    const summarize = vi.fn<SessionSummarizer>(async () => 'state');
+    const middleware = providerCompaction({ maxTokens: 1_000, targetTokens: 600, summarize });
+    const structuredCtx = {
+      phase: 'structuredOutput',
+      threadId: 't',
+      emitCustomEvent: () => undefined,
+    };
+    const out = await middleware.onConfig?.(structuredCtx as never, {
+      messages: talk(20),
+      systemPrompts: [],
+      tools: [],
+    });
+    expect(out).toBeUndefined();
+    expect(summarize).not.toHaveBeenCalled();
+  });
 });
 
 describe('PR 1.2 — reasoning effort by turn', () => {
@@ -411,5 +475,117 @@ describe('PR 1.2 — the session summary call', () => {
     expect(transcript.length).toBeLessThan(100_000);
     expect(transcript).toContain('Goal: the opening request.');
     expect(transcript).toContain('long79_0');
+  });
+
+  it('fails immediately without resolving a model when the signal is already aborted', async () => {
+    const resolve = vi.fn(async () => utility(new Recorder('unused')));
+    const summarize = createSessionSummarizer({ resolve });
+    const controller = new AbortController();
+    controller.abort(new Error('turn cancelled'));
+    await expect(summarize([{ role: 'user', content: 'x' }], controller.signal)).rejects.toThrow(
+      'turn cancelled',
+    );
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('aborts a stalled summary call after timeoutMs and surfaces provider RUN_ERROR detail', async () => {
+    class StallingAdapter extends BaseTextAdapter<
+      'stall',
+      Record<string, unknown>,
+      readonly ['text'],
+      never
+    > {
+      readonly name = 'stall';
+      constructor() {
+        super({}, 'stall');
+      }
+      async *chatStream(options: TextOptions<Record<string, unknown>>): AsyncIterable<StreamChunk> {
+        await new Promise<void>((resolve) => {
+          options.request?.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        yield {
+          type: EventType.RUN_FINISHED,
+          runId: 'r',
+          threadId: 't',
+          timestamp: Date.now(),
+          finishReason: 'stop',
+        } as StreamChunk;
+      }
+      structuredOutput(): Promise<never> {
+        return Promise.reject(new Error('unused'));
+      }
+    }
+
+    const stalling = createSessionSummarizer({
+      resolve: async () => ({ ...utility(new Recorder('')), adapter: new StallingAdapter() }),
+      timeoutMs: 25,
+    });
+    await expect(stalling([{ role: 'user', content: 'x' }])).rejects.toThrow(/timed out/);
+
+    class ErrorAdapter extends BaseTextAdapter<
+      'err',
+      Record<string, unknown>,
+      readonly ['text'],
+      never
+    > {
+      readonly name = 'err';
+      constructor() {
+        super({}, 'err');
+      }
+      async *chatStream(): AsyncIterable<StreamChunk> {
+        yield {
+          type: EventType.RUN_ERROR,
+          message: 'upstream rate limit exceeded',
+          timestamp: Date.now(),
+        } as StreamChunk;
+      }
+      structuredOutput(): Promise<never> {
+        return Promise.reject(new Error('unused'));
+      }
+    }
+
+    const warn = vi.fn();
+    const failing = createSessionSummarizer({
+      resolve: async () => ({ ...utility(new Recorder('')), adapter: new ErrorAdapter() }),
+      logger: { warn },
+    });
+    await expect(failing([{ role: 'user', content: 'x' }])).rejects.toThrow(
+      'upstream rate limit exceeded',
+    );
+    expect(warn).toHaveBeenCalledWith('turn.context.summary_failed', {
+      detail: 'upstream rate limit exceeded',
+    });
+  });
+
+  it('falls back to the account default model when the plan utility model is unavailable', async () => {
+    const prisma = {
+      userSettings: {
+        findFirst: vi.fn().mockResolvedValue({ utilityModelId: null, defaultModelId: 'pm_byok' }),
+      },
+      providerModel: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'pm_plan_utility' }),
+      },
+    } as unknown as PrismaService;
+    const included = {
+      ensureFor: vi.fn().mockResolvedValue(undefined),
+      textAdapter: vi.fn().mockRejectedValue(new Error('plan allowance exhausted')),
+      utilityUpstreamModelId: 'google/gemini-3.8-flash',
+    };
+    const service = new ModelResolutionService(prisma, {} as CredentialService, included);
+    const byokResolved = {
+      ...utility(new Recorder('ok')),
+      modelId: 'pm_byok',
+      included: false,
+    };
+    const resolveTextSpy = vi
+      .spyOn(service, 'resolveText')
+      .mockImplementation(async (_userId, modelRef) => {
+        if (modelRef === 'pm_plan_utility') throw new Error('plan allowance exhausted');
+        return byokResolved;
+      });
+    const resolved = await service.resolveUtility('user_1');
+    expect(resolved.modelId).toBe('pm_byok');
+    expect(resolveTextSpy).toHaveBeenNthCalledWith(1, 'user_1', 'pm_plan_utility');
+    expect(resolveTextSpy).toHaveBeenNthCalledWith(2, 'user_1', 'default');
   });
 });
