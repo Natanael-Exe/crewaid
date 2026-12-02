@@ -56,6 +56,9 @@ export async function runUtilityPreCheck(
     readonly routineName: string;
     readonly prompt: string;
     readonly preCheckPrompt: string;
+    /** The routine's zone: most gates are about when ("weekdays", "month end"). */
+    readonly timezone: string;
+    readonly now?: Date | undefined;
     readonly signal?: AbortSignal | undefined;
   },
 ): Promise<UtilityPreCheckResult> {
@@ -78,6 +81,9 @@ export async function runUtilityPreCheck(
           role: 'user',
           content: [
             `Routine: ${input.routineName}`,
+            // The gate has no tools and no history; without the time it could
+            // only guess at any rule about when to run.
+            `Current time: ${zonedTime(input.now ?? new Date(), input.timezone)}`,
             `Pre-check instruction:\n${input.preCheckPrompt}`,
             `Full routine prompt (for reference):\n${input.prompt}`,
           ].join('\n\n'),
@@ -89,6 +95,26 @@ export async function runUtilityPreCheck(
     return decision ?? { actionNeeded: true, summary: 'pre-check output unparseable' };
   } catch {
     return { actionNeeded: true, summary: 'pre-check unavailable' };
+  }
+}
+
+/** `Monday, December 7, 2026, 09:00 (America/New_York)`; UTC when the zone is unknown. */
+function zonedTime(now: Date, timezone: string): string {
+  const format = (timeZone: string) =>
+    new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(now);
+  try {
+    return `${format(timezone)} (${timezone})`;
+  } catch {
+    return `${format('UTC')} (UTC)`;
   }
 }
 

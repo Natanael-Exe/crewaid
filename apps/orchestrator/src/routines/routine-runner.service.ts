@@ -104,6 +104,7 @@ export class RoutineRunnerService {
         const result = await this.runPrompt(userId, routine.botId, triggerText(routine), {
           id: routine.id,
           name: routine.name,
+          timezone: routine.timezone,
           preCheckPrompt: routine.preCheckPrompt,
           silentOnNoAction: routine.silentOnNoAction,
         });
@@ -145,6 +146,7 @@ export class RoutineRunnerService {
     routine: {
       readonly id: string;
       readonly name: string;
+      readonly timezone: string;
       readonly preCheckPrompt: string | null;
       readonly silentOnNoAction: boolean;
     },
@@ -156,6 +158,7 @@ export class RoutineRunnerService {
         routineName: routine.name,
         prompt,
         preCheckPrompt: preCheck,
+        timezone: routine.timezone,
       });
       if (!verdict.actionNeeded && routine.silentOnNoAction) {
         this.logger.info('routine.run.silent_noop', {

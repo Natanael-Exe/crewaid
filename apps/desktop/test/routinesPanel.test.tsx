@@ -46,6 +46,8 @@ function routine(over: Partial<Routine> = {}): Routine {
     timezone: 'America/New_York',
     endsOn: null,
     prompt: 'Summarise the inbox.',
+    preCheckPrompt: null,
+    silentOnNoAction: true,
     skillId: null,
     skillParams: null,
     enabled: true,
