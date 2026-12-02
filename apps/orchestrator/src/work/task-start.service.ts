@@ -67,7 +67,11 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
         });
       });
     });
+    // A bot is never woken for its own change: it already knows, and a bot
+    // that assigns itself work or resumes its own blocked task would otherwise
+    // get a second turn about what it just did.
     const unsubAssigned = this.events.onTaskAssigned?.((event) => {
+      if (event.actorBotId === event.assigneeBotId) return;
       void this.wakeForTrigger(
         event.userId,
         event.assigneeBotId,
@@ -77,6 +81,7 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
       );
     });
     const unsubUnblocked = this.events.onTaskUnblocked?.((event) => {
+      if (event.actorBotId === event.assigneeBotId) return;
       const noteLine =
         event.note !== undefined && event.note.trim() !== ''
           ? `\nUser note: ${event.note.trim()}`
@@ -140,16 +145,21 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
     let recovered = 0;
     for (const event of started) {
       if (event.messageId === null || event.message === null) continue;
-      // Check strictly whether THIS Start brief's messageId has an AgentTurn;
-      // an unrelated concurrent turn on the same bot must never mask it (D-249).
-      const startedTurn = await this.prisma.agentTurn.count({
+      // A later turn counts as well as the brief's own: a brief that arrived
+      // while the bot was busy is answered by whichever run settlement folds
+      // it into (RunSettlementService), and that run has another trigger.
+      // Keying on the brief's own turn alone would run it again on every boot.
+      const later = await this.prisma.agentTurn.count({
         where: {
           botId: event.message.conversation.botId,
           bot: { userId: event.userId },
-          triggerMessageId: event.messageId,
+          OR: [
+            { triggerMessageId: event.messageId },
+            { startedAt: { gte: event.message.createdAt } },
+          ],
         },
       });
-      if (startedTurn > 0) continue;
+      if (later > 0) continue;
       this.dispatch(event.userId, event.messageId);
       recovered += 1;
     }

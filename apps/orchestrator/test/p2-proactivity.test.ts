@@ -563,62 +563,6 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
   });
 
   describe('Work reactivity, recovery fix, and goal/project tools', () => {
-    it('recovers a pending Start brief based strictly on triggerMessageId even when unrelated turns ran concurrently', async () => {
-      const startStored = vi.fn(async () => undefined);
-      const countCalls: unknown[] = [];
-      const prisma = {
-        taskEvent: {
-          findMany: vi.fn(async () => [
-            {
-              userId: 'u1',
-              messageId: 'msg_brief_1',
-              message: {
-                createdAt: new Date('2026-12-02T09:00:00Z'),
-                conversation: { botId: 'b1' },
-              },
-            },
-          ]),
-        },
-        agentTurn: {
-          count: vi.fn(async (args: unknown) => {
-            countCalls.push(args);
-            return 0;
-          }),
-          findFirst: vi.fn(async () => null),
-        },
-        message: {
-          findFirst: vi.fn(async () => ({
-            id: 'msg_brief_1',
-            content: 'Task: Ship',
-            chainId: null,
-            conversation: { botId: 'b1' },
-          })),
-        },
-      } as unknown as PrismaService;
-
-      const workEvents = new WorkEvents({ emitWorkChanged: vi.fn() } as unknown as TurnEventBus);
-      const service = new TaskStartService(
-        prisma,
-        { startStored } as unknown as TanStackTurns,
-        { emitCreated: vi.fn() } as unknown as TurnEventBus,
-        workEvents,
-        silentLogger(),
-      );
-
-      const recovered = await service.recoverPendingStarts();
-      await service.settled();
-
-      expect(recovered).toBe(1);
-      expect(countCalls[0]).toEqual({
-        where: {
-          botId: 'b1',
-          bot: { userId: 'u1' },
-          triggerMessageId: 'msg_brief_1',
-        },
-      });
-      expect(startStored).toHaveBeenCalledOnce();
-    });
-
     it('wakes a bot on task.unblocked only when Bot.workTriggers.onUnblocked is true', async () => {
       let workTriggers: Record<string, unknown> = {};
       const createdMessages: string[] = [];
@@ -663,6 +607,7 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
         taskId: 't1',
         title: 'Deploy API',
         assigneeBotId: 'b1',
+        actorBotId: null,
         note: 'API key added',
       });
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -675,6 +620,7 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
         taskId: 't1',
         title: 'Deploy API',
         assigneeBotId: 'b1',
+        actorBotId: null,
         note: 'API key added',
       });
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -682,6 +628,27 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
       expect(createdMessages).toHaveLength(1);
       expect(createdMessages[0]).toContain('API key added');
       expect(startStored).toHaveBeenCalledOnce();
+
+      // The bot resuming its own blocked task, or assigning itself one, is not
+      // news to it, even with both switches on.
+      workTriggers = { onUnblocked: true, onAssigned: true };
+      workEvents.emitTaskUnblocked({
+        userId: 'u1',
+        taskId: 't1',
+        title: 'Deploy API',
+        assigneeBotId: 'b1',
+        actorBotId: 'b1',
+      });
+      workEvents.emitTaskAssigned({
+        userId: 'u1',
+        taskId: 't2',
+        title: 'Write the changelog',
+        assigneeBotId: 'b1',
+        actorBotId: 'b1',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await service.settled();
+      expect(createdMessages).toHaveLength(1);
 
       service.onModuleDestroy();
     });

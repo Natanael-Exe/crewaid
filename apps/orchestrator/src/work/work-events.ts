@@ -15,7 +15,8 @@ export type TaskAssignedEvent = {
   readonly taskId: string;
   readonly title: string;
   readonly assigneeBotId: string;
-  readonly actorKind: 'USER' | 'BOT';
+  /** The bot that made the change, or null for the person. */
+  readonly actorBotId: string | null;
 };
 
 export type TaskUnblockedEvent = {
@@ -23,6 +24,8 @@ export type TaskUnblockedEvent = {
   readonly taskId: string;
   readonly title: string;
   readonly assigneeBotId: string;
+  /** The bot that made the change, or null for the person. */
+  readonly actorBotId: string | null;
   readonly note?: string | undefined;
 };
 

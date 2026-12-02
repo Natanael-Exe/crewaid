@@ -179,7 +179,7 @@ export class TasksService {
         taskId: task.id,
         title: task.title,
         assigneeBotId: task.assigneeBotId,
-        actorKind: actor.kind,
+        actorBotId: actor.kind === 'BOT' ? actor.botId : null,
       });
     }
     const [card] = await taskCards(this.prisma, userId, [task]);
@@ -266,7 +266,7 @@ export class TasksService {
         taskId: task.id,
         title: task.title,
         assigneeBotId: task.assigneeBotId,
-        actorKind: actor.kind,
+        actorBotId: actor.kind === 'BOT' ? actor.botId : null,
       });
     }
     if (
@@ -279,6 +279,7 @@ export class TasksService {
         taskId: task.id,
         title: task.title,
         assigneeBotId: task.assigneeBotId,
+        actorBotId: actor.kind === 'BOT' ? actor.botId : null,
       });
     }
     const [card] = await taskCards(this.prisma, userId, [task]);
@@ -317,6 +318,7 @@ export class TasksService {
         taskId: task.id,
         title: task.title,
         assigneeBotId: task.assigneeBotId,
+        actorBotId: null,
         note: text,
       });
     }
