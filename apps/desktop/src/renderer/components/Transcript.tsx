@@ -1,10 +1,4 @@
-import type {
-  Bot,
-  Json,
-  ProviderExplanation,
-  ToolInfo,
-  WorkflowChainSummary,
-} from '@crewaid/shared';
+import type { Bot, Json, ProviderExplanation, ToolInfo, WorkflowChainSummary } from '@crewaid/shared';
 import { Button, ScrollShadow } from '@heroui/react';
 import { IconArrowLeft } from '@tabler/icons-react';
 import { useEffect, useMemo } from 'react';
