@@ -10435,8 +10435,11 @@ Completes Phase 1 harness efficiency and tool ergonomics (PR 1.3):
   It is classified with the reads (`OBSERVING_BUILTIN`), like `present_visual`: it changes nothing
   outside the turn, and the ASK approval mode would otherwise stop the turn at every step ticked off.
 - **Latency pooling & serialization.** Parallelizes turn pre-flight reads (`memory`, `teammates`,
-  `plugins`, `connectors`), caches `PolicyState` within a short single-step window (bypassed on
-  `prepare`, `answer`, and `fence` rechecks), pools direct MCP connections per turn, caches Composio
+  `plugins`, `connectors`), caches `PolicyState` for plain built-in calls within one model step
+  (dropped at every step, on `answer`, `cancel` and `restore`, and after an identity switch; seat, MCP,
+  `run_skill` and commit-adapter calls never use it, and the pre-dispatch fence re-reads fresh state for
+  everything but an unapproved read or draft without authority), pools direct MCP connections per
+  turn, caches Composio
   `verifyActive` checks for 60s with a 3-strike circuit breaker, and serializes mutating seat/file tool
   calls per turn while keeping read-only tools parallel.
 - **A pooled MCP connection serves one call at a time.** A step's tool calls run in parallel, and a
