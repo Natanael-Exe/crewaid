@@ -10421,9 +10421,11 @@ Completes Phase 1 harness efficiency and tool ergonomics (PR 1.3):
   adds pagination/filtering (`selector`, `startLine`, `interactiveOnly`) to `browser_read`, optional
   `readAfter` on navigation/click/type, and five primitives (`browser_scroll`, `browser_press_key`,
   `browser_wait`, `browser_select`, `browser_tabs`).
-- **Live turn checklist (`update_plan`).** Adds a contained `update_plan` tool emitting AG-UI `CUSTOM`
+- **Live turn checklist (`update_plan`).** Adds an `update_plan` tool emitting AG-UI `CUSTOM`
   event `crewaid.turn.plan` for Desktop rendering and pinning the active checklist into the ephemeral
   `promptCacheTail` (after the rolling cache breakpoint, never mutating the cached prefix or history).
+  It is classified with the reads (`OBSERVING_BUILTIN`), like `present_visual`: it changes nothing
+  outside the turn, and the ASK approval mode would otherwise stop the turn at every step ticked off.
 - **Latency pooling & serialization.** Parallelizes turn pre-flight reads (`memory`, `teammates`,
   `plugins`, `connectors`), caches `PolicyState` within a short single-step window (bypassed on
   `prepare`, `answer`, and `fence` rechecks), pools direct MCP connections per turn, caches Composio

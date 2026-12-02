@@ -9,6 +9,7 @@ import { namespaceSnapshot, playwrightBrowserPage } from '../src/agent/browser-p
 import { browserTools } from '../src/agent/browser-tools.js';
 import { promptCacheTail } from '../src/agent/execution/prompt-cache.js';
 import { formatPlanForTail, planTools, TURN_PLAN_EVENT } from '../src/agent/plan-tool.js';
+import { assessPolicy, policyHash } from '../src/agent/policy/policy.js';
 import { createPolicyRuntime } from '../src/agent/policy/runtime.js';
 import {
   CONTAINED_BUILTIN,
@@ -319,6 +320,29 @@ describe('PR 1.3 — update_plan tool & cache-safe ephemeral tail pinning', () =
     expect(out2?.providerMessages?.slice(0, 3)).toEqual(msgs1.slice(0, 3));
     expect(out2?.providerMessages?.[3]?.content).toContain('- [x] Add pool');
   });
+
+  it.each(['ASK', 'AUTO', 'FULL'] as const)(
+    'never stops the turn for an approval in %s mode',
+    (mode) => {
+      const [updatePlan] = planTools();
+      expect(
+        assessPolicy({
+          name: 'update_plan',
+          args: { steps: [{ title: 'Run tests', status: 'in_progress' }] },
+          behavior: updatePlan?.behavior,
+          snapshot: {
+            mode,
+            rules: [],
+            grantRevision: policyHash({ grants: [] }),
+            grantValid: true,
+            seat: null,
+            resourceRevision: null,
+          },
+          memory: [],
+        }).decision,
+      ).toBe('allow');
+    },
+  );
 });
 
 describe('PR 1.3 — latency pooling: PolicyState step cache, MCP pool, Composio cache/breaker & seat mutex', () => {

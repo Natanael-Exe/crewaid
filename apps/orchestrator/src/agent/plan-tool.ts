@@ -1,6 +1,6 @@
 import { NativeToolInputs } from '@crewaid/shared';
 import { tool } from './tool-contract.js';
-import { CONTAINED_BUILTIN, type RegisteredTool, type ToolContext } from './tool-registry.js';
+import { OBSERVING_BUILTIN, type RegisteredTool, type ToolContext } from './tool-registry.js';
 
 /** AG-UI custom event name emitted when a bot updates its live turn checklist. */
 export const TURN_PLAN_EVENT = 'crewaid.turn.plan' as const;
@@ -33,7 +33,11 @@ export function planTools(): RegisteredTool[] {
   return [
     {
       name: 'update_plan',
-      behavior: CONTAINED_BUILTIN,
+      // Classified with the reads, like `present_visual`: it changes nothing
+      // outside this turn's own checklist, and the ASK approval mode asks about
+      // everything that is not a read — every step ticked off would otherwise
+      // stop the turn for an approval.
+      behavior: OBSERVING_BUILTIN,
       build: (context: ToolContext) =>
         tool({
           description:
