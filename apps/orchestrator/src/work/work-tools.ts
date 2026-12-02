@@ -5,30 +5,27 @@ import { CONTAINED_BUILTIN, OBSERVING_BUILTIN } from '../agent/tool-registry.js'
 import type { RegisteredTool, ToolContext } from '../agent/tool-registry.js';
 import {
   refusalText,
+  type GoalListInput,
+  type GoalUpdateInput,
+  type ProjectListInput,
   type TaskCreateInput,
   type TaskListInput,
   type TaskUpdateInput,
   type WorkToolsService,
 } from './work-tools.service.js';
 
-/**
- * The Work tools: list, read, create and update the user's tasks, and
- * create a project. All `contained`, so the shipped rules run them without
- * asking — they read and write records, and none of them starts anything.
- *
- * Why the definitions are this short
- *
- * They are sent with every step of every turn of every bot, whether or not
- * that bot ever touches a task, so PRD-WORK §8 caps all of them together at
- * 500 estimated tokens and `work-tools.test.ts` measures it. What guidance
- * there is follows §6.1: these are the user's tasks, use them when asked or
- * when your work came from one, suggest a split before making one, and a
- * note on a status change helps whoever reads the task later.
- */
-
 type Port = Pick<
   WorkToolsService,
-  'actor' | 'list' | 'read' | 'create' | 'update' | 'createProject'
+  | 'actor'
+  | 'list'
+  | 'read'
+  | 'create'
+  | 'update'
+  | 'createProject'
+  | 'listProjects'
+  | 'listGoals'
+  | 'readGoal'
+  | 'updateGoal'
 >;
 
 function contained(name: string, build: RegisteredTool['build']): RegisteredTool {
@@ -94,12 +91,42 @@ export function workTools(port: Port): RegisteredTool[] {
           ),
       }),
     ),
+    observing('project_list', (context) =>
+      tool({
+        description: "List the user's projects.",
+        inputSchema: NativeToolInputs.project_list,
+        execute: (input: ProjectListInput) =>
+          answer(() => port.listProjects(context.userId, input)),
+      }),
+    ),
     contained('project_create', (context) =>
       tool({
         description: 'New project, optionally with a goal.',
         inputSchema: NativeToolInputs.project_create,
         execute: (input: { name: string; goal?: string | undefined }) =>
           answer(() => port.createProject(context.userId, input)),
+      }),
+    ),
+    observing('goal_list', (context) =>
+      tool({
+        description: "List the user's goals.",
+        inputSchema: NativeToolInputs.goal_list,
+        execute: (input: GoalListInput) => answer(() => port.listGoals(context.userId, input)),
+      }),
+    ),
+    observing('goal_read', (context) =>
+      tool({
+        description: 'A goal in full.',
+        inputSchema: NativeToolInputs.goal_read,
+        execute: ({ goalId }: { goalId: string }) =>
+          answer(() => port.readGoal(context.userId, goalId)),
+      }),
+    ),
+    contained('goal_update', (context) =>
+      tool({
+        description: 'Update a goal.',
+        inputSchema: NativeToolInputs.goal_update,
+        execute: (input: GoalUpdateInput) => answer(() => port.updateGoal(context.userId, input)),
       }),
     ),
   ];

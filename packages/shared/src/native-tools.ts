@@ -75,6 +75,7 @@ export const NativeToolInputs = {
     goalId: id.optional(),
     parentId: id.optional(),
     assignee: z.string().optional(),
+    dueOn: z.string().optional(),
     after: id.optional(),
     repeat: z.string().optional(),
   }),
@@ -85,11 +86,25 @@ export const NativeToolInputs = {
     assignee: z.string().nullable().optional(),
     title: z.string().optional(),
     brief: z.string().optional(),
+    dueOn: z.string().nullable().optional(),
     projectId: id.nullable().optional(),
     goalId: id.nullable().optional(),
     repeat: z.string().nullable().optional(),
   }),
+  project_list: z.object({ status: z.enum(['ACTIVE', 'ARCHIVED']).optional() }),
   project_create: z.object({ name: z.string(), goal: z.string().optional() }),
+  goal_list: z.object({
+    status: z.enum(['ACTIVE', 'ACHIEVED', 'ABANDONED']).optional(),
+    projectId: id.optional(),
+  }),
+  goal_read: z.object({ goalId: id }),
+  goal_update: z.object({
+    goalId: id,
+    title: z.string().min(1).max(200).optional(),
+    outcome: z.string().max(4000).nullable().optional(),
+    targetOn: z.string().nullable().optional(),
+    status: z.enum(['ACTIVE', 'ACHIEVED', 'ABANDONED']).optional(),
+  }),
   send_message: z.object({
     toBot: z
       .string()
@@ -133,9 +148,53 @@ export const NativeToolInputs = {
       .min(1)
       .max(4000)
       .describe('What to do when it runs, written to your future self.'),
+    endsOn: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'must be YYYY-MM-DD')
+      .optional()
+      .describe('Optional inclusive end date (YYYY-MM-DD) in the routine timezone.'),
+    preCheckPrompt: z
+      .string()
+      .min(1)
+      .max(2000)
+      .optional()
+      .describe(
+        'Optional cheap check evaluated before running the full prompt; skips silently when no action is needed.',
+      ),
+    silentOnNoAction: z
+      .boolean()
+      .optional()
+      .describe('When true (default), ticks with no action stay silent in chat and Telegram.'),
   }),
   cancel_routine: z.object({
     routine: z.string().min(1).describe('The routine id, or its exact name.'),
+  }),
+  schedule_followup: z
+    .object({
+      delaySeconds: z
+        .number()
+        .int()
+        .min(10)
+        .max(30 * 24 * 60 * 60)
+        .optional()
+        .describe('Seconds from now to wake up (10s to 30d). Provide delaySeconds or runAt.'),
+      runAt: z
+        .string()
+        .datetime()
+        .optional()
+        .describe('ISO-8601 UTC timestamp to wake up at. Provide delaySeconds or runAt.'),
+      prompt: z
+        .string()
+        .min(1)
+        .max(4000)
+        .describe('Note to your future self describing what to check or do when the timer fires.'),
+    })
+    .refine(
+      (input) => (input.delaySeconds !== undefined) !== (input.runAt !== undefined),
+      'provide exactly one of delaySeconds or runAt',
+    ),
+  cancel_followup: z.object({
+    followupId: z.string().min(1).describe('The id returned by schedule_followup.'),
   }),
   board_read: z
     .object({
@@ -302,7 +361,9 @@ export const NativeToolInputs = {
       .int()
       .min(1)
       .optional()
-      .describe('1-based ending line number (inclusive). Omit to read up to the 16k-character cap.'),
+      .describe(
+        '1-based ending line number (inclusive). Omit to read up to the 16k-character cap.',
+      ),
   }),
   fs_write: z.object({
     path: z.string().describe('An absolute path, or one relative to your own area'),
@@ -322,10 +383,7 @@ export const NativeToolInputs = {
   }),
   fs_grep: z.object({
     pattern: z.string().min(1).describe('Text or regex pattern to search for'),
-    path: z
-      .string()
-      .optional()
-      .describe('File or directory to search (defaults to your own area)'),
+    path: z.string().optional().describe('File or directory to search (defaults to your own area)'),
     glob: z.string().optional().describe('Optional filename glob filter, e.g. "*.ts"'),
     fixedStrings: z
       .boolean()
@@ -370,6 +428,12 @@ export const NativeToolInputs = {
       .max(3600)
       .optional()
       .describe('Hard lifetime limit in seconds (default 1800, max 3600)'),
+    notifyOnExit: z
+      .boolean()
+      .optional()
+      .describe(
+        'When true, automatically wake you with the exit code and last 40 lines of output when the process exits.',
+      ),
   }),
   process_output: z.object({
     processId: z

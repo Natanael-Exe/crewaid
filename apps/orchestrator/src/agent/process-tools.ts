@@ -97,19 +97,21 @@ export function processTools(deps: {
           description:
             'Start a managed background process on this bot’s computer (for dev servers, watchers, ' +
             'or build/test runs longer than shell’s 120s limit). Returns a processId and explicit ' +
-            'time limit (default 30m). Processes from a cancelled turn are stopped automatically; ' +
-            'processes from a finished turn stay running until process_stop or the time limit, so ' +
-            'stop dev servers when you finish verifying them.',
+            'time limit (default 30m). Pass notifyOnExit: true to wake up automatically with the ' +
+            'exit code and last 40 lines of output when a long build/test completes. Processes ' +
+            'stay running until process_stop or their time limit.',
           inputSchema: NativeToolInputs.process_start,
           execute: async (
             {
               command,
               cwd,
               maxDurationSec,
+              notifyOnExit,
             }: {
               command: string;
               cwd?: string | undefined;
               maxDurationSec?: number | undefined;
+              notifyOnExit?: boolean | undefined;
             },
             { abortSignal }: { abortSignal?: AbortSignal },
           ) => {
@@ -149,11 +151,15 @@ export function processTools(deps: {
                 cwd: verdict.path,
                 env,
                 maxDurationSec,
+                ...(notifyOnExit !== undefined ? { notifyOnExit } : {}),
               });
               return [
                 `Started background process ${started.processId} (${started.status})`,
                 `cwd: ${started.cwd}`,
                 `time limit: ${formatDuration(started.maxDurationSec)} (auto-stops at ${formatExpiry(started.expiresAtMs)} unless stopped earlier with process_stop)`,
+                ...(notifyOnExit === true
+                  ? ['Exit wakeup enabled: you will be woken automatically when it exits.']
+                  : []),
                 'Use process_output to read logs and process_stop when finished.',
               ].join('\n');
             } catch (error) {

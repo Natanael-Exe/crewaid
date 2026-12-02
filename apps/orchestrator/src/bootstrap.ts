@@ -6,6 +6,7 @@ import { TaskStartService } from './work/task-start.service.js';
 import { RecordingsService } from './recordings/recordings.service.js';
 import { SkillRunService } from './skills/skill-run.service.js';
 import { ChatSendService } from './chat/chat-send.service.js';
+import { MachineProcessService } from './sandbox/machine-process.service.js';
 import { describeQueueConfig } from './skills/skill-compile.queue.js';
 import { CrewaidWsAdapter } from './ws/crewaid-ws.adapter.js';
 import { StructuredLogger } from './logging/structured-logger.js';
@@ -60,6 +61,18 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
   // expired-lease sweep claims those rows and resumes their owned producer.
   // Keep sweeping: a quick restart can precede the dead worker's lease expiry.
   await app.get(ChatSendService).startRecovery();
+
+  // D-249: re-attach exit watchers for durable managed background processes.
+  void app
+    .get(MachineProcessService)
+    .recoverActiveWatches()
+    .catch((error: unknown) => {
+      bootLogger.error(
+        `active process watch recovery failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
 
   // The `skill.compile` queue and worker are wired by `SkillsModule`, and
   // BullModule closes both through `enableShutdownHooks` above. Said once here

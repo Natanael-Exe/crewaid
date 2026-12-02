@@ -52,7 +52,20 @@ export interface StartManagedProcessInput {
   readonly cwd: string;
   readonly env?: Record<string, string> | undefined;
   readonly maxDurationSec?: number | undefined;
+  readonly notifyOnExit?: boolean | undefined;
 }
+
+export interface ProcessExitWakeupEvent {
+  readonly userId: string;
+  readonly botId: string;
+  readonly processId: string;
+  readonly command: string;
+  readonly exitCode: number | null;
+  readonly stopReason: string | null;
+  readonly tailLines: string;
+}
+
+export type ProcessExitWakeupHandler = (event: ProcessExitWakeupEvent) => Promise<void> | void;
 
 export interface ReadManagedProcessInput {
   readonly botId: string;
@@ -93,11 +106,26 @@ const OLD_IMAGE_MESSAGE =
   'Upgrade the computer image or use shell for short commands.';
 
 type ActiveWatcher = {
+  readonly userId: string;
   readonly botId: string;
   readonly runId: string | null;
+  readonly command: string;
+  readonly notifyOnExit: boolean;
   readonly lease: KeepRunningLease;
   readonly controller: AbortController;
+  stoppedManually: boolean;
 };
+
+const EXIT_TAIL_MAX_LINES = 40;
+const EXIT_TAIL_MAX_CHARS = 8_000;
+
+function extractTailLines(output: string): string {
+  const trimmed = output.trimEnd();
+  if (trimmed === '') return '';
+  const lines = trimmed.split(/\r?\n/);
+  const tail = lines.slice(-EXIT_TAIL_MAX_LINES).join('\n');
+  return tail.length > EXIT_TAIL_MAX_CHARS ? tail.slice(tail.length - EXIT_TAIL_MAX_CHARS) : tail;
+}
 
 type BridgeResponse = {
   readonly ok?: boolean;
@@ -131,6 +159,7 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
 @Injectable()
 export class MachineProcessService implements MachineProcessPort, OnModuleDestroy {
   private readonly watchers = new Map<string, ActiveWatcher>();
+  private exitWakeupHandler: ProcessExitWakeupHandler | undefined;
   private watchWaitMs = WATCH_WAIT_MS;
   private watchMinIntervalMs = WATCH_MIN_INTERVAL_MS;
   private fetchImpl: typeof fetch = fetch;
@@ -141,6 +170,11 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     @Inject(SandboxLeaseService) private readonly leases: SandboxLeaseService,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
   ) {}
+
+  /** Register the turn wakeup callback invoked when a `notifyOnExit` process exits (D-249). */
+  setExitWakeupHandler(handler: ProcessExitWakeupHandler | undefined): void {
+    this.exitWakeupHandler = handler;
+  }
 
   /** Test seam for deterministic fast polling and fake bridge servers. */
   configureForTests(options: {
@@ -172,16 +206,41 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
         throw new MachineProcessError('bridge returned no process record');
       }
       const started = reply.process;
+      const notifyOnExit = input.notifyOnExit === true;
+      await this.persistWatchStart({
+        userId: input.userId,
+        botId: input.botId,
+        sandboxId: sessionId,
+        processId: started.processId,
+        command: input.command,
+        notifyOnExit,
+        exited: started.status === 'exited',
+        exitCode: started.exitCode,
+      });
       if (started.status === 'running') {
         this.registerWatcher(
           sessionId,
+          input.userId,
           input.botId,
           input.runId ?? null,
           started.processId,
+          input.command,
+          notifyOnExit,
           lease,
         );
       } else {
         await lease.release();
+        if (notifyOnExit) {
+          await this.notifyProcessExited({
+            sessionId,
+            userId: input.userId,
+            botId: input.botId,
+            processId: started.processId,
+            command: input.command,
+            exitCode: started.exitCode,
+            stopReason: started.stopReason,
+          });
+        }
       }
       return started;
     } catch (error) {
@@ -193,10 +252,7 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
   async list(botId: string): Promise<readonly ManagedProcessInfo[]> {
     const sessionId = await this.runningSessionId(botId);
     if (sessionId === null) return [];
-    const reply = await this.bridge(
-      sessionId,
-      `/processes?botId=${encodeURIComponent(botId)}`,
-    );
+    const reply = await this.bridge(sessionId, `/processes?botId=${encodeURIComponent(botId)}`);
     return reply?.processes ?? [];
   }
 
@@ -227,8 +283,11 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
 
   async stop(botId: string, processId: string): Promise<ManagedProcessOutput | null> {
     const key = watcherKey(botId, processId);
+    const active = this.watchers.get(key);
+    if (active !== undefined) active.stoppedManually = true;
     const sessionId = await this.runningSessionId(botId);
     if (sessionId === null) {
+      await this.markWatchStatus(botId, processId, active?.userId, 'STOPPED', null);
       await this.releaseWatcher(key);
       return null;
     }
@@ -241,6 +300,7 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
       if (reply === null || reply.process === undefined) return null;
       return reply.process as ManagedProcessOutput;
     } finally {
+      await this.markWatchStatus(botId, processId, active?.userId, 'STOPPED', null);
       await this.releaseWatcher(key);
     }
   }
@@ -292,11 +352,61 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     await Promise.allSettled(releases);
   }
 
+  /**
+   * Re-attach watchers for durable `ACTIVE` process watches after an orchestrator
+   * restart (D-249). Processes on stopped sandboxes are settled as `STOPPED`.
+   */
+  async recoverActiveWatches(): Promise<number> {
+    if (this.prisma.managedProcessWatch === undefined) return 0;
+    const active = await this.prisma.managedProcessWatch.findMany({
+      where: { status: 'ACTIVE' },
+      select: {
+        userId: true,
+        botId: true,
+        processId: true,
+        command: true,
+        notifyOnExit: true,
+      },
+    });
+    let reattached = 0;
+    for (const row of active) {
+      const sessionId = await this.runningSessionId(row.botId);
+      if (sessionId === null) {
+        await this.markWatchStatus(row.botId, row.processId, row.userId, 'STOPPED', null);
+        continue;
+      }
+      try {
+        const lease = await this.leases.acquire(row.userId, row.botId, 'background-process');
+        this.registerWatcher(
+          sessionId,
+          row.userId,
+          row.botId,
+          null,
+          row.processId,
+          row.command,
+          row.notifyOnExit,
+          lease,
+        );
+        reattached += 1;
+      } catch (error) {
+        this.logger.warn('sandbox.process.recover.failed', {
+          botId: row.botId,
+          processId: row.processId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return reattached;
+  }
+
   private registerWatcher(
     sessionId: string,
+    userId: string,
     botId: string,
     runId: string | null,
     processId: string,
+    command: string,
+    notifyOnExit: boolean,
     lease: KeepRunningLease,
   ): void {
     const key = watcherKey(botId, processId);
@@ -306,17 +416,29 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
       void existing.lease.release();
     }
     const controller = new AbortController();
-    this.watchers.set(key, { botId, runId, lease, controller });
-    void this.watchUntilExit(key, sessionId, botId, processId, controller.signal);
+    const entry: ActiveWatcher = {
+      userId,
+      botId,
+      runId,
+      command,
+      notifyOnExit,
+      lease,
+      controller,
+      stoppedManually: false,
+    };
+    this.watchers.set(key, entry);
+    void this.watchUntilExit(key, sessionId, entry, processId);
   }
 
   private async watchUntilExit(
     key: string,
     sessionId: string,
-    botId: string,
+    entry: ActiveWatcher,
     processId: string,
-    signal: AbortSignal,
   ): Promise<void> {
+    const { botId, userId, command, notifyOnExit } = entry;
+    const signal = entry.controller.signal;
+    let exitedProc: ManagedProcessOutput | undefined;
     try {
       while (!signal.aborted) {
         const startedAt = Date.now();
@@ -336,7 +458,10 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
         );
         if (reply === null || reply.process === undefined) break;
         const proc = reply.process as ManagedProcessOutput;
-        if (proc.status === 'exited') break;
+        if (proc.status === 'exited') {
+          exitedProc = proc;
+          break;
+        }
         const elapsed = Date.now() - startedAt;
         if (elapsed < this.watchMinIntervalMs) {
           await abortableDelay(this.watchMinIntervalMs - elapsed, signal);
@@ -345,7 +470,133 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     } catch {
       // Container stopped, bridge restarted, or watcher aborted — release lease below.
     } finally {
+      if (exitedProc !== undefined && !entry.stoppedManually) {
+        await this.markWatchStatus(botId, processId, userId, 'EXITED', exitedProc.exitCode);
+        if (notifyOnExit) {
+          await this.notifyProcessExited({
+            sessionId,
+            userId,
+            botId,
+            processId,
+            command,
+            exitCode: exitedProc.exitCode,
+            stopReason: exitedProc.stopReason,
+          });
+        }
+      }
       await this.releaseWatcher(key);
+    }
+  }
+
+  private async persistWatchStart(input: {
+    readonly userId: string;
+    readonly botId: string;
+    readonly sandboxId: string;
+    readonly processId: string;
+    readonly command: string;
+    readonly notifyOnExit: boolean;
+    readonly exited: boolean;
+    readonly exitCode: number | null;
+  }): Promise<void> {
+    if (this.prisma.managedProcessWatch === undefined) return;
+    try {
+      await this.prisma.managedProcessWatch.upsert({
+        where: { botId_processId: { botId: input.botId, processId: input.processId } },
+        create: {
+          userId: input.userId,
+          botId: input.botId,
+          sandboxId: input.sandboxId,
+          processId: input.processId,
+          command: input.command,
+          notifyOnExit: input.notifyOnExit,
+          status: input.exited ? 'EXITED' : 'ACTIVE',
+          exitCode: input.exitCode,
+          exitedAt: input.exited ? new Date() : null,
+        },
+        update: {
+          sandboxId: input.sandboxId,
+          command: input.command,
+          notifyOnExit: input.notifyOnExit,
+          status: input.exited ? 'EXITED' : 'ACTIVE',
+          exitCode: input.exitCode,
+          exitedAt: input.exited ? new Date() : null,
+        },
+      });
+    } catch (error) {
+      this.logger.warn('sandbox.process.watch.persist_failed', {
+        botId: input.botId,
+        processId: input.processId,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private async markWatchStatus(
+    botId: string,
+    processId: string,
+    userId: string | undefined,
+    status: 'EXITED' | 'STOPPED',
+    exitCode: number | null,
+  ): Promise<void> {
+    if (this.prisma.managedProcessWatch === undefined || userId === undefined) return;
+    try {
+      await this.prisma.managedProcessWatch.updateMany({
+        where: { botId, processId, userId, status: 'ACTIVE' },
+        data: {
+          status,
+          exitCode,
+          exitedAt: new Date(),
+        },
+      });
+    } catch {
+      // Best-effort status bookkeeping; must never prevent lease release.
+    }
+  }
+
+  private async notifyProcessExited(input: {
+    readonly sessionId: string;
+    readonly userId: string;
+    readonly botId: string;
+    readonly processId: string;
+    readonly command: string;
+    readonly exitCode: number | null;
+    readonly stopReason: string | null;
+  }): Promise<void> {
+    if (this.exitWakeupHandler === undefined) return;
+    let tailLines = '';
+    try {
+      const params = new URLSearchParams({
+        botId: input.botId,
+        offset: '0',
+        waitMs: '0',
+      });
+      const reply = await this.bridge(
+        input.sessionId,
+        `/processes/${encodeURIComponent(input.processId)}?${params.toString()}`,
+        { allowNoSuchProcess: true, timeoutMs: 5_000 },
+      );
+      const output =
+        reply?.process !== undefined && 'output' in reply.process ? reply.process.output : '';
+      tailLines = extractTailLines(output);
+    } catch {
+      // Deliver wakeup even if tail output could not be fetched.
+    }
+    try {
+      await this.exitWakeupHandler({
+        userId: input.userId,
+        botId: input.botId,
+        processId: input.processId,
+        command: input.command,
+        exitCode: input.exitCode,
+        stopReason: input.stopReason,
+        tailLines,
+      });
+    } catch (error) {
+      this.logger.warn('sandbox.process.wakeup.failed', {
+        botId: input.botId,
+        processId: input.processId,
+        detail: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 

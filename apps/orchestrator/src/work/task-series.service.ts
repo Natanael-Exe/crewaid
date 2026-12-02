@@ -80,6 +80,7 @@ export class TaskSeriesService {
           projectId: placement.projectId,
           goalId: placement.goalId,
           ...repeat,
+          autoStart: input.autoStart ?? false,
           origin: actor.kind === 'BOT' ? 'BOT' : 'OPERATOR',
         },
       });
@@ -145,6 +146,7 @@ export class TaskSeriesService {
           ...(input.assigneeBotId !== undefined && { assigneeBotId: input.assigneeBotId }),
           ...(placement !== null && { projectId: placement.projectId, goalId: placement.goalId }),
           ...(input.enabled !== undefined && { enabled: input.enabled }),
+          ...(input.autoStart !== undefined && { autoStart: input.autoStart }),
           ...(rescheduling && schedule),
         },
       });
@@ -234,6 +236,14 @@ export class TaskSeriesService {
     this.events.task(userId, taskId);
     if (series.goalId !== null) this.events.goal(userId, series.goalId);
     if (series.projectId !== null) this.events.project(userId, series.projectId);
+    this.events.emitSeriesFired?.({
+      userId,
+      seriesId,
+      taskId,
+      assigneeBotId: series.assigneeBotId,
+      occursAt,
+      autoStart: series.autoStart,
+    });
     return 'created';
   }
 

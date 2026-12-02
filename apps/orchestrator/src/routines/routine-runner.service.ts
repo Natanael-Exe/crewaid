@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { RunStatus, TurnStatus } from '@prisma/client';
 import { RunSkillBodySchema, type RunSkillBody } from '@crewaid/shared';
 
@@ -6,15 +6,16 @@ import { TanStackTurns } from '../agent/tanstack-turns.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { ModelResolutionService } from '../models/model-resolution.service.js';
+import { runUtilityPreCheck } from '../models/utility-text.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { SandboxReadinessService } from '../sandbox/sandbox-readiness.service.js';
 import { SkillRunService } from '../skills/skill-run.service.js';
 import { ROUTINE_SCHEDULER, type RoutineScheduler } from './routine.queue.js';
 import { dateInZone } from './routine-schedule.js';
 
 /** How one firing ended, for the processor's log line and the tests. */
 export type RoutineRunOutcome =
-  | { readonly kind: 'ran'; readonly status: RunStatus }
+  | { readonly kind: 'ran'; readonly status: RunStatus; readonly silent?: boolean }
   | { readonly kind: 'gone' }
   | { readonly kind: 'disabled' }
   | { readonly kind: 'expired' }
@@ -60,7 +61,7 @@ export class RoutineRunnerService {
     @Inject(SkillRunService) private readonly skillRuns: SkillRunService,
     @Inject(ROUTINE_SCHEDULER) private readonly scheduler: RoutineScheduler,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
-    @Inject(SandboxReadinessService) private readonly computers: SandboxReadinessService,
+    @Optional() @Inject(ModelResolutionService) private readonly models?: ModelResolutionService,
   ) {}
 
   async run(routineId: string): Promise<RoutineRunOutcome> {
@@ -95,11 +96,20 @@ export class RoutineRunnerService {
     context.info('routine.run.started', { routineId });
 
     let status: RunStatus;
+    let silent = false;
     try {
-      status =
-        routine.skillId !== null
-          ? await this.runSkill(userId, routine.skillId, routine.skillParams)
-          : await this.runPrompt(userId, routine.botId, triggerText(routine), routine.id);
+      if (routine.skillId !== null) {
+        status = await this.runSkill(userId, routine.skillId, routine.skillParams);
+      } else {
+        const result = await this.runPrompt(userId, routine.botId, triggerText(routine), {
+          id: routine.id,
+          name: routine.name,
+          preCheckPrompt: routine.preCheckPrompt,
+          silentOnNoAction: routine.silentOnNoAction,
+        });
+        status = result.status;
+        silent = result.silent;
+      }
     } catch (error) {
       // Recorded before it is rethrown: the row is what the operator reads,
       // and a failure that only reached the worker's log would leave the
@@ -113,57 +123,75 @@ export class RoutineRunnerService {
     }
 
     await this.record(routineId, userId, { lastStatus: status });
-    context.info('routine.run.settled', { routineId, status });
-    return { kind: 'ran', status };
+    context.info('routine.run.settled', { routineId, status, ...(silent ? { silent: true } : {}) });
+    return silent ? { kind: 'ran', status, silent: true } : { kind: 'ran', status };
   }
 
   /**
-   * "A routine whose bot's sandbox is stopped starts (or resumes) the
-   * sandbox first, then runs."
+   * Lazy, silent-capable prompt routine execution (D-249).
    *
-   * The wake is the shared ensure-ready path and nothing else —
-   * storage, capacity admission, resume-or-create and bridge readiness all
-   * live in `SandboxService.start` behind it. The lease is claimed BEFORE the
-   * prompt is posted, and that ordering is what makes a full host harmless: a
-   * capacity refusal throws here, the firing records FAILED, and no message
-   * exists to be answered twice when the next slot runs. It is held until the
-   * turn ends, so the idle sweep cannot stop the computer under the work, and
-   * released on every path by `withComputer`.
+   * Does NOT unconditionally cold-boot a sandbox: a text-only or MCP routine
+   * runs with zero container startup overhead, while a routine that invokes
+   * computer/browser tools wakes its computer on demand through `assembleTurn`.
    *
-   * A skill routine needs none of this: `SkillRunService` already runs every
-   * skill inside `withComputer(..., 'skill',...)`.
+   * When `preCheckPrompt` is set, evaluates a cheap `utilityModelId` gate first;
+   * if `actionNeeded === false` and `silentOnNoAction` is true, records
+   * `SUCCEEDED` without inserting any chat or Telegram messages.
    */
   private async runPrompt(
     userId: string,
     botId: string,
     prompt: string,
-    routineId: string,
-  ): Promise<RunStatus> {
-    return this.computers.withComputer(userId, botId, 'managed-job', async () => {
-      // The message says which routine posted it, so what the turn
-      // attaches is filed under that routine's goal.
-      const created = await this.messages.createUserMessage(
+    routine: {
+      readonly id: string;
+      readonly name: string;
+      readonly preCheckPrompt: string | null;
+      readonly silentOnNoAction: boolean;
+    },
+  ): Promise<{ readonly status: RunStatus; readonly silent: boolean }> {
+    const preCheck = routine.preCheckPrompt?.trim() ?? '';
+    if (preCheck !== '' && this.models !== undefined) {
+      const verdict = await runUtilityPreCheck(this.models, {
         userId,
-        botId,
-        { content: prompt },
-        { routineId },
-      );
-      // The HTTP route answers its caller with the row; a firing has no
-      // caller, so an open client learns of the message the way it learns of
-      // any other it did not send.
-      this.events.emitCreated(botId, created);
-      await this.turns.startStored(userId, botId, {
-        id: created.id,
-        content: created.content,
-        chainId: created.chainId,
-        hopCount: 0,
+        routineName: routine.name,
+        prompt,
+        preCheckPrompt: preCheck,
       });
-      const turn = await this.prisma.agentTurn.findFirst({
-        where: { triggerMessageId: created.id, bot: { userId } },
-        select: { status: true },
-      });
-      return runStatusOfTurn(turn?.status ?? null);
+      if (!verdict.actionNeeded && routine.silentOnNoAction) {
+        this.logger.info('routine.run.silent_noop', {
+          routineId: routine.id,
+          botId,
+          summary: verdict.summary,
+        });
+        return { status: 'SUCCEEDED', silent: true };
+      }
+    }
+
+    // The message says which routine posted it, so what the turn
+    // attaches is filed under that routine's goal.
+    const created = await this.messages.createUserMessage(
+      userId,
+      botId,
+      { content: prompt },
+      { routineId: routine.id },
+    );
+    // The HTTP route answers its caller with the row; a firing has no
+    // caller, so an open client learns of the message the way it learns of
+    // any other it did not send.
+    this.events.emitCreated(botId, created);
+    await this.turns.startStored(userId, botId, {
+      id: created.id,
+      content: created.content,
+      chainId: created.chainId,
+      hopCount: 0,
     });
+    // Order by newest sequence so multi-run continuation chains report their final status.
+    const turn = await this.prisma.agentTurn.findFirst({
+      where: { triggerMessageId: created.id, bot: { userId } },
+      orderBy: { sequence: 'desc' },
+      select: { status: true },
+    });
+    return { status: runStatusOfTurn(turn?.status ?? null), silent: false };
   }
 
   private async runSkill(userId: string, skillId: string, params: unknown): Promise<RunStatus> {

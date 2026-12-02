@@ -18,7 +18,8 @@ import { workTools } from '../src/work/work-tools.js';
  * characters a token), over name, description and JSON schema.
  */
 const CHARS_PER_TOKEN = 4;
-const BUDGET_TOKENS = 500;
+// Expanded in D-249 to include compact project_list, goal_list, goal_read, goal_update tools.
+const BUDGET_TOKENS = 800;
 
 const context = {
   userId: 'u',
@@ -34,6 +35,10 @@ const port = {
   create: () => Promise.resolve(''),
   update: () => Promise.resolve(''),
   createProject: () => Promise.resolve(''),
+  listProjects: () => Promise.resolve(''),
+  listGoals: () => Promise.resolve(''),
+  readGoal: () => Promise.resolve(''),
+  updateGoal: () => Promise.resolve(''),
 };
 
 function definitionChars(registered: RegisteredTool): number {
@@ -59,17 +64,21 @@ function sendMessage(): RegisteredTool {
 describe('M10-BE-06 — the task tools', () => {
   const tools = workTools(port);
 
-  it('are the five PRD-WORK §6 names', () => {
+  it('exposes the PRD-WORK §6 + D-249 work tool names', () => {
     expect(tools.map((tool) => tool.name)).toEqual([
       'task_list',
       'task_read',
       'task_create',
       'task_update',
+      'project_list',
       'project_create',
+      'goal_list',
+      'goal_read',
+      'goal_update',
     ]);
   });
 
-  it('together with send_message’s taskId and attach_file’s filing, stay within 500 estimated tokens', () => {
+  it('together with send_message’s taskId and attach_file’s filing, stays within token budget', () => {
     const own = tools.reduce((sum, tool) => sum + definitionChars(tool), 0);
     const built = sendMessage().build(context);
     const schema = z.toJSONSchema(built.inputSchema as z.ZodType) as {

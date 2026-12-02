@@ -1,20 +1,95 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 
+export type SeriesFiredEvent = {
+  readonly userId: string;
+  readonly seriesId: string;
+  readonly taskId: string;
+  readonly assigneeBotId: string | null;
+  readonly occursAt: Date;
+  readonly autoStart: boolean;
+};
+
+export type TaskAssignedEvent = {
+  readonly userId: string;
+  readonly taskId: string;
+  readonly title: string;
+  readonly assigneeBotId: string;
+  readonly actorKind: 'USER' | 'BOT';
+};
+
+export type TaskUnblockedEvent = {
+  readonly userId: string;
+  readonly taskId: string;
+  readonly title: string;
+  readonly assigneeBotId: string;
+  readonly note?: string | undefined;
+};
+
 /**
  * The four Work invalidations, announced after the write commits, to
- * the windows of the user who owns the record and nobody else's.
- *
- * Observational: the rows are durable either way, and a window that missed a
- * frame refetches after it reconnects. So nothing here may throw into the
- * request that caused it — a frame that cannot be built is logged and dropped,
- * the rule `TurnEventBus` already applies to every other frame.
+ * the windows of the user who owns the record and nobody else's, plus
+ * in-process opt-in reactivity hooks consumed by `TaskStartService` (D-249).
  */
 @Injectable()
 export class WorkEvents {
   private readonly logger = new Logger(WorkEvents.name);
+  private readonly seriesFiredListeners = new Set<(event: SeriesFiredEvent) => void>();
+  private readonly taskAssignedListeners = new Set<(event: TaskAssignedEvent) => void>();
+  private readonly taskUnblockedListeners = new Set<(event: TaskUnblockedEvent) => void>();
 
   constructor(@Inject(TurnEventBus) private readonly bus: TurnEventBus) {}
+
+  onSeriesFired(listener: (event: SeriesFiredEvent) => void): () => void {
+    this.seriesFiredListeners.add(listener);
+    return () => this.seriesFiredListeners.delete(listener);
+  }
+
+  onTaskAssigned(listener: (event: TaskAssignedEvent) => void): () => void {
+    this.taskAssignedListeners.add(listener);
+    return () => this.taskAssignedListeners.delete(listener);
+  }
+
+  onTaskUnblocked(listener: (event: TaskUnblockedEvent) => void): () => void {
+    this.taskUnblockedListeners.add(listener);
+    return () => this.taskUnblockedListeners.delete(listener);
+  }
+
+  emitSeriesFired(event: SeriesFiredEvent): void {
+    for (const listener of this.seriesFiredListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        this.logger.warn(
+          `series.fired listener failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+
+  emitTaskAssigned(event: TaskAssignedEvent): void {
+    for (const listener of this.taskAssignedListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        this.logger.warn(
+          `task.assigned listener failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+
+  emitTaskUnblocked(event: TaskUnblockedEvent): void {
+    for (const listener of this.taskUnblockedListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        this.logger.warn(
+          `task.unblocked listener failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
 
   task(userId: string, taskId: string, deleted = false): void {
     this.send(userId, 'task.changed', { taskId, ...(deleted && { deleted: true }) });

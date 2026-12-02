@@ -4,9 +4,10 @@ import { BullModule } from '@nestjs/bullmq';
 import { BotsModule } from '../bots/bots.module.js';
 import { redisConnection } from '../common/queue-config.js';
 import { LoggingModule } from '../logging/logging.module.js';
+import { ModelsModule } from '../models/models.module.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
-import { SandboxModule } from '../sandbox/sandbox.module.js';
 import { SkillsModule } from '../skills/skills.module.js';
+import { FollowupsService } from './followups.service.js';
 import { RoutineProcessor } from './routine.processor.js';
 import {
   BullRoutineScheduler,
@@ -44,9 +45,8 @@ const { redisUrl, workerEnabled } = describeRoutineConfig();
     PrismaModule,
     LoggingModule,
     BotsModule,
+    ModelsModule,
     SkillsModule,
-    // The shared ensure-ready path a prompt routine wakes its computer through.
-    SandboxModule,
     ...(redisUrl === null
       ? []
       : [
@@ -57,6 +57,7 @@ const { redisUrl, workerEnabled } = describeRoutineConfig();
   controllers: [RoutinesController],
   providers: [
     RoutinesService,
+    FollowupsService,
     RoutineToolsRegistrar,
     RoutineRunnerService,
     RoutineScheduleReconciler,
@@ -69,6 +70,6 @@ const { redisUrl, workerEnabled } = describeRoutineConfig();
       ? { provide: ROUTINE_SCHEDULER, useValue: UNCONFIGURED_SCHEDULER }
       : { provide: ROUTINE_SCHEDULER, useExisting: BullRoutineScheduler },
   ],
-  exports: [ROUTINE_SCHEDULER, RoutineRunnerService],
+  exports: [ROUTINE_SCHEDULER, RoutineRunnerService, FollowupsService],
 })
 export class RoutinesModule {}

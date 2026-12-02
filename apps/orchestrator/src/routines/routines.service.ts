@@ -20,9 +20,9 @@ import {
 
 /**
  * The default zone, used when a create names none and the person's settings
- * name none either.
+ * name none either (D-249).
  */
-export const DEFAULT_TIMEZONE = 'America/Port-au-Prince';
+export const DEFAULT_TIMEZONE = 'UTC';
 
 /**
  * How many routines a bot may hold that it scheduled itself.
@@ -122,6 +122,8 @@ export class RoutinesService {
         timezone,
         endsOn: input.endsOn ?? null,
         prompt: skillId === null ? (input.prompt ?? null) : null,
+        preCheckPrompt: skillId === null ? (input.preCheckPrompt ?? null) : null,
+        silentOnNoAction: input.silentOnNoAction ?? true,
         skillId,
         skillParams: jsonOrNull(input.skillParams),
         enabled: input.enabled ?? true,
@@ -176,6 +178,8 @@ export class RoutinesService {
       timezone: merged.timezone,
       endsOn: merged.endsOn,
       prompt: merged.prompt,
+      ...(input.preCheckPrompt !== undefined && { preCheckPrompt: input.preCheckPrompt }),
+      ...(input.silentOnNoAction !== undefined && { silentOnNoAction: input.silentOnNoAction }),
       skillId: merged.skillId,
       ...(input.skillParams !== undefined && { skillParams: jsonOrNull(input.skillParams) }),
       ...(input.goalId !== undefined && { goalId: input.goalId }),
