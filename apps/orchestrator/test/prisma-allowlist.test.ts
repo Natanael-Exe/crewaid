@@ -3108,6 +3108,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   {
     file: 'apps/orchestrator/src/messages/messages.service.ts',
     scope: 'MessagesService.deleteMessages',
+    receiver: 'tx',
+    model: 'conversation',
+    operation: 'updateMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/messages/messages.service.ts',
+    scope: 'MessagesService.deleteMessages',
     receiver: 'prisma',
     model: '$client',
     operation: '$transaction',
