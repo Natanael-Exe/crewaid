@@ -54,12 +54,17 @@ export type TurnMemory = {
 export async function buildMemoryBlock(
   memories: MemoryReader,
   budgetChars: number,
-  input: { readonly userId: string; readonly botId: string; readonly triggerContent: string },
+  input: {
+    readonly userId: string;
+    readonly botId: string;
+    readonly groupId?: string | null;
+    readonly triggerContent: string;
+  },
 ): Promise<TurnMemory | undefined> {
-  const { userId, botId, triggerContent } = input;
+  const { userId, botId, groupId, triggerContent } = input;
   if (budgetChars === 0) return undefined;
 
-  const candidates = await memories.candidatesForInjection(userId, botId);
+  const candidates = await memories.candidatesForInjection(userId, botId, groupId);
 
   // Teammate names BEFORE selection: the `[from NAME]` prefix a shared row
   // renders with is part of that row's cost, so the selector must price it
@@ -85,7 +90,7 @@ export async function buildMemoryBlock(
   const triggered: MemorySearchHit[] = [];
   let spare = Math.max(0, budgetChars - used);
   if (spare > 0 && triggerContent.trim() !== '') {
-    const hits = await memories.search(userId, botId, triggerContent, 3);
+    const hits = await memories.search(userId, botId, triggerContent, 3, groupId);
     await mergeAuthorNames(memories, userId, authorNames, hits);
     for (const hit of hits) {
       if (chosen.has(hit.id)) continue;

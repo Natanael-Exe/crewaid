@@ -163,7 +163,7 @@ describe('Telegram visual summary delivery', () => {
     });
 
     await service.deliver('user-1', 'conn-1');
-    expect(sent).toEqual(['Analyst\n\nHere is what I found.']);
+    expect(sent).toEqual(['[Analyst]\n\nHere is what I found.']);
     expect(cursorUpdates).toEqual([6]);
   });
 

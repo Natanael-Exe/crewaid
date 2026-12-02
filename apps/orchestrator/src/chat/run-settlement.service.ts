@@ -64,19 +64,23 @@ export class RunSettlementService {
       const effectivePriorityTriggerId =
         priorityTriggerId ?? (await this.priorityTriggerForRun(lease));
       if (outcome.status === 'completed') {
-        // Trigger voice synthesis detached so a waiting trigger starts without waiting on TTS.
-        if (outcome.stoppedBy === undefined && outcome.stall === undefined) {
+        const triggerSpoken = (settledMessageIds: readonly string[]) => {
           this.spokenReplies?.replyAloud({
             userId: lease.userId,
             botId: lease.botId,
             threadId: lease.threadId,
             runId: lease.runId,
             triggerMessageId: trigger.triggerMessageId,
+            triggerMessageIds: settledMessageIds,
           });
-        }
-        // Only a ceiling stop may be carried on; anything else is the final answer.
+        };
+        // Only a ceiling stop may be carried on; anything else (including stall
+        // closing replies) is the final answer and should also speak aloud (D-250).
         const carriesOn = outcome.stoppedBy !== undefined && outcome.stall === undefined;
-        if (!carriesOn) await this.announceSettled(lease, trigger, 'completed', logger);
+        if (!carriesOn) {
+          const settledIds = await this.announceSettled(lease, trigger, 'completed', logger);
+          triggerSpoken(settledIds);
+        }
         if (
           await this.answerWaitingTrigger(
             lease,
@@ -88,7 +92,10 @@ export class RunSettlementService {
           )
         ) {
           // The waiting message took over, so this run's work stops here.
-          if (carriesOn) await this.announceSettled(lease, trigger, 'completed', logger);
+          if (carriesOn) {
+            const settledIds = await this.announceSettled(lease, trigger, 'completed', logger);
+            triggerSpoken(settledIds);
+          }
           return;
         }
         if (outcome.stall !== undefined) {
@@ -107,8 +114,10 @@ export class RunSettlementService {
             logger,
             runStored,
           ))
-        )
-          await this.announceSettled(lease, trigger, 'completed', logger);
+        ) {
+          const settledIds = await this.announceSettled(lease, trigger, 'completed', logger);
+          triggerSpoken(settledIds);
+        }
         return;
       }
       // Step-level checkpointing lets a fresh run resume after a transient provider fault.
@@ -336,7 +345,7 @@ export class RunSettlementService {
     trigger: ProducedTrigger,
     outcome: RunSettledOutcome,
     logger: StructuredLogger,
-  ): Promise<void> {
+  ): Promise<readonly string[]> {
     try {
       const { userId, botId, threadId } = lease;
       const waiting = await this.prisma.message.findMany({
@@ -403,10 +412,12 @@ export class RunSettlementService {
         outcome,
         reply: projectedReply,
       });
+      return settledMessageIds;
     } catch (error) {
       logger.warn('turn.settled.announce.failed', {
         detail: error instanceof Error ? error.message : 'unknown',
       });
+      return [trigger.triggerMessageId];
     }
   }
 

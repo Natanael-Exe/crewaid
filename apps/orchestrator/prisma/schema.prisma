@@ -224,6 +224,9 @@ model TelegramConnection {
   lastMessageSequence  Int                          @default(0)
   lastRunSequence      Int                          @default(0)
   notifiedInterruptIds String[]                     @default([])
+  /// D-250: per-bot delivery cursor map `{ [botId]: { lastMessageSequence, lastRunSequence, notifiedInterruptIds, initializedAt } }`
+  /// so switching `/bots` never wipes unread replies and every bot delivers outputs and approval cards.
+  botCursors           Json                         @default("{}")
   createdAt            DateTime                     @default(now())
   updatedAt            DateTime                     @updatedAt
   attachmentDeliveries TelegramAttachmentDelivery[]
@@ -494,7 +497,8 @@ model BotGroup {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  bots Bot[]
+  bots     Bot[]
+  memories Memory[]
 
   @@index([userId, sortOrder])
 }
@@ -559,6 +563,9 @@ model Message {
   // D-136: the routine that posted this message; rule 3 files under its goal.
   routineId      String?
   routine        Routine?      @relation(fields: [routineId], references: [id], onDelete: SetNull)
+  // D-250: the goal propagated across inter-bot delegations so routine/goal deliverables file cleanly.
+  goalId         String?
+  goal           Goal?         @relation(fields: [goalId], references: [id], onDelete: SetNull)
   // D-147: a `/new` boundary. The turn's history seed reads only what comes
   // after the newest one, so an old subject stops riding along in every prompt
   // while the transcript keeps it. Deleting the row restores the context.
@@ -581,6 +588,7 @@ model Message {
   @@index([conversationId, sequence])
   @@index([conversationId, steeredByRunId, steeredAt])
   @@index([taskId])
+  @@index([goalId])
   @@index([runId])
 }
 
@@ -1211,7 +1219,12 @@ model Memory {
   /// SetNull: SetNull would PROMOTE a deleted bot's private notes to the
   /// global memory, which is the one wrong answer available here.
   botId       String?
-  bot         Bot?    @relation("MemoryScope", fields: [botId], references: [id], onDelete: Cascade)
+  bot         Bot?      @relation("MemoryScope", fields: [botId], references: [id], onDelete: Cascade)
+  /// D-250: optional group scope shared only across bots in the same BotGroup.
+  /// Cascade rather than SetNull so deleting a group never silently promotes group
+  /// memories into account-wide workspace memory.
+  groupId     String?
+  group       BotGroup? @relation(fields: [groupId], references: [id], onDelete: Cascade)
   /// The bot that ESTABLISHED a shared fact — null when nobody wrote it in a
   /// bot's voice. Not the scope: a workspace fact may be authored by any bot
   /// on the team, and the author's name is what stops a teammate reading "the
@@ -1264,6 +1277,7 @@ model Memory {
   /// The turn-start read: this user, this bot or global, still live.
   @@index([userId, botId, status])
   @@index([userId, botId, claimHash])
+  @@index([userId, groupId])
   @@index([userId, updatedAt])
 }
 
@@ -1587,6 +1601,7 @@ model Goal {
   tasks        Task[]
   series       TaskSeries[]
   routines     Routine[]
+  messages     Message[]
   deliverables Deliverable[]
 
   @@index([userId, status])

@@ -27,6 +27,7 @@ export type ManagedBoardWriteResult =
   | { readonly kind: 'absent' }
   | { readonly kind: 'not-found' }
   | { readonly kind: 'ambiguous' }
+  | { readonly kind: 'conflict' }
   | { readonly kind: 'not-owner'; readonly ownerName: string }
   | { readonly kind: 'too-large'; readonly would: number; readonly limit: number }
   | { readonly kind: 'failed'; readonly detail: string };
@@ -43,13 +44,13 @@ export interface ManagedBoardRow {
 }
 
 /**
- * Deterministic scope key matching `/home/bot/shared/BOARD.md`: shared across
- * all bots on the same sandbox machine, falling back to the user scope when a
- * bot has no sandbox attached yet.
+ * Deterministic durable scope key decoupled from transient sandbox container ids
+ * (D-250): bots inside a BotGroup share `group:<groupId>`, and ungrouped bots
+ * share `user:<userId>` so board history survives sandbox rebuilds.
  */
-export function boardScopeKey(context: Pick<ToolContext, 'userId' | 'sandboxId'>): string {
-  return context.sandboxId !== undefined && context.sandboxId !== null && context.sandboxId !== ''
-    ? `sandbox:${context.sandboxId}`
+export function boardScopeKey(context: Pick<ToolContext, 'userId' | 'groupId'>): string {
+  return context.groupId !== undefined && context.groupId !== null && context.groupId !== ''
+    ? `group:${context.groupId}`
     : `user:${context.userId}`;
 }
 
@@ -281,7 +282,15 @@ export class BoardStoreService {
 
           const target = matches[0]!;
           if (target.ownerBotId !== null && target.ownerBotId !== context.botId) {
-            return done({ kind: 'not-owner', ownerName: target.ownerName });
+            // D-250: protect active teammates' entries, but allow teammates to
+            // edit or clean up orphaned entries left behind by deleted bots.
+            const ownerAlive = await tx.bot.findFirst({
+              where: { id: target.ownerBotId, userId: context.userId },
+              select: { id: true },
+            });
+            if (ownerAlive !== null) {
+              return done({ kind: 'not-owner', ownerName: target.ownerName });
+            }
           }
 
           const matchedToken = target.content.includes(find) ? find : needle;
@@ -306,12 +315,15 @@ export class BoardStoreService {
             return done({ kind: 'too-large', would: rendered.length, limit: MAX_BOARD_CHARS });
           }
 
-          await tx.boardEntry.updateMany({
+          const updated = await tx.boardEntry.updateMany({
             where: { id: target.id, userId: context.userId, scopeKey, version: target.version },
             data: removing
               ? { deleted: true, version: { increment: 1 } }
               : { content: nextContent, version: { increment: 1 } },
           });
+          if (updated.count !== 1) {
+            return done({ kind: 'conflict' });
+          }
           await tx.boardRevision.create({
             data: {
               userId: context.userId,

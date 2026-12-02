@@ -71,6 +71,10 @@ export interface BotMessageJobData {
    * delivers, as a message about no task.
    */
   readonly taskId?: string | null;
+  /** The routine provenance propagated across hops, re-checked at delivery (D-250). */
+  readonly routineId?: string | null;
+  /** The goal provenance propagated across hops, re-checked at delivery (D-250). */
+  readonly goalId?: string | null;
   /**
    * False for durable FYI notices: persist into recipient context without
    * starting a turn or triggering deferred-message recovery. Defaults to true.
@@ -115,6 +119,21 @@ export const DELIVERY_ATTEMPTS = 3;
  */
 export const BOT_MESSAGE_JOB = 'bot.message';
 
+/** Durable delayed job name for workflow wrap-up deadlines on the inter-bot queue (D-250). */
+export const WORKFLOW_DEADLINE_JOB = 'workflow.deadline';
+
+export interface WorkflowDeadlineJobData {
+  readonly userId: string;
+  readonly chainId: string;
+}
+
+export interface WorkflowDeadlineQueue {
+  readonly scheduleDeadline: (userId: string, chainId: string, delayMs: number) => Promise<void>;
+  readonly cancelDeadline: (chainId: string) => Promise<void>;
+}
+
+export const WORKFLOW_DEADLINE_QUEUE = 'WORKFLOW_DEADLINE_QUEUE';
+
 /**
  * What a deployment without Redis gets.
  *
@@ -143,7 +162,7 @@ export const UNCONFIGURED_QUEUE: BotMessageQueue = {
 
 /** The real queue, over the `Queue` `BullModule.registerQueue` provides. */
 @Injectable()
-export class BullBotMessageQueue implements BotMessageQueue {
+export class BullBotMessageQueue implements BotMessageQueue, WorkflowDeadlineQueue {
   // `InjectQueue` resolves by an explicit token, which is what makes it work
   // under vitest/esbuild — no design:paramtypes is emitted there, so a
   // type-based injection would silently resolve to undefined.
@@ -166,6 +185,30 @@ export class BullBotMessageQueue implements BotMessageQueue {
       attempts: DELIVERY_ATTEMPTS,
       backoff: { type: 'fixed', delay: 250 },
     });
+  };
+
+  scheduleDeadline = async (userId: string, chainId: string, delayMs: number): Promise<void> => {
+    const jobId = `workflow-deadline-${chainId}`;
+    const existing = await this.queue.getJob(jobId);
+    if (existing !== undefined) {
+      await existing.remove().catch(() => undefined);
+    }
+    const payload: WorkflowDeadlineJobData = { userId, chainId };
+    await this.queue.add(WORKFLOW_DEADLINE_JOB, payload, {
+      jobId,
+      delay: Math.max(0, Math.trunc(delayMs)),
+      removeOnComplete: true,
+      removeOnFail: true,
+      attempts: DELIVERY_ATTEMPTS,
+      backoff: { type: 'fixed', delay: 500 },
+    });
+  };
+
+  cancelDeadline = async (chainId: string): Promise<void> => {
+    const existing = await this.queue.getJob(`workflow-deadline-${chainId}`);
+    if (existing !== undefined) {
+      await existing.remove().catch(() => undefined);
+    }
   };
 }
 

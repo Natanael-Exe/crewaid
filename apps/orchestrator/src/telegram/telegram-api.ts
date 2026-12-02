@@ -18,6 +18,8 @@ export interface TelegramApi {
   answer(callbackId: string, text: string): Promise<void>;
   download(fileId: string, maxBytes: number): Promise<Buffer>;
   document(chatId: string, bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
+  voice?(chatId: string, bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
+  chatAction?(chatId: string, action: 'typing'): Promise<void>;
   setWebhook(url: string, secret: string, updates: readonly string[]): Promise<void>;
   deleteWebhook(): Promise<void>;
   setCommands(commands: readonly TelegramMenuEntry[]): Promise<void>;
@@ -188,6 +190,22 @@ export class TelegramApiClient implements TelegramManagerApi {
     form.set('chat_id', chatId);
     form.set('document', new Blob([new Uint8Array(bytes)], { type: mimeType }), filename);
     await this.call('sendDocument', form);
+  }
+
+  async voice(
+    chatId: string,
+    bytes: Uint8Array,
+    filename: string,
+    mimeType: string,
+  ): Promise<void> {
+    const form = new FormData();
+    form.set('chat_id', chatId);
+    form.set('voice', new Blob([new Uint8Array(bytes)], { type: mimeType }), filename);
+    await this.call('sendVoice', form);
+  }
+
+  async chatAction(chatId: string, action: 'typing'): Promise<void> {
+    await this.call('sendChatAction', { chat_id: chatId, action });
   }
 
   async setWebhook(url: string, secret: string, updates: readonly string[]): Promise<void> {

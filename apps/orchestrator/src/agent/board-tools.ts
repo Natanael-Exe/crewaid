@@ -177,6 +177,11 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
                     'board_update failed: that text appears more than once on the board. ' +
                     'Pass more of the surrounding line so it matches exactly one entry.'
                   );
+                case 'conflict':
+                  return (
+                    'board_update failed: that entry was modified concurrently by another update. ' +
+                    'Call board_read and try again.'
+                  );
                 case 'not-owner':
                   return (
                     `board_update refused: that entry belongs to ${outcome.ownerName}. ` +

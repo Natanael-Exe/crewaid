@@ -75,10 +75,20 @@ export interface PeerDirectoryPort {
   peers(userId: string, senderBotId: string): Promise<Peer[]>;
 }
 
-/** The task context a delegated message carries. */
+/** The Work context a delegated message carries (task, routine, and goal provenance). */
 export interface TaskContextPort {
   ofMessage(userId: string, messageId: string): Promise<string | null>;
   owned(userId: string, taskId: string): Promise<string | null>;
+  contextOfMessage?(
+    userId: string,
+    messageId: string,
+  ): Promise<{
+    readonly taskId: string | null;
+    readonly routineId: string | null;
+    readonly goalId: string | null;
+  }>;
+  ownedRoutine?(userId: string, routineId: string): Promise<string | null>;
+  ownedGoal?(userId: string, goalId: string): Promise<string | null>;
 }
 
 /** How long a message may be. Tool inputs are persisted; a book is not one. */
@@ -253,6 +263,8 @@ export function sendMessageTool(deps: {
             toBot: string;
             content: string;
             taskId?: string | null | undefined;
+            routineId?: string | null | undefined;
+            goalId?: string | null | undefined;
             expectReply?: boolean | undefined;
           },
           options?: { readonly toolCallId?: string },
@@ -407,20 +419,62 @@ export function sendMessageTool(deps: {
               }
             }
 
-            // Omitted inherits the task this turn's work came from; null
-            // clears it; a named task must be the user's. Resolved before the
-            // enqueue so a foreign id sends nothing rather than a message
-            // about nothing.
+            // Omitted inherits Work provenance (task, routine, goal) from this
+            // turn's trigger message; null clears it; a named id must belong to
+            // this user (D-136 / D-250).
+            const inherited =
+              deps.tasks === undefined
+                ? { taskId: null, routineId: null, goalId: null }
+                : input.taskId === undefined ||
+                    input.routineId === undefined ||
+                    input.goalId === undefined
+                  ? deps.tasks.contextOfMessage !== undefined
+                    ? await deps.tasks.contextOfMessage(context.userId, context.trigger.id)
+                    : {
+                        taskId: await deps.tasks.ofMessage(context.userId, context.trigger.id),
+                        routineId: null,
+                        goalId: null,
+                      }
+                  : { taskId: null, routineId: null, goalId: null };
+
             let taskId: string | null;
             if (deps.tasks === undefined || input.taskId === null) {
               taskId = null;
             } else if (input.taskId === undefined) {
-              taskId = await deps.tasks.ofMessage(context.userId, context.trigger.id);
+              taskId = inherited.taskId;
             } else {
               taskId = await deps.tasks.owned(context.userId, input.taskId);
               if (taskId === null) {
                 return `There is no task ${JSON.stringify(input.taskId)}, so nothing was sent.`;
               }
+            }
+
+            let routineId: string | null;
+            if (deps.tasks === undefined || input.routineId === null) {
+              routineId = null;
+            } else if (input.routineId === undefined) {
+              routineId = inherited.routineId;
+            } else if (deps.tasks.ownedRoutine !== undefined) {
+              routineId = await deps.tasks.ownedRoutine(context.userId, input.routineId);
+              if (routineId === null) {
+                return `There is no routine ${JSON.stringify(input.routineId)}, so nothing was sent.`;
+              }
+            } else {
+              routineId = null;
+            }
+
+            let goalId: string | null;
+            if (deps.tasks === undefined || input.goalId === null) {
+              goalId = null;
+            } else if (input.goalId === undefined) {
+              goalId = inherited.goalId;
+            } else if (deps.tasks.ownedGoal !== undefined) {
+              goalId = await deps.tasks.ownedGoal(context.userId, input.goalId);
+              if (goalId === null) {
+                return `There is no goal ${JSON.stringify(input.goalId)}, so nothing was sent.`;
+              }
+            } else {
+              goalId = null;
             }
 
             callSeq += 1;
@@ -443,6 +497,8 @@ export function sendMessageTool(deps: {
               deliveryKey,
               ...(input.expectReply === false ? { expectReply: false } : {}),
               ...(deps.tasks !== undefined && { taskId }),
+              ...(routineId !== null && { routineId }),
+              ...(goalId !== null && { goalId }),
             });
             sentInTurn.add(dupKey);
             deps.logger?.info('interbot.send.enqueued', {

@@ -3,6 +3,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -20,7 +21,12 @@ import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { BOT_MESSAGE_QUEUE, type BotMessageQueue } from './bot-message.queue.js';
+import {
+  BOT_MESSAGE_QUEUE,
+  WORKFLOW_DEADLINE_QUEUE,
+  type BotMessageQueue,
+  type WorkflowDeadlineQueue,
+} from './bot-message.queue.js';
 
 /** Default bounded wrap-up deadline (2 minutes). */
 export const DEFAULT_WRAP_UP_DEADLINE_MS = 120_000;
@@ -61,6 +67,9 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     @Inject(TurnEventBus) private readonly events: TurnEventBus,
     @Inject(BOT_MESSAGE_QUEUE) private readonly queue: BotMessageQueue,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
+    @Optional()
+    @Inject(WORKFLOW_DEADLINE_QUEUE)
+    private readonly deadlines?: WorkflowDeadlineQueue,
   ) {
     const raw = process.env['WORKFLOW_WRAP_UP_DEADLINE_MS'];
     const parsed = raw !== undefined && raw.trim() !== '' ? Number(raw) : Number.NaN;
@@ -355,7 +364,8 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Records an owner's wrap-up reply back to the coordinator; once every
+   * Records an owner's wrap-up reply atomically (D-250) so concurrent owner
+   * responses never clobber each other's `respondedOwners` entries; once every
    * expected owner has replied, publishes the closeout immediately.
    */
   async recordOwnerResponse(
@@ -363,28 +373,46 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     chainId: string,
     ownerBotId: string,
   ): Promise<void> {
-    const state = await this.prisma.workflowChainState.findFirst({
-      where: { chainId, userId, status: 'WRAPPING_UP' },
-      select: {
-        chainId: true,
-        expectedOwners: true,
-        respondedOwners: true,
-        closeoutPublished: true,
-      },
-    });
-    if (state === null || state.closeoutPublished) return;
-    if (!state.expectedOwners.includes(ownerBotId)) return;
+    const appendInTx = async (
+      tx: Pick<PrismaService, 'workflowChainState'> & Partial<Pick<PrismaService, '$queryRaw'>>,
+      ownerUserId: string,
+    ): Promise<boolean> => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`
+          SELECT "chainId" FROM "WorkflowChainState"
+          WHERE "chainId" = ${chainId} AND "userId" = ${ownerUserId}
+          FOR UPDATE
+        `;
+      }
+      const state = await tx.workflowChainState.findFirst({
+        where: { chainId, userId: ownerUserId, status: 'WRAPPING_UP' },
+        select: {
+          chainId: true,
+          expectedOwners: true,
+          respondedOwners: true,
+          closeoutPublished: true,
+        },
+      });
+      if (state === null || state.closeoutPublished) return false;
+      if (!state.expectedOwners.includes(ownerBotId)) return false;
 
-    const nextResponded = state.respondedOwners.includes(ownerBotId)
-      ? state.respondedOwners
-      : [...state.respondedOwners, ownerBotId];
+      const nextResponded = state.respondedOwners.includes(ownerBotId)
+        ? state.respondedOwners
+        : [...state.respondedOwners, ownerBotId];
 
-    await this.prisma.workflowChainState.updateMany({
-      where: { chainId, userId, status: 'WRAPPING_UP' },
-      data: { respondedOwners: nextResponded },
-    });
+      await tx.workflowChainState.updateMany({
+        where: { chainId, userId: ownerUserId, status: 'WRAPPING_UP' },
+        data: { respondedOwners: nextResponded },
+      });
 
-    const allResponded = state.expectedOwners.every((id) => nextResponded.includes(id));
+      return state.expectedOwners.every((id) => nextResponded.includes(id));
+    };
+
+    const allResponded =
+      typeof this.prisma.$transaction === 'function'
+        ? await this.prisma.$transaction((tx) => appendInTx(tx, userId))
+        : await appendInTx(this.prisma, userId);
+
     if (allResponded) {
       await this.finalizeWrapUp(userId, chainId, 'all-responded');
     }
@@ -506,6 +534,24 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
 
   private scheduleDeadline(userId: string, chainId: string, delayMs: number): void {
     this.clearTimer(chainId);
+    const boundedDelay = Math.max(0, delayMs);
+    // D-250: prefer durable BullMQ delayed jobs when Redis is configured so
+    // wrap-up deadlines survive restarts and multi-replica failovers; fall back
+    // to process-local timers only when Redis is absent.
+    if (this.deadlines !== undefined) {
+      void this.deadlines.scheduleDeadline(userId, chainId, boundedDelay).catch((error: unknown) => {
+        this.logger.warn('workflow.wrapup.durable_deadline_failed', {
+          chainId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+        this.armLocalTimer(userId, chainId, boundedDelay);
+      });
+      return;
+    }
+    this.armLocalTimer(userId, chainId, boundedDelay);
+  }
+
+  private armLocalTimer(userId: string, chainId: string, delayMs: number): void {
     const timer = setTimeout(() => {
       this.timers.delete(chainId);
       void this.finalizeWrapUp(userId, chainId, 'deadline').catch((error: unknown) => {
@@ -524,6 +570,9 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     if (existing !== undefined) {
       clearTimeout(existing);
       this.timers.delete(chainId);
+    }
+    if (this.deadlines !== undefined) {
+      void this.deadlines.cancelDeadline(chainId).catch(() => undefined);
     }
   }
 

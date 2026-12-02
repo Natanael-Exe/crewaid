@@ -1,15 +1,21 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 
+import { ToolPolicyModule } from '../agent/policy/policy.module.js';
 import { BotsModule } from '../bots/bots.module.js';
 import { LoggingModule } from '../logging/logging.module.js';
+import { MemoryModule } from '../memory/memory.module.js';
+import { ModelsModule } from '../models/models.module.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
+import { SandboxModule } from '../sandbox/sandbox.module.js';
+import { SeatControlModule } from '../screen/seat-control.service.js';
 import { redisConnection } from '../common/queue-config.js';
 import { BotMessageDeliveryService } from './bot-message.delivery.service.js';
 import { ChainBudgetService } from './chain-budget.service.js';
 import { ChainNoticeService } from './chain-notice.service.js';
 import { CHAIN_LIMITS, readChainLimits } from './chain.config.js';
 import { BotMessageProcessor } from './bot-message.processor.js';
+import { DelegateTaskService } from './delegate-task.service.js';
 import { PrismaPeerDirectory } from './peer-directory.js';
 import { SendMessageRegistrar } from './send-message.registrar.js';
 import { TaskContext } from './task-context.js';
@@ -20,6 +26,7 @@ import {
   BOT_MESSAGE_QUEUE,
   BullBotMessageQueue,
   UNCONFIGURED_QUEUE,
+  WORKFLOW_DEADLINE_QUEUE,
   describeDeliveryConfig,
 } from './bot-message.queue.js';
 
@@ -60,6 +67,11 @@ const { redisUrl, workerEnabled } = describeDeliveryConfig();
     PrismaModule,
     LoggingModule,
     BotsModule,
+    ModelsModule,
+    MemoryModule,
+    SandboxModule,
+    ToolPolicyModule,
+    SeatControlModule,
     ...(redisUrl === null
       ? []
       : [
@@ -78,6 +90,7 @@ const { redisUrl, workerEnabled } = describeDeliveryConfig();
     { provide: CHAIN_LIMITS, useFactory: () => readChainLimits() },
     WorkflowControlService,
     BotMessageDeliveryService,
+    DelegateTaskService,
     SendMessageRegistrar,
     TaskContext,
     ...(redisUrl === null ? [] : [BullBotMessageQueue]),
@@ -85,7 +98,16 @@ const { redisUrl, workerEnabled } = describeDeliveryConfig();
     redisUrl === null
       ? { provide: BOT_MESSAGE_QUEUE, useValue: UNCONFIGURED_QUEUE }
       : { provide: BOT_MESSAGE_QUEUE, useExisting: BullBotMessageQueue },
+    ...(redisUrl === null
+      ? []
+      : [{ provide: WORKFLOW_DEADLINE_QUEUE, useExisting: BullBotMessageQueue }]),
   ],
-  exports: [BOT_MESSAGE_QUEUE, BotMessageDeliveryService, CHAIN_LIMITS, WorkflowControlService],
+  exports: [
+    BOT_MESSAGE_QUEUE,
+    BotMessageDeliveryService,
+    DelegateTaskService,
+    CHAIN_LIMITS,
+    WorkflowControlService,
+  ],
 })
 export class InterbotModule {}

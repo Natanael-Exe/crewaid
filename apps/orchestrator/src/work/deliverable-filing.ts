@@ -47,15 +47,15 @@ export async function resolveFiling(
 
   const trigger = await tx.message.findFirst({
     where: { id: want.triggerMessageId, conversation: { bot: { userId } } },
-    select: { taskId: true, routine: { select: { goalId: true } } },
+    select: { taskId: true, goalId: true, routine: { select: { goalId: true } } },
   });
   if (trigger?.taskId) {
     const task = await tx.task.findFirst({ where: { id: trigger.taskId, userId } });
     if (task !== null) return { taskId: task.id, goalId: task.goalId, projectId: task.projectId };
   }
-  const routineGoal = trigger?.routine?.goalId ?? null;
-  if (routineGoal !== null) {
-    const goal = await tx.goal.findFirst({ where: { id: routineGoal, userId } });
+  const propagatedGoal = trigger?.goalId ?? trigger?.routine?.goalId ?? null;
+  if (propagatedGoal !== null) {
+    const goal = await tx.goal.findFirst({ where: { id: propagatedGoal, userId } });
     if (goal !== null) return { taskId: null, goalId: goal.id, projectId: goal.projectId };
   }
   return UNFILED;

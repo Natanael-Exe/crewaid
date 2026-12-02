@@ -125,27 +125,44 @@ export class MessagesService {
     hopCount: number;
     /** The task the message is about, already owner-checked by the delivery. */
     taskId?: string | null;
+    /** The routine provenance propagated across hops, already owner-checked by delivery. */
+    routineId?: string | null;
+    /** The goal provenance propagated across hops, already owner-checked by delivery. */
+    goalId?: string | null;
     /** False for durable FYI notices that should not trigger a turn or deferred wakeup. */
     expectReply?: boolean;
     /** Idempotency key so BullMQ retries never persist a duplicate inbound message. */
     deliveryKey?: string | null;
   }): Promise<Message & { attachments: Attachment[]; deduplicated?: boolean }> {
-    const conversationId = await this.findConversationId(input.toBotId);
     const deliveryKey = input.deliveryKey ?? null;
     try {
-      return await this.prisma.message.create({
-        data: {
-          conversationId,
-          // BOT-authored with the SENDER's id, and a canonical `user`
-          // body beside it, because that is what the receiving bot reads it as.
-          ...triggerRowColumns(input.toBotId, input.content, input.fromBotId),
-          chainId: input.chainId,
-          hopCount: input.hopCount,
-          expectReply: input.expectReply ?? true,
-          deliveryKey,
-          taskId: input.taskId ?? null,
-        },
-        include: { attachments: true },
+      return await this.prisma.$transaction(async (tx) => {
+        // D-250: lock the recipient conversation row so parallel BullMQ delivery
+        // workers (concurrency > 1) still land inbound messages in deterministic
+        // sequence order for each recipient bot.
+        const locked = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "Conversation" WHERE "botId" = ${input.toBotId} FOR UPDATE
+        `;
+        const conversationId = locked[0]?.id;
+        if (conversationId === undefined) {
+          throw new NotFoundException('Conversation not found');
+        }
+        return tx.message.create({
+          data: {
+            conversationId,
+            // BOT-authored with the SENDER's id, and a canonical `user`
+            // body beside it, because that is what the receiving bot reads it as.
+            ...triggerRowColumns(input.toBotId, input.content, input.fromBotId),
+            chainId: input.chainId,
+            hopCount: input.hopCount,
+            expectReply: input.expectReply ?? true,
+            deliveryKey,
+            taskId: input.taskId ?? null,
+            routineId: input.routineId ?? null,
+            goalId: input.goalId ?? null,
+          },
+          include: { attachments: true },
+        });
       });
     } catch (error) {
       if (
@@ -153,6 +170,7 @@ export class MessagesService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
+        const conversationId = await this.findConversationId(input.toBotId);
         const existing = await this.prisma.message.findFirst({
           where: { deliveryKey, conversationId },
           include: { attachments: true },
@@ -163,6 +181,35 @@ export class MessagesService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Model-visible `[System Event]` trigger message (D-250).
+   *
+   * Unlike `createSystemMessage` (whose `author: 'SYSTEM'` rows are intentionally
+   * omitted from LLM context by `fromTranscriptRow`), this persists a canonical
+   * `user`-role row so the target bot's model actually sees critical async events
+   * (such as inter-bot delivery failures or chain stops) and can act on them.
+   */
+  async createSystemEventMessage(input: {
+    botId: string;
+    content: string;
+    chainId?: string | null;
+    hopCount?: number;
+  }): Promise<Message & { attachments: Attachment[] }> {
+    const conversationId = await this.findConversationId(input.botId);
+    const body = input.content.startsWith('[System Event]')
+      ? input.content
+      : `[System Event] ${input.content}`;
+    return this.prisma.message.create({
+      data: {
+        conversationId,
+        ...triggerRowColumns(input.botId, body),
+        chainId: input.chainId ?? null,
+        hopCount: input.hopCount ?? 0,
+      },
+      include: { attachments: true },
+    });
   }
 
   /** SYSTEM/TOOL messages (limits hit, interruptions, approval notes). */

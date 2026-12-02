@@ -177,15 +177,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const sender = await makeBot('m7be01-sender');
       const receiver = await makeBot('m7be01-receiver');
 
-      const outcome = await delivery.deliver({
-        userId: USER_ID,
-        fromBotId: sender.id,
-        toBotId: receiver.id,
-        toBotName: receiver.name,
-        content: 'please check the invoice',
-        chainId: 'chain_delivery_1',
-        hopCount: 1,
-      });
+      const outcome = await delivery.deliver(
+        {
+          userId: USER_ID,
+          fromBotId: sender.id,
+          toBotId: receiver.id,
+          toBotName: receiver.name,
+          content: 'please check the invoice',
+          chainId: 'chain_delivery_1',
+          hopCount: 1,
+        },
+        { awaitTurn: true },
+      );
 
       expect(outcome.kind).toBe('delivered');
 
@@ -222,15 +225,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const sender = await makeBot('m7be01-attrib-from');
       const receiver = await makeBot('m7be01-attrib-to');
 
-      await delivery.deliver({
-        userId: USER_ID,
-        fromBotId: sender.id,
-        toBotId: receiver.id,
-        toBotName: receiver.name,
-        content: 'can you confirm the totals',
-        chainId: 'chain_attrib',
-        hopCount: 1,
-      });
+      await delivery.deliver(
+        {
+          userId: USER_ID,
+          fromBotId: sender.id,
+          toBotId: receiver.id,
+          toBotName: receiver.name,
+          content: 'can you confirm the totals',
+          chainId: 'chain_attrib',
+          hopCount: 1,
+        },
+        { awaitTurn: true },
+      );
 
       const exchange = lastExchange();
       // ONE user message, not an assistant one: §6/M7 delivers "as if a user
@@ -249,15 +255,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const sender = await makeBot('m7be01-seed-from');
       const receiver = await makeBot('m7be01-seed-to');
 
-      await delivery.deliver({
-        userId: USER_ID,
-        fromBotId: sender.id,
-        toBotId: receiver.id,
-        toBotName: receiver.name,
-        content: 'the invoice is wrong',
-        chainId: 'chain_seed',
-        hopCount: 1,
-      });
+      await delivery.deliver(
+        {
+          userId: USER_ID,
+          fromBotId: sender.id,
+          toBotId: receiver.id,
+          toBotName: receiver.name,
+          content: 'the invoice is wrong',
+          chainId: 'chain_seed',
+          hopCount: 1,
+        },
+        { awaitTurn: true },
+      );
       // A second, ordinary message so the first one is now HISTORY.
       const followUp = await messages.createUserMessage(USER_ID, receiver.id, {
         content: 'what did the other bot say?',
@@ -301,11 +310,13 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       // next step is a reply that can never arrive, and it is the one bot
       // still here to tell.
       const senderRows = await messagesOf(sender.id);
-      expect(senderRows.map((row) => row.author)).toEqual(['SYSTEM']);
-      // Named from the job's snapshot — the row it would otherwise be read
-      // from is exactly the row that no longer exists.
-      expect(senderRows[0]?.content).toContain(receiver.name);
-      expect(senderRows[0]?.content).toContain('no longer on this team');
+      const sysNotice = senderRows.find((row) => row.author === 'SYSTEM');
+      const modelNotice = senderRows.find(
+        (row) => row.author === 'USER' && row.content.includes('[System Event]'),
+      );
+      expect(sysNotice?.content).toContain(receiver.name);
+      expect(sysNotice?.content).toContain('no longer on this team');
+      expect(modelNotice?.content).toContain(receiver.name);
     });
 
     it('says nothing to a bot that never knew, when the SENDER is the one deleted', async () => {
@@ -333,15 +344,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const first = await makeBot('m7be05-mid-a');
       const second = await makeBot('m7be05-mid-b');
 
-      const delivered = await delivery.deliver({
-        userId: USER_ID,
-        fromBotId: first.id,
-        toBotId: second.id,
-        toBotName: second.name,
-        content: 'start something',
-        chainId: 'chain_mid_delete',
-        hopCount: 1,
-      });
+      const delivered = await delivery.deliver(
+        {
+          userId: USER_ID,
+          fromBotId: first.id,
+          toBotId: second.id,
+          toBotName: second.name,
+          content: 'start something',
+          chainId: 'chain_mid_delete',
+          hopCount: 1,
+        },
+        { awaitTurn: true },
+      );
       expect(delivered.kind).toBe('delivered');
 
       // The reply hop is in flight when the originator is removed — the
@@ -361,8 +375,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(outcome).toEqual({ kind: 'bot-gone', missing: 'receiver' });
       // The survivor is told, and nothing is left waiting on the dead bot.
       const rows = await messagesOf(second.id);
-      expect(rows.at(-1)?.author).toBe('SYSTEM');
-      expect(rows.at(-1)?.content).toContain(first.name);
+      const sysRow = rows.find(
+        (row) => row.author === 'SYSTEM' && row.content.includes(first.name),
+      );
+      expect(sysRow).toBeDefined();
     });
 
     it('will not deliver across principals, and says the bot is absent (R7)', async () => {
@@ -411,8 +427,17 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(receiverRows.map((row) => row.author)).toEqual(['SYSTEM']);
       expect(receiverRows[0]?.content).toContain('CHAIN_MAX_HOPS');
       const senderRows = await messagesOf(sender.id);
-      expect(senderRows.map((row) => row.author)).toEqual(['SYSTEM']);
-      expect(senderRows[0]?.content).toContain('CHAIN_MAX_HOPS');
+      expect(
+        senderRows.some((row) => row.author === 'SYSTEM' && row.content.includes('CHAIN_MAX_HOPS')),
+      ).toBe(true);
+      expect(
+        senderRows.some(
+          (row) =>
+            row.author === 'USER' &&
+            row.content.includes('[System Event]') &&
+            row.content.includes('CHAIN_MAX_HOPS'),
+        ),
+      ).toBe(true);
     });
 
     it('counts what a chain spent, which is the half a budget cannot work without', async () => {
@@ -422,15 +447,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       // Nothing has run on this chain yet.
       expect(await budget.spentTokens(USER_ID, 'chain_spend')).toBe(0);
 
-      await delivery.deliver({
-        userId: USER_ID,
-        fromBotId: sender.id,
-        toBotId: receiver.id,
-        toBotName: receiver.name,
-        content: 'do some work',
-        chainId: 'chain_spend',
-        hopCount: 1,
-      });
+      await delivery.deliver(
+        {
+          userId: USER_ID,
+          fromBotId: sender.id,
+          toBotId: receiver.id,
+          toBotName: receiver.name,
+          content: 'do some work',
+          chainId: 'chain_spend',
+          hopCount: 1,
+        },
+        { awaitTurn: true },
+      );
 
       // A POSITIVE number, asserted against a measured zero a moment ago. A
       // budget whose meter reads 0 forever never fires, and every case that
@@ -447,15 +475,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const receiver = await makeBot('m7be03-budget-to');
 
       // One real hop, which runs a real turn and spends real (mock) tokens.
-      await delivery.deliver({
-        userId: USER_ID,
-        fromBotId: sender.id,
-        toBotId: receiver.id,
-        toBotName: receiver.name,
-        content: 'first',
-        chainId: 'chain_budget',
-        hopCount: 1,
-      });
+      await delivery.deliver(
+        {
+          userId: USER_ID,
+          fromBotId: sender.id,
+          toBotId: receiver.id,
+          toBotName: receiver.name,
+          content: 'first',
+          chainId: 'chain_budget',
+          hopCount: 1,
+        },
+        { awaitTurn: true },
+      );
       const spent = await budget.spentTokens(USER_ID, 'chain_budget');
       expect(spent).toBeGreaterThan(0);
 
@@ -479,13 +510,17 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       // the one that did not. The ceiling's sentence is found by its content
       // rather than by its position, because the receipt arrived first.
       const senderRows = await messagesOf(sender.id);
-      expect(senderRows.map((row) => row.author)).toEqual(['SYSTEM', 'SYSTEM']);
-      const ceiling = senderRows.find((row) => row.content.includes('CHAIN_MAX_TOKENS'));
+      const ceiling = senderRows.find(
+        (row) => row.author === 'SYSTEM' && row.content.includes('CHAIN_MAX_TOKENS'),
+      );
       // §6/M7: reports ACTUAL tokens spent.
       expect(ceiling?.content).toContain(spent.toLocaleString('en-US'));
       const receiverRows = await messagesOf(receiver.id);
-      expect(receiverRows.at(-1)?.author).toBe('SYSTEM');
-      expect(receiverRows.at(-1)?.content).toContain('CHAIN_MAX_TOKENS');
+      expect(
+        receiverRows.some(
+          (row) => row.author === 'SYSTEM' && row.content.includes('CHAIN_MAX_TOKENS'),
+        ),
+      ).toBe(true);
     });
 
     it('counts one bots messages to one peer, per chain, from the delivered rows', async () => {
@@ -496,15 +531,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(await budget.sendsBetween(USER_ID, 'chain_count', sender.id, receiver.id)).toBe(0);
 
       for (const content of ['one', 'two']) {
-        await delivery.deliver({
-          userId: USER_ID,
-          fromBotId: sender.id,
-          toBotId: receiver.id,
-          toBotName: receiver.name,
-          content,
-          chainId: 'chain_count',
-          hopCount: 1,
-        });
+        await delivery.deliver(
+          {
+            userId: USER_ID,
+            fromBotId: sender.id,
+            toBotId: receiver.id,
+            toBotName: receiver.name,
+            content,
+            chainId: 'chain_count',
+            hopCount: 1,
+          },
+          { awaitTurn: true },
+        );
       }
 
       // Positive, against the zero measured a moment ago — a counter stuck
@@ -525,15 +563,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const other = await makeBot('m7be04-cap-other');
 
       for (const content of ['one', 'two']) {
-        const ok = await delivery.deliver({
-          userId: USER_ID,
-          fromBotId: sender.id,
-          toBotId: receiver.id,
-          toBotName: receiver.name,
-          content,
-          chainId: 'chain_cap',
-          hopCount: 1,
-        });
+        const ok = await delivery.deliver(
+          {
+            userId: USER_ID,
+            fromBotId: sender.id,
+            toBotId: receiver.id,
+            toBotName: receiver.name,
+            content,
+            chainId: 'chain_cap',
+            hopCount: 1,
+          },
+          { awaitTurn: true },
+        );
         expect(ok.kind).toBe('delivered');
       }
 
@@ -569,15 +610,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const sender = await makeBot('m7be01-nolimit-from');
       const receiver = await makeBot('m7be01-nolimit-to');
 
-      const outcome = await delivery.deliver({
-        userId: USER_ID,
-        fromBotId: sender.id,
-        toBotId: receiver.id,
-        toBotName: receiver.name,
-        content: 'still going',
-        chainId: 'chain_unbounded',
-        hopCount: 500,
-      });
+      const outcome = await delivery.deliver(
+        {
+          userId: USER_ID,
+          fromBotId: sender.id,
+          toBotId: receiver.id,
+          toBotName: receiver.name,
+          content: 'still going',
+          chainId: 'chain_unbounded',
+          hopCount: 500,
+        },
+        { awaitTurn: true },
+      );
 
       expect(outcome.kind).toBe('delivered');
       const rows = await messagesOf(receiver.id);

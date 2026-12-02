@@ -10485,3 +10485,44 @@ Adds live mid-run course correction without aborting in-flight tool work or inva
   "Stop and send" aborts the run's LLM call and in-flight tool execution without calling
   `processes.stopRun()`, so dev servers and watchers launched via `process_start` stay alive across
   user course corrections until explicitly stopped via `process_stop` or sandbox idle/TTL cleanup.
+
+## D-250 — Dual-mode parallel multi-agent orchestration, group-scoped collaboration, and event-driven multi-bot channels (2026-12-02)
+
+**Status:** accepted · **Amends:** D-047, D-233 · **Builds on:** D-136, D-165, D-243, D-247, D-248
+
+Unblocks parallel multi-agent execution, closes silent inter-bot/channel drop bugs, and upgrades Telegram and Voice to event-driven streaming delivery (PR 2.3):
+
+- **Decoupled parallel inter-bot delivery (`BotMessageProcessor` concurrency 16 + `dispatchStored`).**
+  `BotMessageProcessor` raises worker concurrency from `1` to `16`, serializes inbound message inserts
+  per recipient conversation under `SELECT ... FROM "Conversation" ... FOR UPDATE`, and dispatches the
+  receiving bot's turn fire-and-forget via `TanStackTurns.dispatchStored` instead of blocking the worker
+  on multi-minute LLM runs. Fanning out `send_message` to multiple specialists now runs them concurrently.
+- **Safe non-zero default chain ceilings (amending D-047) & model-visible failure events.**
+  `CHAIN_MAX_HOPS` defaults to `12`, `CHAIN_MAX_REPEAT_SENDS` to `3`, and `CHAIN_MAX_TOKENS` to
+  `500_000` (setting `0` explicitly still disables a ceiling). Delivery failures (`botGone`,
+  `deliveryFailed`, hop/repeat/token limits) still post the operator `SYSTEM` notice AND inject a
+  model-visible `[System Event]` user-role notification into the sender's thread, waking the sender
+  when `expectReply` was true. `send_message` propagates `routineId` and `goalId` alongside `taskId`,
+  and `resolveFiling` honors `Message.goalId` so delegated routine/goal deliverables do not land unfiled.
+- **Parallel isolated `delegate_task` specialist sub-runner.**
+  Adds `delegate_task({ botId, goal, inputs?, outputFormat?, maxSteps? })`, which runs target specialists
+  concurrently inside isolated ephemeral sub-contexts (`agent/execution/delegated-turn-runner.ts`),
+  reusing each specialist's persona, memory, policy rules (refusing approval-gated actions cleanly), and
+  tools without spamming the specialist's user chat, charging token usage back to the parent turn/chain,
+  and returning a compact structured handoff (`{ status, botId, botName, summary, deliverableIds, files }`).
+- **Group-scoped memory (`Memory.groupId`), hardened `BoardStoreService`, and durable `WorkflowControlService`.**
+  `Memory` adds `groupId` (`onDelete: Cascade`) so bots in a `BotGroup` can share group-scoped facts
+  without leaking across groups. `BoardStoreService` scopes by `groupId ?? userId` instead of transient
+  `sandboxId`, checks optimistic-lock `updateMany.count === 1`, and lets teammates clean up entries whose
+  owner bot was deleted. `WorkflowControlService` updates `respondedOwners` atomically inside a locked
+  transaction and schedules wrap-up deadlines on durable BullMQ delayed jobs when Redis is configured.
+- **Event-driven multi-bot Telegram (`TelegramConnection.botCursors`) & resilient streaming Voice.**
+  `TurnEventBus` notifies internal subscribers even with zero desktop sockets connected; `TelegramQueueService`
+  pushes deliveries immediately on `run.settled`, `approval.requested`, and `message.attachments`, sends
+  `sendChatAction('typing')` on `run.started`, and drops the 2s global DB poll to a 60s safety sweep.
+  `TelegramMessagingService` tracks per-bot cursors in `botCursors` (never wiping unread replies on `/bot`
+  switch), delivers outputs and approvals across all bots prefixed with `[BotName]` + inline `"Reply to"`
+  buttons for non-selected bots, delivers `VOICE_NOTE` clips via `sendVoice`, and distinguishes `409`
+  conflict codes. `SpokenReplyService` detects folded/steered voice notes, finds prose across multi-run
+  continuations, speaks stall/limit closing replies, and synthesizes sentence-chunked streaming TTS via
+  `VoiceService.speakStreamed`.

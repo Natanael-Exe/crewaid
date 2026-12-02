@@ -137,14 +137,33 @@ export class MemoryService {
    * without encoding table in a CASE expression that would then drift
    * from the version the corpus tests.
    */
-  async candidatesForInjection(userId: string, botId: string): Promise<SelectableMemory[]> {
+  /**
+   * Builds the scope disjunction for a bot: account-wide workspace memories
+   * (`botId = null, groupId = null`), the bot's private memories (`botId`),
+   * and — when the bot belongs to a group — group-scoped memories (`groupId`).
+   */
+  private scopeClauses(botId: string, groupId?: string | null): Prisma.MemoryWhereInput[] {
+    return [
+      { botId: null, groupId: null },
+      { botId },
+      ...(groupId !== undefined && groupId !== null && groupId !== ''
+        ? [{ groupId }]
+        : []),
+    ];
+  }
+
+  async candidatesForInjection(
+    userId: string,
+    botId: string,
+    groupId?: string | null,
+  ): Promise<SelectableMemory[]> {
     const now = new Date();
     return this.prisma.memory.findMany({
       where: {
         userId,
         status: 'ACTIVE',
         AND: [
-          { OR: [{ botId: null }, { botId }] },
+          { OR: this.scopeClauses(botId, groupId) },
           { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         ],
       },
@@ -153,6 +172,7 @@ export class MemoryService {
       select: {
         id: true,
         botId: true,
+        groupId: true,
         authorBotId: true,
         kind: true,
         source: true,
@@ -190,23 +210,25 @@ export class MemoryService {
     botId: string,
     query: string,
     limit = 8,
+    groupId?: string | null,
   ): Promise<MemorySearchHit[]> {
     const trimmed = query.trim();
     if (trimmed === '') return [];
-    // Bound as a PARAMETER, not spliced in. Postgres takes a parameter for
-    // LIMIT, so there is no reason to reach for Prisma.raw here — and every
-    // reason not to, in a file where the R7 audit turns on nothing reaching
-    // this SQL except through a placeholder.
     const bounded = Math.max(1, Math.min(50, Math.trunc(limit)));
+    const groupScope = groupId !== undefined && groupId !== null && groupId !== '' ? groupId : null;
 
     const strict = await this.prisma.$queryRaw<MemorySearchHit[]>`
-      SELECT id, "botId", "authorBotId", kind, source, status, text, confirmations, "sourceRef",
+      SELECT id, "botId", "groupId", "authorBotId", kind, source, status, text, confirmations, "sourceRef",
              "createdAt", "lastUsedAt", "expiresAt",
              ts_rank_cd(to_tsvector('english', "text"),
                         websearch_to_tsquery('english', ${trimmed})) AS rank
       FROM "Memory"
       WHERE "userId" = ${userId}
-        AND ("botId" IS NULL OR "botId" = ${botId})
+        AND (
+          ("botId" IS NULL AND "groupId" IS NULL)
+          OR "botId" = ${botId}
+          OR (${groupScope}::text IS NOT NULL AND "groupId" = ${groupScope})
+        )
         AND status IN ('ACTIVE', 'CANDIDATE')
         AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
         AND to_tsvector('english', "text") @@ websearch_to_tsquery('english', ${trimmed})
@@ -215,42 +237,21 @@ export class MemoryService {
     `;
     if (strict.length > 0) return strict;
 
-    // The ANY fallback, and why it is a fallback
-    //
-    // `websearch_to_tsquery` ANDs its terms. CC-37 measured what that costs:
-    // "staging host" against a row reading "Staging lives at
-    // crewaid-staging.example.com" returned NOTHING, because one absent word is
-    // not a weaker match — it is no match. Two of five answerable queries
-    // missed entirely, and both misses were at the QUERY, not the ranking.
-    // Tuning the order would not have moved either of them.
-    //
-    // So: keep AND as the first pass, because when every word is present the
-    // result is precise and should not be diluted. Only when it returns
-    // nothing, try again requiring ANY term, ranked by ts_rank_cd — which
-    // scores a row matching two terms above one matching one, so the ordering
-    // does the discriminating that the filter just stopped doing.
-    //
-    // A fallback rather than a replacement: running ANY first would return
-    // something for almost every query, and a memory search that always
-    // answers is one a model cannot trust to mean anything.
-    // RANKED BY THE SAME OR QUERY IT FILTERS BY. The first version filtered
-    // with ANY and ranked with `plainto_tsquery`, which ANDs — so the ranking
-    // never saw which row matched MORE terms, and a row sharing one incidental
-    // word could outrank the row sharing two. Caught by
-    // `precision-under-fallback`, which returned the irrelevant row first;
-    // found by checking the claim in that case's own rationale rather than its
-    // aggregate score, which had already improved.
     return this.prisma.$queryRaw<MemorySearchHit[]>`
       WITH any_terms AS (
         SELECT string_agg(lexeme, ' | ')::tsquery AS q
         FROM unnest(to_tsvector('english', ${trimmed})) AS t(lexeme)
       )
-      SELECT m.id, m."botId", m."authorBotId", m.kind, m.source, m.status, m.text, m.confirmations,
+      SELECT m.id, m."botId", m."groupId", m."authorBotId", m.kind, m.source, m.status, m.text, m.confirmations,
              m."sourceRef", m."createdAt", m."lastUsedAt", m."expiresAt",
              ts_rank_cd(to_tsvector('english', m."text"), any_terms.q) AS rank
       FROM "Memory" m, any_terms
       WHERE m."userId" = ${userId}
-        AND (m."botId" IS NULL OR m."botId" = ${botId})
+        AND (
+          (m."botId" IS NULL AND m."groupId" IS NULL)
+          OR m."botId" = ${botId}
+          OR (${groupScope}::text IS NOT NULL AND m."groupId" = ${groupScope})
+        )
         AND m.status IN ('ACTIVE', 'CANDIDATE')
         AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
         AND to_tsvector('english', m."text") @@ any_terms.q
@@ -381,6 +382,7 @@ export class MemoryService {
     userId: string,
     botId: string,
     statuses: readonly MemoryStatus[] = ['ACTIVE'],
+    groupId?: string | null,
   ): Promise<SelectableMemory[]> {
     const now = new Date();
     return this.prisma.memory.findMany({
@@ -388,7 +390,7 @@ export class MemoryService {
         userId,
         status: { in: [...statuses] },
         AND: [
-          { OR: [{ botId: null }, { botId }] },
+          { OR: this.scopeClauses(botId, groupId) },
           { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         ],
       },
@@ -396,6 +398,7 @@ export class MemoryService {
       select: {
         id: true,
         botId: true,
+        groupId: true,
         authorBotId: true,
         kind: true,
         source: true,
@@ -428,14 +431,14 @@ export class MemoryService {
   }
 
   /** Rendered size of the live memory, for the capacity check. */
-  async totalCharsFor(userId: string, botId: string): Promise<number> {
+  async totalCharsFor(userId: string, botId: string, groupId?: string | null): Promise<number> {
     const now = new Date();
     const rows = await this.prisma.memory.findMany({
       where: {
         userId,
         status: 'ACTIVE',
         AND: [
-          { OR: [{ botId: null }, { botId }] },
+          { OR: this.scopeClauses(botId, groupId) },
           { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         ],
       },
@@ -444,27 +447,12 @@ export class MemoryService {
     return rows.reduce((sum, r) => sum + r.text.length + 3, 0);
   }
 
-  /**
-   * An exact restatement of something already held.
-   *
-   * Matched on the normalised claim rather than the raw text, so "Deploys run
-   * from the repo root" and "deploys run from the repo root." are one fact and
-   * not two.
-   *
-   * ACTIVE only by DEFAULT, and the default is for `remember`: a user saying
-   * "remember X" when X exists only as an unconfirmed CANDIDATE should be able
-   * to establish it, not be told it is already known.
-   *
-   * The sweep passes CANDIDATE explicitly, and must — writing candidates
-   * while deduplicating against actives only means it cannot see its own prior
-   * output, so every re-read of a window duplicates everything in it. Found by
-   * the idempotency case, which is the one that simulates a crash.
-   */
   async findEquivalent(
     userId: string,
     botId: string | null,
     text: string,
     statuses: readonly MemoryStatus[] = ['ACTIVE'],
+    groupId: string | null = null,
   ): Promise<{ id: string; text: string; confirmations: number } | null> {
     const target = normalizeClaim(text);
     const hash = claimHashOf(text);
@@ -472,6 +460,7 @@ export class MemoryService {
       where: {
         userId,
         botId,
+        groupId,
         status: { in: [...statuses] },
         OR: [{ claimHash: hash }, { claimHash: null }],
       },
@@ -480,38 +469,24 @@ export class MemoryService {
     return rows.find((r) => normalizeClaim(r.text) === target) ?? null;
   }
 
-  /**
-   * Live memories in scope whose claim is the one given.
-   *
-   * Normalised equality, not substring. The file-based version matched raw
-   * text and had to append a newline so that erasing "Deploys run from the
-   * repo root" did not also match "...root and nowhere else" — a substring
-   * match makes one fact capable of erasing a longer one that merely starts
-   * the same way. Equality has no such edge, and the one genuine ambiguity it
-   * leaves is real: the same claim held both globally and privately, which the
-   * model should be asked to disambiguate rather than have guessed for it.
-   */
   async matching(
     userId: string,
     botId: string,
     text: string,
-  ): Promise<{ id: string; botId: string | null; text: string }[]> {
+    groupId?: string | null,
+  ): Promise<{ id: string; botId: string | null; groupId: string | null; text: string }[]> {
     const target = normalizeClaim(text);
     const hash = claimHashOf(text);
     const rows = await this.prisma.memory.findMany({
-      // CANDIDATE too. A wrong guess the sweep proposed is exactly the
-      // thing an operator most wants gone, and `forget` was the only tool for
-      // it — with ACTIVE-only matching it answered "that is not in the
-      // memory" about a row the bot could plainly find with memory_search.
       where: {
         userId,
         status: { in: ['ACTIVE', 'CANDIDATE'] },
         AND: [
-          { OR: [{ botId: null }, { botId }] },
+          { OR: this.scopeClauses(botId, groupId) },
           { OR: [{ claimHash: hash }, { claimHash: null }] },
         ],
       },
-      select: { id: true, botId: true, text: true },
+      select: { id: true, botId: true, groupId: true, text: true },
     });
     return rows.filter((r) => normalizeClaim(r.text) === target);
   }
@@ -551,6 +526,8 @@ export class MemoryService {
   async write(input: {
     userId: string;
     botId: string | null;
+    /** Optional group scope (D-250); mutually exclusive with botId. */
+    groupId?: string | null;
     /** The bot establishing the claim. Recorded so shared facts render with a name. */
     authorBotId?: string | null;
     kind: MemoryKind;
@@ -558,15 +535,16 @@ export class MemoryService {
     detail?: string | undefined;
     messageId?: string | undefined;
   }): Promise<void> {
-    // TASK_STATE REPLACES; every other kind accumulates.
-    //
-    // Two live "where the work stands" rows for one bot is not a richer
-    // memory, it is a contradiction the bot has no way to resolve: both were
-    // true when written and neither says which is now. So the previous one is
-    // superseded here rather than left to expire on its own clock.
+    const groupId = input.groupId ?? null;
     if (input.kind === 'TASK_STATE') {
       await this.prisma.memory.updateMany({
-        where: { userId: input.userId, botId: input.botId, kind: 'TASK_STATE', status: 'ACTIVE' },
+        where: {
+          userId: input.userId,
+          botId: input.botId,
+          groupId,
+          kind: 'TASK_STATE',
+          status: 'ACTIVE',
+        },
         data: { status: 'SUPERSEDED', supersededAt: new Date() },
       });
     }
@@ -575,6 +553,7 @@ export class MemoryService {
       data: {
         userId: input.userId,
         botId: input.botId,
+        groupId,
         authorBotId: input.authorBotId ?? null,
         kind: input.kind,
         source: 'TOLD',
@@ -582,8 +561,6 @@ export class MemoryService {
         claimHash: claimHashOf(input.text),
         ...(input.detail === undefined ? {} : { detail: input.detail }),
         ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
-        // A ceiling, not a lifetime. The usual end of a TASK_STATE is the next
-        // one replacing it; this is what happens when there is no next one.
         ...(input.kind === 'TASK_STATE'
           ? { expiresAt: new Date(Date.now() + TASK_STATE_TTL_MS) }
           : {}),

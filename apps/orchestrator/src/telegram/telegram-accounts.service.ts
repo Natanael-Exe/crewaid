@@ -22,6 +22,7 @@ import {
 } from './telegram-pairing.js';
 import { privateSender, type TelegramJob, type TelegramUpdate } from './telegram.protocol.js';
 import { openPendingToken, sealConnectionToken } from './telegram-tokens.js';
+import { cursorsToJson, type BotCursorMap } from './telegram-cursors.js';
 
 const OWNER_STANDING = { user: { select: { banned: true, banExpires: true } } } as const;
 
@@ -236,6 +237,43 @@ export class TelegramAccountsService {
       if (await tx.telegramConnection.findUnique({ where: { userId } }))
         throw new ConflictException('Disconnect your current Telegram bot first.');
       const token = openPendingToken(pending);
+      // D-250: snapshot every existing bot's current sequence watermark at link
+      // time so pre-link history is never replayed, while all new replies and
+      // approvals across every bot deliver immediately without requiring `/bots`.
+      const existingBots = await tx.bot.findMany({
+        where: { userId },
+        select: {
+          id: true,
+          conversation: {
+            select: {
+              messages: {
+                orderBy: { sequence: 'desc' },
+                take: 1,
+                select: { sequence: true },
+              },
+            },
+          },
+          turns: {
+            orderBy: { sequence: 'desc' },
+            take: 1,
+            select: { sequence: true, status: true },
+          },
+        },
+      });
+      const linkedAt = new Date().toISOString();
+      const initialCursors: BotCursorMap = {};
+      for (const bot of existingBots) {
+        const lastMsg = bot.conversation?.messages[0];
+        const lastTurn = bot.turns[0];
+        initialCursors[bot.id] = {
+          lastMessageSequence: lastMsg?.sequence ?? 0,
+          lastRunSequence: lastTurn
+            ? Math.max(0, lastTurn.sequence - (lastTurn.status === 'running' ? 1 : 0))
+            : 0,
+          notifiedInterruptIds: [],
+          selectedAt: linkedAt,
+        };
+      }
       const connection = await tx.telegramConnection.create({
         data: {
           userId,
@@ -248,6 +286,7 @@ export class TelegramAccountsService {
           telegramUserId: pending.claimTelegramUserId,
           chatId: pending.claimChatId,
           displayName: pending.claimDisplayName ?? '',
+          botCursors: cursorsToJson(initialCursors),
         },
       });
       await tx.telegramPendingBot.deleteMany({

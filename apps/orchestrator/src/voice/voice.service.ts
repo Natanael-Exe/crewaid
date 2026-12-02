@@ -46,6 +46,70 @@ import { PrismaService } from '../prisma/prisma.service.js';
  * keeps a dropped Stop button from becoming an hour of metered transcription.
  */
 export const VOICE_MAX_BYTES = 10 * 1024 * 1024;
+/** Target maximum characters per streamed TTS sentence chunk (D-250). */
+export const DEFAULT_TTS_CHUNK_CHARS = 420;
+
+export type SpokenAudioChunk = {
+  readonly index: number;
+  readonly total: number;
+  readonly text: string;
+  readonly audio: Uint8Array;
+};
+
+/**
+ * Splits spoken prose cleanly on paragraph and sentence boundaries so long
+ * replies can synthesize sentence-by-sentence with low time-to-first-audio
+ * while keeping short replies as one single TTS call (D-250).
+ */
+export function splitSpeechSentences(text: string, maxChunkChars = DEFAULT_TTS_CHUNK_CHARS): string[] {
+  const normalized = text.trim();
+  if (normalized === '') return [];
+  const cap = Math.max(40, Math.trunc(maxChunkChars));
+  if (normalized.length <= cap) return [normalized];
+
+  const paragraphs = normalized
+    .split(/\n{2,}/)
+    .map((part) => part.replace(/\s+/g, ' ').trim())
+    .filter((part) => part !== '');
+
+  const rawUnits: string[] = [];
+  for (const paragraph of paragraphs) {
+    const sentences = paragraph.match(/[^.!?…]+(?:[.!?…]+|$)/g) ?? [paragraph];
+    for (const sentence of sentences) {
+      const trimmed = sentence.trim();
+      if (trimmed === '') continue;
+      if (trimmed.length <= cap) {
+        rawUnits.push(trimmed);
+        continue;
+      }
+      // Split overly long single sentences on word boundaries so no chunk exceeds `cap`.
+      let remaining = trimmed;
+      while (remaining.length > cap) {
+        const window = remaining.slice(0, cap);
+        const breakAt = Math.max(window.lastIndexOf(', '), window.lastIndexOf('; '), window.lastIndexOf(' '));
+        const cut = breakAt > Math.floor(cap / 3) ? breakAt + 1 : cap;
+        rawUnits.push(remaining.slice(0, cut).trim());
+        remaining = remaining.slice(cut).trim();
+      }
+      if (remaining !== '') rawUnits.push(remaining);
+    }
+  }
+
+  const chunks: string[] = [];
+  let current = '';
+  for (const unit of rawUnits) {
+    if (current === '') {
+      current = unit;
+    } else if (current.length + 1 + unit.length <= cap) {
+      current = `${current} ${unit}`;
+    } else {
+      chunks.push(current);
+      current = unit;
+    }
+  }
+  if (current !== '') chunks.push(current);
+  return chunks;
+}
 
 type UploadedClip = {
   readonly originalname?: string;
@@ -155,6 +219,47 @@ export class VoiceService {
         throw this.unreachable('voice.speak.failed', error);
       }
       return { value, seconds: spokenDurationMs(value.length) / 1000 };
+    });
+  }
+
+  /**
+   * Sentence-chunked streaming TTS synthesis (D-250). Short replies take the
+   * single-call fast path; multi-sentence replies synthesize chunk-by-chunk,
+   * invoking `onChunk` immediately as each chunk completes and returning the
+   * concatenated mp3 bytes for durable attachment storage.
+   */
+  async speakStreamed(
+    userId: string,
+    text: string,
+    voiceId: string | null,
+    onChunk?: (chunk: SpokenAudioChunk) => void | Promise<void>,
+  ): Promise<Uint8Array> {
+    const chunks = splitSpeechSentences(text);
+    if (chunks.length <= 1) {
+      const audio = await this.speak(userId, chunks[0] ?? text, voiceId);
+      if (onChunk !== undefined && chunks[0] !== undefined) {
+        await onChunk({ index: 0, total: 1, text: chunks[0], audio });
+      }
+      return audio;
+    }
+    const access = await this.access(userId);
+    const resolvedVoice = voiceId ?? this.provider.houseVoiceId;
+    return access.meter('speak', estimatedSpokenSeconds(text), async () => {
+      const parts: Buffer[] = [];
+      for (const [index, chunkText] of chunks.entries()) {
+        let audio: Uint8Array;
+        try {
+          audio = await access.engine.speak(chunkText, resolvedVoice);
+        } catch (error) {
+          throw this.unreachable('voice.speak.failed', error);
+        }
+        parts.push(Buffer.from(audio));
+        if (onChunk !== undefined) {
+          await onChunk({ index, total: chunks.length, text: chunkText, audio });
+        }
+      }
+      const combined = Buffer.concat(parts);
+      return { value: combined, seconds: spokenDurationMs(combined.length) / 1000 };
     });
   }
 
