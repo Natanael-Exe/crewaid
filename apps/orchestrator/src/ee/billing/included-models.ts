@@ -67,5 +67,12 @@ export const INCLUDED_MODEL_LIST: readonly IncludedModel[] = [
 /** What a new account's bots run until its owner chooses otherwise. */
 export const DEFAULT_INCLUDED_MODEL = 'google/gemini-3.8-flash';
 
+/**
+ * What background work runs on (compaction summaries) when the account has not
+ * chosen a utility model. The cheapest per token of the list that follows
+ * instructions well enough to keep a handoff note faithful.
+ */
+export const UTILITY_INCLUDED_MODEL = 'google/gemini-3.8-flash';
+
 /** The connection's name in Settings → Models and the picker. */
 export const INCLUDED_CONNECTION_NAME = 'Crewaid';

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { toolInputValidator, type ToolDefinition, type ToolSet } from './tool-contract.js';
-import type { Json, Locale } from '@crewaid/shared';
+import type { Json, Locale, ReasoningEffort } from '@crewaid/shared';
 import type { ArgumentValidator } from './policy/validate-arguments.js';
 import type { CommitAdapter } from './policy/policy.js';
 import type { ToolDispatchPort } from './policy/runtime.js';
@@ -196,6 +196,8 @@ export type ToolContext = {
   readonly botModelId?: string;
   /** The coding model for `code_task`: the bot's `codingModelId`, else the account's; unset means the bot's model. */
   readonly codingModelId?: string | null;
+  /** The bot's reasoning effort override; null uses each kind of turn's default. */
+  readonly reasoningEffort?: ReasoningEffort | null;
   /** Optional display name of the acting bot (for per-owner board entries). */
   readonly botName?: string;
   /** Optional shared machine id of the acting bot (scopes durable shared board). */

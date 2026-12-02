@@ -10334,3 +10334,40 @@ whenever a tool loaded, which invalidates everything after it.
   an `allow` rule. A hint or a prefix was all a self-hosted server needed to run a destructive
   tool without asking. A data migration applies the rule to tools already listed. No new column:
   `isPrivate` already says which servers the user added by URL.
+
+## D-245 — A utility model, reasoning effort by turn, and compaction that holds still (2026-12-01)
+
+**Status:** accepted · **Amends:** D-195 · **Builds on:** D-241, D-244
+
+- **`UserSettings.utilityModelId`, the model background work runs on.** Compaction summaries
+  call `ModelResolutionService.resolveUtility`: the account's choice when there is one, else the
+  plan's utility model where the server has a plan (`IncludedModels.utilityUpstreamModelId`,
+  bound by `ee/` — the core names no model), else the default model. Set through
+  `PATCH /settings` like `codingModelId`; any owned model is accepted, since a summary needs no
+  tools. No desktop picker yet.
+- **Reasoning effort by kind of turn, overridable per bot (`Bot.reasoningEffort`).** Defaults:
+  `medium` for a conversation turn, `high` for the `code_task` sub-loop, `low` for a utility call.
+  Mapped per provider in `models/reasoning-policy.ts`: OpenAI `reasoning.effort`, OpenRouter
+  `reasoning` (`enabled: false` for `off`), Claude `thinking` with a 1,024 / 4,096 / 16,384-token
+  budget. Nothing is sent to a model that does not reason or to a `custom` endpoint, and OpenAI
+  keeps its own default for `off` because models before gpt-5.1 refuse `none`. **This turns
+  Claude's thinking on for conversation turns** (thinking blocks already persist with their
+  signatures, so resumed runs keep working); a bot set to `off` opts out.
+- **Compaction fires at a trigger and compacts to a target (amends D-195).** The trigger is 45%
+  of the model's window, capped at `AGENT_CONTEXT_TRIM_TOKENS` (default now 60,000); the target is
+  58% of the trigger. Between the two, the run sends the same compacted head plus whatever was
+  appended, so the prefix the provider cached is not rewritten on every step. The rendition is
+  checked against a digest of every message it covers, so a history that changed underneath it
+  is compacted afresh. The checkpoint lives for one run.
+- **Superseded `browser_read` snapshots are cleared** with the other superseded reads.
+- **A `<session_state>` handoff note before amnesia.** When clearing tool output cannot reach the
+  target, the oldest messages are summarized on the utility model — goal, active task,
+  decisions, changes, what is open, identifiers copied exactly — into one `user` row marked as a
+  record, keeping about half the target verbatim from a user turn so no tool result loses its
+  call. The head it summarizes is the run's already-redacted provider copy. If the summary
+  fails, the oldest messages are dropped with a marker, as before.
+- **Not in this change:** persisting the checkpoint across runs (`Conversation.compactionState`),
+  loading only the history after it, batched image hydration, incremental `saveThread`, and
+  compressed screenshots. Compacted text is conversation content and must be sealed at rest like
+  `Message.content`, and a partial load changes PrivacyVault's first-seen numbering; both need
+  their own design.

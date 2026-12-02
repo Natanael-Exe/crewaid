@@ -1,8 +1,5 @@
 import { ModelSetupError } from './model-setup-error.js';
 
-/** The share of a model's context window the history may fill; the rest is prompt, tools and reply. */
-const HISTORY_SHARE = 0.5;
-
 export class ContextBudgetError extends ModelSetupError {
   readonly code = 'CONTEXT_BUDGET_UNKNOWN' as const;
 
@@ -12,12 +9,30 @@ export class ContextBudgetError extends ModelSetupError {
   }
 }
 
+
+/** The share of a model's context window that triggers compaction. */
+const COMPACTION_TRIGGER_SHARE = 0.45;
+
 /**
- * History budget for one call: half the model's context window, capped at
+ * Where compaction lands, as a share of where it fires. The gap is what the
+ * cache lives on: the history grows from the target back to the trigger with
+ * every byte before the newest message unchanged.
+ */
+const COMPACTION_TARGET_SHARE = 0.58;
+
+/**
+ * When a run's history compacts, and how far down it goes.
+ *
+ * Fires at 45% of the window, leaving the rest for the prompt, tools and the
+ * reply — a model also reads a shorter history better — capped at
  * `AGENT_CONTEXT_TRIM_TOKENS`.
  */
-export function historyBudget(contextWindow: number, trimTokens: number): number {
+export function compactionBudget(
+  contextWindow: number,
+  trimTokens: number,
+): { readonly maxTokens: number; readonly targetTokens: number } {
   if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0)
     throw new ContextBudgetError(contextWindow);
-  return Math.min(trimTokens, Math.floor(contextWindow * HISTORY_SHARE));
+  const maxTokens = Math.min(trimTokens, Math.floor(contextWindow * COMPACTION_TRIGGER_SHARE));
+  return { maxTokens, targetTokens: Math.floor(maxTokens * COMPACTION_TARGET_SHARE) };
 }

@@ -18,6 +18,7 @@ import { ToolApprovalHub } from '../agent/policy/approval-hub.js';
 import { ToolPolicyStateService } from '../agent/policy/state.service.js';
 import { assembleTurn, type TurnBot } from '../agent/turn-assembly.js';
 import { buildMemoryBlock, type TurnMemory } from '../agent/turn-memory.js';
+import { readReasoningEffort } from '../models/reasoning-policy.js';
 import { readMemoryBudgetChars } from '../agent/agent-loop.config.js';
 import { REMOVED_BOT_NAME } from '../agent/trigger-content.js';
 import { TanStackExecutionBackend } from '../agent/execution/tanstack-execution-backend.js';
@@ -158,6 +159,7 @@ export class RunProducerService {
       ),
       policy: assembled.policy,
       ...(memory?.triggered == null ? {} : { turnContext: memory.triggered }),
+      reasoningEffort: readReasoningEffort(bot.reasoningEffort),
       ...(trigger.resume === undefined ? {} : { resume: trigger.resume }),
       ...(trigger.parentRunId === undefined ? {} : { parentRunId: trigger.parentRunId }),
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
@@ -196,6 +198,7 @@ export class RunProducerService {
           new TanStackExecutionBackend({
             logger,
             resolveModel: (model) => this.models.resolveText(model.userId, model.modelRef),
+            resolveUtility: (userId) => this.models.resolveUtility(userId),
             openPersistence: () => Promise.resolve(persistence),
             loadAttachments: claimedAttachmentLoader(this.attachments),
             loadSenders: this.senderNameLoader(lease.threadId),

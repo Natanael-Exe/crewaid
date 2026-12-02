@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMiddlewareConfig, ModelMessage } from '@tanstack/ai';
 import { estimateTokens, providerCompaction } from '../src/agent/execution/context-compaction.js';
-import { ContextBudgetError, historyBudget } from '../src/models/context-budget.js';
+import { compactionBudget, ContextBudgetError } from '../src/models/context-budget.js';
 import { normalizeModelError } from '../src/models/normalize-error.js';
 
 const words = (n: number) => Array.from({ length: n }, (_, i) => `word${String(i)}`).join(' ');
@@ -72,14 +72,14 @@ const total = (messages: ModelMessage[]) =>
   messages.reduce((sum, message) => sum + estimateTokens(message), 0);
 
 describe('the history budget', () => {
-  it('is half the window, never above the operator’s trim number', () => {
-    expect(historyBudget(200_000, 100_000)).toBe(100_000);
-    expect(historyBudget(32_000, 100_000)).toBe(16_000);
+  it('fires at 45% of the window, never above the operator’s trim number', () => {
+    expect(compactionBudget(400_000, 100_000).maxTokens).toBe(100_000);
+    expect(compactionBudget(32_000, 100_000).maxTokens).toBe(14_400);
   });
 
   it('fails clearly for a model with no usable window', () => {
     for (const window of [0, -1, Number.NaN, 1.5])
-      expect(() => historyBudget(window, 100_000)).toThrow(ContextBudgetError);
+      expect(() => compactionBudget(window, 100_000)).toThrow(ContextBudgetError);
     const normalized = normalizeModelError(new ContextBudgetError(0));
     expect(normalized.code).toBe('INVALID_REQUEST');
     expect(normalized.detail).toContain('context window');

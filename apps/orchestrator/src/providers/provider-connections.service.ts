@@ -277,6 +277,7 @@ export class ProviderConnectionsService {
           userId,
           defaultModelId: null,
           codingModelId: null,
+          utilityModelId: null,
           language: null,
           timezone: null,
           systemLanguage: null,
@@ -299,13 +300,25 @@ export class ProviderConnectionsService {
         throw new BadRequestException('coding model must support tool calling');
       }
     }
+    if (input.utilityModelId !== undefined && input.utilityModelId !== null) {
+      // Summaries are plain text in and out, so any owned model will do.
+      await this.findOwnedModel(userId, input.utilityModelId);
+    }
     // Every field follows the same rule: absent leaves it alone, null clears
     // it. Spread per field so a body naming one setting cannot reset another.
-    const { defaultModelId, codingModelId, language, timezone, systemLanguage, systemTimezone } =
-      input;
+    const {
+      defaultModelId,
+      codingModelId,
+      utilityModelId,
+      language,
+      timezone,
+      systemLanguage,
+      systemTimezone,
+    } = input;
     const changes = {
       ...(defaultModelId !== undefined && { defaultModelId }),
       ...(codingModelId !== undefined && { codingModelId }),
+      ...(utilityModelId !== undefined && { utilityModelId }),
       ...(language !== undefined && { language }),
       ...(timezone !== undefined && { timezone }),
       ...(systemLanguage !== undefined && { systemLanguage }),
@@ -407,20 +420,32 @@ export class ProviderConnectionsService {
     const settings = await this.prisma.userSettings.findFirst({
       where: {
         userId,
-        OR: [{ defaultModelId: { in: ids } }, { codingModelId: { in: ids } }],
+        OR: [
+          { defaultModelId: { in: ids } },
+          { codingModelId: { in: ids } },
+          { utilityModelId: { in: ids } },
+        ],
       },
-      select: { defaultModelId: true, codingModelId: true },
+      select: { defaultModelId: true, codingModelId: true, utilityModelId: true },
     });
     if (settings !== null) {
       const idSet = new Set(ids);
-      const isDefault = settings.defaultModelId !== null && idSet.has(settings.defaultModelId);
-      const isCoding = settings.codingModelId !== null && idSet.has(settings.codingModelId);
+      const roles: string[] = [];
+      if (settings.defaultModelId != null && idSet.has(settings.defaultModelId)) {
+        roles.push('default');
+      }
+      if (settings.codingModelId != null && idSet.has(settings.codingModelId)) {
+        roles.push('coding');
+      }
+      if (settings.utilityModelId != null && idSet.has(settings.utilityModelId)) {
+        roles.push('utility');
+      }
       const role =
-        isDefault && isCoding
-          ? 'default and coding model'
-          : isCoding
-            ? 'coding model'
-            : 'default model';
+        roles.length === 0
+          ? 'default model'
+          : roles.length === 1
+            ? `${roles[0]} model`
+            : `${roles.slice(0, -1).join(', ')} and ${roles.at(-1)} model`;
       throw new ConflictException(
         `still your ${role} — choose a different ${role} first. ` +
           'Removing the API key instead takes effect immediately.',

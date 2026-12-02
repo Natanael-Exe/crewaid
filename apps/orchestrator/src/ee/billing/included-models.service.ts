@@ -26,6 +26,7 @@ import { isSpecUsage, normalizeUsage } from '../../models/tanstack/usage.js';
 import { crossedLevel } from './usage-notice.js';
 import {
   DEFAULT_INCLUDED_MODEL,
+  UTILITY_INCLUDED_MODEL,
   INCLUDED_CONNECTION_NAME,
   INCLUDED_MODEL_LIST,
 } from './included-models.js';
@@ -55,6 +56,7 @@ import {
 @Injectable()
 export class IncludedModelsService implements IncludedModels {
   private readonly logger = new Logger(IncludedModelsService.name);
+  readonly utilityUpstreamModelId = UTILITY_INCLUDED_MODEL;
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,

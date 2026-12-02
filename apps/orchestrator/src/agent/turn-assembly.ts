@@ -1,5 +1,6 @@
 import type { Bot } from '@prisma/client';
 import type { Locale } from '@crewaid/shared';
+import { readReasoningEffort } from '../models/reasoning-policy.js';
 import { readEdition } from '../common/edition.config.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
@@ -50,6 +51,7 @@ export const TURN_BOT_SELECT = {
   role: true,
   modelId: true,
   codingModelId: true,
+  reasoningEffort: true,
   systemPrompt: true,
   autoReviewRules: true,
   approvalMode: true,
@@ -71,6 +73,7 @@ export type TurnBot = Pick<
 > & {
   readonly kind?: string;
   readonly codingModelId?: string | null;
+  readonly reasoningEffort?: string | null;
   readonly sandboxId: string | null;
   readonly group: { id: string; name: string; instructions: string } | null;
   readonly user?: {
@@ -256,6 +259,7 @@ export async function assembleTurn(
       runId: input.runId,
       botModelId: bot.modelId,
       codingModelId: bot.codingModelId ?? bot.user?.settings?.codingModelId ?? null,
+      reasoningEffort: readReasoningEffort(bot.reasoningEffort),
       botName: bot.name,
       sandboxId: bot.sandboxId,
       groupId: botGroup?.id ?? null,

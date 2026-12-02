@@ -409,6 +409,9 @@ model Bot {
   // D-241: optional per-bot coding model override (`ProviderModel.id`) used by `code_task`.
   // Null inherits `UserSettings.codingModelId`, then falls back to `modelId`.
   codingModelId       String?
+  /// 'off' | 'low' | 'medium' | 'high' (ReasoningEffortSchema); null uses each
+  /// kind of turn's default.
+  reasoningEffort     String?
   status              BotStatus        @default(IDLE)
   sortOrder           Int              @default(0)
   pinned              Boolean          @default(false)
@@ -1417,6 +1420,7 @@ model ProviderModel {
   defaultFor UserSettings[] @relation("UserDefaultModel")
   /// D-241: the users whose account-wide coding model resolves here.
   codingFor  UserSettings[] @relation("UserCodingModel")
+  utilityFor UserSettings[] @relation("UserUtilityModel")
 
   /// One row per upstream id per connection. Two rows for `gpt-5.1` on one
   /// connection are two ids for one model, and a bot pointed at the deleted
@@ -1455,6 +1459,11 @@ model UserSettings {
   codingModelId String?
   codingModel   ProviderModel? @relation("UserCodingModel", fields: [codingModelId], references: [id], onDelete: Restrict)
 
+  /// The model background work runs on (compaction summaries). Null picks the
+  /// plan's utility model where there is a plan, else the default model.
+  utilityModelId String?
+  utilityModel   ProviderModel? @relation("UserUtilityModel", fields: [utilityModelId], references: [id], onDelete: Restrict)
+
   /// D-234: the language and timezone the person chose, null for "Follow
   /// System"/"Auto-detect", beside what a signed-in desktop last reported for
   /// its computer. Two columns each because one cannot tell a choice from a
@@ -1470,6 +1479,7 @@ model UserSettings {
 
   @@index([defaultModelId])
   @@index([codingModelId])
+  @@index([utilityModelId])
 }
 
 /// What a connection talks to. CUSTOM is any public HTTPS endpoint speaking

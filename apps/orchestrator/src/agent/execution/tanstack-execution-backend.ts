@@ -14,7 +14,7 @@ import {
   normalizeRunError,
 } from '../../models/normalize-error.js';
 import type { AiTelemetryCostResolver, AiTelemetrySink } from '../../telemetry/ai-telemetry.js';
-import { historyBudget } from '../../models/context-budget.js';
+import { compactionBudget } from '../../models/context-budget.js';
 import { createTurnLimitAccount } from '../turn-limits.js';
 import {
   readContextTrimTokens,
@@ -30,6 +30,8 @@ import {
 } from './provider-context.js';
 import { tanstackTools } from './tanstack-tools.js';
 import { promptCacheTail } from './prompt-cache.js';
+import { createSessionSummarizer } from './session-summary.js';
+import { reasoningModelOptions } from '../../models/reasoning-policy.js';
 import { providerCompaction } from './context-compaction.js';
 import { publicEventWriter } from './ag-ui-events.js';
 import { PrivacyVault, type StreamTokenRehydrator } from './privacy-vault.js';
@@ -62,6 +64,8 @@ export type { TanStackExecutionPersistence } from './run-execution-state.js';
 
 export type TanStackExecutionDeps = {
   readonly resolveModel: (model: ExecutionRequest['model']) => Promise<ResolvedTextModel>;
+  /** The model compaction summaries run on; absent means compaction never summarizes. */
+  readonly resolveUtility?: (userId: string) => Promise<ResolvedTextModel>;
   readonly openPersistence: (request: ExecutionRequest) => Promise<TanStackExecutionPersistence>;
   readonly loadAttachments: ClaimedAttachmentLoader;
   /** Current name of each user row's sending bot, for inter-bot attribution. */
@@ -161,10 +165,11 @@ export class TanStackExecutionBackend implements ExecutionBackend {
     const resolved = await this.deps.resolveModel(request.model);
     state.attachResolvedModel(persistence, resolved);
 
-    const historyTokens = historyBudget(
+    const budget = compactionBudget(
       resolved.contextWindow,
       readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
     );
+    const resolveUtility = this.deps.resolveUtility;
     const maxStepsLimit = readMaxSteps(
       request.maxSteps === undefined ? process.env['AGENT_MAX_STEPS'] : String(request.maxSteps),
     );
@@ -262,6 +267,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             resolved.upstreamModelId,
           ),
           tools: runTools,
+          ...reasoningModelOptions(resolved, 'standard', request.reasoningEffort),
           interrupts: [toolApproval],
           ...(request.resume === undefined ? {} : { resume: [...request.resume] }),
           ...(request.parentRunId === undefined ? {} : { parentRunId: request.parentRunId }),
@@ -292,7 +298,16 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             ),
             // Runs after providerContext so compaction bounds only the provider copy.
             providerCompaction({
-              maxTokens: historyTokens,
+              maxTokens: budget.maxTokens,
+              targetTokens: budget.targetTokens,
+              ...(resolveUtility === undefined
+                ? {}
+                : {
+                    summarize: createSessionSummarizer({
+                      resolve: () => resolveUtility(request.model.userId),
+                      logger: this.deps.logger,
+                    }),
+                  }),
               onCompact: (info) =>
                 this.deps.logger.info?.('turn.context.compacted', {
                   runId: request.runId,

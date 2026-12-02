@@ -46,6 +46,16 @@ export const AutoReviewRulesSchema = z.array(AutoReviewRuleSchema);
  */
 export const ApprovalModeSchema = z.enum(['ASK', 'AUTO', 'FULL']);
 export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
+
+/**
+ * How hard a reasoning model thinks before it answers.
+ *
+ * Each kind of turn has a default — light for background work, medium for a
+ * conversation, high for a coding task — and a bot may override it. `off`
+ * asks the provider not to reason where it can be told so.
+ */
+export const ReasoningEffortSchema = z.enum(['off', 'low', 'medium', 'high']);
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 export type AutoReviewRules = z.infer<typeof AutoReviewRulesSchema>;
 
 /**
