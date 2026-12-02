@@ -1,4 +1,4 @@
-import { Ajv, type ValidateFunction } from 'ajv';
+import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
 import addFormats from 'ajv-formats';
 import { policyHash } from './policy.js';
 import { JsonSchema, type Json } from '@crewaid/shared';
@@ -27,7 +27,8 @@ export function pluginArgumentValidator(schema: unknown): ArgumentValidator {
       strictTypes: false,
       strictTuples: false,
       strictRequired: false,
-      allErrors: false,
+      // Every field the call got wrong, so one retry can fix them all.
+      allErrors: true,
       coerceTypes: false,
       useDefaults: false,
       removeAdditional: false,
@@ -46,8 +47,14 @@ export function pluginArgumentValidator(schema: unknown): ArgumentValidator {
   }
   const validator: ArgumentValidator = (input) => {
     const parsed = JsonSchema.safeParse(input);
-    if (!parsed.success || !validate(parsed.data)) {
+    if (!parsed.success) {
       return { ok: false, reason: 'Arguments do not match the plugin tool schema.' };
+    }
+    if (!validate(parsed.data)) {
+      return {
+        ok: false,
+        reason: `Arguments do not match the plugin tool schema: ${describeErrors(validate.errors)}.`,
+      };
     }
     return { ok: true, value: parsed.data };
   };
@@ -57,4 +64,44 @@ export function pluginArgumentValidator(schema: unknown): ArgumentValidator {
   }
   validators.set(key, validator);
   return validator;
+}
+
+/** The most schema errors one refusal names; the rest are counted. */
+const MAX_REPORTED_ERRORS = 5;
+
+/**
+ * What was wrong with a plugin call, field by field.
+ *
+ * A model told only that its arguments "do not match" retries blind, and
+ * usually repeats the mistake. Each line names the field and the rule, from
+ * the schema's side: never the value the model sent, which may be a secret it
+ * was handed.
+ */
+function describeErrors(errors: readonly ErrorObject[] | null | undefined): string {
+  if (errors === null || errors === undefined || errors.length === 0) return 'no detail given';
+  const lines = errors.slice(0, MAX_REPORTED_ERRORS).map(describeError);
+  const more = errors.length - lines.length;
+  return more > 0 ? `${lines.join('; ')}; and ${String(more)} more` : lines.join('; ');
+}
+
+function describeError(error: ErrorObject): string {
+  const at = error.instancePath === '' ? 'arguments' : error.instancePath;
+  const params = error.params as Record<string, unknown>;
+  if (error.keyword === 'required' && typeof params['missingProperty'] === 'string') {
+    return `${at}: missing required property "${clip(params['missingProperty'])}"`;
+  }
+  if (
+    error.keyword === 'additionalProperties' &&
+    typeof params['additionalProperty'] === 'string'
+  ) {
+    return `${at}: unexpected property "${clip(params['additionalProperty'])}"`;
+  }
+  if (error.keyword === 'enum' && Array.isArray(params['allowedValues'])) {
+    return `${at}: must be one of ${clip(JSON.stringify(params['allowedValues']), 200)}`;
+  }
+  return `${at}: ${error.message ?? `fails "${error.keyword}"`}`;
+}
+
+function clip(text: string, max = 64): string {
+  return text.length <= max ? text : `${text.slice(0, max)}…`;
 }

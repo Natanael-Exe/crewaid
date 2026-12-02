@@ -383,7 +383,9 @@ function byServer(catalogue: readonly CatalogueEntry[]): [string, CatalogueEntry
 function matchBlock(entry: CatalogueEntry): string {
   return [
     `${entry.name} (${entry.serverName})`,
-    entry.description === '' ? '(the server gave no description)' : entry.description,
+    entry.description === ''
+      ? '(the server gave no description)'
+      : capDescription(entry.description),
     `arguments: ${JSON.stringify(entry.inputSchema)}`,
     // Said per tool, because it is what the model should expect at the
     // approval: the answer is the same for both, the prompt in front of the
@@ -508,5 +510,22 @@ function unknownTool(name: string, catalogue: readonly CatalogueEntry[]): string
 
 function firstLine(description: string): string {
   const line = description.split('\n')[0]?.trim() ?? '';
-  return line === '' ? '(no description)' : line;
+  return line === '' ? '(no description)' : capDescription(line);
+}
+
+/** The most of a server's own description a listing or a search answer carries. */
+export const MAX_DESCRIPTION_CHARS = 300;
+
+/**
+ * A server-supplied description, bounded.
+ *
+ * Descriptions are written by whoever runs the server, and some run to pages
+ * of prose. The listing rides in a tool definition on every call, and a search
+ * answer stays in the history for the rest of the run: an unbounded paragraph
+ * from one server is paid for on every step. The schema, not the prose, is what
+ * a call needs.
+ */
+export function capDescription(description: string): string {
+  if (description.length <= MAX_DESCRIPTION_CHARS) return description;
+  return `${description.slice(0, MAX_DESCRIPTION_CHARS - 1).trimEnd()}…`;
 }

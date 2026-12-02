@@ -60,6 +60,12 @@ import type {
 import { providerCompaction } from './context-compaction.js';
 import { PrivacyVault } from './privacy-vault.js';
 import {
+  EPHEMERAL_CACHE,
+  promptCacheTail,
+  sendsCacheBreakpoints,
+  type CacheTarget,
+} from './prompt-cache.js';
+import {
   scanForStall,
   stallBlockCopy,
   stallToolFailureBlockCopy,
@@ -326,16 +332,16 @@ function extractLastAssistantText(messages: readonly ModelMessage[]): string {
 }
 
 function buildSystemPrompts(
-  resolvedKind: ResolvedTextModel['kind'],
+  target: CacheTarget,
   contextBlock: string,
   vault: PrivacyVault | undefined,
 ): SystemPrompt[] {
   const redact = (value: string): string => (vault === undefined ? value : vault.redactText(value));
   const staticPrompt = redact(CODING_WORKER_STATIC_PROMPT);
   const dynamicContext = redact(contextBlock);
-  if (resolvedKind === 'anthropic') {
+  if (sendsCacheBreakpoints(target)) {
     return [
-      { content: staticPrompt, metadata: { cache_control: { type: 'ephemeral' } } },
+      { content: staticPrompt, metadata: { cache_control: EPHEMERAL_CACHE } },
       { content: dynamicContext },
     ];
   }
@@ -771,19 +777,10 @@ export class BuiltInCodingRunner implements CodingRunner {
 
         const baseMessages = config.providerMessages ?? config.messages;
         const projected = await projectToolHistory(baseMessages, cappedToolSet);
-        const redacted =
-          vault === undefined ? [...projected] : vault.redactMessages(projected);
-        const notices = pendingNotices.splice(0, pendingNotices.length);
+        // Notices are not appended here: `promptCacheTail` adds them after
+        // compaction, behind the rolling breakpoint.
         const providerMessages: ModelMessage[] =
-          notices.length === 0
-            ? redacted
-            : [
-                ...redacted,
-                ...notices.map((content): ModelMessage => ({
-                  role: 'user',
-                  content: vault === undefined ? content : vault.redactText(content),
-                })),
-              ];
+          vault === undefined ? [...projected] : vault.redactMessages(projected);
 
         return {
           providerMessages,
@@ -867,7 +864,7 @@ export class BuiltInCodingRunner implements CodingRunner {
 
     try {
       const systemPrompts = buildSystemPrompts(
-        resolved.kind,
+        { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId },
         codingTaskContextBlock({
           botId: invocation.botId,
           groupId: invocation.groupId,
@@ -899,6 +896,14 @@ export class BuiltInCodingRunner implements CodingRunner {
                 botId: invocation.botId,
                 ...info,
               }),
+          }),
+          // Last: the static prompt alone is under most models' cache minimum,
+          // so without a breakpoint on the history a coding task caches nothing.
+          promptCacheTail({
+            target: { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId },
+            readTail: () => pendingNotices.splice(0, pendingNotices.length),
+            vault,
+            cacheKey: `${invocation.botId}:coding`,
           }),
         ],
       })) {

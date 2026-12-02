@@ -646,7 +646,9 @@ export class McpServersService {
             source: local.includes(tool) ? ('CREWAID_GIT' as const) : ('REMOTE' as const),
             description: tool.description,
             inputSchema: tool.inputSchema as object,
-            readOnly: isReadOnlyTool(tool),
+            // Our own Git tools are graded by us; a server added by URL grades
+            // none of its own (see `isReadOnlyTool`).
+            readOnly: isReadOnlyTool(tool, { trusted: local.includes(tool) || !server.isPrivate }),
             refreshedAt: new Date(),
           };
           await tx.mcpTool.upsert({

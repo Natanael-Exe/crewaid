@@ -1,5 +1,4 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { FIND_PLUGIN_TOOLS } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ModelResolutionService } from '../models/model-resolution.service.js';
@@ -18,7 +17,7 @@ import { SeatControlService } from '../screen/seat-control.service.js';
 import { ToolApprovalHub } from '../agent/policy/approval-hub.js';
 import { ToolPolicyStateService } from '../agent/policy/state.service.js';
 import { assembleTurn, type TurnBot } from '../agent/turn-assembly.js';
-import { buildMemoryBlock } from '../agent/turn-memory.js';
+import { buildMemoryBlock, type TurnMemory } from '../agent/turn-memory.js';
 import { readMemoryBudgetChars } from '../agent/agent-loop.config.js';
 import { REMOVED_BOT_NAME } from '../agent/trigger-content.js';
 import { TanStackExecutionBackend } from '../agent/execution/tanstack-execution-backend.js';
@@ -30,6 +29,7 @@ import type {
   ExecutionOutcome,
   ExecutionPorts,
   ExecutionRequest,
+  ExecutionResume,
 } from '../agent/execution/execution-backend.port.js';
 import { executeOwned } from '../agent/persistence/owned-tanstack-persistence.js';
 import { RunLeaseService, type RunLease } from '../agent/persistence/run-lease.js';
@@ -86,7 +86,7 @@ export class RunProducerService {
     hooks: ProducerHooks,
   ): Promise<ExecutionOutcome> {
     // A bot that cannot reach memory still answers rather than failing the turn.
-    let memory: string | undefined;
+    let memory: TurnMemory | undefined;
     try {
       memory = await buildMemoryBlock(this.memories, this.memoryBudgetChars, {
         userId: lease.userId,
@@ -98,6 +98,7 @@ export class RunProducerService {
         detail: error instanceof Error ? error.message : 'unknown',
       });
     }
+    const resumeToolNames = await this.readResumedDefinitionNames(lease.userId, trigger.resume);
     const assembled = await assembleTurn(
       {
         prisma: this.prisma,
@@ -126,11 +127,11 @@ export class RunProducerService {
         // Tool attachments claim the tool-result row reserved when the call started.
         attachmentHost: (toolCallId) =>
           this.attachmentHostFor(lease, trigger.parentRunId, toolCallId),
-        ...(memory !== undefined && { memory }),
+        ...(memory?.standing == null ? {} : { memory: memory.standing }),
         logger,
         signal: controller.signal,
-        pluginSurface: 'deferred',
         lease,
+        ...(resumeToolNames.size === 0 ? {} : { resumeToolNames }),
       },
     );
     await this.notePluginsUnavailable(
@@ -140,9 +141,6 @@ export class RunProducerService {
       hooks.postSystemMessage,
     );
     const toolSet = assembled.resolvedTools.toolSet;
-    const deferredNames = assembled.pluginTools.deferred
-      .map((entry) => entry.name)
-      .filter((name) => name !== FIND_PLUGIN_TOOLS && name in toolSet);
     const request: ExecutionRequest = {
       model: { userId: lease.userId, modelRef: bot.modelId },
       botId: bot.id,
@@ -159,9 +157,7 @@ export class RunProducerService {
         (name) => assembled.resolvedTools.behaviorOf(name)?.forbidSecretResolution === true,
       ),
       policy: assembled.policy,
-      ...(deferredNames.length > 0 && {
-        deferredTools: { discovery: FIND_PLUGIN_TOOLS, names: deferredNames },
-      }),
+      ...(memory?.triggered == null ? {} : { turnContext: memory.triggered }),
       ...(trigger.resume === undefined ? {} : { resume: trigger.resume }),
       ...(trigger.parentRunId === undefined ? {} : { parentRunId: trigger.parentRunId }),
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
@@ -298,5 +294,30 @@ export class RunProducerService {
       select: { id: true },
     });
     return stored?.id ?? own;
+  }
+
+  /**
+   * Reads tool definition names for resumed interrupts so an in-flight
+   * pre-D-244 direct plugin approval can still execute across the deploy.
+   */
+  private async readResumedDefinitionNames(
+    userId: string,
+    resume: readonly ExecutionResume[] | undefined,
+  ): Promise<ReadonlySet<string>> {
+    if (resume === undefined || resume.length === 0) return new Set();
+    const ids = resume.map((entry) => entry.interruptId);
+    const rows = await this.prisma.runInterrupt.findMany({
+      where: { id: { in: ids }, userId },
+      select: { payload: true },
+    });
+    const names = new Set<string>();
+    for (const row of rows) {
+      if (typeof row.payload !== 'object' || row.payload === null) continue;
+      const definitionName = (row.payload as { readonly definitionName?: unknown }).definitionName;
+      if (typeof definitionName === 'string' && definitionName !== '') {
+        names.add(definitionName);
+      }
+    }
+    return names;
   }
 }

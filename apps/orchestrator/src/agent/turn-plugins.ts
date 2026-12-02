@@ -30,11 +30,11 @@ export type BotPluginTools = {
    */
   readonly tools: readonly RegisteredTool[];
   /**
-   * The same catalogue for a TanStack run — `find_plugin_tools` that
-   * loads, then every plugin tool as itself, sent only once loaded. Names and
-   * bindings are the ones `tools` reaches through the bridge.
+   * Bound direct plugin tool definitions, kept off the model's normal tool list
+   * (D-244) and consulted only when resuming an in-flight pre-D-244 approval
+   * whose pending call targeted a direct tool name rather than `use_plugin_tool`.
    */
-  readonly deferred: readonly RegisteredTool[];
+  readonly directTools?: readonly RegisteredTool[];
   /**
    * Tools a bot has but is not being offered this turn, each with the reason.
    *
@@ -85,7 +85,6 @@ export type UnavailableServer = {
 /** Nothing offered, nothing refused. What a turn gets before M6 is wired. */
 export const NO_PLUGIN_TOOLS: BotPluginTools = {
   tools: [],
-  deferred: [],
   refusals: [],
   unavailable: [],
   servers: [],

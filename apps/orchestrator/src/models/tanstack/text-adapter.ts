@@ -1,15 +1,15 @@
 import type { AnyTextAdapter, TextOptions } from '@tanstack/ai';
-import { AnthropicTextAdapter } from '@tanstack/ai-anthropic';
 import {
   OpenAIChatCompletionsTextAdapter,
   OpenAITextAdapter,
   type OpenAIChatModel,
   type OpenAITextProviderOptions,
 } from '@tanstack/ai-openai';
-import { OpenRouterTextAdapter } from '@tanstack/ai-openrouter';
 import { z } from 'zod';
 import { createGuardedFetch, type AddressResolver } from '../../providers/endpoint-guard.js';
 import { ProviderConfigError, type ProviderBinding } from '../provider-factory.js';
+import { CacheAwareAnthropicTextAdapter } from './cache-aware-anthropic.js';
+import { CacheAwareOpenRouterTextAdapter } from './cache-aware-openrouter.js';
 
 /**
  * One connection, one TanStack text adapter: the TanStack half of
@@ -89,7 +89,7 @@ export function buildTextAdapter(
     case 'anthropic':
       return {
         kind: 'anthropic',
-        adapter: new AnthropicTextAdapter(
+        adapter: new CacheAwareAnthropicTextAdapter(
           { apiKey: binding.apiKey, ...baseURL },
           catalogModel(model),
         ),
@@ -97,7 +97,7 @@ export function buildTextAdapter(
     case 'openrouter':
       return {
         kind: 'openrouter',
-        adapter: new OpenRouterTextAdapter(
+        adapter: new CacheAwareOpenRouterTextAdapter(
           {
             apiKey: binding.apiKey,
             ...(deps.baseURL === undefined ? {} : { serverURL: deps.baseURL }),

@@ -10292,3 +10292,45 @@ switch behaves identically to today.
 - **Dropping the legacy call fields.** `StartCallResponse.signedUrl` and `.overrides` are removed
   in the first release after the one that ships `line`, together with `callLineOf`'s fallback
   to them.
+
+## D-244 — Cache-shaped prompts: static tools, an append-only history, a per-turn tail (2026-12-01)
+
+**Status:** accepted · **Amends:** D-194, M6-BE-08 · **Builds on:** D-079, D-113, D-195
+
+A provider caches a request's bytes up to a breakpoint and reuses them when the next request
+starts with the same bytes. In an agent loop each step re-sends everything before it, so most of
+what a run pays for is history — and it is only cheap if nothing above it moved. Three things
+moved it on every turn: memory found for what the user just said sat in the system prompt above
+the whole conversation; that memory was redacted before the history, so a new e-mail in it
+renumbered every PrivacyVault token below; and D-194's deferred plugin tools rewrote the tool list
+whenever a tool loaded, which invalidates everything after it.
+
+- **Tools are fixed for the life of a run: plugin tools go back through the bridge (amends
+  D-194).** `find_plugin_tools` searches and `use_plugin_tool` runs, on every TanStack run. The
+  deferred surface and its middleware are removed. Approval is unchanged: `projectCall` classifies
+  a bridge call by the tool it names, as D-113 did, so the operator is asked about that tool with
+  its arguments. What the model loses is a native definition per plugin tool; in exchange a
+  schema mistake is answered field by field (`use_plugin_tool` reports each failing property and
+  rule, never the value sent), and server-supplied descriptions are capped at 300 characters in
+  the listing and in search answers.
+- **Memory is split by how often it changes.** The standing block stays in the system prompt after
+  the cached prefix. Memories the turn's message pulled in go in a **turn tail**: a `user` row
+  after the history on every call of the run, never persisted, so the next turn's history does
+  not carry them and a different hit changes nothing above it. One-shot notices (a budget wrap-up,
+  a stall warning) join the same tail. The tail is redacted after the history, so it can never
+  renumber the history's vault tokens.
+- **A rolling breakpoint on the history.** The last middleware of a run marks the final user or
+  tool row before the tail, after compaction has finished with the provider copy. User and tool
+  text is always sent as an array of parts for these models, marked or not, so the row that
+  carries the marker this step serializes the same way next step when it does not. Applies to
+  Anthropic and to Claude and Gemini behind OpenRouter, which also get the system prefix marker
+  (`CacheAwareOpenRouterTextAdapter` forwards message markers the library drops). The coding
+  sub-loop gets the same treatment; its static prompt alone is under most models' cache minimum.
+- **OpenAI gets `prompt_cache_key`** (the bot id; `<bot>:coding` for the coding sub-loop) so one
+  bot's requests reach the same cache shard. Not sent to `custom` endpoints.
+- **A server added by URL does not grade its own tools (amends M6-BE-08).** `isReadOnlyTool` now
+  takes the server's trust: a directory entry's `readOnlyHint` and the `get_`/`list_`/… ladder
+  count as before; for a server with `isPrivate` every tool is a write until the operator writes
+  an `allow` rule. A hint or a prefix was all a self-hosted server needed to run a destructive
+  tool without asking. A data migration applies the rule to tools already listed. No new column:
+  `isPrivate` already says which servers the user added by URL.

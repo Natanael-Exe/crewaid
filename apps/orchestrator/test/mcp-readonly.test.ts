@@ -25,25 +25,29 @@ function tool(overrides: Partial<McpToolDescriptor> = {}): McpToolDescriptor {
 
 describe('M6-QA-02 the read-only classifier', () => {
   it('takes the server’s annotation when it sent one', () => {
-    expect(isReadOnlyTool(tool({ readOnlyHint: true, name: 'delete_everything' }))).toBe(true);
+    expect(
+      isReadOnlyTool(tool({ readOnlyHint: true, name: 'delete_everything' }), { trusted: true }),
+    ).toBe(true);
     // …including over a name that looks like a read. The server is the
     // authority on its own tool; the pattern is what stands in when it said
     // nothing.
-    expect(isReadOnlyTool(tool({ readOnlyHint: false, name: 'get_report' }))).toBe(false);
+    expect(
+      isReadOnlyTool(tool({ readOnlyHint: false, name: 'get_report' }), { trusted: true }),
+    ).toBe(false);
   });
 
   it('falls back to the name pattern when the annotation is absent', () => {
     for (const name of ['get_issue', 'list_issues', 'search_code', 'read_file', 'fetch_page']) {
-      expect(isReadOnlyTool(tool({ name })), name).toBe(true);
+      expect(isReadOnlyTool(tool({ name }), { trusted: true }), name).toBe(true);
     }
     // Case is folded, which is normalization and not widening: these are the
     // same names written twice.
-    expect(isReadOnlyTool(tool({ name: 'Get_Issue' }))).toBe(true);
+    expect(isReadOnlyTool(tool({ name: 'Get_Issue' }), { trusted: true })).toBe(true);
   });
 
   it('treats anything unmatched as a write', () => {
     for (const name of ['send_email', 'create_issue', 'wire_transfer', 'do_thing', '']) {
-      expect(isReadOnlyTool(tool({ name })), name).toBe(false);
+      expect(isReadOnlyTool(tool({ name }), { trusted: true }), name).toBe(false);
     }
   });
 
@@ -53,9 +57,9 @@ describe('M6-QA-02 the read-only classifier', () => {
     // prompt and one auto-review rule (§6/M6 offers exactly that); a family
     // admitted by `reset`.startsWith-ish matching gets none.
     for (const name of ['search', 'get', 'read', 'reset_database', 'forget_everything']) {
-      expect(isReadOnlyTool(tool({ name })), name).toBe(false);
+      expect(isReadOnlyTool(tool({ name }), { trusted: true }), name).toBe(false);
     }
     // A prefix has to be at the START, not anywhere in the name.
-    expect(isReadOnlyTool(tool({ name: 'un_get_issue' }))).toBe(false);
+    expect(isReadOnlyTool(tool({ name: 'un_get_issue' }), { trusted: true })).toBe(false);
   });
 });

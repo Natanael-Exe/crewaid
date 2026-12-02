@@ -311,10 +311,7 @@ export type PersonContext = {
  * their tools via `find_plugin_tools` instead of claiming it has no integration.
  * Returns empty when no plugins are enabled.
  */
-export function pluginInstructions(
-  plugins: readonly ActivePlugin[],
-  surface: 'bridge' | 'deferred' = 'bridge',
-): string {
+export function pluginInstructions(plugins: readonly ActivePlugin[]): string {
   const named = plugins.filter((plugin) => promptLine(plugin.name) !== '');
   if (named.length === 0) return '';
 
@@ -328,9 +325,7 @@ export function pluginInstructions(
     .join(', ');
 
   return [
-    surface === 'deferred'
-      ? `- You have plugins connected, and their tools are yours to use: ${list}. They are NOT in your tool list until you load them — there are too many to send each — so find_plugin_tools loads the ones you name or search for, and from your next step you call them by name.`
-      : `- You have plugins connected, and their tools are yours to use: ${list}. They are NOT listed among your tools one by one — there are too many to name each — so find_plugin_tools searches them and tells you what a tool takes, and use_plugin_tool runs one by name.`,
+    `- You have plugins connected, and their tools are yours to use: ${list}. They are NOT listed among your tools one by one — there are too many to name each — so find_plugin_tools searches them and tells you what a tool takes, and use_plugin_tool runs one by name.`,
     `- When you are asked whether you can reach one of these, or what it can do, SEARCH it with find_plugin_tools before you answer. Do not say you have no integration for something in that list; you do, and the search is how you find out what it offers.`,
   ].join('\n');
 }
@@ -522,7 +517,7 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
   // changes only when the operator changes something, so it is fixed for the
   // life of a conversation and the cached prefix survives.
   if (plugins !== undefined) {
-    const pluginBlock = pluginInstructions(plugins, input?.pluginSurface);
+    const pluginBlock = pluginInstructions(plugins);
     if (pluginBlock !== '') parts.push(pluginBlock);
   }
   if (input?.mainAssistant) {
@@ -582,8 +577,6 @@ export type AgentInstructionsInput = {
    * telling a bot it has one would be telling it something false.
    */
   readonly plugins?: readonly ActivePlugin[];
-  /** How those plugins' tools are reached (D-113 bridge or D-194 deferred). */
-  readonly pluginSurface?: 'bridge' | 'deferred';
   /** True when the account has at least one active paired local connector. */
   readonly hasLocalConnectors?: boolean;
   readonly botPrompt?: string;

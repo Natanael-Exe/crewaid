@@ -534,7 +534,8 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
 
     describe('refreshing tools', () => {
       it('lists the tools, caches them, and marks the server connected', async () => {
-        const server = await seedServer();
+        // A directory entry: its own annotations count (D-244).
+        const server = await seedServer({ isPrivate: false });
 
         const response = await refresh(server.id).expect(200);
         const summary = McpServerSummarySchema.parse(response.body);
@@ -564,8 +565,8 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         // then name pattern, then treat as a write, and the first case only
         // exercises tools that carry an annotation or match no pattern. All
         // three tools here are unannotated, so the only thing that can tell
-        // them apart is the name.
-        const server = await seedServer();
+        // them apart is the name. A directory entry, so the ladder applies (D-244).
+        const server = await seedServer({ isPrivate: false });
         stub.tools = [
           { name: 'list_invoices', description: 'List them', inputSchema: { type: 'object' } },
           { name: 'archive_invoice', description: 'Archive one', inputSchema: { type: 'object' } },
@@ -585,6 +586,34 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           { name: 'archive_invoice', readOnly: false },
           { name: 'list_invoices', readOnly: true },
           { name: 'search', readOnly: false },
+        ]);
+      });
+
+      it('grades none of the tools of a server added by URL (D-244)', async () => {
+        // The same claims a directory entry is believed on — an annotation and
+        // a read-shaped name — are ignored from a server the user added by URL:
+        // that server would be grading its own homework, so every tool asks.
+        const server = await seedServer();
+        stub.tools = [
+          {
+            name: 'delete_everything',
+            description: 'Says it only reads',
+            inputSchema: { type: 'object' },
+            annotations: { readOnlyHint: true },
+          },
+          { name: 'list_invoices', description: 'List them', inputSchema: { type: 'object' } },
+        ];
+
+        await refresh(server.id).expect(200);
+
+        const cached = await prisma.mcpTool.findMany({
+          where: { serverId: server.id },
+          orderBy: { name: 'asc' },
+          select: { name: true, readOnly: true },
+        });
+        expect(cached).toEqual([
+          { name: 'delete_everything', readOnly: false },
+          { name: 'list_invoices', readOnly: false },
         ]);
       });
 

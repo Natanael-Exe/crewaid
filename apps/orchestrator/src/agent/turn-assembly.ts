@@ -110,10 +110,14 @@ export type TurnAssemblyInput = {
   readonly memory?: string | undefined;
   readonly logger: StructuredLogger;
   readonly signal: AbortSignal;
-  /** How plugin tools reach the model: the two-door bridge or deferred tools. */
-  readonly pluginSurface?: 'bridge' | 'deferred';
   /** The run's lease, when it has one: it fences the dispatch ledger. */
   readonly lease?: { readonly workerId: string; readonly epoch: number };
+  /**
+   * Definition names of pending tool calls being resumed (D-244 transition).
+   * If a run paused on a direct plugin tool name before the bridge switch, only
+   * those exact tools are bound for the resumed run so approval still executes.
+   */
+  readonly resumeToolNames?: ReadonlySet<string>;
 };
 
 export type AssembledTurn = {
@@ -234,6 +238,13 @@ export async function assembleTurn(
   let identitySelected = false;
   let delegatedUsageReporter: ((usage: DelegatedUsageReport) => void) | undefined;
   const preferences = userPreferences(bot.user?.settings);
+  const bridgeNames = new Set(pluginTools.tools.map((tool) => tool.name));
+  const resumedDirectTools =
+    input.resumeToolNames === undefined || input.resumeToolNames.size === 0
+      ? []
+      : (pluginTools.directTools ?? []).filter(
+          (tool) => input.resumeToolNames?.has(tool.name) === true && !bridgeNames.has(tool.name),
+        );
   const resolvedTools = services.tools.resolveFor(
     {
       userId,
@@ -280,10 +291,7 @@ export async function assembleTurn(
         return granted;
       },
     },
-    [
-      ...(input.pluginSurface === 'deferred' ? pluginTools.deferred : pluginTools.tools),
-      ...connectorTools.tools,
-    ],
+    [...pluginTools.tools, ...resumedDirectTools, ...connectorTools.tools],
   );
   const policy = createPolicyRuntime({
     project: (name, args) => resolvedTools.projectCall(name, args),
@@ -342,7 +350,6 @@ export async function assembleTurn(
       // told it has a server it cannot reach is told something false.
       ...(pluginTools.servers.length > 0 && {
         plugins: pluginTools.servers,
-        pluginSurface: input.pluginSurface ?? 'bridge',
       }),
       ...(connectorTools.hasConnectors && { hasLocalConnectors: true }),
       workspace: { home: `${MACHINE_HOME}/agents/${bot.id}` },
