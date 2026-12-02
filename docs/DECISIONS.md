@@ -10416,6 +10416,10 @@ Completes Phase 1 harness efficiency and tool ergonomics (PR 1.3):
 - **Tighter system prompt & AXTree-first browser guidance.** Trims ~30% of static prose in
   `agent-instructions.ts` while retaining all identity, anti-sycophancy, and prompt-injection anchors,
   steering web tasks to `browser_read` + compact refs first and desktop capture for resistant targets.
+  Rules are shortened, not dropped: each rule that changes behaviour stays, with its reason where the
+  reason is what makes it hold (why agreement that did not persuade is the costly habit, where
+  instructions come from). The prompt names no boundary tag for untrusted output, because nothing
+  wraps tool output in one.
 - **Browser ergonomics & compact refs.** Shortens snapshot refs to `r<n><tag>_<native>`, where `n`
   counts that page's snapshots and `tag` is four random symbols (20 bits). A ref still resolves only
   against the latest snapshot of its `BrowserPage` in the current seat epoch, so a stale one fails
