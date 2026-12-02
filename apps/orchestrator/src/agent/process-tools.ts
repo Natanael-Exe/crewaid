@@ -228,7 +228,7 @@ export function processTools(deps: {
           inputSchema: NativeToolInputs.process_stop,
           execute: async ({ processId }: { processId: string }) => {
             try {
-              const res = await deps.processes.stop(context.botId, processId);
+              const res = await deps.processes.stop(context.botId, processId, context.userId);
               if (res === null) {
                 return `process_stop: no background process named ${processId} was found.`;
               }

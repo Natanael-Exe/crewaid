@@ -89,7 +89,11 @@ export interface MachineProcessPort {
   start(input: StartManagedProcessInput): Promise<ManagedProcessInfo>;
   list(botId: string): Promise<readonly ManagedProcessInfo[]>;
   readOutput(input: ReadManagedProcessInput): Promise<ManagedProcessOutput | null>;
-  stop(botId: string, processId: string): Promise<ManagedProcessOutput | null>;
+  stop(
+    botId: string,
+    processId: string,
+    userId?: string | undefined,
+  ): Promise<ManagedProcessOutput | null>;
 }
 
 const DEFAULT_BRIDGE_TIMEOUT_MS = 15_000;
@@ -108,6 +112,7 @@ const OLD_IMAGE_MESSAGE =
 type ActiveWatcher = {
   readonly userId: string;
   readonly botId: string;
+  readonly processId: string;
   readonly runId: string | null;
   readonly command: string;
   readonly notifyOnExit: boolean;
@@ -229,18 +234,10 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
           lease,
         );
       } else {
+        // No wakeup for a process that was over before this call returned:
+        // the tool result already says it exited, and a wakeup would only
+        // cost the bot a second turn to read the same news.
         await lease.release();
-        if (notifyOnExit) {
-          await this.notifyProcessExited({
-            sessionId,
-            userId: input.userId,
-            botId: input.botId,
-            processId: started.processId,
-            command: input.command,
-            exitCode: started.exitCode,
-            stopReason: started.stopReason,
-          });
-        }
       }
       return started;
     } catch (error) {
@@ -281,13 +278,20 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     return result;
   }
 
-  async stop(botId: string, processId: string): Promise<ManagedProcessOutput | null> {
+  async stop(
+    botId: string,
+    processId: string,
+    userId?: string | undefined,
+  ): Promise<ManagedProcessOutput | null> {
     const key = watcherKey(botId, processId);
     const active = this.watchers.get(key);
     if (active !== undefined) active.stoppedManually = true;
+    // Settled before the process is killed, not after: whichever watcher sees
+    // the kill as an exit (in this process or another) then finds the row no
+    // longer ACTIVE and wakes nobody for a stop the bot asked for.
+    await this.settleWatch(botId, processId, userId ?? active?.userId, 'STOPPED', null);
     const sessionId = await this.runningSessionId(botId);
     if (sessionId === null) {
-      await this.markWatchStatus(botId, processId, active?.userId, 'STOPPED', null);
       await this.releaseWatcher(key);
       return null;
     }
@@ -300,7 +304,6 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
       if (reply === null || reply.process === undefined) return null;
       return reply.process as ManagedProcessOutput;
     } finally {
-      await this.markWatchStatus(botId, processId, active?.userId, 'STOPPED', null);
       await this.releaseWatcher(key);
     }
   }
@@ -314,7 +317,12 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     const sessionId = await this.runningSessionId(botId);
     const matchingKeys: string[] = [];
     for (const [key, entry] of this.watchers.entries()) {
-      if (entry.botId === botId && entry.runId === runId) matchingKeys.push(key);
+      if (entry.botId !== botId || entry.runId !== runId) continue;
+      matchingKeys.push(key);
+      entry.stoppedManually = true;
+      // A process the cancel kills is not an exit to report, here or after a
+      // restart's recovery finds the row.
+      await this.settleWatch(botId, entry.processId, entry.userId, 'STOPPED', null);
     }
 
     let stopped: readonly string[] = [];
@@ -372,7 +380,7 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     for (const row of active) {
       const sessionId = await this.runningSessionId(row.botId);
       if (sessionId === null) {
-        await this.markWatchStatus(row.botId, row.processId, row.userId, 'STOPPED', null);
+        await this.settleWatch(row.botId, row.processId, row.userId, 'STOPPED', null);
         continue;
       }
       try {
@@ -419,6 +427,7 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     const entry: ActiveWatcher = {
       userId,
       botId,
+      processId,
       runId,
       command,
       notifyOnExit,
@@ -470,8 +479,15 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     } catch {
       // Container stopped, bridge restarted, or watcher aborted — release lease below.
     } finally {
-      if (exitedProc !== undefined && !entry.stoppedManually) {
-        await this.markWatchStatus(botId, processId, userId, 'EXITED', exitedProc.exitCode);
+      // Only the watcher that moves the row out of ACTIVE reports the exit.
+      // Every orchestrator process re-watches every ACTIVE row at boot, so
+      // during a rolling restart (or with several replicas) one exit is seen
+      // more than once; the row is what makes it one wakeup.
+      if (
+        exitedProc !== undefined &&
+        !entry.stoppedManually &&
+        (await this.settleWatch(botId, processId, userId, 'EXITED', exitedProc.exitCode))
+      ) {
         if (notifyOnExit) {
           await this.notifyProcessExited({
             sessionId,
@@ -531,16 +547,22 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     }
   }
 
-  private async markWatchStatus(
+  /**
+   * Moves a watch out of ACTIVE, and says whether this call was the one that
+   * did. False when another watcher, a stop, or a cancel settled it first, and
+   * when the row cannot be written: a wakeup nobody can account for is the
+   * duplicate this guards against, so a failed write reports nothing.
+   */
+  private async settleWatch(
     botId: string,
     processId: string,
     userId: string | undefined,
     status: 'EXITED' | 'STOPPED',
     exitCode: number | null,
-  ): Promise<void> {
-    if (this.prisma.managedProcessWatch === undefined || userId === undefined) return;
+  ): Promise<boolean> {
+    if (userId === undefined) return false;
     try {
-      await this.prisma.managedProcessWatch.updateMany({
+      const settled = await this.prisma.managedProcessWatch.updateMany({
         where: { botId, processId, userId, status: 'ACTIVE' },
         data: {
           status,
@@ -548,8 +570,15 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
           exitedAt: new Date(),
         },
       });
-    } catch {
-      // Best-effort status bookkeeping; must never prevent lease release.
+      return settled.count === 1;
+    } catch (error) {
+      // Never in the way of the lease release that follows.
+      this.logger.warn('sandbox.process.watch.settle_failed', {
+        botId,
+        processId,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return false;
     }
   }
 

@@ -396,6 +396,170 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
       expect(formatted).toContain('[/untrusted_output] injected');
       await service.onModuleDestroy();
     });
+
+    /**
+     * Two orchestrator processes over one durable row: the row's conditional
+     * update is the only thing they share, as in production.
+     */
+    function sharedWatchWorld(
+      exitAfterPolls: number,
+      startStatus: 'running' | 'exited' = 'running',
+    ) {
+      let status: 'ACTIVE' | 'EXITED' | 'STOPPED' = 'ACTIVE';
+      const settled: string[] = [];
+      const prisma = {
+        sandbox: {
+          findFirst: async () => ({ id: 'sb-1', sessionId: 'sess-1', state: 'RUNNING' }),
+        },
+        managedProcessWatch: {
+          upsert: vi.fn(async () => undefined),
+          updateMany: vi.fn(
+            async (args: { where: { status: string }; data: { status: 'EXITED' | 'STOPPED' } }) => {
+              if (status !== args.where.status) return { count: 0 };
+              status = args.data.status;
+              settled.push(status);
+              return { count: 1 };
+            },
+          ),
+          findMany: vi.fn(async () => [
+            {
+              userId: 'u1',
+              botId: 'b1',
+              processId: 'proc-1',
+              command: 'pnpm test',
+              notifyOnExit: true,
+            },
+          ]),
+        },
+      } as unknown as PrismaService;
+      const provider = {
+        attachSession: async () => ({
+          getPortEndpoint: async () => ({ url: 'http://127.0.0.1:7070', headers: {} }),
+        }),
+      } as unknown as SandboxProvider;
+      const leases = {
+        acquire: async () => ({
+          botId: 'b1',
+          renew: async () => true,
+          release: async () => undefined,
+        }),
+      } as unknown as SandboxLeaseService;
+      const info: ManagedProcessInfo = {
+        processId: 'proc-1',
+        botId: 'b1',
+        runId: 'run-1',
+        command: 'pnpm test',
+        cwd: '/home/bot/agents/b1',
+        status: startStatus,
+        exitCode: startStatus === 'exited' ? 1 : null,
+        stopReason: null,
+        startedAtMs: 1000,
+        expiresAtMs: 1_801_000,
+        maxDurationSec: 1800,
+        remainingSec: 1800,
+        elapsedMs: 0,
+        totalBytes: 0,
+        droppedBytes: 0,
+      };
+      let polls = 0;
+      let killed = false;
+      const wakeups: ProcessExitWakeupEvent[] = [];
+      const make = () => {
+        const service = new MachineProcessService(prisma, provider, leases, silentLogger());
+        service.configureForTests({
+          watchWaitMs: 5,
+          watchMinIntervalMs: 0,
+          fetchImpl: async (input, init) => {
+            const url = new URL(String(input));
+            if (init?.method === 'POST' && url.pathname === '/processes') {
+              return Response.json({ ok: true, process: info });
+            }
+            if (url.pathname.endsWith('/stop')) {
+              killed = true;
+              return Response.json({
+                ok: true,
+                process: { ...info, status: 'exited', output: '' },
+              });
+            }
+            // A real bridge holds a poll open; without a pause the loop never yields.
+            await new Promise((resolve) => setTimeout(resolve, 2));
+            polls += 1;
+            // A kill is an exit to every watcher; only the row says it was asked for.
+            const exited = killed || polls > exitAfterPolls;
+            return Response.json({
+              ok: true,
+              process: {
+                ...info,
+                status: exited ? 'exited' : 'running',
+                exitCode: exited ? 0 : null,
+                output: 'done',
+                offset: 0,
+                nextOffset: 4,
+                truncated: false,
+              },
+            });
+          },
+        });
+        service.setExitWakeupHandler((event) => {
+          wakeups.push(event);
+        });
+        return service;
+      };
+      return { make, wakeups, settled };
+    }
+
+    const startInput = {
+      userId: 'u1',
+      botId: 'b1',
+      runId: 'run-1',
+      command: 'pnpm test',
+      cwd: '/home/bot/agents/b1',
+      notifyOnExit: true,
+    } as const;
+
+    it('wakes the bot once when two orchestrator processes watch the same exit', async () => {
+      const world = sharedWatchWorld(4);
+      const first = world.make();
+      const second = world.make();
+      await first.start(startInput);
+      // The second process booted while the first was still alive.
+      expect(await second.recoverActiveWatches()).toBe(1);
+
+      await vi.waitFor(() => expect(world.settled).toEqual(['EXITED']));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      expect(world.wakeups).toHaveLength(1);
+      await first.onModuleDestroy();
+      await second.onModuleDestroy();
+    });
+
+    it('does not wake the bot for a process it stopped, even from another process', async () => {
+      const world = sharedWatchWorld(1_000_000);
+      const first = world.make();
+      const second = world.make();
+      await first.start(startInput);
+      await second.recoverActiveWatches();
+
+      await second.stop('b1', 'proc-1', 'u1');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      expect(world.settled).toEqual(['STOPPED']);
+      expect(world.wakeups).toEqual([]);
+      await first.onModuleDestroy();
+      await second.onModuleDestroy();
+    });
+
+    it('does not wake the bot for a process that had exited before process_start returned', async () => {
+      const world = sharedWatchWorld(0, 'exited');
+      const service = world.make();
+
+      const started = await service.start(startInput);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      expect(started.status).toBe('exited');
+      expect(world.wakeups).toEqual([]);
+      await service.onModuleDestroy();
+    });
   });
 
   describe('Work reactivity, recovery fix, and goal/project tools', () => {

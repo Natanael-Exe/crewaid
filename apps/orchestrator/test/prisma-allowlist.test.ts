@@ -5606,7 +5606,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/sandbox/machine-process.service.ts',
-    scope: 'MachineProcessService.markWatchStatus',
+    scope: 'MachineProcessService.settleWatch',
     receiver: 'prisma',
     model: 'managedProcessWatch',
     operation: 'updateMany',
