@@ -20,11 +20,28 @@ export class TurnControlService {
     @Inject(TanStackTurns) private readonly tanstack: TanStackTurns,
   ) {}
 
-  /** The Stop: the bot's run, and any question a scheduled skill is waiting on. */
+  /**
+   * The Stop: the bot's run, any question a scheduled skill is waiting on, and
+   * the one-shot follow-ups the bot set for itself (D-249).
+   *
+   * Follow-ups are the bot's own timers: nothing else lists them, and a bot
+   * that schedules its next follow-up from each one keeps itself running. Stop
+   * is the control the person already reaches for, so it ends that too. A
+   * queued job finds its row no longer PENDING and does nothing. The routines
+   * the person can see and edit are not touched.
+   */
   cancelTurn(userId: string, botId: string): boolean {
     const waiting = this.approvalHub.cancelBot(userId, botId);
     const stopped = this.tanstack.cancel(userId, botId);
+    void this.cancelFollowups(userId, botId).catch(() => undefined);
     return stopped || waiting;
+  }
+
+  private async cancelFollowups(userId: string, botId: string): Promise<void> {
+    await this.prisma.botFollowup.updateMany({
+      where: { botId, userId, status: 'PENDING' },
+      data: { status: 'CANCELLED' },
+    });
   }
 
   /** Rows are the pending authority; the hub's waiters are scoped to the principal. */

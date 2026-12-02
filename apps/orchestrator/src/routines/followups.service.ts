@@ -21,6 +21,16 @@ import {
 
 /** Max concurrent PENDING one-shot follow-up timers per bot (D-249). */
 export const MAX_PENDING_FOLLOWUPS = 5;
+/**
+ * Max follow-ups a bot may schedule in any 24 hours (D-249).
+ *
+ * The pending cap bounds how many wait at once, not how often they fire: a
+ * follow-up's turn can schedule the next one ten seconds out, forever. This
+ * bounds that loop to a day's worth of turns. Fired and cancelled rows are
+ * kept, so they still count.
+ */
+export const MAX_FOLLOWUPS_PER_DAY = 24;
+const FOLLOWUP_DAY_MS = 24 * 60 * 60 * 1_000;
 const MIN_FOLLOWUP_DELAY_MS = 10_000;
 const MAX_FOLLOWUP_DELAY_MS = 30 * 24 * 60 * 60 * 1_000;
 
@@ -95,6 +105,14 @@ export class FollowupsService {
     if (pending >= MAX_PENDING_FOLLOWUPS) {
       throw new ConflictException(
         `This bot already has ${pending} pending follow-ups (limit ${MAX_PENDING_FOLLOWUPS}); cancel one before scheduling another.`,
+      );
+    }
+    const today = await this.prisma.botFollowup.count({
+      where: { botId, userId, createdAt: { gte: new Date(now.getTime() - FOLLOWUP_DAY_MS) } },
+    });
+    if (today >= MAX_FOLLOWUPS_PER_DAY) {
+      throw new ConflictException(
+        `This bot has scheduled ${today} follow-ups in the last 24 hours (limit ${MAX_FOLLOWUPS_PER_DAY}); use schedule_routine for a recurring check.`,
       );
     }
 
