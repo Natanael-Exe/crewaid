@@ -22,8 +22,62 @@
  * a provider key is a prompt nobody can look at.
  */
 
+import { CompileRefused } from './skill-compile.contract.js';
+
 /** "up to 8 screenshot crops". */
 export const MAX_CROPS = 8;
+
+/**
+ * The most trace one compile sends, in estimated tokens (D-252).
+ *
+ * At the 5000-event ceiling a trace rendered losslessly ran well past 100K
+ * tokens — paid twice when the answer needed its corrective retry, and past
+ * the context window of a smaller model. Almost all of that is free pointer
+ * movement, which the model reads only to recognise hovers, so `budgetTrace`
+ * thins those paths before anything else. A trace whose actions alone exceed
+ * the budget is refused with a sentence, not truncated: a skill compiled from
+ * part of a task is the failure D-042 exists to prevent.
+ */
+export const TRACE_TOKEN_BUDGET = 30_000;
+
+/**
+ * Compact JSON tokenizes densely — digits and punctuation run near one token
+ * per three or four characters — so 3.5 errs on the side of the budget.
+ */
+const CHARS_PER_TOKEN = 3.5;
+
+/** Strides tried in order; past 64 a path keeps only its two ends anyway. */
+const PATH_STRIDES = [1, 2, 4, 8, 16, 32, 64] as const;
+
+export function estimateTraceTokens(trace: string): number {
+  return Math.ceil(trace.length / CHARS_PER_TOKEN);
+}
+
+/**
+ * The trace within `maxTokens`, thinning hover paths before giving up.
+ *
+ * Only `pointer-path` samples are ever dropped, and each path keeps its first
+ * and last point: every click, key, typed run, page event and button
+ * transition reaches the model untouched. `thinned` says whether anything was
+ * dropped, for the log line.
+ */
+export function budgetTrace(
+  rows: readonly TraceRow[],
+  shown: readonly CropCandidate[],
+  maxTokens: number,
+): { readonly trace: string; readonly tokens: number; readonly thinned: boolean } {
+  let tokens = 0;
+  for (const stride of PATH_STRIDES) {
+    const trace = renderTrace(rows, shown, { pathStride: stride });
+    tokens = estimateTraceTokens(trace);
+    if (tokens <= maxTokens) return { trace, tokens, thinned: stride > 1 };
+  }
+  throw new CompileRefused(
+    `the recording is too long to compile in one pass: its trace is about ` +
+      `${tokens.toLocaleString('en-US')} tokens even with pointer movement thinned, over the ` +
+      `${maxTokens.toLocaleString('en-US')}-token budget; record the task in shorter pieces`,
+  );
+}
 
 /** The half of a `RecordingEvent` row this needs. Not the Prisma type: the
  * renderer must be drivable from a literal in a test. */
@@ -443,8 +497,17 @@ function flattenedFields(payload: unknown): Record<string, unknown> | null {
  * They exist to locate the click inside its own crop. On a
  * click whose crop was not selected they answer a question nobody can ask,
  * and there are up to 5000 of those.
+ *
+ * `pathStride` above 1 is `budgetTrace` thinning hover paths to fit its
+ * budget: a path keeps its ends and every Nth sample between, and says so
+ * with `"sampled": N`.
  */
-export function renderTrace(rows: readonly TraceRow[], shown: readonly CropCandidate[]): string {
+export function renderTrace(
+  rows: readonly TraceRow[],
+  shown: readonly CropCandidate[],
+  options: { readonly pathStride?: number } = {},
+): string {
+  const stride = Math.max(1, Math.floor(options.pathStride ?? 1));
   const indexByKey = new Map<string, number>();
   shown.forEach((candidate, index) => indexByKey.set(candidate.screenshotKey, index));
 
@@ -459,11 +522,16 @@ export function renderTrace(rows: readonly TraceRow[], shown: readonly CropCandi
     } else if (moves.length > 1) {
       // Prompt-only, lossless packing: keep every position and timestamp for
       // hover interpretation without repeating four JSON keys per sample.
+      const kept =
+        stride === 1
+          ? moves
+          : moves.filter((_row, index) => index % stride === 0 || index === moves.length - 1);
       lines.push(
         JSON.stringify({
           ms: moves[0]!.tsOffsetMs,
           type: 'pointer-path',
-          points: moves.map((row) => {
+          ...(stride === 1 ? {} : { sampled: stride }),
+          points: kept.map((row) => {
             const payload = flattenedFields(row.payload)!;
             return [row.tsOffsetMs, payload['x'], payload['y']];
           }),
