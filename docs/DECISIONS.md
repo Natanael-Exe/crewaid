@@ -10595,3 +10595,13 @@ Phase 3 / PR 3.1. Everything runs on stock Postgres 16; the migration (`20261204
   - **No source:** nothing in the codebase produces embeddings yet.
   - **Product questions:** they need decisions this PR should not take silently. Which connection embeds? Is every memory sent to it? What does a query embedding cost on the turn path? How is the backlog backfilled?
   - **What this means:** paraphrase recall (the CC-37 `paraphrase-hard` case) stays a measured miss until they land. The schema is additive, so they can follow without touching this.
+
+## D-252 — Deliverable auto-capture and handoff visibility (2026-12-03)
+
+**Status:** accepted · **Builds on:** D-249
+
+Bots publish finished files with `attach_file` or `task_update.files`. The orchestrator also snapshots eligible files cited or produced during a task update, turn completion, or delegated handoff. A tracker follows the triggering message across resumed runs. Implicit capture deduplicates unchanged snapshots and avoids waking a sleeping sandbox for ordinary text-only turns. The Work tool definition budget rises from 800 to 860 tokens for the new filing inputs.
+
+The desktop projects folded tool attachments onto their owning transcript row and overlays live attachments while the run stream is active. Stored message links resolve to the visible row. `conversationBotId` routes files and activity to the conversation that holds the message, including when a delegated specialist is the publisher.
+
+The right rail shows recent active deliverables. Handoffs follow the current topic, human replies resolve decisions, and a later bot turn can expire a handoff once there are no remaining decisions or openable review files.
