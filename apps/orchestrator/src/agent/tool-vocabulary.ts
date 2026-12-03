@@ -280,6 +280,21 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
     label: 'Save a skill',
     summary: 'Saves a reusable procedure as a skill — always asks first.',
   },
+  list_skills: {
+    alias: 'skills',
+    label: 'List skills',
+    summary: 'Lists the approved skills the bot can run.',
+  },
+  read_skill: {
+    alias: 'read-skill',
+    label: 'Read a skill',
+    summary: 'Shows one approved skill’s steps and script.',
+  },
+  revise_skill: {
+    alias: 'revise-skill',
+    label: 'Repair a skill',
+    summary: 'Repairs a skill whose last run failed — always asks first.',
+  },
   attach_file: {
     alias: 'attach',
     label: 'Attach a file',

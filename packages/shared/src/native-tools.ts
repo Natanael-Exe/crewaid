@@ -266,6 +266,28 @@ export const NativeToolInputs = {
     ),
     script: z.string().describe('The full TypeScript module source.'),
   }),
+  revise_skill: z
+    .object({
+      name: z
+        .string()
+        .regex(/^[a-z][a-z0-9_]*$/, 'snake_case: lower-case words joined by underscores')
+        .describe('The skill to repair, as list_skills names it'),
+      failureSummary: z
+        .string()
+        .min(1)
+        .max(2000)
+        .describe(
+          'What broke in the failed run and what the repair changes, in one or two sentences.',
+        ),
+      updatedScript: z.string().describe('The whole repaired TypeScript module source.'),
+    })
+    .strict(),
+  list_skills: z.object({}).strict().describe('No arguments.'),
+  read_skill: z
+    .object({
+      name: z.string().describe('The skill name, as list_skills names it'),
+    })
+    .strict(),
   use_identity: z.object({
     identity: z
       .string()

@@ -37,9 +37,13 @@ const DETAIL_CHARS = 400;
  * (the tool refuses over 256k characters), so the block is large but bounded.
  */
 function scriptUnderReview(toolName: string, args: unknown): string | null {
-  if (toolName !== 'save_skill') return null;
+  // `revise_skill` (D-252) lands its repair APPROVED on the same terms, so its
+  // script is reviewed the same way — in full, on the face of the card.
+  const field =
+    toolName === 'save_skill' ? 'script' : toolName === 'revise_skill' ? 'updatedScript' : null;
+  if (field === null) return null;
   if (typeof args !== 'object' || args === null) return null;
-  const script = (args as Record<string, unknown>).script;
+  const script = (args as Record<string, unknown>)[field];
   return typeof script === 'string' && script !== '' ? script : null;
 }
 

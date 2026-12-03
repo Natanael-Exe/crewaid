@@ -3,6 +3,7 @@ import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { ToolRegistry } from '../agent/tool-registry.js';
 import { skillTools } from '../agent/skill-tools.js';
 import { skillAuthoringTools } from '../agent/skill-authoring-tools.js';
+import { skillDiscoveryTools } from '../agent/skill-discovery-tools.js';
 import { AgentAttachmentService } from '../agent/agent-attachment.service.js';
 import { SkillRunService } from './skill-run.service.js';
 import { SkillsService } from './skills.service.js';
@@ -28,12 +29,18 @@ export class SkillToolsRegistrar implements OnModuleInit {
     @Inject(ToolRegistry) private readonly registry: ToolRegistry,
     @Inject(SkillRunService) private readonly skills: SkillRunService,
     @Inject(AgentAttachmentService) private readonly attachments: AgentAttachmentService,
-    /** `save_skill`'s write half — the row-per-version discipline lives there. */
+    /**
+     * `save_skill`'s and `revise_skill`'s write half — the row-per-version
+     * discipline lives there — and the catalog `list_skills`/`read_skill` read.
+     */
     @Inject(SkillsService) private readonly skillsService: SkillsService,
   ) {}
 
   onModuleInit(): void {
     for (const entry of skillTools({ skills: this.skills, attachments: this.attachments })) {
+      this.registry.register(entry);
+    }
+    for (const entry of skillDiscoveryTools({ catalog: this.skillsService })) {
       this.registry.register(entry);
     }
     for (const entry of skillAuthoringTools({ skills: this.skillsService })) {
