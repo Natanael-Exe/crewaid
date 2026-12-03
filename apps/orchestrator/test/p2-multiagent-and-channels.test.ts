@@ -21,9 +21,18 @@ import { DelegateTaskService } from '../src/interbot/delegate-task.service.js';
 import { delegateTaskTool } from '../src/interbot/delegate-task.tool.js';
 import { sendMessageTool } from '../src/interbot/send-message.tool.js';
 import { WorkflowControlService } from '../src/interbot/workflow-control.service.js';
-import { BoardStoreService, boardScopeKey, MANAGED_BOARD_PATH } from '../src/agent/board-store.service.js';
+import {
+  BoardStoreService,
+  boardScopeKey,
+  MANAGED_BOARD_PATH,
+} from '../src/agent/board-store.service.js';
 import { memoryTools } from '../src/agent/memory-tools.js';
-import { OBSERVING_BUILTIN, SENSITIVE_BUILTIN, ToolRegistry, type ToolContext } from '../src/agent/tool-registry.js';
+import {
+  OBSERVING_BUILTIN,
+  SENSITIVE_BUILTIN,
+  ToolRegistry,
+  type ToolContext,
+} from '../src/agent/tool-registry.js';
 import { tool, type ToolDefinition } from '../src/agent/tool-contract.js';
 import { TurnEventBus, type InternalBotEvent } from '../src/agent/turn-event.bus.js';
 import { resolveFiling } from '../src/work/deliverable-filing.js';
@@ -103,8 +112,14 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
       messages,
       turns,
       { emitCreated: vi.fn() } as unknown as TurnEventBus,
-      { post: vi.fn().mockResolvedValue(undefined), notifyModel: vi.fn().mockResolvedValue(undefined) } as unknown as ChainNoticeService,
-      { sendsBetween: vi.fn().mockResolvedValue(0), spentTokens: vi.fn().mockResolvedValue(0) } as unknown as ChainBudgetService,
+      {
+        post: vi.fn().mockResolvedValue(undefined),
+        notifyModel: vi.fn().mockResolvedValue(undefined),
+      } as unknown as ChainNoticeService,
+      {
+        sendsBetween: vi.fn().mockResolvedValue(0),
+        spentTokens: vi.fn().mockResolvedValue(0),
+      } as unknown as ChainBudgetService,
       readChainLimits({}),
       noopLogger(),
     );
@@ -145,16 +160,20 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
     const woken: Array<{ userId: string; botId: string; content: string }> = [];
 
     const messages = {
-      createSystemMessage: vi.fn(async ({ botId, content }: { botId: string; content: string }) => ({
-        id: 'sys_1',
-        botId,
-        content,
-      })),
-      createSystemEventMessage: vi.fn(async ({ botId, content }: { botId: string; content: string }) => {
-        const body = `[System Event] ${content}`;
-        systemEvents.push({ botId, content: body });
-        return { id: 'evt_1', content: body, attachments: [] };
-      }),
+      createSystemMessage: vi.fn(
+        async ({ botId, content }: { botId: string; content: string }) => ({
+          id: 'sys_1',
+          botId,
+          content,
+        }),
+      ),
+      createSystemEventMessage: vi.fn(
+        async ({ botId, content }: { botId: string; content: string }) => {
+          const body = `[System Event] ${content}`;
+          systemEvents.push({ botId, content: body });
+          return { id: 'evt_1', content: body, attachments: [] };
+        },
+      ),
     } as unknown as MessagesService;
 
     const turns = {
@@ -185,7 +204,10 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
       turns,
       { emitCreated: vi.fn() } as unknown as TurnEventBus,
       notice,
-      { sendsBetween: vi.fn().mockResolvedValue(0), spentTokens: vi.fn().mockResolvedValue(0) } as unknown as ChainBudgetService,
+      {
+        sendsBetween: vi.fn().mockResolvedValue(0),
+        spentTokens: vi.fn().mockResolvedValue(0),
+      } as unknown as ChainBudgetService,
       defaults,
       noopLogger(),
     );
@@ -265,7 +287,10 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
       execute: (input: unknown, opts: { toolCallId: string }) => Promise<string>;
     };
 
-    const res = await built.execute({ toBot: 'Bravo', content: 'Draft Q2 update' }, { toolCallId: 'tc1' });
+    const res = await built.execute(
+      { toBot: 'Bravo', content: 'Draft Q2 update' },
+      { toolCallId: 'tc1' },
+    );
     expect(res).toContain('queued for Bravo');
     expect(sent[0]?.routineId).toBe('rtn_daily');
     expect(sent[0]?.goalId).toBe('goal_q2');
@@ -315,12 +340,14 @@ describe('PR 2.3 — Parallel delegate_task specialist sub-runner', () => {
     registry.register({
       name: 'send_message',
       behavior: OBSERVING_BUILTIN,
-      build: () => tool({ description: 'send', inputSchema: z.object({}), execute: async () => 'ok' }),
+      build: () =>
+        tool({ description: 'send', inputSchema: z.object({}), execute: async () => 'ok' }),
     });
     registry.register({
       name: 'delegate_task',
       behavior: OBSERVING_BUILTIN,
-      build: () => tool({ description: 'delegate', inputSchema: z.object({}), execute: async () => 'ok' }),
+      build: () =>
+        tool({ description: 'delegate', inputSchema: z.object({}), execute: async () => 'ok' }),
     });
 
     const specialists = [
@@ -360,8 +387,9 @@ describe('PR 2.3 — Parallel delegate_task specialist sub-runner', () => {
 
     const prisma = {
       bot: {
-        findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
-          specialists.find((s) => s.id === where.id) ?? null,
+        findFirst: vi.fn(
+          async ({ where }: { where: { id: string } }) =>
+            specialists.find((s) => s.id === where.id) ?? null,
         ),
         findMany: vi.fn().mockResolvedValue([]),
       },
@@ -384,7 +412,11 @@ describe('PR 2.3 — Parallel delegate_task specialist sub-runner', () => {
         namesFor: vi.fn().mockResolvedValue(new Map()),
       } as never,
       registry,
-      { toolsForBot: vi.fn().mockResolvedValue({ tools: [], servers: [], unavailable: [], refusals: [] }) } as never,
+      {
+        toolsForBot: vi
+          .fn()
+          .mockResolvedValue({ tools: [], servers: [], unavailable: [], refusals: [] }),
+      } as never,
       { ensureReady: vi.fn(), acquire: vi.fn(), release: vi.fn() } as never,
       { connect: vi.fn() } as never,
       { restrictedFor: vi.fn() } as never,
@@ -408,7 +440,11 @@ describe('PR 2.3 — Parallel delegate_task specialist sub-runner', () => {
           { id: 'bot_writer', name: 'Quill' },
         ]),
       } as never,
-      { spentTokens: vi.fn().mockResolvedValue(0), sendsBetween: vi.fn().mockResolvedValue(0), participatedInChain: vi.fn().mockResolvedValue(false) } as never,
+      {
+        spentTokens: vi.fn().mockResolvedValue(0),
+        sendsBetween: vi.fn().mockResolvedValue(0),
+        participatedInChain: vi.fn().mockResolvedValue(false),
+      } as never,
       readChainLimits({}),
       { record: vi.fn() },
       noopLogger(),
@@ -432,7 +468,12 @@ describe('PR 2.3 — Parallel delegate_task specialist sub-runner', () => {
           status: 'completed',
           summary: `${input.botName} completed: ${input.userPrompt.slice(0, 40)}`,
           steps: 2,
-          usage: { inputTokens: 120, outputTokens: 45, cachedInputTokens: 0, cacheCreationTokens: 0 },
+          usage: {
+            inputTokens: 120,
+            outputTokens: 45,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+          },
         };
       },
     );
@@ -443,14 +484,24 @@ describe('PR 2.3 — Parallel delegate_task specialist sub-runner', () => {
       botName: 'Gideon',
       trigger: { id: 'msg_root', chainId: null, hopCount: 0 },
       attachmentHost: async () => 'tr_1',
-      reportDelegatedUsage: (u) => reportedUsage.push({ inputTokens: u.inputTokens, outputTokens: u.outputTokens }),
+      reportDelegatedUsage: (u) =>
+        reportedUsage.push({ inputTokens: u.inputTokens, outputTokens: u.outputTokens }),
     } as unknown as ToolContext) as ToolDefinition & {
-      execute: (input: unknown, opts: { toolCallId: string; messages: unknown[] }) => Promise<string>;
+      execute: (
+        input: unknown,
+        opts: { toolCallId: string; messages: unknown[] },
+      ) => Promise<string>;
     };
 
     const [rawA, rawB] = await Promise.all([
-      toolDef.execute({ botId: 'Nova', goal: 'Audit competitors' }, { toolCallId: 'tc1', messages: [] }),
-      toolDef.execute({ botId: '@Quill', goal: 'Draft launch headline' }, { toolCallId: 'tc2', messages: [] }),
+      toolDef.execute(
+        { botId: 'Nova', goal: 'Audit competitors' },
+        { toolCallId: 'tc1', messages: [] },
+      ),
+      toolDef.execute(
+        { botId: '@Quill', goal: 'Draft launch headline' },
+        { toolCallId: 'tc2', messages: [] },
+      ),
     ]);
 
     expect(maxConcurrent).toBe(2);
@@ -459,7 +510,11 @@ describe('PR 2.3 — Parallel delegate_task specialist sub-runner', () => {
     expect(seenToolsByBot.get('bot_researcher')).not.toContain('send_message');
     expect(seenToolsByBot.get('bot_researcher')).toContain('lookup_data');
 
-    const handoffA = JSON.parse(rawA) as { status: string; botName: string; blockedActions?: string[] };
+    const handoffA = JSON.parse(rawA) as {
+      status: string;
+      botName: string;
+      blockedActions?: string[];
+    };
     const handoffB = JSON.parse(rawB) as { status: string; botName: string };
     expect(handoffA.status).toBe('completed');
     expect(handoffA.botName).toBe('Nova');
@@ -490,9 +545,7 @@ describe('PR 2.3 — BoardStoreService locking/scope, Group Memory & Durable Wor
         createdAt: new Date(),
       },
     ];
-    const revisions: Array<{ kind: string }> = [
-      { kind: 'ADD' },
-    ];
+    const revisions: Array<{ kind: string }> = [{ kind: 'ADD' }];
     let forceStaleCount = false;
     let aliveBots = new Set<string>(['bot_diana']);
 
@@ -571,9 +624,11 @@ describe('PR 2.3 — BoardStoreService locking/scope, Group Memory & Durable Wor
       namesFor: vi.fn(async () => new Map([['bot_a', 'Alpha']])),
       findEquivalent: vi.fn(async () => null),
       totalCharsFor: vi.fn(async () => 0),
-      write: vi.fn(async (input: { botId: string | null; groupId?: string | null; text: string }) => {
-        written.push(input);
-      }),
+      write: vi.fn(
+        async (input: { botId: string | null; groupId?: string | null; text: string }) => {
+          written.push(input);
+        },
+      ),
       matching: vi.fn(async () =>
         written.map((row, idx) => ({
           id: `mem_${idx + 1}`,
@@ -625,8 +680,14 @@ describe('PR 2.3 — BoardStoreService locking/scope, Group Memory & Durable Wor
         { toolCallId: 'tc2' },
       ),
     ).toContain('Remembered');
-    expect(written[0]).toMatchObject({ botId: null, groupId: 'grp_launch', text: 'Launch is Friday' });
-    expect(await groupedRead.execute({}, { toolCallId: 'tc3' })).toContain('Shared with your group:');
+    expect(written[0]).toMatchObject({
+      botId: null,
+      groupId: 'grp_launch',
+      text: 'Launch is Friday',
+    });
+    expect(await groupedRead.execute({}, { toolCallId: 'tc3' })).toContain(
+      'Shared with your group:',
+    );
   });
 
   it('schedules durable BullMQ workflow wrap-up deadlines and updates respondedOwners atomically inside a transaction', async () => {
@@ -666,12 +727,19 @@ describe('PR 2.3 — BoardStoreService locking/scope, Group Memory & Durable Wor
       }),
       workflowChainState: {
         findFirst: vi.fn(async () => ({ ...state, respondedOwners: [...state.respondedOwners] })),
-        updateMany: vi.fn(async ({ data }: { data: { respondedOwners?: string[]; status?: 'CLOSED'; closeoutPublished?: boolean } }) => {
-          if (data.respondedOwners) state.respondedOwners = data.respondedOwners;
-          if (data.status) state.status = data.status;
-          if (data.closeoutPublished !== undefined) state.closeoutPublished = data.closeoutPublished;
-          return { count: 1 };
-        }),
+        updateMany: vi.fn(
+          async ({
+            data,
+          }: {
+            data: { respondedOwners?: string[]; status?: 'CLOSED'; closeoutPublished?: boolean };
+          }) => {
+            if (data.respondedOwners) state.respondedOwners = data.respondedOwners;
+            if (data.status) state.status = data.status;
+            if (data.closeoutPublished !== undefined)
+              state.closeoutPublished = data.closeoutPublished;
+            return { count: 1 };
+          },
+        ),
       },
     };
     // Serialized fake transaction queue simulating Postgres FOR UPDATE row lock.
@@ -681,16 +749,26 @@ describe('PR 2.3 — BoardStoreService locking/scope, Group Memory & Durable Wor
       $transaction: vi.fn(async <T>(fn: (tx: typeof txClient) => Promise<T>) => {
         txCount += 1;
         const run = chainLock.then(() => fn(txClient));
-        chainLock = run.then(() => undefined, () => undefined);
+        chainLock = run.then(
+          () => undefined,
+          () => undefined,
+        );
         return run;
       }),
-      bot: { findMany: vi.fn().mockResolvedValue([{ id: 'bot_1', name: 'One' }, { id: 'bot_2', name: 'Two' }]) },
+      bot: {
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'bot_1', name: 'One' },
+          { id: 'bot_2', name: 'Two' },
+        ]),
+      },
       message: { findMany: vi.fn().mockResolvedValue([]) },
     } as unknown as PrismaService;
 
     const workflow = new WorkflowControlService(
       prisma,
-      { createSystemMessage: vi.fn(async (input) => ({ id: 'sys_1', ...input })) } as unknown as MessagesService,
+      {
+        createSystemMessage: vi.fn(async (input) => ({ id: 'sys_1', ...input })),
+      } as unknown as MessagesService,
       { cancelRun: vi.fn() } as unknown as TanStackTurns,
       { emitCreated: vi.fn() } as unknown as TurnEventBus,
       { enqueue: vi.fn().mockResolvedValue(undefined) },
@@ -784,6 +862,7 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
       lastRunSequence: 2,
       selectedAt: new Date(Date.now() - 60_000),
       createdAt: new Date(Date.now() - 60_000),
+      botCursorsSince: new Date(Date.now() - 60_000),
       notifiedInterruptIds: [] as string[],
       get botCursors() {
         return storedCursors;
@@ -844,7 +923,10 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
           return [];
         }),
       },
-      agentTurn: { findMany: vi.fn().mockResolvedValue([]), findFirst: vi.fn().mockResolvedValue(null) },
+      agentTurn: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
       telegramConnection: {
         updateMany: vi.fn(async ({ data }: { data: { botCursors?: Record<string, unknown> } }) => {
           if (data.botCursors) storedCursors = data.botCursors;
@@ -869,7 +951,10 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
 
     const messaging = new TelegramMessagingService(
       prisma as never,
-      { owned: vi.fn().mockResolvedValue(connection), resolve: vi.fn().mockResolvedValue(connection) } as never,
+      {
+        owned: vi.fn().mockResolvedValue(connection),
+        resolve: vi.fn().mockResolvedValue(connection),
+      } as never,
       { clientForConnection: vi.fn(() => fakeApi) } as never,
       {
         awaitingApproval: vi.fn().mockResolvedValue(false),
@@ -1066,7 +1151,9 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
         $transaction: vi.fn(async () => new Set(['run_stall'])),
       } as unknown as PrismaService,
       { emitRunSettled: vi.fn(), emitCreated: vi.fn() } as unknown as TurnEventBus,
-      { createSystemMessage: vi.fn(async (input) => ({ id: 'sys_stall', ...input })) } as unknown as MessagesService,
+      {
+        createSystemMessage: vi.fn(async (input) => ({ id: 'sys_stall', ...input })),
+      } as unknown as MessagesService,
       {
         replyAloud: vi.fn((run: { triggerMessageIds?: readonly string[] }) => {
           replyAloudCalls.push(run);
@@ -1075,7 +1162,14 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
     );
 
     await settlement.settle(
-      { userId: 'usr_1', botId: 'bot_1', threadId: 'conv_1', runId: 'run_stall', workerId: 'w1', epoch: 1 },
+      {
+        userId: 'usr_1',
+        botId: 'bot_1',
+        threadId: 'conv_1',
+        runId: 'run_stall',
+        workerId: 'w1',
+        epoch: 1,
+      },
       { id: 'bot_1', name: 'Alpha' } as never,
       { triggerMessageId: 'msg_2', triggerContent: 'go', chainId: null, hopCount: 0 },
       {

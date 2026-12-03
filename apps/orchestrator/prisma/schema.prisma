@@ -229,9 +229,13 @@ model TelegramConnection {
   lastMessageSequence  Int                          @default(0)
   lastRunSequence      Int                          @default(0)
   notifiedInterruptIds String[]                     @default([])
-  /// D-250: per-bot delivery cursor map `{ [botId]: { lastMessageSequence, lastRunSequence, notifiedInterruptIds, initializedAt } }`
+  /// D-250: per-bot delivery cursor map `{ [botId]: { lastMessageSequence, lastRunSequence, notifiedInterruptIds, selectedAt } }`
   /// so switching `/bots` never wipes unread replies and every bot delivers outputs and approval cards.
   botCursors           Json                         @default("{}")
+  /// D-250: a bot with no cursor yet sends only what was created from here on. A
+  /// connection that predates per-bot delivery takes the migration's time, so its
+  /// other bots' histories are never replayed into the chat.
+  botCursorsSince      DateTime                     @default(now())
   createdAt            DateTime                     @default(now())
   updatedAt            DateTime                     @updatedAt
   attachmentDeliveries TelegramAttachmentDelivery[]

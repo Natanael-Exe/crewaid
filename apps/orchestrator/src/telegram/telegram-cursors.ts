@@ -52,7 +52,12 @@ export function parseBotCursors(connection: LegacyCursorFields): BotCursorMap {
   return result;
 }
 
-/** Returns an existing cursor for `botId`, or a fresh default starting at sequence 0. */
+/**
+ * Returns an existing cursor for `botId`, or a fresh one. A zero watermark
+ * means nothing was delivered yet, so what counts is bounded by `selectedAt`
+ * instead (see `deliverySince`): starting a bot at sequence 0 alone would send
+ * its whole history.
+ */
 export function cursorOrDefault(
   cursors: BotCursorMap,
   botId: string,
@@ -100,4 +105,9 @@ export function cursorsToJson(cursors: BotCursorMap): Prisma.InputJsonObject {
     out[botId] = entry;
   }
   return out;
+}
+
+/** From when a cursor's zero watermarks count: the cursor's own start, else the connection's. */
+export function deliverySince(cursor: BotDeliveryCursor, fallbackSince: Date): Date {
+  return cursor.selectedAt === undefined ? fallbackSince : new Date(cursor.selectedAt);
 }

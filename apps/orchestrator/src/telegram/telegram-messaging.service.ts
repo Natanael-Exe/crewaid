@@ -38,6 +38,7 @@ import { telegramDigest } from './telegram.config.js';
 import {
   cursorOrDefault,
   cursorsToJson,
+  deliverySince,
   parseBotCursors,
   updateBotCursor,
   type BotCursorMap,
@@ -184,13 +185,17 @@ export class TelegramMessagingService {
       return;
     }
     if (command === 'approvals') {
-      if (await this.approvals(connection, true)) return;
-      await this.text(
-        connection,
-        (await this.chat.awaitingApproval(connection.userId, bot.id, bot.conversation.id))
-          ? `${bot.name} is waiting for a decision Telegram can’t show. Open Crewaid to answer it.`
-          : `${bot.name} has no pending chat approvals.`,
-      );
+      const shown = await this.approvals(connection, true);
+      if (shown.has(bot.id)) return;
+      // Another bot's prompt does not answer for this one: a row with nothing
+      // to resume still blocks its chat, so say why Telegram shows nothing.
+      if (await this.chat.awaitingApproval(connection.userId, bot.id, bot.conversation.id))
+        await this.text(
+          connection,
+          `${bot.name} is waiting for a decision Telegram can’t show. Open Crewaid to answer it.`,
+        );
+      else if (shown.size === 0)
+        await this.text(connection, `${bot.name} has no pending chat approvals.`);
       return;
     }
     // `/new` starts a topic, as the app's does; `/new plan the launch` also
@@ -612,17 +617,16 @@ export class TelegramMessagingService {
     return true;
   }
 
-  async approvals(connection: TelegramConnection, force = false): Promise<boolean> {
-    const bots = await this.botsForDelivery(connection);
-    if (bots.length === 0) return false;
+  /** Every bot's pending batch; returns the bots that have one. */
+  async approvals(connection: TelegramConnection, force = false): Promise<ReadonlySet<string>> {
+    const shown = new Set<string>();
     let cursors = parseBotCursors(connection);
-    let anyShown = false;
-    for (const bot of bots) {
+    for (const bot of await this.botsForDelivery(connection)) {
       const outcome = await this.deliverBotApprovals(connection, bot, cursors, force);
       cursors = outcome.cursors;
-      if (outcome.hasPending) anyShown = true;
+      if (outcome.hasPending) shown.add(bot.id);
     }
-    return anyShown;
+    return shown;
   }
 
   private async deliverBotApprovals(
@@ -631,7 +635,7 @@ export class TelegramMessagingService {
     cursors: BotCursorMap,
     force: boolean,
   ): Promise<{ readonly cursors: BotCursorMap; readonly hasPending: boolean }> {
-    const fallbackSince = connection.createdAt ?? connection.selectedAt;
+    const fallbackSince = connection.botCursorsSince;
     const cursor = cursorOrDefault(cursors, bot.id, fallbackSince);
     const prompt = approvalPrompt(await this.pending(connection.userId, bot.id));
     const ids = prompt?.rows.map((row) => row.id) ?? [];
@@ -663,6 +667,7 @@ export class TelegramMessagingService {
         this.client(connection).text(connection.chatId, `[${bot.name}]\n\n${prompt.text}`, rows),
       );
     }
+    // Every delivery scan lands here; an unchanged batch is not a write.
     const notified = cursor.notifiedInterruptIds;
     if (ids.length !== notified.length || ids.some((id) => !notified.includes(id))) {
       const nextCursors = updateBotCursor(cursors, bot.id, fallbackSince, {
@@ -680,45 +685,51 @@ export class TelegramMessagingService {
     return { cursors, hasPending: prompt !== null };
   }
 
+  /**
+   * The user's bots with a chat, the selected one first. `onlyBotId` narrows it
+   * to the bot an event was about: the other bots have nothing new from it.
+   */
   private async botsForDelivery(
     connection: TelegramConnection,
-    focusBotId?: string,
-  ): Promise<Array<{ readonly id: string; readonly name: string; readonly conversation: { readonly id: string } }>> {
-    if (typeof this.prisma.bot?.findMany === 'function') {
-      const rows = await this.prisma.bot.findMany({
-        where: { userId: connection.userId },
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-        select: { id: true, name: true, conversation: { select: { id: true } } },
-      });
-      const valid = rows.filter(
-        (row): row is { id: string; name: string; conversation: { id: string } } =>
-          row.conversation !== null,
-      );
-      const priorityId = focusBotId ?? connection.selectedBotId;
-      if (priorityId !== null && priorityId !== undefined) {
-        valid.sort((a, b) => (a.id === priorityId ? -1 : b.id === priorityId ? 1 : 0));
-      }
-      return valid;
-    }
-    const selected = await this.selected(connection);
-    return selected?.conversation ? [{ id: selected.id, name: selected.name, conversation: selected.conversation }] : [];
+    onlyBotId?: string,
+  ): Promise<Array<{ id: string; name: string; conversation: { id: string } }>> {
+    const rows = await this.prisma.bot.findMany({
+      where: {
+        userId: connection.userId,
+        ...(onlyBotId === undefined ? {} : { id: onlyBotId }),
+      },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true, name: true, conversation: { select: { id: true } } },
+    });
+    const bots = rows.flatMap((row) =>
+      row.conversation === null
+        ? []
+        : [{ id: row.id, name: row.name, conversation: row.conversation }],
+    );
+    const selected = bots.findIndex((bot) => bot.id === connection.selectedBotId);
+    if (selected > 0) bots.unshift(...bots.splice(selected, 1));
+    return bots;
   }
 
   /**
    * Persistent per-bot sequence cursors (D-250) make closed-desktop, multi-bot,
-   * and restart delivery equivalent without wiping unread messages on `/bots` switch.
+   * and restart delivery equivalent without wiping unread messages on `/bots`
+   * switch. A push for one bot's event passes `onlyBotId`; the scan passes none.
    */
-  async deliver(userId: string, connectionId: string, focusBotId?: string): Promise<void> {
+  async deliver(userId: string, connectionId: string, onlyBotId?: string): Promise<void> {
     const connection = await this.accounts.owned(userId, connectionId);
     if (!connection) return;
-    const bots = await this.botsForDelivery(connection, focusBotId);
+    const bots = await this.botsForDelivery(connection, onlyBotId);
     if (bots.length === 0) return;
     const api = this.client(connection);
-    const fallbackSince = connection.createdAt ?? connection.selectedAt;
+    const fallbackSince = connection.botCursorsSince;
     let cursors = parseBotCursors(connection);
 
     for (const bot of bots) {
       const cursor = cursorOrDefault(cursors, bot.id, fallbackSince);
+      // A bot this chat has never delivered from starts at the cursor's time,
+      // not at sequence 0, which would send its whole history.
+      const since = deliverySince(cursor, fallbackSince);
       const isSelected = connection.selectedBotId === bot.id;
       const switchButtons: TelegramButton[][] | undefined = isSelected
         ? undefined
@@ -728,6 +739,7 @@ export class TelegramMessagingService {
         where: {
           conversationId: bot.conversation.id,
           sequence: { gt: cursor.lastMessageSequence },
+          ...(cursor.lastMessageSequence === 0 ? { createdAt: { gte: since } } : {}),
           author: 'BOT',
           fromBotId: bot.id,
           conversation: { bot: { userId } },
@@ -770,11 +782,12 @@ export class TelegramMessagingService {
         });
       }
 
-      const fileSince = cursor.selectedAt ? new Date(cursor.selectedAt) : fallbackSince;
+      // Spoken replies and generated files can attach after text has been delivered.
+      // Their receipts must not share the message sequence cursor.
       const files = await this.prisma.attachment.findMany({
         where: {
           ownerId: userId,
-          createdAt: { gte: fileSince },
+          createdAt: { gte: since },
           message: {
             conversationId: bot.conversation.id,
             conversation: { bot: { userId } },
@@ -845,19 +858,30 @@ export class TelegramMessagingService {
 
       const latestCursor = cursorOrDefault(cursors, bot.id, fallbackSince);
       const runs = await this.prisma.agentTurn.findMany({
-        where: { botId: bot.id, bot: { userId }, sequence: { gt: latestCursor.lastRunSequence } },
+        where: {
+          botId: bot.id,
+          bot: { userId },
+          sequence: { gt: latestCursor.lastRunSequence },
+          ...(latestCursor.lastRunSequence === 0 ? { startedAt: { gte: since } } : {}),
+        },
         orderBy: { sequence: 'asc' },
         take: 20,
         select: {
           sequence: true,
           status: true,
-          messages: { where: { author: 'BOT', content: { not: '' } }, take: 1, select: { id: true } },
+          messages: {
+            where: { author: 'BOT', content: { not: '' } },
+            take: 1,
+            select: { id: true },
+          },
         },
       });
       for (const run of runs) {
         if (run.status === 'running') break;
         if (run.status === 'completed' && run.messages.length === 0)
-          await this.send(() => api.text(connection.chatId, `[${bot.name}] finished.`, switchButtons));
+          await this.send(() =>
+            api.text(connection.chatId, `[${bot.name}] finished.`, switchButtons),
+          );
         if (run.status === 'failed' || run.status === 'aborted')
           await this.send(() =>
             api.text(

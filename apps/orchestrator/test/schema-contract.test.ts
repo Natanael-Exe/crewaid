@@ -39,6 +39,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'notifiedInterruptIds',
     // D-250: per-bot delivery cursor map across all bots on the connection.
     'botCursors',
+    'botCursorsSince',
     'createdAt',
     'updatedAt',
   ],

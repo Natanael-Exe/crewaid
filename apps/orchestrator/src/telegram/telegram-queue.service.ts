@@ -232,10 +232,15 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
       await this.messaging.notifyTyping(conn.userId, conn.id);
       return;
     }
+    // No job id: BullMQ ignores an add whose id is waiting or running, and the
+    // scan's `delivery-<connection>` job, or a push for this bot whose pass
+    // already read past a late attachment, would then hold this event until
+    // the next scan. Each pass reads from the cursors, so a second one for the
+    // same change sends nothing.
     await this.lanes[telegramLane(`${conn.telegramBotId}:${conn.chatId}`)]?.add(
       'delivery',
       { userId: conn.userId, connectionId: conn.id, botId: event.botId },
-      { jobId: `delivery-${conn.id}`, priority: 5, removeOnComplete: true, removeOnFail: true },
+      { priority: 5, removeOnComplete: true, removeOnFail: true },
     );
   }
 
@@ -261,8 +266,14 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Safety-net multi-bot sweep across every connected account's bots using
-   * per-bot `botCursors` (D-250). Primary delivery is event-driven via `TurnEventBus`.
+   * Safety-net sweep behind event-driven push delivery (D-250). Queues delivery
+   * only for connections with something to deliver: a reply or a run past a
+   * bot's watermark, an unreceipted file, or an approval batch not yet
+   * announced (the same batch `approvalPrompt` shows: the oldest run's). An
+   * idle connection costs nothing but its index probes. Each bot's cursor is
+   * resolved as `parseBotCursors` and `deliverySince` resolve it, so a
+   * connection is queued exactly when `deliver` would send something: a zero
+   * watermark counts only what was created since the cursor's start.
    */
   private async scan(): Promise<void> {
     let cursor = '';
@@ -274,29 +285,51 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
         FROM "TelegramConnection" c
         JOIN "Bot" b ON b."userId" = c."userId"
         JOIN "Conversation" v ON v."botId" = b."id"
+        CROSS JOIN LATERAL (
+          SELECT
+            CASE
+              WHEN e IS NOT NULL THEN COALESCE((e ->> 'lastMessageSequence')::int, 0)
+              WHEN b."id" = c."selectedBotId" THEN c."lastMessageSequence"
+              ELSE 0
+            END AS "messageSequence",
+            CASE
+              WHEN e IS NOT NULL THEN COALESCE((e ->> 'lastRunSequence')::int, 0)
+              WHEN b."id" = c."selectedBotId" THEN c."lastRunSequence"
+              ELSE 0
+            END AS "runSequence",
+            CASE
+              WHEN e IS NOT NULL THEN COALESCE(
+                (e ->> 'selectedAt')::timestamptz AT TIME ZONE 'UTC',
+                c."botCursorsSince"
+              )
+              WHEN b."id" = c."selectedBotId" THEN c."selectedAt"
+              ELSE c."botCursorsSince"
+            END AS "since",
+            CASE
+              WHEN e IS NOT NULL THEN COALESCE(e -> 'notifiedInterruptIds', '[]'::jsonb)
+              WHEN b."id" = c."selectedBotId"
+                THEN to_jsonb(COALESCE(c."notifiedInterruptIds", '{}'))
+              ELSE '[]'::jsonb
+            END AS "notified"
+          FROM (SELECT c."botCursors" -> b."id" AS e) entry
+        ) k
         WHERE c."id" > ${cursor} AND (
           EXISTS (
             SELECT 1 FROM "Message" m
-            WHERE m."conversationId" = v."id"
-              AND m."sequence" > COALESCE(
-                (c."botCursors" -> b."id" ->> 'lastMessageSequence')::int,
-                CASE WHEN b."id" = c."selectedBotId" THEN c."lastMessageSequence" ELSE 0 END
-              )
+            WHERE m."conversationId" = v."id" AND m."sequence" > k."messageSequence"
+              AND (k."messageSequence" > 0 OR m."createdAt" >= k."since")
               AND m."author" = 'BOT' AND m."fromBotId" = b."id"
           )
           OR EXISTS (
             SELECT 1 FROM "AgentTurn" t
-            WHERE t."botId" = b."id"
-              AND t."sequence" > COALESCE(
-                (c."botCursors" -> b."id" ->> 'lastRunSequence')::int,
-                CASE WHEN b."id" = c."selectedBotId" THEN c."lastRunSequence" ELSE 0 END
-              )
+            WHERE t."botId" = b."id" AND t."sequence" > k."runSequence"
+              AND (k."runSequence" > 0 OR t."startedAt" >= k."since")
           )
           OR EXISTS (
             SELECT 1 FROM "Attachment" a
             JOIN "Message" m ON m."id" = a."messageId"
             WHERE m."conversationId" = v."id" AND m."author" = 'BOT' AND m."fromBotId" = b."id"
-              AND a."ownerId" = c."userId" AND a."createdAt" >= c."createdAt"
+              AND a."ownerId" = c."userId" AND a."createdAt" >= k."since"
               AND NOT EXISTS (
                 SELECT 1 FROM "TelegramAttachmentDelivery" d
                 WHERE d."connectionId" = c."id" AND d."attachmentId" = a."id"
@@ -315,17 +348,7 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
             )
               AND i."userId" = c."userId" AND i."status" = 'pending'
               AND i."nativeStatus" = 'pending' AND i."nativeInterruptId" IS NOT NULL
-              AND NOT (
-                COALESCE(
-                  c."botCursors" -> b."id" -> 'notifiedInterruptIds',
-                  CASE
-                    WHEN b."id" = c."selectedBotId"
-                      THEN to_jsonb(COALESCE(c."notifiedInterruptIds", '{}'))
-                    ELSE '[]'::jsonb
-                  END
-                )
-                @> to_jsonb(i."id")
-              )
+              AND NOT (k."notified" @> to_jsonb(i."id"))
           )
         )
         ORDER BY c."id"
