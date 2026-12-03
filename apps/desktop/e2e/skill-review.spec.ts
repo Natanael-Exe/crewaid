@@ -363,7 +363,10 @@ test('a compiled draft is reviewed, edited, saved and approved — and a save sw
 
 test('a plain-language change is compiled into the next version (D-098)', async () => {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'crewaid-d098-revise-'));
-  const revisionComplete = Promise.withResolvers<void>();
+  let releaseRevision!: () => void;
+  const revisionComplete = new Promise<void>((resolve) => {
+    releaseRevision = resolve;
+  });
   let app: ElectronApplication | undefined;
 
   try {
@@ -397,7 +400,7 @@ test('a plain-language change is compiled into the next version (D-098)', async 
       if (statusPolls === 1) {
         return route.fulfill({ json: { ...revision, status: 'RUNNING' } satisfies SkillRevision });
       }
-      await revisionComplete.promise;
+      await revisionComplete;
       return route.fulfill({
         json: {
           ...revision,
@@ -436,7 +439,7 @@ test('a plain-language change is compiled into the next version (D-098)', async 
     await expect(page.locator('[data-skill-action="close"]')).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog', { name: 'Review skill' })).toBeVisible();
-    revisionComplete.resolve();
+    releaseRevision();
 
     await expect(page.locator('[data-skill-version="2"]')).toBeVisible();
     await expect(page.getByText('Updated as v2.')).toBeVisible();
@@ -448,7 +451,7 @@ test('a plain-language change is compiled into the next version (D-098)', async 
     expect(revisePath).toBe(`/api/v1/skills/${SKILL_ID}/revise`);
     expect(readPaths).toEqual([`/api/v1/skills/${SKILL_ID}`, `/api/v1/skills/${SKILL_V2}`]);
   } finally {
-    revisionComplete.resolve();
+    releaseRevision();
     if (app !== undefined) await app.close();
     await rm(profileDir, { recursive: true, force: true });
   }
