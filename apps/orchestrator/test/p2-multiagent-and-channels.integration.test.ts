@@ -2,8 +2,9 @@
  * D-250 through the real application and a real database: a delegation is a
  * run of its specialist, holding that bot's active key and sending every tool
  * call through the chat turn's policy runtime; what reached the specialist
- * meanwhile is answered once it ends; and a run a dead process left behind is
- * closed rather than keeping its specialist busy.
+ * meanwhile is answered once it ends; a run a dead process left behind is
+ * closed rather than keeping its specialist busy; and two boards on one
+ * machine keep to their own files.
  */
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
@@ -16,6 +17,7 @@ import { SANDBOX_PROVIDER } from '../src/sandbox/sandbox.provider.js';
 import { AI_TELEMETRY } from '../src/telemetry/ai-telemetry.js';
 import { ChatSendService } from '../src/chat/chat-send.service.js';
 import { AgentBrowserService } from '../src/agent/agent-browser.service.js';
+import { BoardStoreService, MANAGED_BOARD_PATH } from '../src/agent/board-store.service.js';
 import { AgentSessionService } from '../src/agent/agent-session.service.js';
 import { ToolPolicyStateService } from '../src/agent/policy/state.service.js';
 import { TanStackTurns } from '../src/agent/tanstack-turns.js';
@@ -360,6 +362,50 @@ describe.skipIf(!DATABASE_URL)('D-250 multi-agent (real app, real db)', () => {
     await prisma.agentTurn.update({
       where: { id: recent.id },
       data: { status: 'aborted', endedAt: new Date() },
+    });
+  });
+
+  it('keeps a group’s board and the board outside any group in separate files on one machine', async () => {
+    const files = new Map<string, string>();
+    const machine = {
+      readTextFile: async ({ path }: { path: string }) => files.get(path) ?? null,
+      writeTextFile: async ({ path, content }: { path: string; content: string }) => {
+        files.set(path, content);
+      },
+    };
+    const groupId = `grp-${randomUUID()}`;
+    const context = (botId: string, botName: string, group: string | null) =>
+      ({
+        userId: owner.userId,
+        botId,
+        botName,
+        groupId: group,
+        sandboxId: 'one-machine',
+        session: async () => machine,
+      }) as unknown as ToolContext;
+    const grouped = context((await bot()).id, 'Grouped', groupId);
+    const solo = context((await bot()).id, 'Solo', null);
+    const store = app.get(BoardStoreService, { strict: false });
+    const groupFile = `/home/bot/groups/${groupId}/BOARD.md`;
+
+    expect(await store.add(grouped, 'ship the launch post')).toMatchObject({ kind: 'written' });
+    expect(await store.add(solo, 'renew the domain')).toMatchObject({ kind: 'written' });
+    expect(files.get(groupFile)).toContain('ship the launch post');
+    expect(files.get(groupFile)).not.toContain('renew the domain');
+    expect(files.get(MANAGED_BOARD_PATH)).toContain('renew the domain');
+    expect(files.get(MANAGED_BOARD_PATH)).not.toContain('ship the launch post');
+
+    const groupedRead = await store.read(grouped);
+    expect(groupedRead).toMatchObject({ kind: 'read' });
+    expect(groupedRead.kind === 'read' && groupedRead.restored).not.toBe(true);
+    expect(
+      await prisma.boardRevision.count({
+        where: { userId: owner.userId, kind: 'EXTERNAL_EDIT' },
+      }),
+    ).toBe(0);
+    // Each entry keeps its owner, so the other board's bot cannot take it over.
+    expect(await store.update(solo, 'ship the launch post', 'done')).toMatchObject({
+      kind: 'not-found',
     });
   });
 });

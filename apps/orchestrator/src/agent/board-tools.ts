@@ -11,7 +11,7 @@ import {
   replaceInDocument,
   type SharedDocument,
 } from './shared-document.js';
-import type { BoardStoreService } from './board-store.service.js';
+import { boardScope, type BoardStoreService } from './board-store.service.js';
 
 /**
  * The shared task board, as a tool.
@@ -34,28 +34,46 @@ import type { BoardStoreService } from './board-store.service.js';
  *
  * Where it lives
  *
- * `/home/bot/shared/BOARD.md`. WORKSPACE §19 already says the shared area
- * holds "the project, worktrees, the board, memory", so the directory is not
- * a choice this file makes; only the filename is. It is on the MACHINE rather
- * than in the orchestrator's database because the board is the project's: it
- * lives where the work does, it is in the operator's volume, and it can be
- * read and edited by hand — or committed — without asking Crewaid for it.
+ * A group's board is `/home/bot/groups/<groupId>/BOARD.md`, in the folder its
+ * bots already share; the board of a user's bots outside any group is
+ * `/home/bot/shared/BOARD.md`, the shared area WORKSPACE §19 says holds "the
+ * project, worktrees, the board, memory" (D-250). Each board is its own file
+ * because bots of several boards can share one machine. It is on the MACHINE
+ * as well as in the orchestrator's database because the board is the
+ * project's: it lives where the work does, it is in the operator's volume, and
+ * it can be read and edited by hand — or committed — without asking Crewaid.
  */
 
-/** The one board every bot on a machine shares (WORKSPACE §19). */
+/** The board of the bots outside any group (WORKSPACE §19). */
 export const BOARD_PATH = `${MACHINE_HOME}/shared/BOARD.md`;
 
-const BOARD: SharedDocument = { path: BOARD_PATH, maxChars: 32_000 };
+/** The bot's board file, and who shares it. */
+function boardFor(context: ToolContext): {
+  readonly path: string;
+  readonly sharedBy: string;
+  readonly doc: SharedDocument;
+} {
+  const { path } = boardScope(context);
+  return {
+    path,
+    sharedBy:
+      context.groupId === null || context.groupId === undefined || context.groupId === ''
+        ? 'your bots that are not in a group'
+        : 'the bots in your group',
+    doc: { path, maxChars: 32_000 },
+  };
+}
 
 export function boardTools(store?: BoardStoreService): RegisteredTool[] {
   return [
     {
       name: 'board_read',
       behavior: OBSERVING_BUILTIN,
-      build: (context: ToolContext) =>
-        tool({
+      build: (context: ToolContext) => {
+        const { path, sharedBy, doc } = boardFor(context);
+        return tool({
           description:
-            `Read your team's working notes, ${BOARD_PATH}, which this computer's bots share. ` +
+            `Read your team's working notes, ${path}, which ${sharedBy} share. ` +
             "They are not the user's task list — that is task_list. " +
             'Entries are owned per bot and backed by durable revision history; ' +
             'pass restore: true if the file was overwritten externally. ' +
@@ -69,44 +87,46 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
                 case 'read':
                   if (outcome.displaced === true) {
                     return (
-                      `${outcome.text}\n(Note: ${BOARD_PATH} was restored from durable board ` +
+                      `${outcome.text}\n(Note: ${path} was restored from durable board ` +
                       'history. It held edits made outside the board tools; those were saved to ' +
                       'board history first. Add entries with board_add so they last.)'
                     );
                   }
                   return outcome.restored === true
-                    ? `${outcome.text}\n(Note: ${BOARD_PATH} was restored from durable board history.)`
+                    ? `${outcome.text}\n(Note: ${path} was restored from durable board history.)`
                     : outcome.text;
                 case 'empty':
-                  return `The board at ${BOARD_PATH} is empty.`;
+                  return `The board at ${path} is empty.`;
                 case 'absent':
-                  return `The board at ${BOARD_PATH} does not exist yet. board_add starts it.`;
+                  return `The board at ${path} does not exist yet. board_add starts it.`;
                 default:
                   return `board_read failed: ${outcome.detail}`;
               }
             }
-            const outcome = await readDocument(context, BOARD);
+            const outcome = await readDocument(context, doc);
             switch (outcome.kind) {
               case 'read':
                 return outcome.text;
               case 'empty':
-                return `The board at ${BOARD_PATH} is empty.`;
+                return `The board at ${path} is empty.`;
               case 'absent':
                 // "does not exist" and not "failed": an empty board is the
                 // ordinary state of a new machine, and a model told it failed
                 // stops instead of starting one.
-                return `The board at ${BOARD_PATH} does not exist yet. board_add starts it.`;
+                return `The board at ${path} does not exist yet. board_add starts it.`;
               default:
                 return `board_read failed: ${'detail' in outcome ? outcome.detail : outcome.kind}`;
             }
           },
-        }),
+        });
+      },
     },
     {
       name: 'board_add',
       behavior: { ...CONTAINED_BUILTIN, forbidSecretResolution: true },
-      build: (context: ToolContext) =>
-        tool({
+      build: (context: ToolContext) => {
+        const { path, doc } = boardFor(context);
+        return tool({
           description:
             "Add an entry owned by you to your team's working notes, creating them if this is " +
             'the first one. Entries are stored atomically so concurrent updates never overwrite ' +
@@ -119,7 +139,7 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
               const outcome = await store.add(context, text);
               switch (outcome.kind) {
                 case 'written':
-                  return `Added to ${BOARD_PATH}: ${text}`;
+                  return `Added to ${path}: ${text}`;
                 case 'too-large':
                   return (
                     `board_add refused: the board would be ${counted(outcome.would)} characters, ` +
@@ -130,10 +150,10 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
                   return `board_add failed: ${'detail' in outcome ? outcome.detail : outcome.kind}`;
               }
             }
-            const outcome = await appendToDocument(context, BOARD, text);
+            const outcome = await appendToDocument(context, doc, text);
             switch (outcome.kind) {
               case 'written':
-                return `Added to ${BOARD_PATH}: ${text}`;
+                return `Added to ${path}: ${text}`;
               case 'too-large':
                 return (
                   `board_add refused: the board would be ${counted(outcome.would)} characters, ` +
@@ -144,13 +164,15 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
                 return `board_add failed: ${'detail' in outcome ? outcome.detail : outcome.kind}`;
             }
           },
-        }),
+        });
+      },
     },
     {
       name: 'board_update',
       behavior: { ...CONTAINED_BUILTIN, forbidSecretResolution: true },
-      build: (context: ToolContext) =>
-        tool({
+      build: (context: ToolContext) => {
+        const { path, doc } = boardFor(context);
+        return tool({
           description:
             "Replace one exact piece of text in one of YOUR entries on your team's working notes — " +
             'how you tick an entry off, reword it, or remove it (replace with an empty string). ' +
@@ -162,11 +184,11 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
               const outcome = await store.update(context, find, replace);
               switch (outcome.kind) {
                 case 'written':
-                  return `Updated ${BOARD_PATH}: ${find} -> ${replace}`;
+                  return `Updated ${path}: ${find} -> ${replace}`;
                 case 'removed':
-                  return `Removed from ${BOARD_PATH}: ${find}`;
+                  return `Removed from ${path}: ${find}`;
                 case 'absent':
-                  return `board_update failed: there is no board at ${BOARD_PATH} yet.`;
+                  return `board_update failed: there is no board at ${path} yet.`;
                 case 'not-found':
                   return (
                     'board_update failed: that text is not on the board. It may have been ' +
@@ -196,14 +218,14 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
                   return `board_update failed: ${outcome.detail}`;
               }
             }
-            const outcome = await replaceInDocument(context, BOARD, find, replace);
+            const outcome = await replaceInDocument(context, doc, find, replace);
             switch (outcome.kind) {
               case 'written':
                 return replace === ''
-                  ? `Removed from ${BOARD_PATH}: ${find}`
-                  : `Updated ${BOARD_PATH}: ${find} -> ${replace}`;
+                  ? `Removed from ${path}: ${find}`
+                  : `Updated ${path}: ${find} -> ${replace}`;
               case 'absent':
-                return `board_update failed: there is no board at ${BOARD_PATH} yet.`;
+                return `board_update failed: there is no board at ${path} yet.`;
               case 'not-found':
                 // The interesting failure on a SHARED board, and worth saying
                 // plainly: the likeliest cause is not a typo but a sibling
@@ -226,7 +248,8 @@ export function boardTools(store?: BoardStoreService): RegisteredTool[] {
                 return `board_update failed: ${'detail' in outcome ? outcome.detail : outcome.kind}`;
             }
           },
-        }),
+        });
+      },
     },
   ];
 }

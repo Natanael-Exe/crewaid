@@ -242,7 +242,7 @@ export const NativeToolInputs = {
         .boolean()
         .optional()
         .describe(
-          'Set true to explicitly restore /home/bot/shared/BOARD.md from durable managed history.',
+          'Set true to explicitly restore your board file from durable managed history.',
         ),
     })
     .describe('Optional restore flag; pass {} for a normal read.'),

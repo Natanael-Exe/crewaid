@@ -21,6 +21,7 @@ import { sendMessageTool } from '../src/interbot/send-message.tool.js';
 import { WorkflowControlService } from '../src/interbot/workflow-control.service.js';
 import {
   BoardStoreService,
+  boardScope,
   boardScopeKey,
   MANAGED_BOARD_PATH,
 } from '../src/agent/board-store.service.js';
@@ -304,6 +305,11 @@ describe('PR 2.3 — BoardStoreService locking/scope, Group Memory & Durable Wor
   it('scopes board by groupId ?? userId (not transient sandboxId), rejects stale optimistic lock, and allows cleanup of deleted bots entries', async () => {
     expect(boardScopeKey({ userId: 'usr_1', groupId: 'grp_launch' })).toBe('group:grp_launch');
     expect(boardScopeKey({ userId: 'usr_1', groupId: null })).toBe('user:usr_1');
+    // Each board has its own file: bots of two boards can share a machine.
+    expect(boardScope({ userId: 'usr_1', groupId: 'grp_launch' }).path).toBe(
+      '/home/bot/groups/grp_launch/BOARD.md',
+    );
+    expect(boardScope({ userId: 'usr_1', groupId: null }).path).toBe(MANAGED_BOARD_PATH);
 
     let disk: string | null = null;
     const entries = [
@@ -361,7 +367,7 @@ describe('PR 2.3 — BoardStoreService locking/scope, Group Memory & Durable Wor
       sandboxId: 'sb_new_rebuilt',
       session: async () => ({
         readTextFile: async ({ path }: { path: string }) => {
-          if (path !== MANAGED_BOARD_PATH) throw new Error(path);
+          if (path !== '/home/bot/groups/grp_launch/BOARD.md') throw new Error(path);
           return disk;
         },
         writeTextFile: async ({ content }: { content: string }) => {
