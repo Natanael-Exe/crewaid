@@ -8,6 +8,9 @@ import type { Seat } from '../sandbox/seat.service.js';
 
 import type { AttachmentPort } from './skill-tools.js';
 import { SEAT_BUILTIN, CONTAINED_BUILTIN, OBSERVING_BUILTIN } from './tool-registry.js';
+import { resolveAttachmentPath, statWorkspaceAttachment } from './workspace-attachment-file.js';
+import { MIME_BY_EXTENSION } from './agent-attachment.service.js';
+import { posix } from 'node:path';
 import type { RegisteredTool, ToolContext } from './tool-registry.js';
 import { seatEnv } from './seat-env.js';
 import { MACHINE_HOME } from './workspace-paths.js';
@@ -359,15 +362,25 @@ export function machineTools(deps: {
                   'or record_screen_start was never called on this machine.'
                 );
               }
-              const sized = await session.run({
-                command: `stat -L -c %s ${shellQuote(video)}`,
-                ...signalOpt,
-              });
-              if (sized.exitCode !== 0) {
+              const path = resolveAttachmentPath(context, video);
+              if (!path.ok) return `record_screen_stop failed: ${path.reason}`;
+              const file = await statWorkspaceAttachment(
+                session,
+                context,
+                path.path,
+                options.abortSignal,
+              );
+              if (file === null) {
                 return `record_screen_stop failed: ${video} vanished before it could be read.`;
               }
-              const size = Number.parseInt(sized.stdout.trim(), 10);
-              if (Number.isFinite(size) && size > ATTACHMENT_MAX_BYTES) {
+              if (file.size <= 0) {
+                return `record_screen_stop failed: the recording at ${video} is empty.`;
+              }
+              if (!MIME_BY_EXTENSION.has(posix.extname(file.path).toLowerCase())) {
+                return `record_screen_stop failed: ${file.path} has no attachable type.`;
+              }
+              const { size } = file;
+              if (size > ATTACHMENT_MAX_BYTES) {
                 return (
                   `The recording at ${video} is ${size} bytes — over the ` +
                   `${ATTACHMENT_MAX_BYTES}-byte attachment limit, so it was NOT attached. ` +
@@ -375,7 +388,11 @@ export function machineTools(deps: {
                   'and attach the smaller file with attach_file.'
                 );
               }
-              const bytes = await session.readBinaryFile({ path: video });
+              const bytes = await session.readBinaryFile({
+                path: file.path,
+                maxBytes: ATTACHMENT_MAX_BYTES,
+                ...signalOpt,
+              });
               if (bytes === null) {
                 return `record_screen_stop failed: ${video} vanished before it could be read.`;
               }
@@ -384,14 +401,24 @@ export function machineTools(deps: {
                 // Claims this call's own host, exactly as attach_file does:
                 // the reply being composed, or this call's tool result.
                 messageId: await context.attachmentHost(options.toolCallId),
-                filename: video.split('/').pop() ?? 'screen-recording.mp4',
+                toolCallId: context.announceToolCallId ?? options.toolCallId,
+                filename: posix.basename(path.path),
                 bytes: Buffer.from(bytes),
                 // Evidence is a deliverable too, filed like any other.
-                filing: { triggerMessageId: context.trigger.id, sourcePath: video },
+                filing: {
+                  triggerMessageId: context.trigger.id,
+                  sourcePath: path.path,
+                  publisherBotId: context.publisherBotId,
+                  taskId: context.defaultFiling?.taskId,
+                  goalId: context.defaultFiling?.goalId,
+                },
               });
+              context.fileTracker?.recordAttached(path.path);
+              const filed =
+                stored.deliverableId == null ? '' : ` (deliverableId=${stored.deliverableId})`;
               return (
                 `Recording stopped: ${stored.filename} (${stored.sizeBytes} bytes) was ` +
-                'attached to your reply as evidence.'
+                `attached to your reply as evidence${filed}.`
               );
             } catch (error) {
               // An attachment the allowlist or the cap refused throws from

@@ -1,3 +1,4 @@
+import type { ToolContext } from '../src/agent/tool-registry.js';
 import { ConflictException, HttpException, UnauthorizedException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTO_REVIEW_RULES, matchBotWebhookHookPath } from '@crewaid/shared';
@@ -975,4 +976,32 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
       expect(startStored).toHaveBeenCalledTimes(3);
     });
   });
+});
+
+it('passes the requested goal through when scheduling a routine', async () => {
+  const create = vi.fn().mockRejectedValue(new Error('fixture stops after recording the input'));
+  const schedule = routineTools({
+    create,
+    listBotScheduled: async () => [],
+    remove: async () => {},
+  })
+    .find((tool) => tool.name === 'schedule_routine')
+    ?.build({ userId: 'user', botId: 'bot' } as ToolContext);
+  await schedule?.execute?.(
+    {
+      name: 'Weekly draft',
+      cron: '0 9 * * 1',
+      prompt: 'Publish the draft',
+      goalId: 'goal',
+    },
+    { toolCallId: 'call', messages: [] },
+  );
+  expect(create).toHaveBeenCalledExactlyOnceWith(
+    'user',
+    expect.objectContaining({
+      botId: 'bot',
+      goalId: 'goal',
+    }),
+    'BOT',
+  );
 });

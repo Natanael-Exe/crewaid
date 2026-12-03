@@ -564,6 +564,8 @@ const workPairs: Record<string, Pair> = {
     schema: shared.TaskEventSchema,
     valid: taskEventFixture,
     validEach: [
+      { ...taskEventFixture, conversationBotId: CUID_2 },
+      { ...taskEventFixture, conversationBotId: null },
       {
         ...taskEventFixture,
         type: 'NOTE',
@@ -580,7 +582,10 @@ const workPairs: Record<string, Pair> = {
     ],
     // A payload shaped for another type is refused: the union is on `type`.
     invalid: { ...taskEventFixture, type: 'NOTE', payload: { from: 'TODO', to: 'DONE' } },
-    invalidEach: [{ ...taskEventFixture, type: 'COMMENT' }],
+    invalidEach: [
+      { ...taskEventFixture, type: 'COMMENT' },
+      { ...taskEventFixture, conversationBotId: '' },
+    ],
   },
   DeliverableSchema: {
     schema: shared.DeliverableSchema,
@@ -590,6 +595,11 @@ const workPairs: Record<string, Pair> = {
   DeliverableViewSchema: {
     schema: shared.DeliverableViewSchema,
     valid: deliverableViewFixture,
+    validEach: [
+      { ...deliverableViewFixture, conversationBotId: CUID_2 },
+      { ...deliverableViewFixture, conversationBotId: null },
+    ],
+    invalidEach: [{ ...deliverableViewFixture, conversationBotId: '' }],
     invalid: { ...deliverableViewFixture, goal: { id: CUID_3 } },
   },
   SeriesRateSchema: {
@@ -751,9 +761,9 @@ const workPairs: Record<string, Pair> = {
   ListDeliverablesQuerySchema: {
     schema: shared.ListDeliverablesQuerySchema,
     valid: { unfiled: 'true', limit: '20' },
-    validEach: [{ q: 'weekly report' }],
+    validEach: [{ q: 'weekly report', conversationBotId: CUID_2 }],
     invalid: { limit: '500' },
-    invalidEach: [{ q: '   ' }],
+    invalidEach: [{ q: '   ' }, { conversationBotId: '' }],
   },
   ListDeliverablesResponseSchema: {
     schema: shared.ListDeliverablesResponseSchema,
@@ -1685,6 +1695,8 @@ const pairs: Record<string, Pair> = {
     // The rows a claim just bound — the same shape §4.1 carries on
     // MessageWithAttachments, which is what makes a card from either path.
     valid: { messageId: CUID, attachments: [attachmentFixture] },
+    validEach: [{ messageId: CUID, attachments: [attachmentFixture], toolCallId: 'call_1' }],
+    invalidEach: [{ messageId: CUID, attachments: [attachmentFixture], toolCallId: '' }],
     invalid: { messageId: CUID, attachments: [{ ...attachmentFixture, id: '' }] },
   },
   MessageDeletedPayloadSchema: {
@@ -4171,5 +4183,35 @@ describe('contract invariants', () => {
       expect(name.toLowerCase()).not.toContain('credential');
       expect(name.toLowerCase()).not.toContain('token');
     }
+  });
+});
+
+describe('deliverable tool inputs', () => {
+  it('validates task_update files', () => {
+    const schema = shared.NativeToolInputs.task_update;
+    expect(schema.parse({ taskId: CUID, files: ['/home/bot/shared/a.md'] }).files).toHaveLength(1);
+    expect(schema.safeParse({ taskId: CUID, files: [''] }).success).toBe(false);
+    expect(schema.safeParse({ taskId: CUID, files: Array(11).fill('a.md') }).success).toBe(false);
+  });
+
+  it('validates delegated task and routine filing', () => {
+    const delegate = { botId: 'Quill', goal: 'Write the report', taskId: CUID, goalId: CUID_2 };
+    expect(shared.NativeToolInputs.delegate_task.parse(delegate)).toEqual(delegate);
+    expect(
+      shared.NativeToolInputs.delegate_task.safeParse({ ...delegate, taskId: '' }).success,
+    ).toBe(false);
+    expect(
+      shared.NativeToolInputs.delegate_task.safeParse({ ...delegate, goalId: '' }).success,
+    ).toBe(false);
+    const routine = { name: 'Report', cron: '0 9 * * 1', prompt: 'Write the report', goalId: CUID };
+    expect(shared.NativeToolInputs.schedule_routine.parse(routine)).toEqual(routine);
+    expect(
+      shared.NativeToolInputs.schedule_routine.safeParse({ ...routine, goalId: '' }).success,
+    ).toBe(false);
+  });
+
+  it('asks the bot to attach outputs and send review-needed work to Review', () => {
+    expect(shared.startBriefClosing(CUID)).toContain('attach_file');
+    expect(shared.startBriefClosing(CUID)).toContain('Review');
   });
 });

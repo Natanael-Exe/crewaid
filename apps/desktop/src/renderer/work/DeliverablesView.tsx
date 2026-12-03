@@ -39,6 +39,7 @@ export function DeliverablesView({
   revision,
   bots,
   selectedId,
+  initialBotId = null,
   onOpen,
   onHeaderActions,
 }: {
@@ -48,6 +49,7 @@ export function DeliverablesView({
   revision: number;
   bots: readonly BotWithSandbox[];
   selectedId: string | null;
+  initialBotId?: string | null;
   onOpen: (deliverable: DeliverableView) => void;
   onHeaderActions: (actions: React.ReactNode) => void;
 }) {
@@ -57,7 +59,7 @@ export function DeliverablesView({
   const [total, setTotal] = useState(0);
   const [goals, setGoals] = useState<readonly GoalWithProgress[]>([]);
   const [goalId, setGoalId] = useState<string | null>(null);
-  const [botId, setBotId] = useState<string | null>(null);
+  const [botId, setBotId] = useState<string | null>(initialBotId);
   const [kind, setKind] = useState<DeliverableView['kind'] | null>(null);
   const [unfiled, setUnfiled] = useState(false);
   const { scope, projects } = projectFilter;

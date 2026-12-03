@@ -126,6 +126,7 @@ export function useShellNavigation({
   const [selectedDeliverable, setSelectedDeliverable] = useState<DeliverableView | null>(null);
   const [workActions, setWorkActions] = useState<ReactNode>(null);
   const [tasksBotFilter, setTasksBotFilter] = useState<string | null>(null);
+  const [deliverablesBotFilter, setDeliverablesBotFilter] = useState<string | null>(null);
   const [focus, setFocus] = useState<MessageFocus | null>(null);
   const [exchangeFocus, setExchangeFocus] = useState<ExchangeFocus | null>(null);
   const [returnBack, setReturnBack] = useState<ReturnPosition | null>(null);
@@ -231,6 +232,7 @@ export function useShellNavigation({
     (view: WorkView | null) => {
       closeWorkDetail();
       setTasksBotFilter(null);
+      setDeliverablesBotFilter(null);
       setWorkView(view);
     },
     [closeWorkDetail],
@@ -240,6 +242,15 @@ export function useShellNavigation({
     setTasksBotFilter(botId);
     setWorkView('tasks');
   }, []);
+
+  const seeAllBotDeliverables = useCallback(
+    (botId: string | null) => {
+      closeWorkDetail();
+      setDeliverablesBotFilter(botId);
+      setWorkView('deliverables');
+    },
+    [closeWorkDetail],
+  );
 
   const goTo = useCallback(
     (target: SearchTarget) => {
@@ -327,6 +338,7 @@ export function useShellNavigation({
     workActions,
     setWorkActions,
     tasksBotFilter,
+    deliverablesBotFilter,
     focus,
     exchangeFocus,
     returnBack,
@@ -341,6 +353,7 @@ export function useShellNavigation({
     closeWorkDetail,
     openWorkView,
     seeAllBotTasks,
+    seeAllBotDeliverables,
     goTo,
     workDetailOpen,
   };

@@ -83,6 +83,7 @@ export const NativeToolInputs = {
     taskId: id,
     status: z.string().optional(),
     note: z.string().optional(),
+    files: z.array(z.string().min(1).max(512)).max(10).optional(),
     assignee: z.string().nullable().optional(),
     title: z.string().optional(),
     brief: z.string().optional(),
@@ -139,6 +140,8 @@ export const NativeToolInputs = {
       ),
   }),
   delegate_task: z.object({
+    taskId: z.string().min(1).max(64).optional(),
+    goalId: z.string().min(1).max(64).optional(),
     botId: z
       .string()
       .min(1)
@@ -169,6 +172,7 @@ export const NativeToolInputs = {
       .describe('Maximum tool steps the specialist may take (default 8, max 20).'),
   }),
   schedule_routine: z.object({
+    goalId: z.string().min(1).max(64).optional(),
     name: z.string().min(1).max(80).describe('A short name the user will recognise.'),
     cron: z
       .string()
@@ -406,8 +410,8 @@ export const NativeToolInputs = {
     note: z.string().describe('One line describing the file, shown with it').optional(),
     // File it under the user's task or goal. Without them it is
     // filed under whatever this turn's work came from.
-    taskId: z.string().optional(),
-    goalId: z.string().optional(),
+    taskId: z.string().optional().describe('Task id to file under.'),
+    goalId: z.string().optional().describe('Goal id to file under.'),
   }),
   screenshot: z.object({}).describe('No arguments.'),
   shell: z.object({

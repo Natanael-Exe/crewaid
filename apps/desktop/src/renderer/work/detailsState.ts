@@ -64,11 +64,9 @@ export function eventDetail(event: TaskEvent): string | null {
 }
 
 /**
- * Which conversation an activity row's message lives in: a bot's reply is in
- * the acting bot's own transcript; a Start brief is in the assignee's.
+ * The owning conversation can differ from the bot credited for the activity.
  */
 export function eventConversation(event: TaskEvent, assigneeBotId: string | null): string | null {
   if (event.messageId === null) return null;
-  if (event.actor === 'BOT') return event.actorBotId;
-  return event.type === 'STARTED' ? assigneeBotId : null;
+  return event.conversationBotId ?? event.actorBotId ?? assigneeBotId;
 }

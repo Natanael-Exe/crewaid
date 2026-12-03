@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '@heroui/react';
+import type { MessageAttachmentsPayload } from '@crewaid/shared';
 import type { Message } from '@ag-ui/core';
 import {
   RecorderError,
@@ -19,8 +20,8 @@ import {
   VoiceMessageStrip,
 } from '../src/renderer/components/composer/VoiceControls';
 import { VoiceNoteBubble } from '../src/renderer/components/attachments/VoiceNoteBubble';
-import { withAttachments } from '../src/renderer/chat/ChatThread';
-import { toTranscriptMessage } from '../src/renderer/chat/uiMessage';
+import { crewaidChat, createRunAnnouncements } from '../src/renderer/chat/crewaidChat';
+import { crewaidMetadataIn, toTranscriptMessage } from '../src/renderer/chat/uiMessage';
 import { ApiRequestError } from '../src/renderer/api';
 
 /** A microphone and recorder that do exactly what the test says, when it says. */
@@ -239,7 +240,7 @@ describe('D-221 — a spoken reply arriving after its run', () => {
     content: 'Done.',
     metadata: { crewaid: { author: 'BOT', attachments: [] } },
   } as Message;
-  const payload = {
+  const payload: MessageAttachmentsPayload = {
     messageId: reply.id,
     attachments: [
       {
@@ -253,13 +254,21 @@ describe('D-221 — a spoken reply arriving after its run', () => {
         durationMs: 3_000,
       },
     ],
-  } as Parameters<typeof withAttachments>[1];
+  };
+  const connection = () =>
+    crewaidChat({
+      endpoint: { url: 'https://fixture.test/chat', headers: {} },
+      threadId: 'thread',
+      runs: createRunAnnouncements(),
+    });
 
   it('joins the message it belongs to, without the storage key', () => {
-    const merged = withAttachments([reply], payload);
-    const crewaid = (merged?.[0] as { metadata: { crewaid: { attachments: unknown[] } } }).metadata
-      .crewaid;
-    expect(crewaid.attachments).toEqual([
+    const chat = connection();
+    chat.setMessages([reply]);
+    chat.applyAttachments(payload);
+    const merged = chat.getSnapshot().messages[0];
+    if (merged === undefined) throw new Error('The reply was not found');
+    expect(crewaidMetadataIn(merged).attachments).toEqual([
       {
         id: 'clxvoice0000000000000001',
         filename: 'spoken-reply.mp3',
@@ -273,7 +282,10 @@ describe('D-221 — a spoken reply arriving after its run', () => {
 
   it('lands on a reply streamed in this window, which carries no metadata yet', () => {
     const live = { id: reply.id, role: 'assistant', content: 'Done.' } as Message;
-    const merged = withAttachments([live], payload)?.[0];
+    const chat = connection();
+    chat.setMessages([live]);
+    chat.applyAttachments(payload);
+    const merged = chat.getSnapshot().messages[0];
     if (merged === undefined) throw new Error('the reply was not found');
     // Read back through the same projection the transcript uses.
     const row = toTranscriptMessage(merged, 'clxbot000000000000000001');
@@ -282,9 +294,15 @@ describe('D-221 — a spoken reply arriving after its run', () => {
   });
 
   it('changes nothing for a message this window does not hold, or a file it already shows', () => {
-    expect(withAttachments([], payload)).toBeNull();
-    const once = withAttachments([reply], payload);
-    expect(once).not.toBeNull();
-    expect(withAttachments(once ?? [], payload)).toBeNull();
+    const chat = connection();
+    chat.applyAttachments(payload);
+    expect(chat.getSnapshot().messages).toEqual([]);
+    chat.appendStored(reply);
+    const once = chat.getSnapshot().messages[0];
+    expect(once).toBeDefined();
+    chat.applyAttachments(payload);
+    expect(chat.getSnapshot().messages[0]).toEqual(once);
+    if (once === undefined) throw new Error('The reply was not found');
+    expect(crewaidMetadataIn(once).attachments).toHaveLength(1);
   });
 });

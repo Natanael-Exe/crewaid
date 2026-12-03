@@ -15,7 +15,12 @@ import { SeatService } from '../sandbox/seat.service.js';
 import { SeatControlService } from '../screen/seat-control.service.js';
 import { ToolApprovalHub } from '../agent/policy/approval-hub.js';
 import { ToolPolicyStateService } from '../agent/policy/state.service.js';
-import { assembleTurn, type TurnBot } from '../agent/turn-assembly.js';
+import { assembleTurn, type AssembledTurn, type TurnBot } from '../agent/turn-assembly.js';
+import { seedTurnFileTrackerFromTrigger } from '../agent/turn-file-tracker.js';
+import {
+  captureCandidates,
+  WorkspaceFileCaptureService,
+} from '../work/workspace-file-capture.service.js';
 import { buildMemoryBlock, type TurnMemory } from '../agent/turn-memory.js';
 import { readReasoningEffort } from '../models/reasoning-policy.js';
 import { readMemoryBudgetChars } from '../agent/agent-loop.config.js';
@@ -72,6 +77,9 @@ export class RunProducerService {
     @Inject(AI_TELEMETRY) private readonly telemetry: AiTelemetrySink,
     @Optional() @Inject(SeatControlService) private readonly seatControl?: SeatControlService,
     @Optional() @Inject(TurnConnectors) private readonly connectors?: TurnConnectors,
+    @Optional()
+    @Inject(WorkspaceFileCaptureService)
+    private readonly fileCapture?: WorkspaceFileCaptureService,
   ) {
     this.leases = new RunLeaseService(prisma);
   }
@@ -97,8 +105,11 @@ export class RunProducerService {
         });
         return undefined;
       }),
-      // Assembly waits only for the resumed tool names, which it binds; memory runs alongside.
-      this.readResumedDefinitionNames(lease.userId, trigger.resume).then((resumeToolNames) =>
+      // Assembly binds resumed tool definitions and carries forward earlier file work.
+      Promise.all([
+        this.readResumedDefinitionNames(lease.userId, trigger.resume),
+        this.seedFileTracker(lease, bot, trigger, logger),
+      ]).then(([resumeToolNames, fileTracker]) =>
         assembleTurn(
           {
             prisma: this.prisma,
@@ -130,6 +141,7 @@ export class RunProducerService {
             logger,
             signal: controller.signal,
             lease,
+            fileTracker,
             ...(resumeToolNames.size === 0 ? {} : { resumeToolNames }),
           },
         ),
@@ -212,6 +224,27 @@ export class RunProducerService {
         request,
         ports,
       });
+      const capture = this.fileCapture;
+      if (
+        outcome.status === 'completed' &&
+        capture !== undefined &&
+        (assembled.computer.wasRequested() || assembled.fileTracker.hadPriorComputerWork)
+      ) {
+        try {
+          await this.captureCompletedReply(
+            capture,
+            assembled,
+            lease,
+            bot,
+            trigger,
+            controller.signal,
+          );
+        } catch (error) {
+          logger.warn('turn.deliverable_capture.failed', {
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       logger.info('turn.complete', { stopReason: outcome.finishReason ?? outcome.status });
       return outcome;
     } finally {
@@ -227,6 +260,97 @@ export class RunProducerService {
         await assembled.dispose();
       }
     }
+  }
+
+  private async seedFileTracker(
+    lease: RunLease,
+    bot: TurnBot,
+    trigger: ProducedTrigger,
+    logger: StructuredLogger,
+  ) {
+    if (
+      this.fileCapture === undefined ||
+      (trigger.parentRunId === undefined && trigger.continuation === undefined)
+    )
+      return undefined;
+    try {
+      return await seedTurnFileTrackerFromTrigger(this.prisma, {
+        userId: lease.userId,
+        botId: bot.id,
+        groupId: bot.group?.id ?? null,
+        threadId: lease.threadId,
+        triggerMessageId: trigger.triggerMessageId,
+      });
+    } catch (error) {
+      logger.warn('turn.deliverable_capture.seed_failed', {
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  }
+
+  private async captureCompletedReply(
+    capture: WorkspaceFileCaptureService,
+    assembled: AssembledTurn,
+    lease: RunLease,
+    bot: TurnBot,
+    trigger: ProducedTrigger,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { userId, runId, threadId } = lease;
+    const tracker = assembled.fileTracker;
+    if (signal.aborted) return;
+    const reply = await this.prisma.message.findFirst({
+      where: {
+        conversationId: threadId,
+        conversation: { bot: { userId } },
+        runId,
+        author: 'BOT',
+        content: { not: '' },
+      },
+      orderBy: { sequence: 'desc' },
+      select: { id: true, content: true },
+    });
+    if (reply === null || reply.content.trim() === '') return;
+
+    const workspace = { botId: bot.id, groupId: bot.group?.id ?? null };
+    const session = async () => {
+      await assembled.computer.ensure();
+      return this.sessions.restrictedFor(bot.id);
+    };
+    const candidates = await captureCandidates(
+      capture,
+      reply.content,
+      tracker,
+      workspace,
+      session,
+      { signal },
+    );
+    if (candidates.length === 0) return;
+
+    let taskId: string | undefined;
+    if (tracker.touchedTaskIds.size === 1) {
+      const source = await this.prisma.message.findFirst({
+        where: {
+          id: trigger.triggerMessageId,
+          conversationId: threadId,
+          conversation: { bot: { userId } },
+        },
+        select: { taskId: true },
+      });
+      if (source?.taskId === null) taskId = tracker.touchedTaskIds.values().next().value;
+    }
+    await capture.captureImplicit({
+      ...workspace,
+      userId,
+      session,
+      candidates,
+      tracker,
+      signal,
+      computerWasRequested: () => assembled.computer.wasRequested() || tracker.hadPriorComputerWork,
+      messageId: () => Promise.resolve(reply.id),
+      filing: { triggerMessageId: trigger.triggerMessageId, taskId },
+    });
   }
 
   /** Reports unreachable plugins once in the transcript without failing the run. */

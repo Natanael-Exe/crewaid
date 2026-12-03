@@ -26,6 +26,7 @@ import {
   type ToolRegistry,
 } from './tool-registry.js';
 import { SEAT_TOOL_KINDS } from './seat-admission.js';
+import { createTurnFileTracker, type TurnFileTracker } from './turn-file-tracker.js';
 import { createTurnComputer, type TurnComputer } from './turn-computer.js';
 import { createTurnBrowser, type TurnBrowser } from './turn-browser.js';
 import {
@@ -98,6 +99,7 @@ export type TurnAssemblyServices = {
 };
 
 export type TurnAssemblyInput = {
+  readonly fileTracker?: TurnFileTracker | undefined;
   readonly userId: string;
   readonly bot: TurnBot;
   readonly threadId: string;
@@ -131,6 +133,7 @@ export type AssembledTurn = {
   readonly resolvedTools: ResolvedTools;
   readonly policy: PolicyRuntime;
   readonly computer: TurnComputer;
+  readonly fileTracker: TurnFileTracker;
   readonly bindDelegatedUsage: (reporter: (usage: DelegatedUsageReport) => void) => void;
   readonly readPlan: () => readonly TurnPlanStep[] | undefined;
   readonly browser: TurnBrowser;
@@ -219,6 +222,7 @@ export async function assembleTurn(
 
   // Created here and disposed by `dispose`, so completion,
   // cancellation, a refusal and a failure all release the same way.
+  const fileTracker = input.fileTracker ?? createTurnFileTracker();
   const computer = createTurnComputer({
     readiness: services.computers,
     userId,
@@ -266,6 +270,8 @@ export async function assembleTurn(
       sandboxId: bot.sandboxId,
       groupId: botGroup?.id ?? null,
       attachmentHost: input.attachmentHost,
+      fileTracker,
+      computerWasRequested: () => computer.wasRequested(),
       trigger: input.trigger,
       browser: () => browser.page(),
       // Lazy, and it WAKES the computer first: `attachSession` reattaches
@@ -370,6 +376,7 @@ export async function assembleTurn(
     resolvedTools,
     policy,
     computer,
+    fileTracker,
     bindDelegatedUsage: (reporter) => {
       delegatedUsageReporter = reporter;
     },

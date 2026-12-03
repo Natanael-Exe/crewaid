@@ -74,6 +74,7 @@ export function DeliverablePane({
   }, [client]);
 
   const bot = item.botId === null ? undefined : bots.find((row) => row.id === item.botId);
+  const openBotId = item.conversationBotId ?? bot?.id;
   const publisherName = bot?.name ?? item.publisherName ?? null;
   const reviewState: DeliverableReviewState = item.reviewState ?? 'READY';
   const refile = async (body: UpdateDeliverableBody) => {
@@ -162,11 +163,13 @@ export function DeliverablePane({
             {t('work.deliverablePane.openLink')}
           </ExternalLink>
         ) : null}
-        {bot !== undefined ? (
+        {openBotId !== undefined ? (
           <Button
             variant="secondary"
             size="sm"
-            onPress={() => onOpenConversation(bot.id, item.attachment?.messageId ?? item.messageId)}
+            onPress={() =>
+              onOpenConversation(openBotId, item.attachment?.messageId ?? item.messageId)
+            }
             className="h-8 gap-1 rounded-[10px] text-caption font-medium"
           >
             <IconMessage className="size-3.5" stroke={1.8} />

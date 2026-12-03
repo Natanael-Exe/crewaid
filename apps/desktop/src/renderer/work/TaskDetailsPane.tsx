@@ -34,6 +34,7 @@ import {
 import { AttachmentCard } from '../components/attachments/AttachmentCard';
 import { BotAvatar } from '../components/BotAvatar';
 import { ExternalLink, isOpenableLink } from '../components/ExternalLink';
+import { formatPreviewInternalPaths } from '../components/markdown/internalPaths';
 import { StreamingMarkdown } from '../components/markdown/StreamingMarkdown';
 import { IconButtonTooltip, Timeline } from '../components/ui';
 import { EndsField, ScheduleField, TimezonePicker } from '../routines/RoutineScheduleFields';
@@ -387,7 +388,7 @@ export function TaskDetailsPane({
                   ) : null}
                   {detail === null ? null : (
                     <p className="mt-1 whitespace-pre-wrap rounded-lg bg-background-secondary/60 px-2 py-1.5 text-caption text-foreground">
-                      {detail}
+                      {formatPreviewInternalPaths(detail, t('tools.path'))}
                     </p>
                   )}
                 </Timeline.Content>

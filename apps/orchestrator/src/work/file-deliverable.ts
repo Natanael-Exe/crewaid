@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { resolveFiling } from './deliverable-filing.js';
 import { writeTaskEvent } from './task-events.js';
@@ -6,6 +7,7 @@ import { writeTaskEvent } from './task-events.js';
 export type DeliverableFiling = {
   /** The message that started the turn: filing rules 2 and 3 read it. */
   readonly triggerMessageId: string;
+  readonly publisherBotId?: string | undefined;
   /** Filing rule 1: ids the bot named on `attach_file`. */
   readonly taskId?: string | undefined;
   readonly goalId?: string | undefined;
@@ -15,11 +17,30 @@ export type DeliverableFiling = {
   readonly summary?: string | undefined;
 };
 
+type FilingIds = {
+  readonly taskId?: string | undefined;
+  readonly goalId?: string | undefined;
+};
+
+/**
+ * Where a publish files: the task or goal the call named, else the one it
+ * inherited (a delegation's). Named ids replace the inherited pair whole —
+ * a named task beside an inherited goal can disagree, and `resolveFiling`
+ * refuses a pair that does.
+ */
+export function filingIds(
+  named: FilingIds,
+  inherited: FilingIds | undefined,
+): { taskId: string | undefined; goalId: string | undefined } {
+  return named.taskId !== undefined || named.goalId !== undefined
+    ? { taskId: named.taskId, goalId: named.goalId }
+    : { taskId: inherited?.taskId, goalId: inherited?.goalId };
+}
+
 /**
  * The FILE deliverable for an attachment a bot's reply just claimed, inside
- * the claim's own transaction. Filed by the rules, attributed to the bot
- * whose reply it is, and — when it lands on a task — logged on that task as
- * DELIVERABLE_LINKED with a link to the reply.
+ * the claim's own transaction. Credit the publishing bot and link the task
+ * activity to the reply that hosts the attachment, including delegated files.
  */
 export async function recordFileDeliverable(
   tx: Prisma.TransactionClient,
@@ -43,7 +64,15 @@ export async function recordFileDeliverable(
     where: { id: input.replyId, conversation: { bot: { userId } } },
     select: { conversation: { select: { bot: { select: { id: true, name: true } } } } },
   });
-  const bot = reply?.conversation.bot ?? null;
+  if (!reply) throw new NotFoundException('Attachment message not found');
+  const bot =
+    filing.publisherBotId === undefined
+      ? reply.conversation.bot
+      : await tx.bot.findFirst({
+          where: { id: filing.publisherBotId, userId },
+          select: { id: true, name: true },
+        });
+  if (bot === null) throw new NotFoundException('Publisher bot not found');
   const place = await resolveFiling(tx, userId, {
     taskId: filing.taskId,
     goalId: filing.goalId,
@@ -53,27 +82,22 @@ export async function recordFileDeliverable(
   // Preserve immutable prior snapshots of the SAME file and chain the newest
   // active snapshot to supersede them. A filename alone is not an identity —
   // every project has a `report.md` — so only snapshots filed in the same
-  // place (task, else goal, else the same bot's unfiled work at the same
-  // workspace path) count as earlier revisions.
+  // place (task, else goal, else the same bot's unfiled work) and workspace
+  // path count as earlier revisions. Older rows can lack the path.
   const sameFile: Prisma.DeliverableWhereInput =
     place.taskId !== null
       ? { taskId: place.taskId }
       : place.goalId !== null
         ? { taskId: null, goalId: place.goalId }
-        : {
-            taskId: null,
-            goalId: null,
-            botId: bot?.id ?? null,
-            ...(filing.sourcePath === undefined || filing.sourcePath === ''
-              ? {}
-              : { sourcePath: filing.sourcePath }),
-          };
+        : { taskId: null, goalId: null, botId: bot.id };
+  const sourcePath = filing.sourcePath || undefined;
   const priorSnapshots = await tx.deliverable.findMany({
     where: {
       userId,
       kind: 'FILE',
       title: input.title,
       ...sameFile,
+      ...(sourcePath === undefined ? {} : { sourcePath }),
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, supersededById: true },
@@ -89,7 +113,7 @@ export async function recordFileDeliverable(
       kind: 'FILE',
       title: input.title,
       summary: filing.summary ?? null,
-      botId: bot?.id ?? null,
+      botId: bot.id,
       attachmentId: input.attachmentId,
       sourcePath: filing.sourcePath ?? null,
       searchText: input.searchText ?? null,
@@ -110,9 +134,7 @@ export async function recordFileDeliverable(
       tx,
       userId,
       place.taskId,
-      bot === null
-        ? { kind: 'USER' }
-        : { kind: 'BOT', botId: bot.id, botName: bot.name, messageId: input.replyId },
+      { kind: 'BOT', botId: bot.id, botName: bot.name, messageId: input.replyId },
       'DELIVERABLE_LINKED',
       { deliverableId: deliverable.id, title: deliverable.title },
     );

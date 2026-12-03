@@ -25,7 +25,7 @@ import { TurnEventBus } from './turn-event.bus.js';
  * §7.3 makes the sandbox the untrusted side, and a tool that could rename its
  * way past the allowlist would be the hole.
  */
-const MIME_BY_EXTENSION = new Map<string, string>([
+export const MIME_BY_EXTENSION: ReadonlyMap<string, string> = new Map<string, string>([
   ['.txt', 'text/plain'],
   ['.log', 'text/plain'],
   ['.md', 'text/markdown'],
@@ -62,6 +62,7 @@ export class AgentAttachmentService {
   async storeFromBot(input: {
     userId: string;
     messageId: string;
+    toolCallId?: string | undefined;
     filename: string;
     bytes: Buffer;
     /**
@@ -162,7 +163,12 @@ export class AgentAttachmentService {
         select: { conversation: { select: { botId: true } } },
       });
       if (claimed !== null && claimed.messageId === input.messageId && owner !== null) {
-        this.events.emitMessageAttachments(owner.conversation.botId, input.messageId, [claimed]);
+        this.events.emitMessageAttachments(
+          owner.conversation.botId,
+          input.messageId,
+          [claimed],
+          input.toolCallId,
+        );
       }
     } catch (error) {
       // Logged, never thrown — see above.

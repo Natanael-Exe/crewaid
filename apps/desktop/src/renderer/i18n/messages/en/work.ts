@@ -1,6 +1,8 @@
 export const work = {
   'work.botTasksSection.tasks': 'Tasks',
   'work.botTasksSection.seeAll': 'See all',
+  'work.botDeliverablesSection.deliverables': 'Deliverables',
+  'work.botDeliverablesSection.seeAll': 'See all',
   'work.deliverablePane.deliverable': 'Deliverable',
   'work.deliverablePane.closePreview': 'Close preview',
   'work.deliverablePane.download': 'Download',

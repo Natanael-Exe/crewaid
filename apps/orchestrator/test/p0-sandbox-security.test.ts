@@ -69,7 +69,7 @@ describe('P0 Commit 1: sandbox file, shell, policy & recording hardening', () =>
       expect(touchedSession).toBe(false);
     });
 
-    it('uses stat -L -c %s on the resolved workspace path and forwards abortSignal', async () => {
+    it('canonicalizes and stats the resolved workspace path and forwards abortSignal', async () => {
       const seen: Array<{ command: string; abortSignal?: AbortSignal | undefined }> = [];
       const readPaths: string[] = [];
       const controller = new AbortController();
@@ -82,7 +82,11 @@ describe('P0 Commit 1: sandbox file, shell, policy & recording hardening', () =>
         session: async () => ({
           run: async (opts: { command: string; abortSignal?: AbortSignal }) => {
             seen.push(opts);
-            return { exitCode: 0, stdout: '4', stderr: '' };
+            return {
+              exitCode: 0,
+              stdout: `4 1000\n${MACHINE_HOME}/agents/${BOT_A}/report.txt\n`,
+              stderr: '',
+            };
           },
           readBinaryFile: async (opts: { path: string }) => {
             readPaths.push(opts.path);
@@ -107,7 +111,10 @@ describe('P0 Commit 1: sandbox file, shell, policy & recording hardening', () =>
       )) as string;
 
       expect(result).toContain('attached report.txt');
-      expect(seen[0]?.command).toBe(`stat -L -c %s '${MACHINE_HOME}/agents/${BOT_A}/report.txt'`);
+      expect(seen[0]?.command).toContain(
+        `realpath -e -- '${MACHINE_HOME}/agents/${BOT_A}/report.txt'`,
+      );
+      expect(seen[0]?.command).toContain("stat -L -c '%s %Y'");
       expect(seen[0]?.abortSignal).toBe(controller.signal);
       expect(readPaths).toEqual([`${MACHINE_HOME}/agents/${BOT_A}/report.txt`]);
     });

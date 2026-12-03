@@ -19,7 +19,7 @@ import { workTools } from '../src/work/work-tools.js';
  */
 const CHARS_PER_TOKEN = 4;
 // D-249 raised it from 500 for project_list, goal_list, goal_read and goal_update.
-const BUDGET_TOKENS = 800;
+const BUDGET_TOKENS = 860; // D-253 adds file publishing and filing hints.
 
 const context = {
   userId: 'u',
@@ -87,7 +87,10 @@ describe('M10-BE-06 — the task tools', () => {
     const taskId = `"taskId":${JSON.stringify(schema.properties['taskId'])},`.length;
     // attach_file's filing ids (D-136), as its schema spells them.
     const filing = z.toJSONSchema(
-      z.object({ taskId: z.string().optional(), goalId: z.string().optional() }),
+      z.object({
+        taskId: z.string().optional().describe('Task id to file under.'),
+        goalId: z.string().optional().describe('Goal id to file under.'),
+      }),
     ) as { properties: Record<string, unknown> };
     const attach = Object.entries(filing.properties)
       .map(([key, value]) => `"${key}":${JSON.stringify(value)},`)

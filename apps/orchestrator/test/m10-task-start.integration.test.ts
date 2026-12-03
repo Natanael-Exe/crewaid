@@ -8,7 +8,7 @@ import {
   simulateReadableStream,
 } from './model-resolution-fake.js';
 import type { ScriptPart as LanguageModelV4StreamPart } from './model-resolution-fake.js';
-import { CreateTaskResponseSchema, StartTaskResponseSchema } from '@crewaid/shared';
+import { CreateTaskResponseSchema, StartTaskResponseSchema, startBriefClosing } from '@crewaid/shared';
 
 import { triggerRowColumns } from '../src/agent/persistence/transcript.js';
 import { TanStackTurns } from '../src/agent/tanstack-turns.js';
@@ -159,12 +159,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('M10-BE-04 �
     });
     expect(brief).toMatchObject({ author: 'USER', taskId: task.id });
     expect(brief.conversation.botId).toBe(bot.id);
-    // D-143: the brief closes by naming the task and asking for a report back.
     expect(brief.content).toBe(
       'Task: API auth\nProject: Acme SaaS · Goal: Ship the MVP · Due: 2026-10-03\n\nJWT with refresh tokens.' +
-        `\n\nTask id: ${task.id}. When you finish, use task_update to move it to Review, or to Done ` +
-        'if there is nothing for the user to check, with a one-line note. If you cannot finish, ' +
-        'move it to Blocked and say what you need.',
+        `\n\n${startBriefClosing(task.id)}`,
     );
     expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe(
       'IN_PROGRESS',

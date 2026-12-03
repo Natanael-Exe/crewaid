@@ -5,6 +5,7 @@ import { redisConnection } from '../common/queue-config.js';
 import { TurnEventsModule } from '../agent/turn-events.module.js';
 import { AttachmentsController } from './attachments.controller.js';
 import { AttachmentsService } from './attachments.service.js';
+import { WorkspaceFileCaptureService } from '../work/workspace-file-capture.service.js';
 import { AgentAttachmentService } from '../agent/agent-attachment.service.js';
 import { AttachmentReaperService } from './reaper.service.js';
 import { ARTIFACT_STORE } from './artifact-store.js';
@@ -75,11 +76,18 @@ function artifactStoreFactory() {
     AttachmentsService,
     AttachmentReaperService,
     AgentAttachmentService,
+    WorkspaceFileCaptureService,
     { provide: ARTIFACT_REAP_ON_QUEUE, useValue: reapOnQueue },
     { provide: ARTIFACT_REAP_INTERVAL, useValue: reap.intervalMs },
     ...(reapOnQueue ? [ArtifactReapScheduler] : []),
     ...(reapOnQueue && reap.intervalMs > 0 ? [ArtifactReapProcessor] : []),
   ],
-  exports: [ARTIFACT_STORE, AttachmentsService, AttachmentReaperService, AgentAttachmentService],
+  exports: [
+    ARTIFACT_STORE,
+    AttachmentsService,
+    AttachmentReaperService,
+    AgentAttachmentService,
+    WorkspaceFileCaptureService,
+  ],
 })
 export class AttachmentsModule {}

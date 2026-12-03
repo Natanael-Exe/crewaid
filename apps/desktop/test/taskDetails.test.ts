@@ -81,3 +81,12 @@ describe('activity rows', () => {
     ).toBeNull();
   });
 });
+
+it('opens a delegated event in the coordinator conversation', () => {
+  expect(
+    eventConversation(
+      event({ actorBotId: 'specialist', conversationBotId: 'coordinator' }),
+      'assignee',
+    ),
+  ).toBe('coordinator');
+});

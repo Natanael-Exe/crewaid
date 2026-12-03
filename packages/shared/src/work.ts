@@ -287,6 +287,7 @@ const taskEventBase = {
   startKey: z.string().nullable(),
   /** The bot's reply for a tool edit, the brief for STARTED; null for board edits. */
   messageId: CuidSchema.nullable(),
+  conversationBotId: CuidSchema.nullable().optional(),
   createdAt: DateTimeSchema,
 };
 
@@ -371,6 +372,7 @@ export const DeliverableViewSchema = DeliverableSchema.extend({
   task: TitledRefSchema.nullable(),
   goal: TitledRefSchema.nullable(),
   publisherName: z.string().nullable().optional(),
+  conversationBotId: CuidSchema.nullable().optional(),
   revisionNumber: z.number().int().positive().optional(),
 });
 export type DeliverableView = z.infer<typeof DeliverableViewSchema>;
@@ -621,9 +623,11 @@ export const START_BRIEF_CLOSING_PREFIX = 'Task id: ';
 
 export function startBriefClosing(taskId: string): string {
   return (
-    `${START_BRIEF_CLOSING_PREFIX}${taskId}. When you finish, use task_update to move it to ` +
-    'Review, or to Done if there is nothing for the user to check, with a one-line note. ' +
-    'If you cannot finish, move it to Blocked and say what you need.'
+    `${START_BRIEF_CLOSING_PREFIX}${taskId}. Attach finished files with attach_file ` +
+    '(or task_update files) so they appear in Deliverables and chat. When you finish, ' +
+    'use task_update to move it to Review if the user should check it, or to Done if ' +
+    'nothing needs review, with a one-line note. If you cannot finish, move it to ' +
+    'Blocked and say what you need.'
   );
 }
 
@@ -710,6 +714,7 @@ export const ListDeliverablesQuerySchema = z.object({
   goalId: CuidSchema.optional(),
   taskId: CuidSchema.optional(),
   botId: CuidSchema.optional(),
+  conversationBotId: CuidSchema.optional(),
   /** The deliverable a file attachment was filed as — whichever bot published it. */
   attachmentId: CuidSchema.optional(),
   kind: DeliverableKindSchema.optional(),

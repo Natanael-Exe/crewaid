@@ -330,7 +330,11 @@ describe('screen recording', () => {
           : options.command.includes('ls -t')
             ? { exitCode: 0, stdout: `/home/bot/agents/${BOT}/recordings/screen-1.mp4`, stderr: '' }
             : options.command.includes('stat')
-              ? { exitCode: 0, stdout: '123', stderr: '' }
+              ? {
+                  exitCode: 0,
+                  stdout: `123 1000\n/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`,
+                  stderr: '',
+                }
               : { exitCode: 0, stdout: '', stderr: '' },
     });
     const execute = runWithAttachments(async (input) => ({
@@ -354,7 +358,11 @@ describe('screen recording', () => {
           : options.command.includes('ls -t')
             ? { exitCode: 0, stdout: `/home/bot/agents/${BOT}/recordings/screen-1.mp4`, stderr: '' }
             : options.command.includes('stat')
-              ? { exitCode: 0, stdout: '123', stderr: '' }
+              ? {
+                  exitCode: 0,
+                  stdout: `123 1000\n/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`,
+                  stderr: '',
+                }
               : { exitCode: 0, stdout: '', stderr: '' },
     });
     const execute = runWithAttachments(async (input) => {
@@ -375,7 +383,11 @@ describe('screen recording', () => {
           : options.command.includes('ls -t')
             ? { exitCode: 0, stdout: `/home/bot/agents/${BOT}/recordings/screen-1.mp4`, stderr: '' }
             : options.command.includes('stat')
-              ? { exitCode: 0, stdout: String(64 * 1024 * 1024), stderr: '' }
+              ? {
+                  exitCode: 0,
+                  stdout: `${64 * 1024 * 1024} 1000\n/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`,
+                  stderr: '',
+                }
               : { exitCode: 0, stdout: '', stderr: '' },
     });
     const execute = runWithAttachments(async () => {

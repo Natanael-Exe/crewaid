@@ -156,6 +156,7 @@ export function MessageGroup({
   showWork = true,
   autoplayVoice = false,
   focused = false,
+  handoffDecisionsResolved = false,
   onOpenPeerExchange,
 }: {
   msg: TranscriptMessage;
@@ -170,6 +171,7 @@ export function MessageGroup({
   autoplayVoice?: boolean;
   /** True when the operator explicitly jumped to this message. */
   focused?: boolean;
+  handoffDecisionsResolved?: boolean;
   /** Opens the originating peer's thread at this exact exchange. */
   onOpenPeerExchange?: ((peerBotId: string, msg: TranscriptMessage) => void) | undefined;
 }) {
@@ -229,6 +231,7 @@ export function MessageGroup({
     msg.dateLabel === undefined ? msg.timeLabel : `${msg.dateLabel} ${msg.timeLabel}`;
   const partContext: PartRenderContext = {
     ...renderContext,
+    handoffDecisionsResolved,
     streaming: !settled,
     showWork,
     onViewComputer: peer === undefined ? renderContext?.onViewComputer : undefined,
@@ -402,6 +405,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   showWork,
   autoplayVoice,
   focused = false,
+  handoffDecisionsResolved = false,
   onOpenPeerExchange,
 }: {
   msg: TranscriptMessage;
@@ -415,6 +419,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   showWork: boolean;
   autoplayVoice: boolean;
   focused?: boolean;
+  handoffDecisionsResolved?: boolean;
   onOpenPeerExchange?: ((peerBotId: string, msg: TranscriptMessage) => void) | undefined;
 }) {
   return (
@@ -435,6 +440,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           showWork={showWork}
           autoplayVoice={autoplayVoice}
           focused={focused}
+          handoffDecisionsResolved={handoffDecisionsResolved}
           onOpenPeerExchange={onOpenPeerExchange}
         />
       </div>

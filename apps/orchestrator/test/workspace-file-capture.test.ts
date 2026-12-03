@@ -1,0 +1,286 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ATTACHMENT_MAX_BYTES } from '@crewaid/shared';
+import type { ToolSandboxSession } from '@crewaid/sandbox-core';
+import type { AgentAttachmentService } from '../src/agent/agent-attachment.service.js';
+import {
+  createTurnFileTracker,
+  seedTurnFileTrackerFromTrigger,
+} from '../src/agent/turn-file-tracker.js';
+import type { PrismaService } from '../src/prisma/prisma.service.js';
+import { WorkspaceFileCaptureService } from '../src/work/workspace-file-capture.service.js';
+
+const START = 2_000_000;
+const SHARED = '/home/bot/shared';
+const FIRST = `${SHARED}/storyboards.md`;
+const cited = (path: string) => ({ path, mode: 'cited' as const });
+const written = (path: string) => ({ path, mode: 'written' as const });
+
+function setup({ filed = false, mtime = START, missing = false } = {}) {
+  const run = vi.fn(async ({ command }: { command: string }) => {
+    const path = /realpath -e -- '([^']+)'/.exec(command)?.[1];
+    if (path === undefined)
+      return { exitCode: Number(command.includes('/repo')), stdout: '', stderr: '' };
+    if (missing) return { exitCode: 1, stdout: '', stderr: '' };
+    const canonical = path.endsWith('sibling.md')
+      ? '/home/bot/agents/other/private.md'
+      : path.endsWith('hidden.md')
+        ? `${SHARED}/.private.md`
+        : path;
+    const size = path.endsWith('large.md') ? ATTACHMENT_MAX_BYTES + 1 : 4;
+    return { exitCode: 0, stdout: `${size} ${mtime}\n${canonical}\n`, stderr: '' };
+  });
+  const readBinaryFile = vi.fn(async () => Buffer.from('test'));
+  const session = vi.fn(async () => ({ run, readBinaryFile }) as unknown as ToolSandboxSession);
+  const active = vi.fn(async () => (filed ? { id: 'previous' } : null));
+  const storeFromBot = vi.fn(
+    async (input: Parameters<AgentAttachmentService['storeFromBot']>[0]) => ({
+      filename: input.filename,
+      deliverableId: 'created',
+    }),
+  );
+  const service = new WorkspaceFileCaptureService(
+    {
+      deliverable: { findFirst: active },
+      task: { findFirst: async () => ({ id: 'task', goalId: null, projectId: null }) },
+      message: { findFirst: async () => null },
+    } as unknown as PrismaService,
+    { storeFromBot } as unknown as AgentAttachmentService,
+  );
+  const request = {
+    userId: 'user',
+    botId: 'mine',
+    session,
+    messageId: async () => 'coordinator_tool_result',
+    toolCallId: 'outer_call',
+    tracker: createTurnFileTracker((START + 2) * 1000),
+    filing: { triggerMessageId: 'trigger', taskId: 'task', publisherBotId: 'mine' },
+    computerWasRequested: () => true,
+  };
+  return { service, request, active, run, readBinaryFile, storeFromBot };
+}
+
+describe('workspace file capture', () => {
+  it('claims a cited file once and tracks its resolved path', async () => {
+    const { service, request, storeFromBot } = setup();
+    const candidates = [cited(FIRST), cited(FIRST)];
+    expect(await service.captureImplicit({ ...request, candidates })).toEqual([
+      { path: FIRST, filename: 'storyboards.md', deliverableId: 'created' },
+    ]);
+    expect(await service.captureImplicit({ ...request, candidates })).toEqual([]);
+    expect(request.tracker.attachedPaths).toEqual(new Set([FIRST]));
+    expect(storeFromBot).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        messageId: 'coordinator_tool_result',
+        toolCallId: 'outer_call',
+        filing: { ...request.filing, sourcePath: FIRST },
+      }),
+    );
+  });
+
+  it('skips scratch paths, sibling workspaces, canonical symlink escapes and oversize files before reading', async () => {
+    const { service, request, readBinaryFile } = setup();
+    const paths = [
+      'BOARD.md',
+      '.env',
+      '.git/config.json',
+      'node_modules/readme.md',
+      'package.json',
+      'tsconfig.json',
+      'app.log',
+      'script.py',
+      'large.md',
+      'sibling.md',
+      'hidden.md',
+    ];
+    const candidates = [
+      ...paths.map((path) => cited(`${SHARED}/${path}`)),
+      cited('/home/bot/agents/other/draft.md'),
+      cited('/etc/passwd'),
+      cited(FIRST),
+    ];
+    const result = await service.captureImplicit({ ...request, candidates });
+    expect(result.map((item) => item.path)).toEqual([FIRST]);
+    expect(readBinaryFile).toHaveBeenCalledExactlyOnceWith({
+      path: FIRST,
+      maxBytes: ATTACHMENT_MAX_BYTES,
+    });
+  });
+
+  it('only allows cited JSON and files in repositories', async () => {
+    const { service, request, run } = setup();
+    const candidates = [
+      'repo/notes.md',
+      'metrics.json',
+      'archive.zip',
+      'draft.md',
+      'report.pdf',
+      'data.csv',
+      'plot.png',
+    ].map((path) => written(`${SHARED}/${path}`));
+    expect(
+      (await service.captureImplicit({ ...request, candidates })).map((item) => item.path),
+    ).toEqual(
+      ['draft.md', 'report.pdf', 'data.csv', 'plot.png'].map((path) => `${SHARED}/${path}`),
+    );
+    expect(run.mock.calls.filter(([{ command }]) => command.startsWith('d='))).toHaveLength(2);
+    expect(
+      await service.captureImplicit({
+        ...request,
+        candidates: [cited(`${SHARED}/metrics.json`), cited(`${SHARED}/repo/notes.md`)],
+      }),
+    ).toHaveLength(2);
+  });
+
+  it('looks up existing scoped snapshots before waking and captures updated revisions', async () => {
+    const stale = setup({ filed: true, mtime: START - 1 });
+    const candidates = [cited(FIRST)];
+    expect(
+      await stale.service.captureImplicit({
+        ...stale.request,
+        candidates,
+        computerWasRequested: () => false,
+        allowWakeIfUnfiled: true,
+      }),
+    ).toEqual([]);
+    expect(stale.request.session).not.toHaveBeenCalled();
+    expect(stale.active).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          userId: 'user',
+          taskId: 'task',
+          sourcePath: FIRST,
+          supersededById: null,
+        }),
+      }),
+    );
+    expect(await stale.service.captureImplicit({ ...stale.request, candidates })).toEqual([]);
+    const updated = setup({ filed: true });
+    expect(await updated.service.captureImplicit({ ...updated.request, candidates })).toHaveLength(
+      1,
+    );
+
+    const unfiled = setup();
+    expect(
+      await unfiled.service.captureImplicit({
+        ...unfiled.request,
+        candidates,
+        computerWasRequested: () => false,
+        allowWakeIfUnfiled: true,
+      }),
+    ).toHaveLength(1);
+    expect(unfiled.request.session).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps capturing after one candidate fails, reporting the failure', async () => {
+    const { service, request, readBinaryFile } = setup();
+    const second = `${SHARED}/press-list.md`;
+    readBinaryFile.mockRejectedValueOnce(new Error('file exceeds maxBytes limit'));
+    expect(
+      await service.captureImplicit({ ...request, candidates: [cited(FIRST), cited(second)] }),
+    ).toEqual([
+      { path: FIRST, error: 'file exceeds maxBytes limit' },
+      { path: second, filename: 'press-list.md', deliverableId: 'created' },
+    ]);
+    expect(request.tracker.pendingPaths.size).toBe(0);
+    expect(request.tracker.attachedPaths).toEqual(new Set([second]));
+  });
+
+  it('limits implicit capture across calls and reports explicit failures up to the tool limit', async () => {
+    const { service, request } = setup();
+    const paths = Array.from({ length: 12 }, (_, index) => `${SHARED}/draft-${index}.md`);
+    const before = await service.captureImplicit({
+      ...request,
+      candidates: paths.slice(0, 4).map(cited),
+    });
+    const after = await service.captureImplicit({
+      ...request,
+      candidates: paths.slice(4).map(cited),
+    });
+    expect([...before, ...after].map((item) => item.path)).toEqual(paths.slice(0, 8));
+    const missing = setup({ missing: true });
+    const explicit = await missing.service.captureExplicit({ ...missing.request, paths });
+    expect(explicit).toHaveLength(10);
+    expect(explicit[0]).toEqual({ path: paths[0], error: 'no accessible regular file' });
+  });
+});
+
+it('seeds the registered paths and task status from results in previous runs', async () => {
+  const calls = [
+    { name: 'fs_write', arguments: JSON.stringify({ path: FIRST, content: 'text' }) },
+    { name: 'shell', arguments: '{"command":"true"}' },
+    { name: 'attach_file', arguments: JSON.stringify({ path: FIRST }) },
+    { name: 'task_update', arguments: '{"taskId":"task","status":"IN_REVIEW"}' },
+  ].map((func, index) => ({ id: `call_${index}`, type: 'function', function: func }));
+  const messages = [
+    { sequence: 1, parts: { role: 'assistant', content: null, toolCalls: calls }, attachments: [] },
+    ...[
+      `wrote 4 bytes to ${FIRST}`,
+      'Exit code: 0',
+      'attached storyboards.md',
+      'Updated task.',
+    ].map((content, index) => ({
+      sequence: index + 2,
+      parts: { role: 'tool', content, toolCallId: `call_${index}` },
+      attachments: index === 2 ? [{ deliverable: { sourcePath: FIRST } }] : [],
+    })),
+  ];
+  const findMany = vi.fn(async () => [
+    { startedAt: new Date(START * 1000), messages },
+    { startedAt: new Date((START + 20) * 1000), messages: [] },
+  ]);
+  const prisma = { agentTurn: { findMany } } as unknown as PrismaService;
+  const tracker = await seedTurnFileTrackerFromTrigger(prisma, {
+    userId: 'user',
+    botId: 'mine',
+    threadId: 'thread',
+    triggerMessageId: 'trigger',
+  });
+  expect(tracker.startedAtSec).toBe(START - 2);
+  expect(tracker.hadPriorComputerWork).toBe(true);
+  expect(tracker.usedShell).toBe(true);
+  expect(tracker.writtenPaths).toEqual(new Set([FIRST]));
+  expect(tracker.attachedPaths).toEqual(new Set([FIRST]));
+  expect(tracker.touchedTaskIds).toEqual(new Set(['task']));
+  expect(findMany.mock.calls).toHaveLength(1);
+});
+
+it('counts group-folder files a task_update named as explicit when seeding', async () => {
+  const named = '/home/bot/groups/grp1/drafts/../brief.md';
+  const brief = '/home/bot/groups/grp1/brief.md';
+  const update = {
+    id: 'call_0',
+    type: 'function',
+    function: {
+      name: 'task_update',
+      arguments: JSON.stringify({ taskId: 'task', files: [named] }),
+    },
+  };
+  const messages = [
+    {
+      sequence: 1,
+      parts: { role: 'assistant', content: null, toolCalls: [update] },
+      attachments: [],
+    },
+    {
+      sequence: 2,
+      parts: {
+        role: 'tool',
+        content: 'Nothing to change.\nAttached brief.md',
+        toolCallId: 'call_0',
+      },
+      attachments: [{ deliverable: { sourcePath: brief } }],
+    },
+  ];
+  const prisma = {
+    agentTurn: { findMany: async () => [{ startedAt: new Date(START * 1000), messages }] },
+  } as unknown as PrismaService;
+  const tracker = await seedTurnFileTrackerFromTrigger(prisma, {
+    userId: 'user',
+    botId: 'mine',
+    groupId: 'grp1',
+    threadId: 'thread',
+    triggerMessageId: 'trigger',
+  });
+  expect(tracker.attachedPaths).toEqual(new Set([brief]));
+  expect(tracker.implicitCount).toBe(0);
+});

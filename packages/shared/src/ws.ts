@@ -79,7 +79,9 @@ export const MessageCreatedPayloadSchema = MessageWithAttachmentsSchema;
 export const MessageAttachmentsPayloadSchema = z.object({
   messageId: CuidSchema,
   attachments: z.array(AttachmentSchema),
+  toolCallId: z.string().min(1).max(128).optional(),
 });
+export type MessageAttachmentsPayload = z.infer<typeof MessageAttachmentsPayloadSchema>;
 
 /**
  * Messages removed from a bot's conversation.
