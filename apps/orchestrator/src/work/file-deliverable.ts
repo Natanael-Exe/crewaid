@@ -17,6 +17,26 @@ export type DeliverableFiling = {
   readonly summary?: string | undefined;
 };
 
+type FilingIds = {
+  readonly taskId?: string | undefined;
+  readonly goalId?: string | undefined;
+};
+
+/**
+ * Where a publish files: the task or goal the call named, else the one it
+ * inherited (a delegation's). Named ids replace the inherited pair whole —
+ * a named task beside an inherited goal can disagree, and `resolveFiling`
+ * refuses a pair that does.
+ */
+export function filingIds(
+  named: FilingIds,
+  inherited: FilingIds | undefined,
+): { taskId: string | undefined; goalId: string | undefined } {
+  return named.taskId !== undefined || named.goalId !== undefined
+    ? { taskId: named.taskId, goalId: named.goalId }
+    : { taskId: inherited?.taskId, goalId: inherited?.goalId };
+}
+
 /**
  * The FILE deliverable for an attachment a bot's reply just claimed, inside
  * the claim's own transaction. Credit the publishing bot and link the task

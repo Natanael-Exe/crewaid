@@ -1,7 +1,7 @@
 import { NativeToolInputs } from '@crewaid/shared';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { TranscriptBodySchema } from './persistence/transcript.js';
-import { resolveWorkspacePath } from './workspace-paths.js';
+import { resolveAttachmentPath } from './workspace-attachment-file.js';
 
 export const IMPLICIT_FILE_LIMIT = 8;
 
@@ -65,11 +65,14 @@ export async function seedTurnFileTrackerFromTrigger(
   {
     userId,
     botId,
+    groupId = null,
     threadId,
     triggerMessageId,
   }: {
     userId: string;
     botId: string;
+    /** The bot's group, so group-folder files resolve as `task_update` resolved them. */
+    groupId?: string | null | undefined;
     threadId: string;
     triggerMessageId: string;
   },
@@ -137,7 +140,7 @@ export async function seedTurnFileTrackerFromTrigger(
     }
     const explicit = new Set(
       (taskUpdate?.files ?? []).map((file) => {
-        const path = resolveWorkspacePath(botId, file);
+        const path = resolveAttachmentPath({ botId, groupId }, file);
         return path.ok ? path.path : file;
       }),
     );

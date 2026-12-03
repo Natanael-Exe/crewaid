@@ -34,6 +34,7 @@ import {
   captureCandidates,
   WorkspaceFileCaptureService,
 } from '../work/workspace-file-capture.service.js';
+import { filingIds } from '../work/file-deliverable.js';
 import { createTurnComputer } from '../agent/turn-computer.js';
 import { buildMemoryBlock, type TurnMemory } from '../agent/turn-memory.js';
 import { NO_PLUGIN_TOOLS, TurnPlugins, type BotPluginTools } from '../agent/turn-plugins.js';
@@ -556,10 +557,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     // Nested tools share the coordinator call's reserved result row, including tool events.
     const announceToolCallId = context.announceToolCallId ?? options?.parentToolCallId;
     const attachmentHost = () => context.attachmentHost(options?.parentToolCallId ?? claim.runId);
-    const defaultFiling = {
-      taskId: input.taskId ?? context.defaultFiling?.taskId,
-      goalId: input.goalId ?? context.defaultFiling?.goalId,
-    };
+    const defaultFiling = filingIds(input, context.defaultFiling);
     const session = async () => {
       await computer.ensure();
       return this.sessions.restrictedFor(specialist.id);
@@ -776,7 +774,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
             fileTracker,
             workspace,
             session,
-            true,
+            { includeWritten: true, signal: options?.signal },
           );
           const captured = await capture.captureImplicit({
             ...workspace,
@@ -805,6 +803,10 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
           });
         }
       }
+      // The specialist tracked its publishes on its own tracker; without this
+      // the coordinator's end-of-turn capture would snapshot a shared file
+      // the specialist already filed a second time, credited to itself.
+      for (const path of fileTracker.attachedPaths) context.fileTracker?.recordAttached(path);
       context.reportDelegatedUsage?.(outcome.usage);
 
       const status: DelegateTaskHandoff['status'] =

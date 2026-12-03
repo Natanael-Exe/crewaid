@@ -179,6 +179,7 @@ it('claims the outer delegate result for specialist attachments and captures unc
   const captureImplicit = vi.fn(
     async (input: Parameters<WorkspaceFileCaptureService['captureImplicit']>[0]) => {
       order.push(await input.messageId());
+      input.tracker.recordAttached(path);
       return [{ path, filename: 'report.md', deliverableId: 'file_deliverable' }];
     },
   );
@@ -244,12 +245,14 @@ it('claims the outer delegate result for specialist attachments and captures unc
   });
   vi.spyOn(internals, 'closeRun').mockResolvedValue(undefined);
   const attachmentHost = vi.fn(async () => 'coordinator_result');
+  const coordinatorTracker = createTurnFileTracker();
   const context = {
     userId: 'user',
     botId: bot.id,
     runId: lease.runId,
     trigger: { id: 'trigger', chainId: null, hopCount: 0 },
     attachmentHost,
+    fileTracker: coordinatorTracker,
   } as unknown as ToolContext;
   const result = await delegateTaskTool({ service })
     .build(context)
@@ -275,4 +278,6 @@ it('claims the outer delegate result for specialist attachments and captures unc
     files: [path],
     deliverableIds: ['file_deliverable'],
   });
+  // The coordinator's own end-of-turn capture must not file it again.
+  expect(coordinatorTracker.attachedPaths).toEqual(new Set([path]));
 });

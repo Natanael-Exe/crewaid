@@ -171,6 +171,20 @@ describe('workspace file capture', () => {
     expect(unfiled.request.session).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps capturing after one candidate fails, reporting the failure', async () => {
+    const { service, request, readBinaryFile } = setup();
+    const second = `${SHARED}/press-list.md`;
+    readBinaryFile.mockRejectedValueOnce(new Error('file exceeds maxBytes limit'));
+    expect(
+      await service.captureImplicit({ ...request, candidates: [cited(FIRST), cited(second)] }),
+    ).toEqual([
+      { path: FIRST, error: 'file exceeds maxBytes limit' },
+      { path: second, filename: 'press-list.md', deliverableId: 'created' },
+    ]);
+    expect(request.tracker.pendingPaths.size).toBe(0);
+    expect(request.tracker.attachedPaths).toEqual(new Set([second]));
+  });
+
   it('limits implicit capture across calls and reports explicit failures up to the tool limit', async () => {
     const { service, request } = setup();
     const paths = Array.from({ length: 12 }, (_, index) => `${SHARED}/draft-${index}.md`);
@@ -228,4 +242,45 @@ it('seeds the registered paths and task status from results in previous runs', a
   expect(tracker.attachedPaths).toEqual(new Set([FIRST]));
   expect(tracker.touchedTaskIds).toEqual(new Set(['task']));
   expect(findMany.mock.calls).toHaveLength(1);
+});
+
+it('counts group-folder files a task_update named as explicit when seeding', async () => {
+  const named = '/home/bot/groups/grp1/drafts/../brief.md';
+  const brief = '/home/bot/groups/grp1/brief.md';
+  const update = {
+    id: 'call_0',
+    type: 'function',
+    function: {
+      name: 'task_update',
+      arguments: JSON.stringify({ taskId: 'task', files: [named] }),
+    },
+  };
+  const messages = [
+    {
+      sequence: 1,
+      parts: { role: 'assistant', content: null, toolCalls: [update] },
+      attachments: [],
+    },
+    {
+      sequence: 2,
+      parts: {
+        role: 'tool',
+        content: 'Nothing to change.\nAttached brief.md',
+        toolCallId: 'call_0',
+      },
+      attachments: [{ deliverable: { sourcePath: brief } }],
+    },
+  ];
+  const prisma = {
+    agentTurn: { findMany: async () => [{ startedAt: new Date(START * 1000), messages }] },
+  } as unknown as PrismaService;
+  const tracker = await seedTurnFileTrackerFromTrigger(prisma, {
+    userId: 'user',
+    botId: 'mine',
+    groupId: 'grp1',
+    threadId: 'thread',
+    triggerMessageId: 'trigger',
+  });
+  expect(tracker.attachedPaths).toEqual(new Set([brief]));
+  expect(tracker.implicitCount).toBe(0);
 });

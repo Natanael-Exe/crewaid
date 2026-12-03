@@ -370,12 +370,14 @@ export function machineTools(deps: {
                 path.path,
                 options.abortSignal,
               );
-              if (
-                file === null ||
-                file.size <= 0 ||
-                !MIME_BY_EXTENSION.has(posix.extname(file.path).toLowerCase())
-              ) {
+              if (file === null) {
                 return `record_screen_stop failed: ${video} vanished before it could be read.`;
+              }
+              if (file.size <= 0) {
+                return `record_screen_stop failed: the recording at ${video} is empty.`;
+              }
+              if (!MIME_BY_EXTENSION.has(posix.extname(file.path).toLowerCase())) {
+                return `record_screen_stop failed: ${file.path} has no attachable type.`;
               }
               const { size } = file;
               if (size > ATTACHMENT_MAX_BYTES) {
@@ -389,6 +391,7 @@ export function machineTools(deps: {
               const bytes = await session.readBinaryFile({
                 path: file.path,
                 maxBytes: ATTACHMENT_MAX_BYTES,
+                ...signalOpt,
               });
               if (bytes === null) {
                 return `record_screen_stop failed: ${video} vanished before it could be read.`;

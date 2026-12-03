@@ -78,8 +78,9 @@ export async function captureCandidates(
   tracker: TurnFileTracker,
   scope: AttachmentWorkspace,
   session: () => Promise<ToolSandboxSession>,
-  includeWritten = false,
+  options: { readonly includeWritten?: boolean; readonly signal?: AbortSignal | undefined } = {},
 ): Promise<CaptureCandidate[]> {
+  const { includeWritten = false, signal } = options;
   const candidates: CaptureCandidate[] = extractWorkspacePaths(text).map((path) => ({
     path,
     mode: 'cited',
@@ -101,6 +102,7 @@ export async function captureCandidates(
       botId: scope.botId,
       groupId: scope.groupId ?? null,
       startedAtSec: tracker.startedAtSec,
+      signal,
     });
     candidates.push(...discovered.map((path) => ({ path, mode: 'written' as const })));
   }
@@ -113,10 +115,6 @@ export class WorkspaceFileCaptureService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(AgentAttachmentService) private readonly attachments: AgentAttachmentService,
   ) {}
-
-  isImplicitlyEligiblePath(normalizedPath: string, mode: CaptureCandidate['mode']): boolean {
-    return implicitPath(normalizedPath, mode);
-  }
 
   async captureExplicit(input: CaptureRequest): Promise<CaptureOutcome[]> {
     const outcomes: CaptureOutcome[] = [];
@@ -206,6 +204,10 @@ export class WorkspaceFileCaptureService {
           outcomes.push(outcome);
           tracker.implicitCount += 1;
         }
+      } catch (error) {
+        // A file that grew past the cap mid-read, or a store that refused it,
+        // must not cost the candidates after it — nor hide the ones already stored.
+        outcomes.push({ path, error: error instanceof Error ? error.message : String(error) });
       } finally {
         tracker.pendingPaths.delete(path);
       }
@@ -215,7 +217,12 @@ export class WorkspaceFileCaptureService {
 
   async discoverRecentSharedFiles(
     session: ToolSandboxSession,
-    input: { botId: string; groupId: string | null; startedAtSec: number },
+    input: {
+      botId: string;
+      groupId: string | null;
+      startedAtSec: number;
+      signal?: AbortSignal | undefined;
+    },
   ): Promise<string[]> {
     const roots = [`${MACHINE_HOME}/shared`];
     if (input.groupId !== null) {
@@ -230,6 +237,7 @@ export class WorkspaceFileCaptureService {
         `\\( -name '.*' -o -name node_modules \\) -prune -o ` +
         `-type f ! -iname BOARD.md -newermt '@${Math.floor(input.startedAtSec)}' ` +
         `\\( ${extensions} \\) -printf '%T@ %p\\0' 2>/dev/null | sort -zrn | head -z -n 16`,
+      ...(input.signal === undefined ? {} : { abortSignal: input.signal }),
     });
     return result.stdout
       .split('\0')

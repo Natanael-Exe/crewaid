@@ -108,7 +108,7 @@ export class RunProducerService {
       // Assembly binds resumed tool definitions and carries forward earlier file work.
       Promise.all([
         this.readResumedDefinitionNames(lease.userId, trigger.resume),
-        this.seedFileTracker(lease, bot.id, trigger, logger),
+        this.seedFileTracker(lease, bot, trigger, logger),
       ]).then(([resumeToolNames, fileTracker]) =>
         assembleTurn(
           {
@@ -264,7 +264,7 @@ export class RunProducerService {
 
   private async seedFileTracker(
     lease: RunLease,
-    botId: string,
+    bot: TurnBot,
     trigger: ProducedTrigger,
     logger: StructuredLogger,
   ) {
@@ -276,7 +276,8 @@ export class RunProducerService {
     try {
       return await seedTurnFileTrackerFromTrigger(this.prisma, {
         userId: lease.userId,
-        botId,
+        botId: bot.id,
+        groupId: bot.group?.id ?? null,
         threadId: lease.threadId,
         triggerMessageId: trigger.triggerMessageId,
       });
@@ -317,7 +318,14 @@ export class RunProducerService {
       await assembled.computer.ensure();
       return this.sessions.restrictedFor(bot.id);
     };
-    const candidates = await captureCandidates(capture, reply.content, tracker, workspace, session);
+    const candidates = await captureCandidates(
+      capture,
+      reply.content,
+      tracker,
+      workspace,
+      session,
+      { signal },
+    );
     if (candidates.length === 0) return;
 
     let taskId: string | undefined;

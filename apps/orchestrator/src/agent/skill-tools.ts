@@ -6,7 +6,7 @@ import { ATTACHMENT_MAX_BYTES } from '@crewaid/shared';
 
 import { SEAT_BUILTIN, CONTAINED_BUILTIN } from './tool-registry.js';
 import type { RegisteredTool, ToolContext } from './tool-registry.js';
-import type { DeliverableFiling } from '../work/file-deliverable.js';
+import { filingIds, type DeliverableFiling } from '../work/file-deliverable.js';
 import { MIME_BY_EXTENSION } from './agent-attachment.service.js';
 import { resolveAttachmentPath, statWorkspaceAttachment } from './workspace-attachment-file.js';
 
@@ -194,7 +194,8 @@ export function skillTools(deps: {
                 targetPath,
                 options.abortSignal,
               );
-              if (file === null || file.size <= 0) throw new Error(`no file at ${targetPath}`);
+              if (file === null) throw new Error(`no file at ${targetPath}`);
+              if (file.size <= 0) throw new Error(`${targetPath} is empty`);
               if (file.size > ATTACHMENT_MAX_BYTES) {
                 throw new Error(
                   `${targetPath} is ${file.size} bytes, over the ${ATTACHMENT_MAX_BYTES}-byte attachment limit`,
@@ -206,6 +207,7 @@ export function skillTools(deps: {
               const bytes = await session.readBinaryFile({
                 path: file.path,
                 maxBytes: ATTACHMENT_MAX_BYTES,
+                ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
               });
               if (bytes === null) throw new Error(`no file at ${targetPath}`);
               const buffer = Buffer.from(bytes);
@@ -221,8 +223,7 @@ export function skillTools(deps: {
                   triggerMessageId: context.trigger.id,
                   sourcePath: targetPath,
                   ...(note !== undefined && { summary: note }),
-                  taskId: input.taskId ?? context.defaultFiling?.taskId,
-                  goalId: input.goalId ?? context.defaultFiling?.goalId,
+                  ...filingIds(input, context.defaultFiling),
                   publisherBotId: context.publisherBotId,
                 },
               });

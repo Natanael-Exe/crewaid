@@ -215,6 +215,38 @@ describe('M5-BE-06 attach_file', () => {
     expect(result).toContain('the numbers');
   });
 
+  it('files under the task it names, never beside an inherited goal', async () => {
+    const filings: { taskId?: string | undefined; goalId?: string | undefined }[] = [];
+    const { call } = tools({
+      attachments: {
+        storeFromBot: async (input) => {
+          filings.push(input.filing ?? {});
+          return { id: 'att_1', filename: input.filename, sizeBytes: input.bytes.length };
+        },
+      },
+      context: {
+        session: fakeSession({ bytes: new Uint8Array([1, 2, 3]) }),
+        defaultFiling: { taskId: 'task_inherited', goalId: 'goal_inherited' },
+      },
+    });
+
+    await call('attach_file', { path: '/home/bot/report.pdf', taskId: 'task_named' });
+    await call('attach_file', { path: '/home/bot/report.pdf' });
+
+    expect(filings.map(({ taskId, goalId }) => ({ taskId, goalId }))).toEqual([
+      { taskId: 'task_named', goalId: undefined },
+      { taskId: 'task_inherited', goalId: 'goal_inherited' },
+    ]);
+  });
+
+  it('says an empty file is empty rather than missing', async () => {
+    const { call } = tools({ context: { session: fakeSession({ size: 0 }) } });
+
+    expect(await call('attach_file', { path: '/home/bot/report.pdf' })).toBe(
+      'attach_file failed: /home/bot/report.pdf is empty',
+    );
+  });
+
   it('names the path when there is no file there', async () => {
     // The session answers null rather than throwing, and a model that
     // mistyped a path needs to know which path.
