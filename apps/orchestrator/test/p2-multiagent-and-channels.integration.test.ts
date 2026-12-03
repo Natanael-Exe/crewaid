@@ -1,7 +1,9 @@
 /**
- * D-250 through the real application and a real database: a delegation is a
- * run of its specialist, holding that bot's active key and sending every tool
- * call through the chat turn's policy runtime; what reached the specialist
+ * D-250 through the real application and a real database: an inter-bot
+ * fan-out starts every recipient without waiting on any turn, and a message
+ * that cannot land tells the sender's model; a delegation is a run of its
+ * specialist, holding that bot's active key and sending every tool call
+ * through the chat turn's policy runtime; what reached the specialist
  * meanwhile is answered once it ends; a run a dead process left behind is
  * closed rather than keeping its specialist busy; and two boards on one
  * machine keep to their own files.
@@ -31,6 +33,7 @@ import {
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import { TurnPlugins } from '../src/agent/turn-plugins.js';
 import type { DelegatedTurnInput } from '../src/agent/execution/delegated-turn-runner.js';
+import { BotMessageDeliveryService } from '../src/interbot/bot-message.delivery.service.js';
 import { ChainBudgetService } from '../src/interbot/chain-budget.service.js';
 import { CHAIN_LIMITS } from '../src/interbot/chain.config.js';
 import {
@@ -188,6 +191,116 @@ describe.skipIf(!DATABASE_URL)('D-250 multi-agent (real app, real db)', () => {
 
   const call = (input: DelegatedTurnInput, name: string, args: unknown, id: string) =>
     input.toolSet[name]?.execute?.(args, { toolCallId: id, messages: [] });
+
+  it('starts every recipient of a fan-out at once, without waiting on any of their turns', async () => {
+    const sender = await bot();
+    const recipients = [await bot(), await bot(), await bot()];
+    const delivery = app.get(BotMessageDeliveryService, { strict: false });
+    const chainId = randomUUID();
+    // A "slow" reply is 30 words; at 100 ms a word each turn runs for 3 s, so
+    // three deliveries that each waited out their turn would take 9.
+    adapter.wordDelayMs = 100;
+    try {
+      const started = Date.now();
+      for (const [n, recipient] of recipients.entries()) {
+        const outcome = await delivery.deliver({
+          userId: owner.userId,
+          fromBotId: sender.id,
+          toBotId: recipient.id,
+          toBotName: recipient.name,
+          content: 'slow work please',
+          chainId,
+          hopCount: 1,
+          deliveryKey: `${chainId}:${n}`,
+        });
+        expect(outcome.kind).toBe('delivered');
+      }
+      expect(Date.now() - started).toBeLessThan(3_000);
+      const runs = await prisma.agentTurn.findMany({
+        where: { botId: { in: recipients.map((recipient) => recipient.id) } },
+      });
+      expect(runs.map((run) => run.status)).toEqual(['running', 'running', 'running']);
+    } finally {
+      adapter.wordDelayMs = 2;
+    }
+    await vi.waitFor(
+      async () => {
+        const runs = await prisma.agentTurn.findMany({
+          where: { botId: { in: recipients.map((recipient) => recipient.id) } },
+        });
+        expect(runs.every((run) => run.status === 'completed')).toBe(true);
+      },
+      { timeout: 15_000 },
+    );
+  });
+
+  it('tells the sender’s model when its message cannot land, and wakes it to act on that', async () => {
+    const sender = await bot();
+    const receiver = await bot();
+    await prisma.bot.delete({ where: { id: receiver.id } });
+    const delivery = app.get(BotMessageDeliveryService, { strict: false });
+    const chainId = randomUUID();
+    const outcome = await delivery.deliver({
+      userId: owner.userId,
+      fromBotId: sender.id,
+      toBotId: receiver.id,
+      toBotName: 'Reviewer',
+      content: 'please review the draft',
+      chainId,
+      hopCount: 1,
+      deliveryKey: `${chainId}:gone`,
+    });
+    expect(outcome).toMatchObject({ kind: 'bot-gone', missing: 'receiver' });
+    const rows = await prisma.message.findMany({
+      where: { conversationId: sender.conversationId },
+      select: { id: true, author: true, content: true },
+    });
+    const event = rows.find((row) => row.content.startsWith('[System Event]'));
+    expect(event?.content).toContain('Reviewer');
+    expect(rows.some((row) => row.author === 'SYSTEM')).toBe(true);
+    await vi.waitFor(
+      async () => {
+        const woken = await prisma.agentTurn.findFirst({
+          where: { botId: sender.id, triggerMessageId: event?.id ?? '' },
+        });
+        expect(woken?.status).toBe('completed');
+      },
+      { timeout: 10_000 },
+    );
+  });
+
+  it('delegates to two specialists at once, each under its own key', async () => {
+    const coordinator = await bot();
+    const first = await bot();
+    const second = await bot();
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let inside = 0;
+    let bothInside: () => void = () => {};
+    const together = new Promise<void>((resolve) => {
+      bothInside = resolve;
+    });
+    const service = delegation(async (input) => {
+      inside += 1;
+      if (inside === 2) bothInside();
+      await held;
+      return finished(input.botName);
+    });
+    const context = coordinatorContext(coordinator);
+    const results = Promise.all([
+      service.run(context, { botId: first.id, goal: 'Audit competitors' }),
+      service.run(context, { botId: second.id, goal: 'Draft the headline' }),
+    ]);
+    await together;
+    const holding = await prisma.agentTurn.findMany({
+      where: { botId: { in: [first.id, second.id] }, activeKey: { not: null } },
+    });
+    expect(holding.map((run) => run.delegatedByRunId)).toEqual([context.runId, context.runId]);
+    release();
+    expect((await results).map((result) => result.ok)).toEqual([true, true]);
+  });
 
   it('holds the specialist’s key for the delegation, refuses a second one meanwhile, and frees it after', async () => {
     const coordinator = await bot();
