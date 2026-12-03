@@ -10559,3 +10559,38 @@ Unblocks parallel multi-agent execution, closes silent inter-bot/channel drop bu
   conflict codes. `SpokenReplyService` detects folded/steered voice notes, finds prose across multi-run
   continuations, speaks stall/limit closing replies, and synthesizes sentence-chunked streaming TTS via
   `VoiceService.speakStreamed`.
+
+## D-251 — Memory v2: hybrid lexical search, use decay, contradiction hints, and background distillation on by default (2026-12-04)
+
+**Status:** accepted · **Amends:** D-064, D-078 · **Builds on:** D-073, D-074, D-079, D-250
+
+Phase 3 / PR 3.1. Everything runs on stock Postgres 16; the migration (`20261204090000_p3_hybrid_memory`) enables the built-in `pg_trgm` extension and is otherwise additive.
+
+- **Hybrid search, still precise first.** `MemoryService.search` keeps CC-37's two passes.
+  - **Precise pass:** every term must be present, now under both the `english` and the `simple` text-search configurations, through a new `Memory_text_simple_fts_idx`. `simple` neither stems nor drops English stopwords, so a name such as "Will" and text in another language match as written.
+  - **Relaxed pass:** runs only when the precise pass finds nothing. It fuses the English ANY-term list with a trigram `word_similarity` match (floor 0.5) by reciprocal rank fusion. That finds a typo, or a word inside a compound ("migration" in "Datenbankmigration"), which no stemmer reaches.
+  - **Why the fuzzy match waits:** the CC-37 eval's exact cases fail if anything beyond the relevant rows comes back, and the precise pass must not be diluted. The eval's numbers are unchanged.
+  - **Turn-start trigger:** a memory volunteered at turn start needs `ts_rank_cd` ≥ 0.02, or a trigram similarity ≥ 0.7 when only the fuzzy match found it.
+  - **No trigram index:** the trigram match is not index-assisted. The operators take their threshold from a session setting, and the scan is bounded by one user's memory.
+- **`detail` read back.** `memory_read` and `memory_search` show a fact's `detail` on the line below it: the reason for a DECISION, where an OBSERVED claim came from, or a note such as a user's correction. It is still never injected (D-079).
+- **Use, and decay.**
+  - **Recording use:** a `memory_search` hit and a memory a turn's message pulled in count as use: `useCount` +1 and `lastUsedAt`. This goes through raw SQL so `updatedAt` does not move.
+  - **Selection:** within scope and authority (D-074 unchanged), selection under budget ranks by confirmations plus capped use. That is decayed by a 30-day half-life since last use, and a TOLD fact never decays below half its weight.
+  - **Render order:** the selected block is now rendered in a stable order (scope, authority, creation time), so recording use changes the cached block only when it changes which facts fit.
+- **Contradiction hints.** `remember` lists up to three live memories in the same scope whose text is similar (trigram `similarity` ≥ 0.5) but not equal, and asks the bot to forget any that are no longer true. It is a hint and never a supersession, because similar text is often two true facts.
+- **Background distillation on (amends D-064, D-078).** The sweep shipped off because it revokes D-064's promise that memory writes are approved. The product owner turned it on here, every five minutes, on these terms:
+  - It writes only CANDIDATE rows, which are never injected.
+  - It runs on the utility model (`resolveUtility`), not the bot's.
+  - The transcript passes the privacy vault before the model sees it. A proposed fact naming a credential (SECRET, OTP, CARD, SSN) is dropped rather than stored masked, and an email or phone number is restored.
+  - Each extraction is held to 60 seconds and 24,000 characters, and is reported as an `AiTelemetryEvent`.
+  - The window follows `MemoryDistillation.throughSequence` instead of `createdAt`, which skipped a message sharing a millisecond with the window's end.
+  - Dedupe, writes and watermark run under one per-owner advisory lock, which re-reads the watermark, so two replicas never insert the same fact.
+  - A bot-private erasure now blocks a bot-scoped candidate.
+  - Which bots are due is one SQL statement instead of a count per bot.
+  - A user with no model set up is skipped quietly.
+  - `AGENT_MEMORY_DISTILL_INTERVAL_MS=0` still turns it off.
+- **Transcript search** gains the same ANY-term fallback, and bounds a search to 2,000,000 characters of opened text as well as 2,000 messages.
+- **Deferred: embeddings.** The plan's optional `Memory.embedding` vectors are not in this change.
+  - **No source:** nothing in the codebase produces embeddings yet.
+  - **Product questions:** they need decisions this PR should not take silently. Which connection embeds? Is every memory sent to it? What does a query embedding cost on the turn path? How is the backlog backfilled?
+  - **What this means:** paraphrase recall (the CC-37 `paraphrase-hard` case) stays a measured miss until they land. The schema is additive, so they can follow without touching this.
