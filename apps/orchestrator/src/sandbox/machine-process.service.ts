@@ -89,11 +89,7 @@ export interface MachineProcessPort {
   start(input: StartManagedProcessInput): Promise<ManagedProcessInfo>;
   list(botId: string): Promise<readonly ManagedProcessInfo[]>;
   readOutput(input: ReadManagedProcessInput): Promise<ManagedProcessOutput | null>;
-  stop(
-    botId: string,
-    processId: string,
-    userId?: string | undefined,
-  ): Promise<ManagedProcessOutput | null>;
+  stop(botId: string, processId: string, userId?: string): Promise<ManagedProcessOutput | null>;
 }
 
 const DEFAULT_BRIDGE_TIMEOUT_MS = 15_000;
@@ -284,7 +280,7 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
   async stop(
     botId: string,
     processId: string,
-    userId?: string | undefined,
+    userId?: string,
   ): Promise<ManagedProcessOutput | null> {
     const key = watcherKey(botId, processId);
     const active = this.watchers.get(key);
