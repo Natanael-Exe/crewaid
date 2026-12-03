@@ -115,9 +115,8 @@ export class SkillReviseService {
    * revision by its own id, and this checks it is a revision OF that skill.
    */
   async status(userId: string, skillId: string, revisionId: string) {
-    const where = { id: revisionId, skill: { id: skillId, bot: { userId } } };
     const row = await this.prisma.skillRevision.findFirst({
-      where,
+      where: { id: revisionId, skill: { id: skillId, bot: { userId } } },
       select: { ...REVISION_VIEW, startedAt: true },
     });
     if (row === null) throw new NotFoundException('Revision not found');
@@ -128,16 +127,18 @@ export class SkillReviseService {
     // Recheck the deadline in the write: a worker may have just claimed an old job.
     await this.fail(
       {
-        ...where,
+        id: revisionId,
+        skill: { id: skillId, bot: { userId } },
         OR: [
           { status: 'PENDING', createdAt: { lte: deadline } },
           { status: 'RUNNING', startedAt: { lte: deadline } },
+          { status: 'RUNNING', startedAt: null, createdAt: { lte: deadline } },
         ],
       },
       'the revision did not finish — it may not have survived a restart; ask again',
     );
     return this.prisma.skillRevision.findFirstOrThrow({
-      where,
+      where: { id: revisionId, skill: { id: skillId, bot: { userId } } },
       select: REVISION_VIEW,
     });
   }
