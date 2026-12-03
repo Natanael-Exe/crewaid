@@ -1,6 +1,7 @@
 import { tool } from './tool-contract.js';
 import { NativeToolInputs } from '@crewaid/shared';
 
+import { validateSkillScript } from '../skills/skill-validator.js';
 import { AUTHORITY_BUILTIN } from './tool-registry.js';
 import type { RegisteredTool, ToolContext } from './tool-registry.js';
 import { MACHINE_HOME } from './workspace-paths.js';
@@ -37,32 +38,74 @@ import { MACHINE_HOME } from './workspace-paths.js';
  * async function receiving `(ctx, params)`, with `ctx.page` (Playwright page),
  * desktop helpers (`ctx.click`, `ctx.doubleClick`, `ctx.type`, `ctx.key`,
  * `ctx.screenshot`, `ctx.log`), and `ctx.waitFor(predicate, timeoutMs)` — and
- * NO `sleep(` or `setTimeout(`, which are refused by name, because a skill
- * that waits for a guessed duration is the failure the timing rule exists to end.
+ * NO `sleep(` or `setTimeout(`, because a skill that waits for a guessed
+ * duration is the failure the timing rule exists to end. The compile
+ * validator's own `validateSkillScript` judges it (D-252): it parses the
+ * module as TypeScript, so a wait reached through `globalThis`, an import of
+ * `node:fs` or a script that does not parse is refused before the operator is
+ * asked to approve bytes that cannot run.
+ *
+ * `revise_skill` (D-252)
+ *
+ * The other half of the loop: a skill that worked once and broke when the
+ * page changed. `run_skill` now hands back the error and the logs, `read_skill`
+ * the script, and the bot's own browser the page as it is now — which is
+ * everything a repair needs. The tool writes the repaired script as the next
+ * version, only against a failed run, and under the same review `save_skill`
+ * has: an authority tool whose approval card carries the whole script.
  */
 const SCRIPT_MAX_CHARS = 256_000;
-
-/** The waits the runtime does not have — the same ban the compile validator applies. */
-const FORBIDDEN_WAIT_SNIPPETS = ['sleep(', 'setTimeout('] as const;
 
 function failure(action: string, error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error);
   return `${action} failed: ${detail}`;
 }
 
-export function skillAuthoringTools(deps: {
-  skills: {
-    /** Next free version for `[botId, name]`, then the row, written APPROVED. */
-    saveBotSkill(input: {
-      userId: string;
-      botId: string;
-      name: string;
-      description: string;
-      script: string;
-      paramsSchema: Record<string, unknown>;
-    }): Promise<{ id: string; name: string; version: number; created: boolean }>;
-  };
-}): RegisteredTool[] {
+/** The empty/oversized/sandbox checks both tools refuse a script by, as one sentence. */
+function scriptRefusal(action: string, script: string): string | null {
+  // The same defects the compile validator refuses, said the same way — a
+  // model that just heard them in a corrective retry will recognise the
+  // sentence here.
+  if (script.trim() === '') return `${action} refused: the script is empty.`;
+  if (script.length > SCRIPT_MAX_CHARS) {
+    return (
+      `${action} refused: the script is ${script.length} characters, over the ` +
+      `${SCRIPT_MAX_CHARS}-character limit for one skill.`
+    );
+  }
+  const verdict = validateSkillScript(script);
+  if (verdict.ok) return null;
+  return `${action} refused: ${verdict.defects.join('; ')}.`;
+}
+
+/** What the authoring tools write through; `SkillsService` in production. */
+export interface SkillAuthoringPort {
+  /** Next free version for `[botId, name]`, then the row, written APPROVED. */
+  saveBotSkill(input: {
+    userId: string;
+    botId: string;
+    name: string;
+    description: string;
+    script: string;
+    paramsSchema: Record<string, unknown>;
+  }): Promise<{ id: string; name: string; version: number; created: boolean }>;
+  /** The repaired next version of this bot's skill, only when its last run failed. */
+  reviseBotSkill(input: {
+    userId: string;
+    botId: string;
+    name: string;
+    failureSummary: string;
+    script: string;
+  }): Promise<{
+    id: string;
+    name: string;
+    version: number;
+    revisedFromVersion: number;
+    failedRunId: string;
+  }>;
+}
+
+export function skillAuthoringTools(deps: { skills: SkillAuthoringPort }): RegisteredTool[] {
   return [
     {
       name: 'save_skill',
@@ -86,28 +129,8 @@ export function skillAuthoringTools(deps: {
             script: string;
           }) => {
             const { name, description, script } = input;
-            // The same defects the compile validator refuses, said the same
-            // way — a model that just heard them in a corrective retry will
-            // recognise the sentence here.
-            if (script.trim() === '') {
-              return 'save_skill refused: the script is empty.';
-            }
-            if (script.length > SCRIPT_MAX_CHARS) {
-              return (
-                `save_skill refused: the script is ${script.length} characters, over the ` +
-                `${SCRIPT_MAX_CHARS}-character limit for one skill.`
-              );
-            }
-            for (const snippet of FORBIDDEN_WAIT_SNIPPETS) {
-              if (script.includes(snippet)) {
-                return (
-                  `save_skill refused: the script contains \`${snippet}\` — a sleep waits for ` +
-                  'a guessed duration. Every wait must be ' +
-                  '`ctx.waitFor(async () => ..., timeoutMs)`, whose predicate answers whether ' +
-                  'the next step can go now.'
-                );
-              }
-            }
+            const refused = scriptRefusal('save_skill', script);
+            if (refused !== null) return refused;
             const paramsSchema = input.paramsSchema ?? { type: 'object', properties: {} };
 
             try {
@@ -142,6 +165,46 @@ export function skillAuthoringTools(deps: {
               );
             } catch (error) {
               return failure(`save_skill ${JSON.stringify(name)}`, error);
+            }
+          },
+        }),
+    },
+    {
+      name: 'revise_skill',
+      behavior: AUTHORITY_BUILTIN,
+      build: (context: ToolContext) =>
+        tool({
+          description:
+            'Repair one of your skills after a run of it failed: pass the whole corrected ' +
+            'script and one or two sentences on what broke and what you changed. Use the ' +
+            'error and logs run_skill returned, the current script from read_skill, and the ' +
+            'page as it is now (browser_read) to find what drifted — usually a selector; ' +
+            'prefer ctx.page.clickAny([...candidates], { fallbackCoords }) for a click whose ' +
+            'element moved. The user approves the repair (they see the script) and it ' +
+            'becomes the next version.',
+          inputSchema: NativeToolInputs.revise_skill,
+          execute: async (input: {
+            name: string;
+            failureSummary: string;
+            updatedScript: string;
+          }) => {
+            const refused = scriptRefusal('revise_skill', input.updatedScript);
+            if (refused !== null) return refused;
+            try {
+              const revised = await deps.skills.reviseBotSkill({
+                userId: context.userId,
+                botId: context.botId,
+                name: input.name,
+                failureSummary: input.failureSummary,
+                script: input.updatedScript,
+              });
+              return (
+                `Skill "${revised.name}" repaired as version ${revised.version} (from version ` +
+                `${revised.revisedFromVersion}, after failed run ${revised.failedRunId}) — ` +
+                'approved and runnable with run_skill.'
+              );
+            } catch (error) {
+              return failure(`revise_skill ${JSON.stringify(input.name)}`, error);
             }
           },
         }),

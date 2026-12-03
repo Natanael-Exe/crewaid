@@ -194,23 +194,37 @@ export const SKILL_CONTEXT_SOURCE = `interface SkillContext {
 
 interface BrowserScope {
   click(selector: string, options?: { timeout?: number }): Promise<void>;
+  clickAny(selectors: readonly string[], options?: { timeout?: number; fallbackCoords?: readonly [number, number] }): Promise<unknown>;
   fill(selector: string, text: string, options?: { timeout?: number }): Promise<void>;
+  press(selector: string, key: string, options?: { timeout?: number }): Promise<void>;
+  hover(selector: string, options?: { timeout?: number }): Promise<void>;
+  selectOption(selector: string, values: string | readonly string[], options?: { timeout?: number }): Promise<string[]>;
+  textContent(selector: string, options?: { timeout?: number }): Promise<string | null>;
   waitForSelector(selector: string, options?: { timeout?: number; visible?: boolean }): Promise<void>;
   frameLocator(selector: string): BrowserScope;
 }
 
 interface BrowserPage extends BrowserScope {
   waitForLoadState(state?: 'load' | 'domcontentloaded', options?: { timeout?: number }): Promise<void>;
+  goto(url: string, options?: { waitUntil?: 'load' | 'domcontentloaded'; timeout?: number }): Promise<void>; // http(s) only
+  url(): Promise<string>;
+  scroll(options: { selector?: string; deltaX?: number; deltaY?: number }): Promise<void>;
+  tabs(): Promise<Array<{ index: number; url: string; title: string; active: boolean }>>;
+  selectTab(target: number | { urlIncludes: string }): Promise<void>;
 }
 
 // Native Playwright resolves selectors strictly and waits for actionability.
 // timeout is positive milliseconds (default 10000, maximum 60000).
-// No first-match or forced action fallback. Use frameLocator only with a frame
-// path evidenced by the demonstration; root-relative iframe/shadow selectors
-// do not identify a target on the main page. Preserve their X11 coordinates.
-// A popup from the selected page becomes selected; closing it returns to a live
-// existing page. Never launch a browser, context or page. Do not mix a browser
-// click with raw keys unless the demonstrated desktop focus is established.`;
+// No first-match or forced action fallback. clickAny tries its selectors in
+// order — each one strictly; an ambiguous one is a miss — and clicks
+// fallbackCoords (desktop pixels) only when none resolves: the ladder is the
+// whole fallback, written out where a reviewer can read it. Use frameLocator
+// only with a frame path evidenced by the demonstration; root-relative
+// iframe/shadow selectors do not identify a target on the main page. Preserve
+// their X11 coordinates. A popup from the selected page becomes selected;
+// closing it returns to a live existing page. Never launch a browser, context
+// or page. Do not mix a browser click with raw keys unless the demonstrated
+// desktop focus is established.`;
 
 /**
  * How to read the trace (M3-BE-01/02/03 decide the X11 vocabulary, M4-BE-02/04
@@ -234,8 +248,10 @@ export const TRACE_LEGEND = `The trace is one JSON object per line, in order, wh
     left button, bit 1 middle, bit 2 right). A press and a release at the same
     point is a click; a press, some movement and a release is a drag.
   - "type":"pointer-path" packs consecutive movements with no button held.
-    "points" contains every [ms, x, y] sample in order, with buttonMask = 0.
-    Use these to recognize hover targets; do not turn each sample into a step.
+    "points" contains every [ms, x, y] sample in order, with buttonMask = 0 —
+    or, on a long recording, with "sampled": N, every Nth sample plus the first
+    and last. Use these to recognize hover targets; do not turn each sample
+    into a step.
     Button transitions, drags and scroll events are separate pointer rows.
   - "type":"type" carries "text": a run of typing, already merged.
   - "type":"key" carries "combo": one discrete keystroke, e.g. "ctrl+a" or

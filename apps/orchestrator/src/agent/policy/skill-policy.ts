@@ -1,6 +1,6 @@
 import { validateSkillArguments } from './skill-arguments.js';
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import type { Skill } from '@prisma/client';
 import { JsonSchema } from '@crewaid/shared';
 import { PrismaService } from '../../prisma/prisma.service.js';
@@ -12,6 +12,26 @@ import { createPolicyRuntime } from './runtime.js';
 import { createPolicyProposalStore } from './proposal-store.js';
 import { ToolPolicyStateService } from './state.service.js';
 import { ToolApprovalHub } from './approval-hub.js';
+
+/**
+ * A skill run against a bot whose turn holds its `activeKey` (D-252).
+ *
+ * The key is unique, so a second claim fails with Prisma's P2002 — which used
+ * to reach the operator, and a routine's status, as a database error. It is a
+ * conflict with work in progress that clears on its own, so it is a 409 that
+ * says so, and `retryable` tells a caller it may try again when the turn ends.
+ */
+export function botBusy(): ConflictException {
+  return new ConflictException({
+    code: 'BOT_BUSY',
+    retryable: true,
+    message: 'BOT_BUSY: this bot is in the middle of a turn; run the skill when it finishes.',
+  });
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
+}
 
 /** Direct operator requests approve this exact skill; schedules receive no implicit approval. */
 @Injectable()
@@ -40,15 +60,20 @@ export class SkillExecutionPolicy {
     });
     if (conversation === null)
       throw new Error('GRANT_REVOKED: this bot has no owned conversation.');
-    const run = await this.prisma.agentTurn.create({
-      data: {
-        bot: { connect: { id: botId, userId } },
-        conversation: { connect: { id: conversation.id, bot: { userId } } },
-        activeKey: botId,
-        triggerMessageId: randomUUID(),
-        status: 'running',
-      },
-    });
+    const run = await this.prisma.agentTurn
+      .create({
+        data: {
+          bot: { connect: { id: botId, userId } },
+          conversation: { connect: { id: conversation.id, bot: { userId } } },
+          activeKey: botId,
+          triggerMessageId: randomUUID(),
+          status: 'running',
+        },
+      })
+      .catch((error: unknown) => {
+        // `activeKey` is the only unique field this write can collide on.
+        throw isUniqueViolation(error) ? botBusy() : error;
+      });
     const scope = { userId, botId, conversationId: conversation.id, runId: run.id };
     const store = createPolicyProposalStore(this.prisma, scope);
     const callId = randomUUID();

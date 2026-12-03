@@ -268,6 +268,34 @@ export const NativeToolInputs = {
     ),
     script: z.string().describe('The full TypeScript module source.'),
   }),
+  revise_skill: z
+    .object({
+      name: z
+        .string()
+        .regex(/^[a-z][a-z0-9_]*$/, 'snake_case: lower-case words joined by underscores')
+        .describe('The skill to repair, as list_skills names it'),
+      failureSummary: z
+        .string()
+        .min(1)
+        .max(2000)
+        .describe(
+          'What broke in the failed run and what the repair changes, in one or two sentences.',
+        ),
+      updatedScript: z.string().describe('The whole repaired TypeScript module source.'),
+    })
+    .strict(),
+  list_skills: z.object({}).strict().describe('No arguments.'),
+  read_skill: z
+    .object({
+      name: z.string().describe('The skill name, as list_skills names it'),
+      scriptOffset: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('The nextScriptOffset returned by a previous read of this skill.'),
+    })
+    .strict(),
   use_identity: z.object({
     identity: z
       .string()
@@ -426,10 +454,7 @@ export const NativeToolInputs = {
   }),
   fs_grep: z.object({
     pattern: z.string().min(1).describe('Text or regex pattern to search for'),
-    path: z
-      .string()
-      .optional()
-      .describe('File or directory to search (defaults to your own area)'),
+    path: z.string().optional().describe('File or directory to search (defaults to your own area)'),
     glob: z.string().optional().describe('Optional filename glob filter, e.g. "*.ts"'),
     fixedStrings: z
       .boolean()

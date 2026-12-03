@@ -6,6 +6,7 @@ import {
   type ModelOption,
 } from '@crewaid/shared';
 import { ApiClient, resolveRoute } from '../src/renderer/api/apiClient';
+import { failureOf } from '../src/renderer/api/apiError';
 import { fetchModelCatalog } from '../src/renderer/api/models';
 import { listBots, updateBot } from '../src/renderer/api/bots';
 import { deleteMessage } from '../src/renderer/api/messages';
@@ -504,22 +505,77 @@ describe('skills (§4.1, M3-FE-02)', () => {
     );
   });
 
+  const revisionRow = (over: Record<string, unknown> = {}) => ({
+    id: CUID_2,
+    skillId: CUID,
+    status: 'SUCCEEDED',
+    resultSkillId: CUID,
+    error: null,
+    createdAt: '2026-09-01T12:00:00.000Z',
+    endedAt: '2026-09-01T12:01:00.000Z',
+    ...over,
+  });
+
   it('sends a revision as a sentence, and adopts the version it compiled into', async () => {
     // D-098: the request body carries the operator's words and nothing else —
-    // the script is the compiler's to write, and the answer is a version row
-    // like any other write's.
-    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(response({ ...skillRow, version: 2 }));
+    // the script is the compiler's to write. D-252: the route answers the
+    // revision job, and the client opens the version row it wrote.
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response(revisionRow(), { status: 202 }))
+      .mockResolvedValueOnce(response({ ...skillRow, version: 2 }));
 
     const skill = await reviseSkill(client(fetchFn), CUID, 'Use Firefox instead of Chrome.');
 
     expect(skill.version).toBe(2);
-    expect(fetchFn).toHaveBeenCalledWith(
+    expect(fetchFn).toHaveBeenNthCalledWith(
+      1,
       `https://orchestrator.example/api/v1/skills/${CUID}/revise`,
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({ instruction: 'Use Firefox instead of Chrome.' }),
       }),
     );
+    expect(fetchFn).toHaveBeenNthCalledWith(
+      2,
+      `https://orchestrator.example/api/v1/skills/${CUID}`,
+      expect.anything(),
+    );
+  });
+
+  it('waits on a revision in flight, and words a refused one as a refusal', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          response(revisionRow({ status: 'PENDING', resultSkillId: null, endedAt: null }), {
+            status: 202,
+          }),
+        )
+        .mockResolvedValueOnce(
+          response(
+            revisionRow({
+              status: 'FAILED',
+              resultSkillId: null,
+              error: 'the compiler could not apply that change: the name must stay',
+            }),
+          ),
+        );
+
+      const pending = reviseSkill(client(fetchFn), CUID, 'Rename it.');
+      const settled = pending.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(failureOf(await settled).code).toBe('INVALID_REQUEST');
+      expect(fetchFn).toHaveBeenNthCalledWith(
+        2,
+        `https://orchestrator.example/api/v1/skills/${CUID}/revisions/${CUID_2}`,
+        expect.anything(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('discards a draft with a DELETE that answers no body', async () => {

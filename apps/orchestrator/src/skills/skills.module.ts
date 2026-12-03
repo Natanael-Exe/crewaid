@@ -11,6 +11,12 @@ import { SkillCompileService } from './skill-compile.service.js';
 import { SkillCompileProcessor } from './skill-compile.processor.js';
 import { AttachmentsModule } from '../attachments/attachments.module.js';
 import { SkillReviseService } from './skill-revise.service.js';
+import { SkillReviseProcessor } from './skill-revise.processor.js';
+import {
+  BullSkillReviseQueue,
+  SKILL_REVISE_JOB,
+  SKILL_REVISE_QUEUE,
+} from './skill-revise.queue.js';
 import { SkillRunService } from './skill-run.service.js';
 import { SkillToolsRegistrar } from './skill-tools.registrar.js';
 import { SkillsController } from './skills.controller.js';
@@ -85,6 +91,8 @@ const { redisUrl, workerEnabled } = describeQueueConfig();
       : [
           BullModule.forRoot({ connection: redisConnection(redisUrl) }),
           BullModule.registerQueue({ name: SKILL_COMPILE_JOB }),
+          // D-252: revisions are jobs too, under the same worker switch.
+          BullModule.registerQueue({ name: SKILL_REVISE_JOB }),
         ]),
   ],
   controllers: [SkillsController],
@@ -96,11 +104,16 @@ const { redisUrl, workerEnabled } = describeQueueConfig();
     SkillReviseService,
     SkillRunService,
     SkillsService,
-    ...(redisUrl === null ? [] : [BullSkillCompileQueue]),
-    ...(redisUrl !== null && workerEnabled ? [SkillCompileProcessor] : []),
+    ...(redisUrl === null ? [] : [BullSkillCompileQueue, BullSkillReviseQueue]),
+    ...(redisUrl !== null && workerEnabled ? [SkillCompileProcessor, SkillReviseProcessor] : []),
     redisUrl === null
       ? { provide: SKILL_COMPILE_QUEUE, useValue: UNCONFIGURED_QUEUE }
       : { provide: SKILL_COMPILE_QUEUE, useExisting: BullSkillCompileQueue },
+    // Without Redis a revision runs in-process (`SkillReviseService.request`):
+    // unlike a compile, revising worked without a queue before, and still does.
+    redisUrl === null
+      ? { provide: SKILL_REVISE_QUEUE, useValue: null }
+      : { provide: SKILL_REVISE_QUEUE, useExisting: BullSkillReviseQueue },
   ],
   exports: [SkillCompileService, SkillRunService, SKILL_COMPILE_QUEUE],
 })

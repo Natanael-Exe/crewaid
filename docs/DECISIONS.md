@@ -10596,7 +10596,90 @@ Phase 3 / PR 3.1. Everything runs on stock Postgres 16; the migration (`20261204
   - **Product questions:** they need decisions this PR should not take silently. Which connection embeds? Is every memory sent to it? What does a query embedding cost on the turn path? How is the backlog backfilled?
   - **What this means:** paraphrase recall (the CC-37 `paraphrase-hard` case) stays a measured miss until they land. The schema is additive, so they can follow without touching this.
 
-## D-252 — Deliverable auto-capture and handoff visibility (2026-12-03)
+---
+
+## D-252 — Skills v2: discovery, run outcomes, an AST script check, selector ladders, a fenced bridge, and revision as a job (2026-12-03)
+
+**Status:** accepted · **Builds on:** D-040, D-098, D-169, D-172, D-244 · **Amends:** D-172
+
+Makes approved skills something a bot can find, run for a value, and repair (PR 3.2):
+
+- **Discovery (`list_skills`, `read_skill`).** Read-only built-ins answering exactly what `run_skill`
+  resolves a name to: the bot's newest APPROVED version of each name, then the global skills it does
+  not override; never a sibling's skill or a draft. A tool rather than an index in the system prompt,
+  because approving a skill must not move the cached prefix (D-244).
+- **`run_skill` returns `{ status, result, logs, error }`.** The script's return value reaches the
+  model (bounded at 16K characters, flagged when cut); it is still not stored on `SkillRun`, which has
+  no column for it. The turn's `AbortSignal` is joined to the bridge request's timeout, the bridge
+  stops the runner when its caller's connection closes, and a run ended that way settles `CANCELLED`.
+- **A busy bot is a 409.** A skill run needs the bot's `activeKey`. `POST /skills/:id/run` checks for
+  an active turn before it mints a row and answers `{ code: 'BOT_BUSY', retryable: true }`;
+  `SkillExecutionPolicy` maps a lost race on the unique key to the same error instead of P2002. The
+  `run_skill` tool runs inside the turn that already holds the key and never claims it.
+- **`validateSkillScript` parses the module with the TypeScript parser** (no checker, no program). It
+  refuses syntax errors with their position; syntax Node's type stripping cannot run (`enum`,
+  `namespace`, parameter properties, `import =`, `export =`, decorators); a module without a
+  default-exported async function (declaration or arrow); every value import, dynamic `import()` and
+  `import.meta`; `fetch`, `WebSocket`, `process`, `require`, `globalThis`, `eval`, `Function` and
+  `.constructor`; waits however spelled (`sleep`, `setTimeout` reached through `globalThis`,
+  `setInterval`, `Atomics`); and literals addressing the bridge on 7070. Type-only imports are allowed.
+  It runs where a MODEL wrote the script: compile, revision, `save_skill`, `revise_skill`. An
+  operator's `PATCH` stays free-form (the operator is the reviewer), and a run does not re-validate,
+  so skills approved before this keep running. It is a correction for a model that misread its API,
+  not the security boundary; JavaScript has too many ways to name a global for a deny-list to be one.
+- **`BrowserPage` grows the primitives recorded tasks need** — `goto` (http/https only), `url`,
+  `press`, `hover`, `selectOption`, `textContent`, `scroll`, `tabs`, `selectTab` (which brings the tab
+  to the front so a coordinate fallback clicks what is on screen) — and **`clickAny(selectors,
+  { fallbackCoords })`**. Each rung is a strict native locator: an ambiguous selector is a miss, never
+  a first match. The first rung gets the caller's whole wait, later rungs 2 s, and the recorded
+  desktop position is the explicit last rung. A ladder that fell through logs which rung clicked: the
+  drift a repair needs. **This amends D-172**, which ruled out a coordinate substitute after a locator
+  failure: the substitute is still never implicit — it exists only where a reviewed script writes it.
+  The compiler emits a ladder for a click with several unique candidates or a recorded position.
+- **The bridge fences code inside a skill run.** `/skill/run` mints a token bound to the run's seat,
+  hands it to the runner over stdin, and revokes it when the run ends; a token is good for one call,
+  starting that seat's browser. A loopback request with no token from a process inside a live run's
+  session (found through `/proc`, only while a run is live) is refused `SKILL_RUN_REFUSED`, so the
+  script, which never holds the token, cannot call the bridge at all. `Sec-Fetch-Site` now refuses a
+  page's request as `Origin` did, because a top-level navigation carries no `Origin`.
+- **`revise_skill`** (`AUTHORITY_BUILTIN`) takes `{ name, failureSummary, updatedScript }` and writes
+  the repair as the next version when the latest settled run of the current approved version failed.
+  It carries forward metadata from that version and leaves newer drafts in review. The repair lands
+  APPROVED after the operator reviews the full script on the approval card.
+- **Plain-language revision is a job.** `POST /skills/:id/revise` writes a `SkillRevision` row and
+  answers 202 with it; a `skill.revise` BullMQ job (the compile's worker switch, concurrency 2) settles
+  it with `resultSkillId` or an operator sentence, and `GET /skills/:id/revisions/:revisionId` reports
+  it. Without Redis the job runs in-process. A revision expires on read after 15 minutes waiting
+  in the queue or 15 minutes from the worker's claim. The new draft and its success status commit
+  together, so an expired job cannot create a draft. The desktop polls until the revision settles.
+- **Every version write is Serializable with P2002/P2034 retry** (`withVersionWriteRetry`): compile,
+  edit, revision, `save_skill`, `revise_skill`. Only the revision had it before.
+- **The compile is bounded, cached and measured.** The trace is held to 30K estimated tokens by
+  thinning hover paths (ends kept, marked `"sampled": N`); a trace whose actions alone exceed that is
+  refused, never truncated (D-042). System prompt and task carry `cache_control` where the provider
+  takes breakpoints, and the corrective retry's defects follow the breakpoint, so the retry reads the
+  trace from cache. Each call records an `ai.model-call` event. The compile worker runs four at once.
+
+**Where the plan was wrong, and what was done instead.**
+
+- `ctx.browser` → `ctx.page` and the `saveBotSkill` `latest === null` check were already right on
+  `main` (PR 0.4); nothing to change.
+- The plan's "per-seat bearer token protecting 127.0.0.1:7070" would not close the cross-bot gap it
+  names: every process on a user's machine runs as `bot`, seat CDP relays are unauthenticated, and the
+  orchestrator reaches the bridge through four providers' tunnels with no way to hold per-seat
+  secrets. The fence above scopes what code inside a skill run can do; the machine stays the boundary
+  between users (D-040), and isolating bots of one user from each other on a shared machine remains
+  open.
+- The "360 s synchronous revise" is two 180 s attempts; it is now a job. Revision already used
+  Serializable with retry; the other version writes did not.
+- `AiTelemetryEvent` is a structured log event through the `AI_TELEMETRY` sink, not a table.
+- `revise_skill` does not attach the page's DOM or a screenshot: the bot already reads the page with
+  its own browser tools, and the approval card stays the script.
+- New desktop strings ship in English; shipped locales fall back until `pnpm i18n:translate` runs.
+
+---
+
+## D-253 — Deliverable auto-capture and handoff visibility (2026-12-03)
 
 **Status:** accepted · **Builds on:** D-249
 

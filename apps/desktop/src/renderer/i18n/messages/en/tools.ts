@@ -32,6 +32,8 @@ export const tools = {
   'tools.ask.runNamedSkill': 'Can I run the {name} skill?',
   'tools.ask.saveSkill': 'Can I save this procedure as a reusable skill?',
   'tools.ask.saveNamedSkill': 'Can I save the skill {name}?',
+  'tools.ask.reviseSkill': 'Can I repair this skill after it failed?',
+  'tools.ask.reviseNamedSkill': 'Can I repair the skill {name} after it failed?',
   'tools.ask.message': 'Can I message a teammate?',
   'tools.ask.messageNamed': 'Can I message {to}?',
   'tools.ask.schedule': 'Can I schedule a routine to run on my own later?',

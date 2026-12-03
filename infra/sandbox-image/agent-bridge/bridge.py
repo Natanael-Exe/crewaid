@@ -10,13 +10,18 @@ route instead of taking the health, screenshot and seat routes down with it.
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
 import queue
+import secrets
+import select
+import socket
 import subprocess
 import tempfile
 import threading
+import time
 import shutil
 import signal
 import socketserver
@@ -72,6 +77,159 @@ PROCESSES = ProcessRegistry()
 
 class BridgeFailure(RuntimeError):
     """A bounded bridge operation failed without crashing the bridge itself."""
+
+
+class SkillCancelled(RuntimeError):
+    """The caller of a skill run went away, so the runner was stopped (D-252)."""
+
+
+# How often a running skill checks whether its caller is still waiting. The
+# check is a zero-timeout select on the caller's socket, so this is a latency
+# bound on stopping a cancelled run, not a cost.
+SKILL_CANCEL_POLL_S = 0.25
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
+
+
+class SkillRunTokens:
+    """D-252: one bearer token per live skill run, bound to the run's seat.
+
+    A skill runs as `bot`, on the machine every seat shares, so code inside a
+    run can reach this port like anything else here. The runner needs exactly
+    one bridge call — starting its own seat's browser — and the token is what
+    lets that one call through: minted when the run starts, handed to the
+    runner on stdin (argv and the environment are readable by every process
+    on the machine), good only for that seat's browser, revoked when the run
+    ends. In memory only; a bridge restart ends every run anyway.
+
+    The run's process session is recorded too, because a token proves the
+    runner, not the request: the script shares the runner's process, so a
+    loopback request from inside a live run's session that does NOT carry the
+    token is the script, and is refused (see `peer_skill_session`).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._live: dict[str, dict[str, object]] = {}
+
+    def mint(self, seat: dict[str, object]) -> str:
+        token = secrets.token_urlsafe(32)
+        with self._lock:
+            self._live[token] = {
+                "seatId": str(seat["seatId"]),
+                "botId": str(seat.get("botId") or ""),
+                "session": None,
+            }
+        return token
+
+    def bind_session(self, token: str, session: int) -> None:
+        with self._lock:
+            grant = self._live.get(token)
+            if grant is not None:
+                grant["session"] = session
+
+    def revoke(self, token: str) -> None:
+        with self._lock:
+            self._live.pop(token, None)
+
+    def lookup(self, presented: str) -> dict[str, object] | None:
+        # Constant-time against each live token: there are at most a few, one
+        # per seat, and the presenter is by definition a process on this host.
+        with self._lock:
+            for token, grant in self._live.items():
+                if hmac.compare_digest(token.encode(), presented.encode()):
+                    return dict(grant)
+        return None
+
+    def active(self) -> bool:
+        with self._lock:
+            return bool(self._live)
+
+    def sessions(self) -> set[int]:
+        with self._lock:
+            return {
+                int(grant["session"])
+                for grant in self._live.values()
+                if isinstance(grant["session"], int)
+            }
+
+
+SKILL_TOKENS = SkillRunTokens()
+
+
+def _tcp_inode(client_port: int, server_port: int, proc_root: str) -> int | None:
+    """The inode of the CLIENT's end of a loopback connection to `server_port`."""
+    for table in ("net/tcp", "net/tcp6"):
+        try:
+            with open(os.path.join(proc_root, table), encoding="ascii") as handle:
+                rows = handle.read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            fields = row.split()
+            if len(fields) < 10:
+                continue
+            try:
+                local_port = int(fields[1].rsplit(":", 1)[1], 16)
+                remote_port = int(fields[2].rsplit(":", 1)[1], 16)
+                inode = int(fields[9])
+            except (IndexError, ValueError):
+                continue
+            if local_port == client_port and remote_port == server_port and inode > 0:
+                return inode
+    return None
+
+
+def _session_of(pid: str, proc_root: str) -> int | None:
+    try:
+        with open(os.path.join(proc_root, pid, "stat"), encoding="utf-8", errors="replace") as handle:
+            stat = handle.read()
+        # `comm` is parenthesised and may itself contain spaces and parens;
+        # the fields after the LAST ')' are state, ppid, pgrp, session.
+        return int(stat[stat.rindex(")") + 2:].split()[3])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def peer_skill_session(
+    client_port: int, server_port: int, sessions: set[int], *, proc_root: str = "/proc"
+) -> int | None:
+    """Which live skill run's session holds the client end of this connection.
+
+    Only processes already inside one of `sessions` are searched, so the cost
+    is a handful of fd listings while a run is live and nothing otherwise. An
+    unreadable /proc, a connection that closed meanwhile, or a socket held
+    outside every run all answer None: the request is treated as it always
+    was. A runner that bypassed this would first have had to leave its session
+    (`setsid`), which needs `child_process` — which the validator refuses and
+    the container still bounds.
+    """
+    if not sessions:
+        return None
+    inode = _tcp_inode(client_port, server_port, proc_root)
+    if inode is None:
+        return None
+    target = f"socket:[{inode}]"
+    try:
+        pids = [entry for entry in os.listdir(proc_root) if entry.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        session = _session_of(pid, proc_root)
+        if session is None or session not in sessions:
+            continue
+        fd_dir = os.path.join(proc_root, pid, "fd")
+        try:
+            descriptors = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for descriptor in descriptors:
+            try:
+                if os.readlink(os.path.join(fd_dir, descriptor)) == target:
+                    return session
+            except OSError:
+                continue
+    return None
 
 
 def _run(*argv: str) -> tuple[bool, str]:
@@ -360,20 +518,46 @@ def _bounded_stderr(stderr: bytes | None) -> str:
     return text[:MAX_SKILL_ERROR_CHARS] or "the skill runner exited non-zero"
 
 
-def _run_skill_process(command, *, input, timeout, env=None, **_):
+def _run_skill_process(command, *, input, timeout, env=None, cancelled=None, on_start=None, **_):
     # A runner timeout must also stop a pending xdotool/desktop child before
     # replay admission is released. Killing Node alone leaves that child alive.
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, env=env, start_new_session=True)
-    try:
-        stdout, stderr = process.communicate(input, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    # `start_new_session` makes the runner a session leader, so its pid IS the
+    # session every process the run starts belongs to — what the peer fence
+    # recognises a request from inside a run by.
+    if on_start is not None:
+        on_start(process.pid)
+
+    def kill() -> tuple[bytes, bytes]:
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        stdout, stderr = process.communicate()
-        raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+        return process.communicate()
+
+    deadline = time.monotonic() + timeout
+    pending_input = input
+    while True:
+        remaining = deadline - time.monotonic()
+        try:
+            # Waited in slices so a caller that went away (D-252: a cancelled
+            # turn aborts its HTTP request) stops the run within a slice,
+            # instead of the skill driving the seat for the rest of its 600 s.
+            # Input is written on the first call only; a retried `communicate`
+            # keeps writing what it was first given.
+            stdout, stderr = process.communicate(
+                pending_input, timeout=max(0.0, min(SKILL_CANCEL_POLL_S, remaining))
+            )
+            break
+        except subprocess.TimeoutExpired:
+            pending_input = None
+            if time.monotonic() >= deadline:
+                stdout, stderr = kill()
+                raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+            if cancelled is not None and cancelled():
+                kill()
+                raise SkillCancelled("the caller stopped waiting for this skill run")
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
@@ -383,6 +567,9 @@ def run_skill(
     runner: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
     *,
     seat: dict[str, object] | None = None,
+    token: str | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    on_start: Callable[[int], None] | None = None,
 ) -> tuple[HTTPStatus, dict[str, object]]:
     """Execute one validated skill request inside this container (M3-PK-01).
 
@@ -397,23 +584,37 @@ def run_skill(
     Failure mapping: a run that executed — even one whose script threw — is a
     200 whose body is the run's outcome. Only a runner that could not run at
     all (missing binary, non-zero exit, unreadable outcome, timeout) answers
-    500, because then there is no outcome to report.
+    500, because then there is no outcome to report. A run whose caller went
+    away (`cancelled`) is stopped and answered 409 SKILL_CANCELLED — to nobody,
+    usually; the answer exists so the route has one.
+
+    `token` (D-252) rides stdin next to the script, never argv or the
+    environment, which every process on the machine can read.
     """
     execute = runner or _run_skill_process
     descriptor, outcome_path = tempfile.mkstemp(prefix="crewaid-skill-outcome-", suffix=".json")
     os.close(descriptor)
     try:
-        payload = json.dumps({"script": script, "params": params}).encode()
+        payload = json.dumps(
+            {"script": script, "params": params, **({"bridgeToken": token} if token else {})}
+        ).encode()
         try:
             result = execute(
                 ["node", SKILL_RUNNER_PATH, outcome_path]
                 + ([f"http://127.0.0.1:{seat['cdpPort']}", str(seat.get("botId") or ""),
                     str(seat["seatId"])] if seat else []),
                 **({"env": _seat_env(str(seat["display"]))} if seat else {}),
+                **({"cancelled": cancelled} if cancelled is not None else {}),
+                **({"on_start": on_start} if on_start is not None else {}),
                 input=payload,
                 capture_output=True,
                 timeout=SKILL_TIMEOUT_S,
                 check=False,
+            )
+        except SkillCancelled as exc:
+            return (
+                HTTPStatus.CONFLICT,
+                {"ok": False, "code": "SKILL_CANCELLED", "detail": str(exc) or "the run was cancelled"},
             )
         except subprocess.TimeoutExpired:
             return (
@@ -496,18 +697,26 @@ def execute_skill_request(
     runner: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
     *,
     seat: dict[str, object] | None = None,
+    token: str | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    on_start: Callable[[int], None] | None = None,
 ) -> tuple[HTTPStatus, dict[str, object]]:
     """Hand a validated request to the executor, re-asserting the contract shape."""
     script = request["script"]
     params = request["params"]
     if not isinstance(script, str) or not isinstance(params, dict):
         raise ValueError("validate_skill_request returned an invalid request")
-    return run_skill(script, params, runner, seat=seat)
+    return run_skill(script, params, runner, seat=seat, token=token,
+                     cancelled=cancelled, on_start=on_start)
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
     server_version = "crewaid-agent-bridge/0.2"
     protocol_version = "HTTP/1.1"
+    # The skill-run grant the current request presented (D-252); reset by
+    # `_fence_skill_runs` on every request, since one handler serves a whole
+    # keep-alive connection.
+    _skill_grant: dict[str, object] | None = None
 
     def _send_bytes(
         self,
@@ -655,17 +864,84 @@ class BridgeHandler(BaseHTTPRequestHandler):
         always names the page's origin on such a request; the bridge's real
         callers (the orchestrator's HTTP client, the Cloudflare control Worker,
         the dock's launcher) never send one. So `Origin` is the refusal.
+
+        A top-level GET navigation carries no `Origin`, though, and a skill can
+        now navigate (`ctx.page.goto`, D-252) — so `Sec-Fetch-Site` refuses too.
+        Chrome sends it on every request to a potentially trustworthy origin,
+        which 127.0.0.1 is; Node's fetch, urllib and curl never do. (Node's
+        fetch DOES send `Sec-Fetch-Mode`, which is why that one is not used.)
         """
-        if self.headers.get("Origin") is None:
+        if self.headers.get("Origin") is None and self.headers.get("Sec-Fetch-Site") is None:
             return False
         self.close_connection = True
         self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "code": "BROWSER_REQUEST_REFUSED"})
         return True
 
+    def _fence_skill_runs(self, method: str, path: str) -> bool:
+        """D-252: answer a request a skill run may not make, and say whether it did.
+
+        A request bearing a skill-run token is the runner: it may start its own
+        seat's browser and nothing else (`_start_seat_browser` checks the bot).
+        A loopback request WITHOUT one, from a process inside a live run's
+        session, is the script — which never holds the token — and is refused
+        outright. Everyone else is served exactly as before; the lookup only
+        happens while a run is live.
+        """
+        self._skill_grant = None
+        authorization = self.headers.get("Authorization")
+        if authorization is not None:
+            presented = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+            grant = SKILL_TOKENS.lookup(presented) if presented else None
+            if grant is None:
+                self.close_connection = True
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "code": "BRIDGE_TOKEN_INVALID"})
+                return True
+            if (method, path) != ("POST", "/seats/browser"):
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "code": "BRIDGE_TOKEN_SCOPE",
+                     "detail": "a skill run's token only starts its own seat's browser"},
+                )
+                return True
+            self._skill_grant = grant
+            return False
+        sessions = SKILL_TOKENS.sessions()
+        if not sessions or str(self.client_address[0]) not in LOOPBACK_HOSTS:
+            return False
+        if peer_skill_session(int(self.client_address[1]), int(self.server.server_address[1]), sessions) is None:
+            return False
+        self.close_connection = True
+        self._send_json(
+            HTTPStatus.FORBIDDEN,
+            {"ok": False, "code": "SKILL_RUN_REFUSED",
+             "detail": "code running inside a skill reaches its computer only through ctx"},
+        )
+        return True
+
+    def _client_gone(self) -> bool:
+        """Whether the caller of this request closed its end (D-252: a cancelled run).
+
+        Readable with nothing to read is EOF. The caller sends nothing more on
+        this connection while it waits for the answer, so readable with data
+        is not expected — and is not taken as a hang-up.
+        """
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            if not readable:
+                return False
+            return self.connection.recv(1, socket.MSG_PEEK) == b""
+        except BlockingIOError:
+            return False
+        except (OSError, ValueError):
+            return True
+
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler's contract
         if self._refuse_browser():
             return
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
+        if self._fence_skill_runs("GET", path):
+            return
         if path == "/health":
             self._send_health()
         elif path == "/screenshot":
@@ -704,9 +980,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if self._refuse_browser():
             return
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
+        if self._fence_skill_runs("POST", path):
+            return
         if path == "/skill/run":
             request = self._read_skill_request()
             if request is not None:
+                token: str | None = None
                 try:
                     seat = self._requested_seat()
                     if seat is None:
@@ -715,14 +994,27 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         current = self._requested_seat()
                         if current is None or current["seatId"] != seat["seatId"]:
                             raise SeatError("this replay's seat has been replaced")
-                        status, body = execute_skill_request(request, seat=seat)
+                        # D-252: this run's token, live exactly as long as it.
+                        token = SKILL_TOKENS.mint(seat)
+                        minted = token
+                        status, body = execute_skill_request(
+                            request, seat=seat, token=minted, cancelled=self._client_gone,
+                            on_start=lambda session: SKILL_TOKENS.bind_session(minted, session),
+                        )
                 except ControlError as exc:
                     status, body = HTTPStatus.CONFLICT, {
                         "ok": False, "code": exc.code, "detail": str(exc)}
                 except SeatError as exc:
                     status, body = HTTPStatus.SERVICE_UNAVAILABLE, {
                         "ok": False, "code": "SEAT_UNAVAILABLE", "detail": str(exc)}
-                self._send_json(status, body)
+                finally:
+                    if token is not None:
+                        SKILL_TOKENS.revoke(token)
+                try:
+                    self._send_json(status, body)
+                except (BrokenPipeError, ConnectionResetError):
+                    # A cancelled caller is gone; there is nobody to answer.
+                    self.close_connection = True
         elif path == "/exec":
             self._exec()
         elif path == "/seats":
@@ -918,6 +1210,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
                 {"ok": False, "code": "INVALID_SEAT_REQUEST",
                  "detail": "send exactly one of botId or display"},
+            )
+            return
+        grant = self._skill_grant
+        if grant is not None and (display is not None or bot_id != grant["botId"]):
+            # D-252: a skill run's token starts its OWN seat's browser.
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "code": "BRIDGE_TOKEN_SCOPE",
+                 "detail": "a skill run's token only starts its own seat's browser"},
             )
             return
         try:

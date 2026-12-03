@@ -423,6 +423,19 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'createdAt',
   ],
   SkillRun: ['id', 'skillId', 'params', 'status', 'logs', 'error', 'startedAt', 'endedAt'],
+  // D-252: a plain-language revision is a queued job; the row is what the
+  // route answers and the client polls, and the job settles it.
+  SkillRevision: [
+    'id',
+    'skillId',
+    'instruction',
+    'status',
+    'resultSkillId',
+    'error',
+    'createdAt',
+    'startedAt',
+    'endedAt',
+  ],
   McpServer: [
     'id',
     'userId',

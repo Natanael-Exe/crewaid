@@ -14,6 +14,10 @@ import {
 } from '@crewaid/shared';
 
 import { PrismaService } from '../prisma/prisma.service.js';
+import { withVersionWriteRetry } from './skill-version-write.js';
+
+/** Rows `listForBot` reads before keeping one per name; far above any real catalog. */
+const CATALOG_LIMIT = 500;
 
 /**
  * The review surface's read and edit routes.
@@ -102,7 +106,9 @@ export class SkillsService {
    * an edit of this skill, not a rename into a different key.
    */
   async update(userId: string, id: string, body: UpdateSkillBody) {
-    return await this.prisma.$transaction(async (tx) => {
+    // Serializable and retried: two saves racing on one name both read the
+    // same highest version (`skill-version-write.ts`).
+    return await withVersionWriteRetry(this.prisma, async (tx) => {
       const current = await tx.skill.findFirst({ where: { id, bot: { userId } } });
       if (current === null) throw new NotFoundException('Skill not found');
 
@@ -241,7 +247,7 @@ export class SkillsService {
     if (!paramsSchema.success) {
       throw new BadRequestException('paramsSchema is not a JSON Schema object');
     }
-    return this.prisma.$transaction(async (tx) => {
+    return withVersionWriteRetry(this.prisma, async (tx) => {
       const bot = await tx.bot.findFirst({
         where: { id: input.botId, userId: input.userId },
         select: { id: true },
@@ -270,6 +276,120 @@ export class SkillsService {
         name: created.name,
         version: created.version,
         created: latest === null,
+      };
+    });
+  }
+
+  /**
+   * The skills a bot can run, for `list_skills` (D-252).
+   *
+   * The same reachability `SkillRunService.runForBot` resolves a name by —
+   * this bot's own skills and the global ones, APPROVED only — and the same
+   * winner per name: the bot's own over a global, then the newest version. So
+   * a listed name is exactly what `run_skill` will run, and nothing else is
+   * listed: not a sibling's skill, not a draft.
+   */
+  listForBot(userId: string, botId: string) {
+    return this.prisma.skill.findMany({
+      where: { status: 'APPROVED', OR: [{ botId, bot: { userId } }, { botId: null }] },
+      orderBy: [{ name: 'asc' }, { botId: { sort: 'desc', nulls: 'last' } }, { version: 'desc' }],
+      select: { name: true, description: true, version: true, paramsSchema: true },
+      distinct: ['name'],
+      take: CATALOG_LIMIT,
+    });
+  }
+
+  /** One skill `run_skill` would run under `name`, source included, for `read_skill`. */
+  readForBot(userId: string, botId: string, name: string) {
+    return this.prisma.skill.findFirst({
+      where: { name, status: 'APPROVED', OR: [{ botId, bot: { userId } }, { botId: null }] },
+      orderBy: [{ botId: { sort: 'desc', nulls: 'last' } }, { version: 'desc' }],
+      select: {
+        name: true,
+        description: true,
+        version: true,
+        paramsSchema: true,
+        steps: true,
+        script: true,
+      },
+    });
+  }
+
+  /**
+   * `revise_skill`'s write half: a repaired script as the next version (D-252).
+   *
+   * The latest settled run of the approved version must have failed. A repair
+   * carries that version's parameters and other metadata forward, leaving
+   * any newer draft's changes in review.
+   *
+   * Lands APPROVED for `save_skill`'s reason: `revise_skill` is an authority
+   * tool, so the operator approved this call having seen the whole script,
+   * and that approval is the review. Everything the repair does not restate —
+   * description, params, steps, the source recording — carries forward.
+   */
+  async reviseBotSkill(input: {
+    userId: string;
+    botId: string;
+    name: string;
+    failureSummary: string;
+    script: string;
+  }): Promise<{
+    id: string;
+    name: string;
+    version: number;
+    revisedFromVersion: number;
+    failedRunId: string;
+  }> {
+    return withVersionWriteRetry(this.prisma, async (tx) => {
+      const current = await tx.skill.findFirst({
+        where: {
+          botId: input.botId,
+          name: input.name,
+          bot: { userId: input.userId },
+          status: 'APPROVED',
+        },
+        orderBy: { version: 'desc' },
+      });
+      if (current === null) throw new NotFoundException('Skill not found');
+      const lastRun = await tx.skillRun.findFirst({
+        where: {
+          skillId: current.id,
+          skill: { bot: { userId: input.userId } },
+          status: { in: ['SUCCEEDED', 'FAILED'] },
+          endedAt: { not: null },
+        },
+        orderBy: [{ endedAt: 'desc' }, { id: 'desc' }],
+        select: { id: true, status: true },
+      });
+      if (lastRun?.status !== 'FAILED') {
+        throw new ConflictException(
+          `skill "${input.name}" has no failed run of its approved version to repair`,
+        );
+      }
+      const latest = await tx.skill.findFirst({
+        where: { botId: input.botId, name: input.name, bot: { userId: input.userId } },
+        orderBy: { version: 'desc' },
+        select: { version: true },
+      });
+      const created = await tx.skill.create({
+        data: {
+          botId: current.botId,
+          name: current.name,
+          description: current.description,
+          paramsSchema: carriedParamsSchema(current.paramsSchema),
+          steps: carriedSteps(current.steps),
+          script: input.script,
+          version: (latest?.version ?? current.version) + 1,
+          status: 'APPROVED',
+          sourceRecordingId: current.sourceRecordingId,
+        },
+      });
+      return {
+        id: created.id,
+        name: created.name,
+        version: created.version,
+        revisedFromVersion: current.version,
+        failedRunId: lastRun.id,
       };
     });
   }

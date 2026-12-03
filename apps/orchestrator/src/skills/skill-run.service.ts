@@ -1,4 +1,5 @@
-import { SkillExecutionPolicy } from '../agent/policy/skill-policy.js';
+import { botBusy, SkillExecutionPolicy } from '../agent/policy/skill-policy.js';
+import type { SkillRunOutcome } from '../agent/skill-tools.js';
 import { resolvedSkillRevision } from '../agent/policy/resource-revision.js';
 import type { Skill } from '@prisma/client';
 import { JsonSchema } from '@crewaid/shared';
@@ -100,7 +101,9 @@ export class SkillRunService {
     skillId: string,
     params: RunSkillBody['params'],
   ): Promise<RunSkillResponse> {
-    const { botId, skill, runId } = await this.accept(userId, skillId, params);
+    const { botId, skill, runId } = await this.accept(userId, skillId, params, {
+      refuseBusy: true,
+    });
 
     // Fire-and-forget by design: `execute` settles every outcome on the row
     // and must never reject (a rejection here would be a bug, and it is
@@ -168,7 +171,7 @@ export class SkillRunService {
     params: RunSkillBody['params'],
     signal?: AbortSignal,
     permit?: (revision: string, params: unknown) => Promise<void>,
-  ): Promise<{ status: string; logs: string | null; error: string | null }> {
+  ): Promise<SkillRunOutcome> {
     const skill = await this.prisma.skill.findFirst({
       // Scoped by the principal AND by reachability: this bot's own skills,
       // or the global ones. Another bot's skill is not found rather than
@@ -188,11 +191,16 @@ export class SkillRunService {
     const run = await this.prisma.skillRun.create({
       data: { skillId: skill.id, params, status: 'PENDING' },
     });
-    await this.execute(userId, botId, skill, run.id, params, signal, permit);
+    const outcome = await this.execute(userId, botId, skill, run.id, params, signal, permit);
 
     const settled = await this.prisma.skillRun.findFirst({ where: { id: run.id } });
+    const status = settled?.status ?? 'FAILED';
     return {
-      status: settled?.status ?? 'FAILED',
+      status,
+      // The row has no column for the value (it is the caller's, not a later
+      // status read's), so it comes from the run this call just made — and
+      // only for the run the row says succeeded.
+      result: status === 'SUCCEEDED' ? (outcome?.result ?? null) : null,
       logs: settled?.logs ?? null,
       error: settled?.error ?? null,
     };
@@ -251,7 +259,12 @@ export class SkillRunService {
    * well-formed and the state of the resource is the reason it fails, which
    * is also the sentence the client shows.
    */
-  private async accept(userId: string, skillId: string, params: RunSkillBody['params']) {
+  private async accept(
+    userId: string,
+    skillId: string,
+    params: RunSkillBody['params'],
+    options: { readonly refuseBusy?: boolean } = {},
+  ) {
     const skill = await this.prisma.skill.findFirst({
       where: { id: skillId, bot: { userId } },
     });
@@ -272,6 +285,20 @@ export class SkillRunService {
     }
     const botId = skill.botId;
 
+    if (options.refuseBusy === true) {
+      // D-252: the HTTP route answers before the run claims the bot's
+      // `activeKey`, so without this a run against a bot mid-turn was a 201
+      // whose row then failed with Prisma's P2002. Asking first makes the
+      // common case a clean 409 with no row minted; the claim itself
+      // (`SkillExecutionPolicy.prepare`) still maps a lost race to the same
+      // BOT_BUSY on the row.
+      const active = await this.prisma.agentTurn.findFirst({
+        where: { activeKey: botId, bot: { userId } },
+        select: { id: true },
+      });
+      if (active !== null) throw botBusy();
+    }
+
     const run = await this.prisma.skillRun.create({
       data: { skillId: skill.id, params, status: 'PENDING' },
     });
@@ -285,7 +312,12 @@ export class SkillRunService {
    * Never rejects: every path here — the wake refusing for capacity, a bridge
    * that is gone, a script that throws — is an outcome the row must carry,
    * because the HTTP caller is long answered and the polling client is the
-   * only reader.
+   * only reader. Answers the bridge's outcome when there was one, so a caller
+   * that waited (`runForBot`) can hand the script's value on; null otherwise.
+   *
+   * `signal` is the caller's (a turn being cancelled): it reaches the bridge
+   * request itself, whose closed connection is what stops the runner in the
+   * sandbox (D-252), and a run it ended settles CANCELLED rather than FAILED.
    */
   private async execute(
     userId: string,
@@ -296,10 +328,11 @@ export class SkillRunService {
     signal?: AbortSignal,
     permit?: (revision: string, params: unknown) => Promise<void>,
     operator = false,
-  ): Promise<void> {
+  ): Promise<BridgeRunOutcome | null> {
     let standalone: Awaited<ReturnType<SkillExecutionPolicy['prepare']>> | undefined;
     let admission: SeatAdmission | undefined;
     try {
+      signal?.throwIfAborted();
       if (permit === undefined) {
         if (this.skillPolicy === undefined)
           throw new Error('POLICY_UNAVAILABLE: no skill execution policy is wired.');
@@ -308,6 +341,7 @@ export class SkillRunService {
       // HTTP, routine and model callers share this boundary; counting the
       // complete replay prevents a human grant halfway through its steps.
       admission = await this.seatControl?.seats.admit(botId, 'targeted', signal);
+      signal?.throwIfAborted();
       if (admission !== undefined && !admission.ok) {
         await standalone?.finish('failed');
         await this.settleFailed(
@@ -316,7 +350,7 @@ export class SkillRunService {
           `${admission.refusal.message} (${admission.refusal.code})`,
           skill.botId !== null,
         );
-        return;
+        return null;
       }
       // The resolved skill decides the fence: owner-scoped unless it is global.
       const ownerScoped = skill.botId !== null;
@@ -334,7 +368,7 @@ export class SkillRunService {
         if (current === null) throw new Error('GRANT_REVOKED: this approved skill is unavailable.');
         if (permit !== undefined) {
           await permit(resolvedSkillRevision(current), params);
-          return this.runOnBridge(bridge, current.script, params, botId);
+          return this.runOnBridge(bridge, current.script, params, botId, signal);
         }
         if (standalone === undefined) throw new Error('POLICY_UNAVAILABLE');
         let result: BridgeRunOutcome | undefined;
@@ -361,7 +395,7 @@ export class SkillRunService {
               where: { id: runId, status: 'RUNNING', ...runFence(userId, ownerScoped) },
               data: { params: finalParams },
             });
-            result = await this.runOnBridge(bridge, current.script, finalParams, botId);
+            result = await this.runOnBridge(bridge, current.script, finalParams, botId, signal);
             return result;
           },
         );
@@ -374,12 +408,18 @@ export class SkillRunService {
       this.logger.log(
         `skill run ${runId} (${skill.name}) settled ${outcome.error === null ? 'SUCCEEDED' : 'FAILED'}`,
       );
+      return outcome;
     } catch (error: unknown) {
       try {
         await standalone?.finish('failed');
       } finally {
-        await this.settleFailed(userId, runId, messageOf(error), skill.botId !== null);
+        if (signal?.aborted === true) {
+          await this.settleCancelled(userId, runId, skill.botId !== null);
+        } else {
+          await this.settleFailed(userId, runId, messageOf(error), skill.botId !== null);
+        }
       }
+      return null;
     } finally {
       if (admission?.ok) admission.release();
     }
@@ -421,6 +461,32 @@ export class SkillRunService {
     });
   }
 
+  /**
+   * A run its caller stopped: CANCELLED, with the sentence, fenced like every
+   * other terminal write. A cancel is not the skill failing, and a later
+   * repair should not read it as one.
+   */
+  private async settleCancelled(userId: string, runId: string, ownerScoped: boolean) {
+    try {
+      await this.prisma.skillRun.updateMany({
+        where: {
+          id: runId,
+          status: { in: ['PENDING', 'RUNNING'] },
+          ...runFence(userId, ownerScoped),
+        },
+        data: {
+          status: 'CANCELLED',
+          error: 'the run was cancelled before it finished',
+          endedAt: new Date(),
+        },
+      });
+    } catch (error: unknown) {
+      this.logger.error(
+        `skill run ${runId} was cancelled and that could not be recorded: ${messageOf(error)}`,
+      );
+    }
+  }
+
   private async settleFailed(
     userId: string,
     runId: string,
@@ -428,7 +494,7 @@ export class SkillRunService {
     ownerScoped: boolean,
   ): Promise<void> {
     try {
-      await this.settle(userId, runId, { logs: null, error: reason }, ownerScoped);
+      await this.settle(userId, runId, { result: null, logs: null, error: reason }, ownerScoped);
       this.logger.error(`skill run ${runId} failed: ${reason}`);
     } catch (error: unknown) {
       // The database is the only place this could be reported, so there is
@@ -472,12 +538,17 @@ export class SkillRunService {
     script: string,
     params: RunSkillBody['params'],
     botId: string,
+    signal?: AbortSignal,
   ): Promise<BridgeRunOutcome> {
+    const timeout = AbortSignal.timeout(SkillRunService.BRIDGE_TIMEOUT_MS);
     const response = await fetch(`${bridge.url}/skill/run?botId=${encodeURIComponent(botId)}`, {
       method: 'POST',
       headers: { ...bridge.headers, 'content-type': 'application/json' },
       body: JSON.stringify({ script, params }),
-      signal: AbortSignal.timeout(SkillRunService.BRIDGE_TIMEOUT_MS),
+      // The caller's cancel closes this connection, and the bridge stops the
+      // runner when its caller goes away (D-252) — so a cancelled turn does
+      // not leave a skill driving the seat for the rest of its 600 s.
+      signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
     });
 
     const body: unknown = await response.json().catch(() => undefined);
@@ -499,6 +570,8 @@ export class SkillRunService {
 
 /** The bridge's answer, after the success/failure split. */
 interface BridgeRunOutcome {
+  /** The script's return value, as JSON carried it; null for a failed run. */
+  readonly result: unknown;
   /** The script's log lines joined for the `logs` column; null when empty. */
   readonly logs: string | null;
   /** The failure reason, or null for a run that finished. */
@@ -529,7 +602,8 @@ function stringField(body: unknown, key: 'code' | 'detail'): string | null {
  * The two shapes are `{ok: true, result, logs, durationMs}` and
  * `{ok: false, code, detail, logs, durationMs}`. `result` is deliberately not
  * carried onto the row — the `SkillRun` has no column for it, and the run's
- * value is for its caller, not for a later status read.
+ * value is for its caller, not for a later status read — but it IS carried
+ * back to the caller that waited (`runForBot`, D-252).
  */
 function parseOutcome(body: unknown): BridgeRunOutcome {
   if (
@@ -539,11 +613,12 @@ function parseOutcome(body: unknown): BridgeRunOutcome {
   ) {
     throw new Error('the bridge answered with an unreadable outcome');
   }
-  const record = body as { ok: boolean; detail?: unknown; logs?: unknown };
+  const record = body as { ok: boolean; result?: unknown; detail?: unknown; logs?: unknown };
   const lines = Array.isArray(record.logs) ? record.logs.map((line) => String(line)) : [];
   const logs = lines.length === 0 ? null : lines.join('\n');
-  if (record.ok) return { logs, error: null };
+  if (record.ok) return { result: record.result ?? null, logs, error: null };
   return {
+    result: null,
     logs,
     error: typeof record.detail === 'string' ? record.detail : 'the skill run failed',
   };

@@ -100,7 +100,15 @@ export function refuseModelFailure(error: unknown, phase: string, logger: Logger
 export function correctedTask(task: string, defects: readonly string[]): string {
   return `${task}
 
----
+${correctionOf(defects)}`;
+}
+
+/**
+ * The correction alone, for a caller that sends it as its own part after a
+ * cached task (D-252: the compile's retry reads the trace from cache).
+ */
+export function correctionOf(defects: readonly string[]): string {
+  return `---
 
 The previous answer to this task was rejected by the output validator:
 ${defects.map((defect) => `  - ${defect}`).join('\n')}

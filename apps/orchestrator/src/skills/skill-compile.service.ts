@@ -10,8 +10,16 @@ import {
   type ResolvedTextModel,
 } from '../models/model-resolution.service.js';
 import { askModelText } from '../models/text-call.js';
+import type { NormalizedUsage } from '../models/tanstack/usage.js';
 import { answerInstructions, parseJsonAnswer } from '../models/structured-answer.js';
-import { correctedTask, refuseModelFailure, withDeadline } from './skill-model-call.js';
+import {
+  AI_TELEMETRY,
+  productionCostEstimate,
+  projectUsageForEvent,
+  safeCostEstimate,
+  type AiTelemetrySink,
+} from '../telemetry/ai-telemetry.js';
+import { correctionOf, refuseModelFailure, withDeadline } from './skill-model-call.js';
 import {
   CompilabilitySchema,
   CompiledSkillSchema,
@@ -22,20 +30,25 @@ import {
   type CompilabilityDecision,
 } from './skill-compile.contract.js';
 import { validateCompiled, type ValidatedSkill } from './skill-validator.js';
+import { withVersionWriteRetry } from './skill-version-write.js';
 import {
+  budgetTrace,
   constrainToResolver,
   cropCandidatesOf,
   foldCorrelated,
-  renderTrace,
   selectCrops,
+  TRACE_TOKEN_BUDGET,
   type CropCandidate,
   type ScreenSize,
   type TraceRow,
 } from './compile-input.js';
 import { computerOfBot } from '../sandbox/attached-computer.js';
 
-/** What a compile asks: the run engine's adapter for the bot's model. */
-type TextModel = Pick<ResolvedTextModel, 'adapter'>;
+/**
+ * What a compile asks: the run engine's adapter for the bot's model, and the
+ * two facts that decide its cache breakpoints and its telemetry line.
+ */
+type TextModel = Pick<ResolvedTextModel, 'adapter' | 'kind' | 'upstreamModelId'>;
 /**
  * Background `skill.compile` job.
  *
@@ -62,6 +75,14 @@ export class SkillCompileService {
     @Optional()
     @Inject(ARTIFACT_STORE)
     private readonly artifacts: ArtifactStore = new DiskArtifactStore(),
+    /**
+     * One `ai.model-call` line per compile call, like a chat step's (D-252):
+     * a compile is a large, owner-billed call that used to leave no trace of
+     * what it cost or whether its cache hit.
+     */
+    @Optional()
+    @Inject(AI_TELEMETRY)
+    private readonly telemetry?: AiTelemetrySink,
   ) {}
 
   /**
@@ -183,9 +204,10 @@ export class SkillCompileService {
 
     const resolved = await this.models.resolveText(options.userId, options.modelId);
     const model = resolved;
+    const call = { botId, recordingId };
     // A trace a hard limit cut off is decided, never silently compiled.
     if (options.warning !== null) {
-      await this.judgeTruncated(recordingId, model, intent, screen, folded, options.warning);
+      await this.judgeTruncated(recordingId, model, intent, screen, folded, options.warning, call);
     }
 
     const crops = resolved.capabilities.vision
@@ -194,15 +216,23 @@ export class SkillCompileService {
     // "screenshots referenced by index" — the index is the position of an
     // image this request actually attaches, so a crop whose file could not be
     // read renumbers the rest instead of leaving a reference that points at
-    // the wrong picture (or past the end of what was sent).
-    const trace = renderTrace(
+    // the wrong picture (or past the end of what was sent). Held to the trace
+    // budget (D-252): hover paths are thinned first, and a trace whose
+    // actions alone are over it is refused rather than cut.
+    const budgeted = budgetTrace(
       folded,
       crops.map((crop) => crop.candidate),
+      TRACE_TOKEN_BUDGET,
     );
+    if (budgeted.thinned) {
+      this.logger.log(
+        `recording ${recordingId}: hover paths thinned to fit the trace budget (~${budgeted.tokens} tokens)`,
+      );
+    }
     const images = crops.map((crop) => crop.image);
-    const task = describeTask(intent, screen, trace, images.length, options.warning);
+    const task = describeTask(intent, screen, budgeted.trace, images.length, options.warning);
 
-    const first = validateCompiled(await this.askModel({ model, task, images }));
+    const first = validateCompiled(await this.askModel({ model, task, images, call }));
     if (first.ok) return first.skill;
 
     // The acceptance criteria: "Enforced by a validator that retries once
@@ -214,7 +244,7 @@ export class SkillCompileService {
         'retrying once with the defects named',
     );
     const second = validateCompiled(
-      await this.askModel({ model, task, images, defects: first.defects }),
+      await this.askModel({ model, task, images, call, defects: first.defects }),
     );
     if (second.ok) return second.skill;
 
@@ -242,17 +272,21 @@ export class SkillCompileService {
    * The reply is returned RAW: whether it is a usable skill is the
    * validator's verdict, and a reply that is not parseable is a retryable
    * defect rather than a transport failure.
+   *
+   * The correction travels as its own part AFTER the task (D-252), so the
+   * retry's system prompt, trace and images are the cached prefix the first
+   * call wrote, and only the defects are new tokens.
    */
   private async askModel(input: {
     readonly model: TextModel;
     readonly task: string;
     readonly images: readonly Buffer[];
+    readonly call: CompileCall;
     readonly defects?: readonly string[];
   }): Promise<string> {
-    const text =
-      input.defects === undefined ? input.task : correctedTask(input.task, input.defects);
+    const followUp = input.defects === undefined ? undefined : correctionOf(input.defects);
     try {
-      return await this.generate(input, text);
+      return await this.generate(input, followUp);
     } catch (error: unknown) {
       // The deadline already speaks in the right vocabulary; everything else
       // reaching here came out of the provider, so it is converted HERE rather
@@ -267,24 +301,98 @@ export class SkillCompileService {
   private async generate(
     input: {
       readonly model: TextModel;
+      readonly task: string;
       readonly images: readonly Buffer[];
+      readonly call: CompileCall;
     },
-    text: string,
+    followUp: string | undefined,
   ): Promise<string> {
     // R3: a resolved model, never an endpoint. `Bot.modelId` may be the
     // "default" alias, which resolves against the OWNER's chosen default
     // — not a process-wide environment variable.
-    const reply = await withDeadline(SkillCompileService.DEADLINE_MS, (signal) =>
-      askModelText(input.model, {
-        system: `${SYSTEM_PROMPT}
+    return this.measured(input.model, input.call, (onUsage) =>
+      withDeadline(SkillCompileService.DEADLINE_MS, (signal) =>
+        askModelText(input.model, {
+          system: `${SYSTEM_PROMPT}
 
 ${answerInstructions(CompiledSkillSchema)}`,
-        prompt: text,
-        images: input.images.map((image) => ({ data: image, mimeType: 'image/png' })),
-        signal,
-      }),
+          prompt: input.task,
+          ...(followUp === undefined ? {} : { followUp }),
+          images: input.images.map((image) => ({ data: image, mimeType: 'image/png' })),
+          signal,
+          cache: true,
+          onUsage,
+        }),
+      ),
     );
-    return reply;
+  }
+
+  /**
+   * One model call, and its `ai.model-call` line whatever happened to it.
+   *
+   * Usage is what the provider reported; a call that failed or hit the
+   * deadline reports none, which the event carries as unknown rather than
+   * as a free call. Telemetry can never fail a compile.
+   */
+  private async measured<T>(
+    model: TextModel,
+    call: CompileCall,
+    work: (onUsage: (usage: NormalizedUsage | null) => void) => Promise<T>,
+  ): Promise<T> {
+    const started = Date.now();
+    let usage: NormalizedUsage | null = null;
+    let outcome: 'success' | 'error' = 'error';
+    try {
+      const result = await work((reported) => {
+        usage = reported;
+      });
+      outcome = 'success';
+      return result;
+    } finally {
+      this.record(model, call, outcome, usage, Date.now() - started);
+    }
+  }
+
+  private record(
+    model: TextModel,
+    call: CompileCall,
+    outcome: 'success' | 'error',
+    reported: NormalizedUsage | null,
+    latencyMs: number,
+  ): void {
+    if (this.telemetry === undefined) return;
+    try {
+      const usage = {
+        inputTokens: reported?.inputTokens,
+        outputTokens: reported?.outputTokens,
+        totalTokens: reported === null ? undefined : reported.inputTokens + reported.outputTokens,
+        cacheReadTokens: reported?.cachedInputTokens,
+        cacheWriteTokens: reported?.cacheCreationTokens,
+        usageUnknown: reported === null,
+      };
+      void this.telemetry.record({
+        schemaVersion: 1,
+        event: 'ai.model-call',
+        outcome,
+        provider: model.kind,
+        model: model.upstreamModelId,
+        ...projectUsageForEvent(usage),
+        latencyMs: Math.max(0, latencyMs),
+        estimatedCostUsd: safeCostEstimate(
+          productionCostEstimate,
+          model.kind,
+          model.upstreamModelId,
+          usage,
+        ),
+        botId: call.botId,
+        // The recording is the unit a compile is billed to, the way a turn
+        // is a chat step's.
+        runId: call.recordingId,
+        ...(outcome === 'error' ? { errorCode: 'SKILL_COMPILE_CALL_FAILED' } : {}),
+      });
+    } catch (error: unknown) {
+      this.logger.warn(`skill compile telemetry was not recorded: ${readableError(error)}`);
+    }
   }
 
   /**
@@ -306,20 +414,27 @@ ${answerInstructions(CompiledSkillSchema)}`,
     screen: ScreenSize,
     rows: readonly TraceRow[],
     warning: RecordingWarning,
+    call: CompileCall,
   ): Promise<void> {
     let decision: CompilabilityDecision;
     try {
-      const reply = await withDeadline(SkillCompileService.DEADLINE_MS, (signal) =>
-        askModelText(model, {
-          system: `${COMPILABILITY_SYSTEM_PROMPT}
+      // The same budget the compile is held to: a trace that cannot be
+      // compiled is not worth a judgement either, and the refusal says why.
+      const trace = budgetTrace(rows, [], TRACE_TOKEN_BUDGET).trace;
+      const reply = await this.measured(model, call, (onUsage) =>
+        withDeadline(SkillCompileService.DEADLINE_MS, (signal) =>
+          askModelText(model, {
+            system: `${COMPILABILITY_SYSTEM_PROMPT}
 
 ${answerInstructions(CompilabilitySchema)}`,
-          // Text-only: the question is where the trace ends relative to the
-          // task, which the trace answers by itself; the crops disambiguate
-          // individual clicks and would only be noise here.
-          prompt: describeTask(intent, screen, renderTrace(rows, []), 0),
-          signal,
-        }),
+            // Text-only: the question is where the trace ends relative to the
+            // task, which the trace answers by itself; the crops disambiguate
+            // individual clicks and would only be noise here.
+            prompt: describeTask(intent, screen, trace, 0),
+            signal,
+            onUsage,
+          }),
+        ),
       );
       // A single bounded attempt: an answer that cannot be judged
       // settles the recording rather than falling through to a compile. The
@@ -430,7 +545,10 @@ ${answerInstructions(CompilabilitySchema)}`,
     botId: string,
     compiled: ValidatedSkill,
   ): Promise<void> {
-    const skill = await this.prisma.$transaction(async (tx) => {
+    // Serializable and retried like every version write: a compile and an
+    // edit of the same name read the same highest version (D-252). A retry
+    // re-runs the fence too, so a row someone settled meanwhile still wins.
+    const skill = await withVersionWriteRetry(this.prisma, async (tx) => {
       // The fence. `updateMany` rather than `update` so a row someone else
       // already settled reports zero rows instead of throwing.
       const settled = await tx.recording.updateMany({
@@ -542,6 +660,12 @@ ${answerInstructions(CompilabilitySchema)}`,
   }
 }
 
+/** Which compile a model call belongs to, for its telemetry line. */
+interface CompileCall {
+  readonly botId: string;
+  readonly recordingId: string;
+}
+
 /** A crop image that exists on disk, with the click that referenced it. */
 interface LoadedCrop {
   readonly candidate: CropCandidate;
@@ -591,6 +715,14 @@ Rules:
     row carries "x"/"y" whether it happened outside the browser or the
     recorder could not name its element with a selector the page can
     execute), and \`ctx.type\` / \`ctx.key\` for the rest.
+  - A click row with more than one "unique": true candidate, or with
+    candidates AND "x"/"y", is written as a selector ladder so the skill
+    survives a page that changed one of them:
+    \`ctx.page.clickAny(['<best>', '<next>', ...], { fallbackCoords: [x, y] })\`
+    — the unique candidates in the trace's order, then the row's own "x"/"y"
+    when it has them. A click with a single candidate and no position stays
+    \`ctx.page.click('<selector>')\`. Never add a candidate the trace does not
+    show, and never put a non-unique one in a ladder.
   - Waits in a browser task are page waits: \`ctx.page.waitForLoadState('load')\`
     across a navigate/load pair, \`ctx.page.waitForSelector\` before acting on
     an element a load or an earlier step brought in. The page methods follow

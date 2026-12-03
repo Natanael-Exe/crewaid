@@ -201,6 +201,14 @@ export function describeToolAsk(toolName: string, args: unknown): ToolAsk {
         name === undefined ? t('tools.ask.saveSkill') : t('tools.ask.saveNamedSkill', { name }),
       );
     }
+    case 'revise_skill': {
+      // As `save_skill`: the repaired script gets its own block on the card.
+      const name = argOf(args, 'name');
+      return plain(
+        name === undefined ? t('tools.ask.reviseSkill') : t('tools.ask.reviseNamedSkill', { name }),
+        argOf(args, 'failureSummary') ?? null,
+      );
+    }
     case 'send_message': {
       const to = argOf(args, 'botName') ?? argOf(args, 'botId');
       return plain(

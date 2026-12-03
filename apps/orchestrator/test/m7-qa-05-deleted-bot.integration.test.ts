@@ -38,23 +38,25 @@ const REDIS_URL = process.env['REDIS_URL'];
  * turn died rather than because a delivery was refused, and nobody was told
  * anything — a clean termination, but not the one §6/M7 describes.
  *
- * So the worker is paused, the send that lands in the queue is waited for,
- * the bot is deleted, and the worker is resumed. Every step is observed.
+ * The sender makes two tool calls in the same turn. Its model waits before
+ * the second call so the test can pause the worker after the first delivery.
+ * Then the test observes the queued follow-up, deletes the recipient and
+ * resumes the worker.
  */
 
-function pingPongModel(names: () => string[]): MockLanguageModelV4 {
+const START_CHAIN = 'start talking to the other bot';
+const FOLLOW_UP = 'PING again';
+
+function stagedModel(target: () => string, followUpAllowed: Promise<void>): MockLanguageModelV4 {
   const usage = { inputTokens: { total: 4 }, outputTokens: { total: 2 } };
   return new MockLanguageModelV4({
     provider: 'mock-provider',
     modelId: 'ping-pong-model',
     doStream: async (options: { prompt?: unknown }) => {
       const text = JSON.stringify(currentTurn(options.prompt));
-      const [alpha, bravo] = names();
-      const target = text.includes(`from ${alpha ?? ''}`) ? alpha : bravo;
-      const stop =
-        text.includes('Message queued for') ||
-        text.includes('no longer on this team') ||
-        text.includes('reached its limit');
+      const stop = !text.includes(START_CHAIN) || text.includes(FOLLOW_UP);
+      const followUp = text.includes('Message queued for');
+      if (!stop && followUp) await followUpAllowed;
       const chunks: LanguageModelV4StreamPart[] = stop
         ? [
             { type: 'stream-start', warnings: [] },
@@ -69,7 +71,7 @@ function pingPongModel(names: () => string[]): MockLanguageModelV4 {
               type: 'tool-call',
               toolCallId: `call-${randomUUID()}`,
               toolName: 'send_message',
-              input: JSON.stringify({ toBot: target, content: 'PING' }),
+              input: JSON.stringify({ toBot: target(), content: followUp ? FOLLOW_UP : 'PING' }),
             },
             { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool_calls' }, usage },
           ];
@@ -82,18 +84,22 @@ describe.skipIf(
   DATABASE_URL === undefined || DATABASE_URL === '' || REDIS_URL === undefined || REDIS_URL === '',
 )('M7-QA-05 a bot deleted mid-chain (real db, real queue)', () => {
   let harness: ChainHarness;
-  let alpha = '';
   let bravo = '';
+  let releaseFollowUp!: () => void;
+  const followUpAllowed = new Promise<void>((resolve) => {
+    releaseFollowUp = resolve;
+  });
 
   beforeAll(async () => {
     harness = await startChainHarness({
       redisUrl: REDIS_URL!,
       prefix: 'qa05',
-      model: () => pingPongModel(() => [alpha, bravo]),
+      model: () => stagedModel(() => bravo, followUpAllowed),
     });
   }, 60_000);
 
   afterAll(async () => {
+    releaseFollowUp();
     await harness?.close();
   }, 60_000);
 
@@ -104,50 +110,45 @@ describe.skipIf(
     harness.limits.maxHops = 40;
     const a = await harness.makeBot(`Stayer-${randomUUID().slice(0, 8)}`);
     const b = await harness.makeBot(`Goner-${randomUUID().slice(0, 8)}`);
-    alpha = a.name;
     bravo = b.name;
 
     const trigger = await harness.messages.createUserMessage(USER_ID, a.id, {
-      content: 'start talking to the other bot',
+      content: START_CHAIN,
     });
-    void harness.turns
+    const senderRun = harness.turns
       .startStored(USER_ID, a.id, {
         id: trigger.id,
         content: trigger.content,
         chainId: trigger.chainId,
         hopCount: 0,
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => ({ error }));
 
     // Wait until the chain is genuinely under way — a deletion before the
     // first delivery would test nothing, and B has to be a participant for
     // its removal to be a removal "mid-chain".
-    await vi.waitFor(
+    const first = await vi.waitFor(
       async () => {
-        const rows = await harness.messagesOf(b.id);
-        expect(rows.some((row) => row.fromBotId === a.id)).toBe(true);
+        const delivered = (await harness.messagesOf(b.id)).find((row) => row.fromBotId === a.id);
+        if (delivered?.chainId == null) throw new Error('The first hop has not been delivered.');
+        return delivered;
       },
       { timeout: 60_000, interval: 100 },
     );
 
-    // Stop delivering. The chain advances only through deliveries, so with
-    // the worker paused it comes to rest and the queue stays as it is —
-    // which is what makes the next step observable instead of a race.
+    // Let the same turn enqueue the follow-up only once delivery is paused.
     await harness.worker.pause();
-
-    // Now put exactly one job in the queue, addressed to B. This is the job
-    // §6/M7 is about: enqueued for a bot that is about to stop existing.
-    const second = await harness.messages.createUserMessage(USER_ID, a.id, {
-      content: 'ask them again',
-    });
-    await harness.turns.startStored(USER_ID, a.id, {
-      id: second.id,
-      content: second.content,
-      chainId: second.chainId,
-      hopCount: 0,
-    });
-    const pending = await harness.queue.getJobs(['waiting', 'delayed']);
-    expect(pending.some((job) => job.data.toBotId === b.id)).toBe(true);
+    releaseFollowUp();
+    await vi.waitFor(
+      async () => {
+        const pending = await harness.queue.getJobs(['waiting', 'delayed']);
+        expect(pending.map((job) => job.data)).toContainEqual(
+          expect.objectContaining({ toBotId: b.id, chainId: first.chainId, content: FOLLOW_UP }),
+        );
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+    expect(await senderRun).toBeUndefined();
 
     await harness.prisma.bot.delete({ where: { id: b.id } });
     const deletedAt = Date.now();

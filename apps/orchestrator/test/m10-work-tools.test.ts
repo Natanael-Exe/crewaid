@@ -19,7 +19,7 @@ import { workTools } from '../src/work/work-tools.js';
  */
 const CHARS_PER_TOKEN = 4;
 // D-249 raised it from 500 for project_list, goal_list, goal_read and goal_update.
-const BUDGET_TOKENS = 860; // D-252 adds file publishing and filing hints.
+const BUDGET_TOKENS = 860; // D-253 adds file publishing and filing hints.
 
 const context = {
   userId: 'u',
