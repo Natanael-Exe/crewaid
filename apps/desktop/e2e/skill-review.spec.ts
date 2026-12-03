@@ -1,4 +1,9 @@
-import { decodeScreenInputFrame, stampWireVersion, ServerFrameSchema } from '@crewaid/shared';
+import {
+  decodeScreenInputFrame,
+  stampWireVersion,
+  ServerFrameSchema,
+  type SkillRevision,
+} from '@crewaid/shared';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -358,6 +363,7 @@ test('a compiled draft is reviewed, edited, saved and approved — and a save sw
 
 test('a plain-language change is compiled into the next version (D-098)', async () => {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'crewaid-d098-revise-'));
+  const revisionComplete = Promise.withResolvers<void>();
   let app: ElectronApplication | undefined;
 
   try {
@@ -366,55 +372,71 @@ test('a plain-language change is compiled into the next version (D-098)', async 
 
     const SKILL_V2 = 'skl_revise_02';
     const REVISED_STEPS = ['Open Firefox.', 'Go to example.com.'];
+    const revision: SkillRevision = {
+      id: 'rev_review_01',
+      skillId: SKILL_ID,
+      status: 'PENDING',
+      resultSkillId: null,
+      error: null,
+      createdAt: '2026-09-01T12:00:00.000Z',
+      endedAt: null,
+    };
     let sent: unknown = null;
     let revisePath = '';
-    let releaseRevision!: () => void;
-    const revisionPending = new Promise<void>((resolve) => {
-      releaseRevision = resolve;
-    });
+    let statusPolls = 0;
+    const readPaths: string[] = [];
     await setUp(page);
     await stubRecording(page);
-    // Registered before the generic skills route; Playwright checks the most
-    // recent registration first, and `skills/*` cannot reach a second segment.
-    await page.route('**/api/v1/skills/*/revise', async (route) => {
+    await page.route('**/api/v1/skills/*/revise', (route) => {
       revisePath = new URL(route.request().url()).pathname;
       sent = JSON.parse(route.request().postData() ?? '{}');
-      await revisionPending;
+      return route.fulfill({ status: 202, json: revision });
+    });
+    await page.route(`**/api/v1/skills/${SKILL_ID}/revisions/${revision.id}`, async (route) => {
+      statusPolls += 1;
+      if (statusPolls === 1) {
+        return route.fulfill({ json: { ...revision, status: 'RUNNING' } satisfies SkillRevision });
+      }
+      await revisionComplete.promise;
       return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(
-          skill({
-            id: SKILL_V2,
-            version: 2,
-            description: 'Opens example.com with Firefox.',
-            steps: REVISED_STEPS,
-          }),
-        ),
+        json: {
+          ...revision,
+          status: 'SUCCEEDED',
+          resultSkillId: SKILL_V2,
+          endedAt: '2026-09-01T12:00:01.000Z',
+        } satisfies SkillRevision,
       });
     });
-    await page.route('**/api/v1/skills/*', (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(skill()),
-      }),
-    );
+    await page.route(`**/api/v1/skills/${SKILL_ID}`, (route) => {
+      readPaths.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ json: skill() });
+    });
+    await page.route(`**/api/v1/skills/${SKILL_V2}`, (route) => {
+      readPaths.push(new URL(route.request().url()).pathname);
+      return route.fulfill({
+        json: skill({
+          id: SKILL_V2,
+          version: 2,
+          description: 'Opens example.com with Firefox.',
+          steps: REVISED_STEPS,
+        }),
+      });
+    });
 
     await compileAndOpenReview(page);
 
-    // The default edit is a sentence, and the response — a new version row —
-    // is what the surface adopts.
+    // The dialog waits for the revision job and opens the version it created.
     await page.locator('[data-skill-action="edit"]').click();
     await page.locator('[data-skill-instruction]').fill('Use Firefox instead of Chrome.');
     await page.locator('[data-skill-action="revise"]').click();
 
+    await expect.poll(() => statusPolls).toBe(2);
     await expect(page.locator('[data-skill-action="revise"]')).toHaveText('Updating…');
     await expect(page.locator('[data-skill-action="cancel"]')).toBeDisabled();
     await expect(page.locator('[data-skill-action="close"]')).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog', { name: 'Review skill' })).toBeVisible();
-    releaseRevision();
+    revisionComplete.resolve();
 
     await expect(page.locator('[data-skill-version="2"]')).toBeVisible();
     await expect(page.getByText('Updated as v2.')).toBeVisible();
@@ -424,7 +446,9 @@ test('a plain-language change is compiled into the next version (D-098)', async 
     // open — never a script, and never a predicted id.
     expect(sent).toEqual({ instruction: 'Use Firefox instead of Chrome.' });
     expect(revisePath).toBe(`/api/v1/skills/${SKILL_ID}/revise`);
+    expect(readPaths).toEqual([`/api/v1/skills/${SKILL_ID}`, `/api/v1/skills/${SKILL_V2}`]);
   } finally {
+    revisionComplete.resolve();
     if (app !== undefined) await app.close();
     await rm(profileDir, { recursive: true, force: true });
   }
