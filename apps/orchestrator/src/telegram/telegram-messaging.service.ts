@@ -863,6 +863,8 @@ export class TelegramMessagingService {
           bot: { userId },
           sequence: { gt: latestCursor.lastRunSequence },
           ...(latestCursor.lastRunSequence === 0 ? { startedAt: { gte: since } } : {}),
+          // A delegation reports to its coordinator, not to the specialist's chat.
+          delegatedByRunId: null,
         },
         orderBy: { sequence: 'asc' },
         take: 20,

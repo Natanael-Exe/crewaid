@@ -324,6 +324,7 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
             SELECT 1 FROM "AgentTurn" t
             WHERE t."botId" = b."id" AND t."sequence" > k."runSequence"
               AND (k."runSequence" > 0 OR t."startedAt" >= k."since")
+              AND t."delegatedByRunId" IS NULL
           )
           OR EXISTS (
             SELECT 1 FROM "Attachment" a

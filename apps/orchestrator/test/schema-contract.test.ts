@@ -307,6 +307,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'resumesRunId',
     // D-159 §3.7: when the run's event log closed.
     'eventsClosedAt',
+    // D-250: the coordinator run a delegated specialist run carries out.
+    'delegatedByRunId',
   ],
   // D-159 §3.6, D-165: a durable human-in-the-loop pause (InterruptStore).
   RunInterrupt: [

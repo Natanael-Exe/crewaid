@@ -260,6 +260,22 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         data: { status: 'cancelled', resolvedAt: new Date() },
       });
 
+    /** The connections the safety-net scan would queue a delivery for. */
+    async function scanned(): Promise<string[]> {
+      const lanes = Array.from({ length: TELEGRAM_LANES }, () => ({ add: vi.fn() }));
+      const scanner = new TelegramQueueService(
+        null,
+        messaging,
+        accounts,
+        bots,
+        prisma,
+        app.get(StructuredLogger),
+      ) as unknown as { lanes: typeof lanes; scan: () => Promise<void> };
+      scanner.lanes = lanes;
+      await scanner.scan();
+      return lanes.flatMap((lane) => lane.add.mock.calls.map(([, data]) => data.connectionId));
+    }
+
     async function idle(botId: string) {
       await vi.waitFor(
         async () => {
@@ -999,21 +1015,6 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       const connection = await connect();
       const crew = await crewMember();
       await handle(callback(`b:${crew.id}`));
-      const lanes = Array.from({ length: TELEGRAM_LANES }, () => ({ add: vi.fn() }));
-      const scanner = new TelegramQueueService(
-        null,
-        messaging,
-        accounts,
-        bots,
-        prisma,
-        app.get(StructuredLogger),
-      ) as unknown as { lanes: typeof lanes; scan: () => Promise<void> };
-      scanner.lanes = lanes;
-      const scanned = async () => {
-        for (const lane of lanes) lane.add.mockClear();
-        await scanner.scan();
-        return lanes.flatMap((lane) => lane.add.mock.calls.map(([, data]) => data.connectionId));
-      };
       expect(await scanned()).not.toContain(connection.id);
       await handle(update('hello'));
       await idle(crew.id);
@@ -1044,21 +1045,6 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         where: { id: connection.id },
         data: { botCursors: {}, botCursorsSince: new Date() },
       });
-      const lanes = Array.from({ length: TELEGRAM_LANES }, () => ({ add: vi.fn() }));
-      const scanner = new TelegramQueueService(
-        null,
-        messaging,
-        accounts,
-        bots,
-        prisma,
-        app.get(StructuredLogger),
-      ) as unknown as { lanes: typeof lanes; scan: () => Promise<void> };
-      scanner.lanes = lanes;
-      const scanned = async () => {
-        for (const lane of lanes) lane.add.mockClear();
-        await scanner.scan();
-        return lanes.flatMap((lane) => lane.add.mock.calls.map(([, data]) => data.connectionId));
-      };
       expect(await scanned()).not.toContain(connection.id);
       api.text.mockClear();
       await messaging.deliver(owner.userId, connection.id);
@@ -1080,6 +1066,27 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       expect(replies[0]?.[2]?.flat()).toEqual([
         { text: `Reply to ${second.name}`.slice(0, 60), callback_data: `b:${second.id}` },
       ]);
+      expect(await scanned()).not.toContain(connection.id);
+      api.text.mockClear();
+      await messaging.deliver(owner.userId, connection.id);
+      expect(api.text).not.toHaveBeenCalled();
+    });
+
+    it('leaves a delegated run out of the specialist’s chat', async () => {
+      await cancelLeftoverApprovals();
+      const connection = await connect();
+      const crew = await crewMember();
+      await handle(callback(`b:${crew.id}`));
+      await prisma.agentTurn.create({
+        data: {
+          botId: crew.id,
+          conversationId: crew.conversation!.id,
+          triggerMessageId: randomUUID(),
+          status: 'completed',
+          endedAt: new Date(),
+          delegatedByRunId: 'coordinator-run',
+        },
+      });
       expect(await scanned()).not.toContain(connection.id);
       api.text.mockClear();
       await messaging.deliver(owner.userId, connection.id);

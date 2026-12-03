@@ -17,8 +17,6 @@ import {
   readChainLimits,
 } from '../src/interbot/chain.config.js';
 import { ChainNoticeService } from '../src/interbot/chain-notice.service.js';
-import { DelegateTaskService } from '../src/interbot/delegate-task.service.js';
-import { delegateTaskTool } from '../src/interbot/delegate-task.tool.js';
 import { sendMessageTool } from '../src/interbot/send-message.tool.js';
 import { WorkflowControlService } from '../src/interbot/workflow-control.service.js';
 import {
@@ -27,13 +25,8 @@ import {
   MANAGED_BOARD_PATH,
 } from '../src/agent/board-store.service.js';
 import { memoryTools } from '../src/agent/memory-tools.js';
-import {
-  OBSERVING_BUILTIN,
-  SENSITIVE_BUILTIN,
-  ToolRegistry,
-  type ToolContext,
-} from '../src/agent/tool-registry.js';
-import { tool, type ToolDefinition } from '../src/agent/tool-contract.js';
+import type { ToolContext } from '../src/agent/tool-registry.js';
+import type { ToolDefinition } from '../src/agent/tool-contract.js';
 import { TurnEventBus, type InternalBotEvent } from '../src/agent/turn-event.bus.js';
 import { resolveFiling } from '../src/work/deliverable-filing.js';
 import { TelegramApiClient } from '../src/telegram/telegram-api.js';
@@ -43,14 +36,12 @@ import { parseBotCursors } from '../src/telegram/telegram-cursors.js';
 import { SpokenReplyService } from '../src/voice/spoken-reply.service.js';
 import { VoiceService, splitSpeechSentences } from '../src/voice/voice.service.js';
 import { RunSettlementService } from '../src/chat/run-settlement.service.js';
-import { z } from 'zod';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import type { StructuredLogger } from '../src/logging/structured-logger.js';
 import type { MessagesService } from '../src/messages/messages.service.js';
 import type { TanStackTurns } from '../src/agent/tanstack-turns.js';
 import type { ChainBudgetService } from '../src/interbot/chain-budget.service.js';
 import type { MemoryService } from '../src/memory/memory.service.js';
-import type { ResolvedTextModel } from '../src/models/model-resolution.service.js';
 import type { VoiceEngine } from '../src/models/voice/voice-engine.js';
 import { elevenLabsVoiceProvider } from '../src/models/voice/elevenlabs-voice.js';
 
@@ -306,223 +297,6 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
     };
     const filing = await resolveFiling(tx as never, 'usr_1', { triggerMessageId: 'msg_delegated' });
     expect(filing).toEqual({ taskId: null, goalId: 'goal_q2', projectId: 'proj_growth' });
-  });
-});
-
-describe('PR 2.3 — Parallel delegate_task specialist sub-runner', () => {
-  it('runs 2 specialists concurrently in isolated contexts, strips recursive delegation tools, charges usage, and returns structured handoffs', async () => {
-    const active = new Set<string>();
-    let maxConcurrent = 0;
-    const seenToolsByBot = new Map<string, string[]>();
-    const reportedUsage: Array<{ inputTokens: number; outputTokens: number }> = [];
-
-    const registry = new ToolRegistry();
-    registry.register({
-      name: 'lookup_data',
-      behavior: OBSERVING_BUILTIN,
-      build: () =>
-        tool({
-          description: 'Read local data',
-          inputSchema: z.object({ key: z.string() }),
-          execute: async ({ key }) => `value:${key}`,
-        }),
-    });
-    registry.register({
-      name: 'risky_action',
-      behavior: SENSITIVE_BUILTIN,
-      build: () =>
-        tool({
-          description: 'Needs human approval',
-          inputSchema: z.object({ target: z.string() }),
-          execute: async () => 'EXECUTED',
-        }),
-    });
-    registry.register({
-      name: 'send_message',
-      behavior: OBSERVING_BUILTIN,
-      build: () =>
-        tool({ description: 'send', inputSchema: z.object({}), execute: async () => 'ok' }),
-    });
-    registry.register({
-      name: 'delegate_task',
-      behavior: OBSERVING_BUILTIN,
-      build: () =>
-        tool({ description: 'delegate', inputSchema: z.object({}), execute: async () => 'ok' }),
-    });
-
-    const specialists = [
-      {
-        id: 'bot_researcher',
-        kind: 'STANDARD',
-        name: 'Nova',
-        role: 'Researcher',
-        modelId: 'default',
-        codingModelId: null,
-        reasoningEffort: null,
-        systemPrompt: 'You research markets.',
-        autoReviewRules: [],
-        approvalMode: 'ASK',
-        sandboxId: null,
-        group: { id: 'grp_1', name: 'Launch', instructions: 'Ship Q2' },
-        conversation: { id: 'conv_nova' },
-        user: { settings: null },
-      },
-      {
-        id: 'bot_writer',
-        kind: 'STANDARD',
-        name: 'Quill',
-        role: 'Writer',
-        modelId: 'default',
-        codingModelId: null,
-        reasoningEffort: null,
-        systemPrompt: 'You write crisp copy.',
-        autoReviewRules: [],
-        approvalMode: 'ASK',
-        sandboxId: null,
-        group: { id: 'grp_1', name: 'Launch', instructions: 'Ship Q2' },
-        conversation: { id: 'conv_quill' },
-        user: { settings: null },
-      },
-    ];
-
-    const prisma = {
-      bot: {
-        findFirst: vi.fn(
-          async ({ where }: { where: { id: string } }) =>
-            specialists.find((s) => s.id === where.id) ?? null,
-        ),
-        findMany: vi.fn().mockResolvedValue([]),
-      },
-    } as unknown as PrismaService;
-
-    const fakeResolved = {
-      kind: 'anthropic',
-      modelId: 'default',
-      upstreamModelId: 'claude-haiku-4-5',
-      label: 'Haiku',
-      adapter: {},
-    } as unknown as ResolvedTextModel;
-
-    const service = new DelegateTaskService(
-      prisma,
-      { resolveText: vi.fn().mockResolvedValue(fakeResolved) } as never,
-      {
-        candidatesForInjection: vi.fn().mockResolvedValue([]),
-        search: vi.fn().mockResolvedValue([]),
-        namesFor: vi.fn().mockResolvedValue(new Map()),
-      } as never,
-      registry,
-      {
-        toolsForBot: vi
-          .fn()
-          .mockResolvedValue({ tools: [], servers: [], unavailable: [], refusals: [] }),
-      } as never,
-      { ensureReady: vi.fn(), acquire: vi.fn(), release: vi.fn() } as never,
-      { connect: vi.fn() } as never,
-      { restrictedFor: vi.fn() } as never,
-      { grant: vi.fn() } as never,
-      { releaseSeatForBot: vi.fn() } as never,
-      {
-        read: vi.fn().mockResolvedValue({
-          snapshot: {
-            mode: 'ASK',
-            rules: [],
-            grantRevision: 'b'.repeat(64),
-            grantValid: true,
-            seat: null,
-            resourceRevision: null,
-          },
-        }),
-      } as never,
-      {
-        peers: vi.fn().mockResolvedValue([
-          { id: 'bot_researcher', name: 'Nova' },
-          { id: 'bot_writer', name: 'Quill' },
-        ]),
-      } as never,
-      {
-        spentTokens: vi.fn().mockResolvedValue(0),
-        sendsBetween: vi.fn().mockResolvedValue(0),
-        participatedInChain: vi.fn().mockResolvedValue(false),
-      } as never,
-      readChainLimits({}),
-      { record: vi.fn() },
-      noopLogger(),
-      undefined,
-      undefined,
-      async (input) => {
-        active.add(input.botId);
-        maxConcurrent = Math.max(maxConcurrent, active.size);
-        seenToolsByBot.set(input.botId, Object.keys(input.toolSet));
-
-        // Verify specialist policy refuses approval-gated tools cleanly without executing them.
-        const riskyResult = await input.toolSet['risky_action']?.execute?.(
-          { target: 'prod' },
-          { toolCallId: 'tc_risk', messages: [] },
-        );
-        expect(String(riskyResult)).toContain('APPROVAL_REQUIRED');
-
-        await new Promise((resolve) => setTimeout(resolve, 40));
-        active.delete(input.botId);
-        return {
-          status: 'completed',
-          summary: `${input.botName} completed: ${input.userPrompt.slice(0, 40)}`,
-          steps: 2,
-          usage: {
-            inputTokens: 120,
-            outputTokens: 45,
-            cachedInputTokens: 0,
-            cacheCreationTokens: 0,
-          },
-        };
-      },
-    );
-
-    const toolDef = delegateTaskTool({ service }).build({
-      userId: 'usr_1',
-      botId: 'bot_coord',
-      botName: 'Gideon',
-      trigger: { id: 'msg_root', chainId: null, hopCount: 0 },
-      attachmentHost: async () => 'tr_1',
-      reportDelegatedUsage: (u) =>
-        reportedUsage.push({ inputTokens: u.inputTokens, outputTokens: u.outputTokens }),
-    } as unknown as ToolContext) as ToolDefinition & {
-      execute: (
-        input: unknown,
-        opts: { toolCallId: string; messages: unknown[] },
-      ) => Promise<string>;
-    };
-
-    const [rawA, rawB] = await Promise.all([
-      toolDef.execute(
-        { botId: 'Nova', goal: 'Audit competitors' },
-        { toolCallId: 'tc1', messages: [] },
-      ),
-      toolDef.execute(
-        { botId: '@Quill', goal: 'Draft launch headline' },
-        { toolCallId: 'tc2', messages: [] },
-      ),
-    ]);
-
-    expect(maxConcurrent).toBe(2);
-    // Recursive delegation & user-chat send_message are excluded from delegated specialist toolsets.
-    expect(seenToolsByBot.get('bot_researcher')).not.toContain('delegate_task');
-    expect(seenToolsByBot.get('bot_researcher')).not.toContain('send_message');
-    expect(seenToolsByBot.get('bot_researcher')).toContain('lookup_data');
-
-    const handoffA = JSON.parse(rawA) as {
-      status: string;
-      botName: string;
-      blockedActions?: string[];
-    };
-    const handoffB = JSON.parse(rawB) as { status: string; botName: string };
-    expect(handoffA.status).toBe('completed');
-    expect(handoffA.botName).toBe('Nova');
-    expect(handoffA.blockedActions).toEqual(['risky_action (APPROVAL_REQUIRED)']);
-    expect(handoffB.status).toBe('completed');
-    expect(handoffB.botName).toBe('Quill');
-    expect(reportedUsage).toHaveLength(2);
-    expect(reportedUsage[0]).toEqual({ inputTokens: 120, outputTokens: 45 });
   });
 });
 

@@ -1,6 +1,10 @@
 import { NativeToolInputs, type Json } from '@crewaid/shared';
 import { tool } from '../agent/tool-contract.js';
-import { CONTAINED_BUILTIN, type RegisteredTool, type ToolContext } from '../agent/tool-registry.js';
+import {
+  CONTAINED_BUILTIN,
+  type RegisteredTool,
+  type ToolContext,
+} from '../agent/tool-registry.js';
 import type { DelegateTaskInput, DelegateTaskResult } from './delegate-task.service.js';
 
 export interface DelegateTaskPort {
@@ -28,7 +32,8 @@ export function delegateTaskTool(deps: { readonly service: DelegateTaskPort }): 
         description:
           'Delegate a bounded subtask to a specialist teammate and get back a structured ' +
           'handoff summary in this same turn without spamming their user chat. ' +
-          'Call delegate_task multiple times in one step to run independent specialists in parallel. ' +
+          'Call delegate_task multiple times in one step to run different specialists in parallel; ' +
+          'each specialist takes one task at a time. ' +
           'Use send_message instead when the teammate should own an ongoing conversation or await human approval.',
         inputSchema: NativeToolInputs.delegate_task,
         execute: async (

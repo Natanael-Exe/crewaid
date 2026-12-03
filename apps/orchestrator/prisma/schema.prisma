@@ -717,6 +717,10 @@ model AgentTurn {
   continuations       AgentTurn[]    @relation("RunContinuation")
   // D-159 §3.7: set when the run's event log is closed; a tail stops here.
   eventsClosedAt      DateTime?
+  // D-250: the coordinator run whose `delegate_task` this run carries out. It
+  // holds the specialist's active key like any run, but has no worker lease:
+  // its task closes it, or the delegation sweep does if that process died.
+  delegatedByRunId    String?
   messages            Message[]      @relation("RunMessages")
   interrupts          RunInterrupt[]
   dispatches          ToolDispatch[]

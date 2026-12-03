@@ -1,20 +1,32 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import {
+  Inject,
+  Injectable,
+  Optional,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from '@nestjs/common';
 import { JsonSchema, type Json } from '@crewaid/shared';
 import { agentInstructionBlocks } from '../agent/agent-instructions.js';
 import { AgentBrowserService } from '../agent/agent-browser.service.js';
 import { readMemoryBudgetChars } from '../agent/agent-loop.config.js';
 import { AgentSessionService } from '../agent/agent-session.service.js';
 import {
+  DEFAULT_DELEGATE_MAX_DURATION_MS,
   DEFAULT_DELEGATE_MAX_STEPS,
   runDelegatedTurn,
   type DelegatedTurnInput,
   type DelegatedTurnResult,
 } from '../agent/execution/delegated-turn-runner.js';
-import { assessPolicy } from '../agent/policy/policy.js';
-import type { ToolDispatchPort } from '../agent/policy/runtime.js';
+import { createDispatchLedger } from '../agent/policy/dispatch-ledger.js';
+import { createPolicyProposalStore } from '../agent/policy/proposal-store.js';
+import { createPolicyRuntime, type ToolDispatchPort } from '../agent/policy/runtime.js';
 import { ToolPolicyStateService } from '../agent/policy/state.service.js';
+import { SEAT_TOOL_KINDS } from '../agent/seat-admission.js';
 import type { ToolSet } from '../agent/tool-contract.js';
-import { ToolRegistry, type ToolContext } from '../agent/tool-registry.js';
+import { SEAT_BUILTIN, ToolRegistry, type ToolContext } from '../agent/tool-registry.js';
+import { TanStackTurns } from '../agent/tanstack-turns.js';
+import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { TURN_BOT_SELECT } from '../agent/turn-assembly.js';
 import { createTurnBrowser } from '../agent/turn-browser.js';
 import { createTurnComputer } from '../agent/turn-computer.js';
@@ -33,12 +45,7 @@ import { SandboxReadinessService } from '../sandbox/sandbox-readiness.service.js
 import { SeatService } from '../sandbox/seat.service.js';
 import { SeatControlService } from '../screen/seat-control.service.js';
 import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
-import {
-  effectiveTokenBudget,
-  isWithinHopLimit,
-  isWithinTokenBudget,
-  nextHop,
-} from './chain.js';
+import { effectiveTokenBudget, isWithinHopLimit, isWithinTokenBudget, nextHop } from './chain.js';
 import { ChainBudgetService } from './chain-budget.service.js';
 import { CHAIN_LIMITS, type ChainLimits } from './chain.config.js';
 import { PrismaPeerDirectory } from './peer-directory.js';
@@ -75,6 +82,25 @@ export type DelegateTaskResult =
 
 /** Tools excluded from synchronous delegated specialists to prevent nested recursion or user-chat spam. */
 const EXCLUDED_DELEGATED_TOOLS = new Set(['delegate_task', 'send_message']);
+
+/**
+ * A delegated run ends by its own time limit; one still running this long
+ * after it started belonged to a process that died, and holds the
+ * specialist's active key for nobody.
+ */
+export const DELEGATED_RUN_ABANDONED_MS = DEFAULT_DELEGATE_MAX_DURATION_MS + 5 * 60_000;
+const DELEGATED_RUN_SWEEP_MS = 60_000;
+
+type DelegatedRun = {
+  readonly userId: string;
+  readonly botId: string;
+  readonly runId: string;
+  readonly conversationId: string;
+  readonly startedAt: Date;
+};
+
+type SpecialistClaim =
+  ({ readonly kind: 'claimed' } & DelegatedRun) | { readonly kind: 'gone' | 'busy' | 'awaiting' };
 
 const DELEGATED_SPECIALIST_NOTE =
   'You are executing an isolated delegated task for a coordinator teammate. ' +
@@ -141,9 +167,18 @@ function recordToolArtifacts(
  * user chat. Multiple `delegate_task` calls emitted in one coordinator step run
  * concurrently and return compact structured handoffs while charging token
  * spend back to the parent turn.
+ *
+ * The specialist acts on its own computer, browser and seat, so a delegation
+ * is a run of the specialist like any other: it takes the specialist's active
+ * key (a busy specialist is refused, and its chat waits for the delegation),
+ * and every tool call goes through the same policy runtime as a chat turn's,
+ * with its preflight, dispatch ledger, commit outcomes and seat-identity
+ * fence. The run row and its ledger are what the specialist did; what it
+ * found is the handoff in the coordinator's chat.
  */
 @Injectable()
-export class DelegateTaskService {
+export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
+  private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private readonly memoryBudgetChars = readMemoryBudgetChars(
     process.env['AGENT_MEMORY_BUDGET_CHARS'],
   );
@@ -167,14 +202,201 @@ export class DelegateTaskService {
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
     @Optional() @Inject(WorkflowControlService) private readonly workflow?: WorkflowControlService,
     @Optional() @Inject(SeatControlService) private readonly seatControl?: SeatControlService,
+    @Optional() @Inject(TurnEventBus) private readonly events?: TurnEventBus,
+    @Optional() @Inject(TanStackTurns) private readonly turns?: TanStackTurns,
     @Optional() private readonly executeTurn: DelegatedTurnExecutor = runDelegatedTurn,
   ) {}
+
+  onModuleInit(): void {
+    this.sweepTimer = setInterval(() => {
+      void this.sweepAbandonedRuns().catch((error: unknown) => {
+        this.logger.warn('interbot.delegate.sweep_failed', {
+          detail: error instanceof Error ? error.message : 'unknown',
+        });
+      });
+    }, DELEGATED_RUN_SWEEP_MS);
+    this.sweepTimer.unref();
+  }
+
+  onModuleDestroy(): void {
+    clearInterval(this.sweepTimer);
+    this.sweepTimer = undefined;
+  }
+
+  /**
+   * Closes delegated runs whose process died. Chat recovery reclaims only runs
+   * with a worker lease and resumes them from their trigger message, which a
+   * delegated run has neither of, so without this its specialist would stay
+   * busy for good.
+   */
+  async sweepAbandonedRuns(now = new Date()): Promise<number> {
+    const abandoned = await this.prisma.agentTurn.findMany({
+      where: {
+        status: 'running',
+        delegatedByRunId: { not: null },
+        startedAt: { lt: new Date(now.getTime() - DELEGATED_RUN_ABANDONED_MS) },
+      },
+      select: {
+        id: true,
+        botId: true,
+        conversationId: true,
+        startedAt: true,
+        bot: { select: { userId: true } },
+      },
+      take: 100,
+    });
+    let closed = 0;
+    for (const run of abandoned) {
+      const delegated = {
+        userId: run.bot.userId,
+        botId: run.botId,
+        runId: run.id,
+        conversationId: run.conversationId,
+        startedAt: run.startedAt,
+      };
+      if (await this.closeRun(delegated, 'failed', 'WORKER_LOST')) closed += 1;
+    }
+    return closed;
+  }
+
+  /**
+   * Takes the specialist's active key for a new run, as a chat run claims it:
+   * the bot row is locked first, so a chat claim and this one cannot both find
+   * it free. A specialist waiting on a decision is refused too, since the run
+   * that answer resumes needs the key.
+   */
+  private claimSpecialist(
+    userId: string,
+    botId: string,
+    delegatedByRunId: string,
+  ): Promise<SpecialistClaim> {
+    return this.prisma.$transaction(async (tx) => {
+      const bots = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "Bot" WHERE id = ${botId} AND "userId" = ${userId} FOR UPDATE`;
+      const conversation = await tx.conversation.findFirst({
+        where: { botId, bot: { userId } },
+        select: { id: true },
+      });
+      if (bots.length !== 1 || conversation === null) return { kind: 'gone' };
+      const active = await tx.agentTurn.findFirst({
+        where: { activeKey: botId, botId, bot: { userId } },
+        select: { id: true },
+      });
+      if (active !== null) return { kind: 'busy' };
+      const pending = await tx.runInterrupt.count({
+        where: { userId, status: 'pending', run: { botId, bot: { userId } } },
+      });
+      if (pending > 0) return { kind: 'awaiting' };
+      const run = await tx.agentTurn.create({
+        data: {
+          bot: { connect: { id: botId, userId } },
+          conversation: { connect: { id: conversation.id, bot: { userId } } },
+          activeKey: botId,
+          triggerMessageId: randomUUID(),
+          status: 'running',
+          delegatedByRunId,
+        },
+        select: { id: true, startedAt: true },
+      });
+      await tx.bot.updateMany({ where: { id: botId, userId }, data: { status: 'ACTING' } });
+      return {
+        kind: 'claimed',
+        userId,
+        botId,
+        runId: run.id,
+        conversationId: conversation.id,
+        startedAt: run.startedAt,
+      };
+    });
+  }
+
+  /**
+   * Ends a delegated run and frees its specialist, then answers what waited on
+   * it. False when the run had already ended.
+   */
+  private async closeRun(
+    run: DelegatedRun,
+    status: 'completed' | 'failed' | 'aborted',
+    errorCode?: string,
+  ): Promise<boolean> {
+    const { userId, botId, runId } = run;
+    const closed = await this.prisma.$transaction(async (tx) => {
+      const terminal = await tx.agentTurn.updateMany({
+        where: { id: runId, botId, status: 'running', bot: { userId } },
+        data: {
+          status,
+          endedAt: new Date(),
+          activeKey: null,
+          ...(errorCode === undefined ? {} : { errorCode }),
+        },
+      });
+      if (terminal.count !== 1) return false;
+      await tx.bot.updateMany({ where: { id: botId, userId }, data: { status: 'IDLE' } });
+      return true;
+    });
+    if (!closed) return false;
+    this.events?.emitBotStatus(botId, 'IDLE');
+    await this.answerWaiting(run).catch((error: unknown) => {
+      this.logger.warn('interbot.delegate.waiting_failed', {
+        botId,
+        detail: error instanceof Error ? error.message : 'unknown',
+      });
+    });
+    return true;
+  }
+
+  /**
+   * What reached the specialist while a delegation held it: a person's message,
+   * steered at the delegated run, which never reads one, or a teammate's that
+   * expects a reply, left stored for the run holding the key. A chat run's
+   * settlement answers these; a delegated run has none, so its close starts
+   * one run for the newest, which takes the others in as earlier context.
+   */
+  private async answerWaiting(run: DelegatedRun): Promise<void> {
+    if (this.turns === undefined) return;
+    const { userId, botId } = run;
+    const waiting = await this.prisma.message.findMany({
+      where: {
+        conversationId: run.conversationId,
+        conversation: { bot: { id: botId, userId } },
+        runId: null,
+        // A person's message keeps `runId: null` once answered; none was
+        // answered after this run took the key, since nothing else could run.
+        createdAt: { gte: run.startedAt },
+        OR: [
+          { author: 'USER', steeredAt: null },
+          {
+            AND: [
+              { author: 'BOT' },
+              { expectReply: true },
+              { fromBotId: { not: null } },
+              { NOT: { fromBotId: botId } },
+            ],
+          },
+        ],
+      },
+      orderBy: { sequence: 'desc' },
+      take: 20,
+      select: { id: true, author: true, content: true, chainId: true, hopCount: true },
+    });
+    const newest = waiting.find((row) => row.author === 'USER') ?? waiting[0];
+    if (newest === undefined) return;
+    await this.turns.dispatchStored(userId, botId, {
+      id: newest.id,
+      content: newest.content,
+      chainId: newest.chainId,
+      hopCount: newest.hopCount,
+    });
+  }
 
   async run(
     context: ToolContext,
     input: DelegateTaskInput,
     options?: { readonly signal?: AbortSignal },
   ): Promise<DelegateTaskResult> {
+    const parentRunId = context.runId;
+    if (parentRunId === undefined)
+      return { ok: false, reason: 'delegate_task can only be used during a turn.' };
     const peers = await this.directory.peers(context.userId, context.botId);
     const resolvedPeer = resolvePeer(peers, input.botId);
     if (resolvedPeer.kind === 'unknown') {
@@ -226,10 +448,7 @@ export class DelegateTaskService {
       }
     }
 
-    const specialist = await this.prisma.bot.findFirst({
-      where: { id: resolvedPeer.peer.id, userId: context.userId },
-      select: TURN_BOT_SELECT,
-    });
+    const specialist = await this.findSpecialist(context.userId, resolvedPeer.peer.id);
     if (specialist === null) {
       return {
         ok: false,
@@ -237,6 +456,57 @@ export class DelegateTaskService {
       };
     }
 
+    const claim = await this.claimSpecialist(context.userId, specialist.id, parentRunId);
+    if (claim.kind !== 'claimed') {
+      return {
+        ok: false,
+        reason:
+          claim.kind === 'gone'
+            ? `${specialist.name} is no longer on this team.`
+            : claim.kind === 'busy'
+              ? `${specialist.name} is busy with other work right now, so it was not invoked. ` +
+                'Try again once it is free, or use send_message to leave it a request.'
+              : `${specialist.name} is waiting for the user to answer an approval, so it was not ` +
+                'invoked. Try again after that is answered.',
+      };
+    }
+    let runStatus: 'completed' | 'failed' | 'aborted' = 'failed';
+    try {
+      const handoff = await this.runClaimed(
+        context,
+        parentRunId,
+        input,
+        specialist,
+        position,
+        claim,
+        options,
+      );
+      runStatus =
+        options?.signal?.aborted === true
+          ? 'aborted'
+          : handoff.status === 'failed'
+            ? 'failed'
+            : 'completed';
+      return { ok: true, handoff };
+    } finally {
+      await this.closeRun(claim, runStatus).catch((error: unknown) => {
+        this.logger.warn('interbot.delegate.close_failed', {
+          botId: specialist.id,
+          detail: error instanceof Error ? error.message : 'unknown',
+        });
+      });
+    }
+  }
+
+  private async runClaimed(
+    context: ToolContext,
+    parentRunId: string,
+    input: DelegateTaskInput,
+    specialist: NonNullable<Awaited<ReturnType<DelegateTaskService['findSpecialist']>>>,
+    position: ReturnType<typeof nextHop>,
+    claim: Extract<SpecialistClaim, { kind: 'claimed' }>,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<DelegateTaskHandoff> {
     const specialistLogger = this.logger.child({
       botId: specialist.id,
       chainId: position.chainId,
@@ -281,49 +551,86 @@ export class DelegateTaskService {
     const deliverableIds = new Set<string>();
     const blockedActions: string[] = [];
 
+    const scope = {
+      userId: context.userId,
+      botId: specialist.id,
+      conversationId: claim.conversationId,
+      runId: claim.runId,
+    };
+    let identitySelected = false;
     const resolvedToolsHolder: { current?: ReturnType<ToolRegistry['resolveFor']> } = {};
-    const specialistPolicy: ToolDispatchPort = {
-      execute: async (name, args, _id, action) => {
-        const parsedArgs = JsonSchema.parse(args ?? null);
-        const projection = resolvedToolsHolder.current?.projectCall(name, parsedArgs) ?? {
-          name,
-          args: parsedArgs,
-          behavior: undefined,
-        };
-        const projectedArgs = JsonSchema.parse(projection.args ?? null);
-        const state = await this.policyState.read(
+    const policy = createPolicyRuntime({
+      stepCache: true,
+      project: (name, args) => {
+        const resolved = resolvedToolsHolder.current;
+        if (resolved === undefined) throw new Error('POLICY_UNAVAILABLE: tools are not ready.');
+        return resolved.projectCall(name, args);
+      },
+      store: createPolicyProposalStore(this.prisma, scope),
+      dispatches: createDispatchLedger(this.prisma, scope),
+      read: async (call, prepare) => {
+        if (prepare && call.behavior?.effect === 'seat') await computer.ensure();
+        return this.policyState.read(context.userId, specialist.id, call, prepare);
+      },
+      preflight: async (name) => {
+        const kind = name === 'run_skill' ? 'targeted' : SEAT_TOOL_KINDS[name];
+        if (kind === undefined || kind === 'observation') return null;
+        const admitted = await this.seatControl
+          ?.portFor(specialist.id)
+          .admit(kind, options?.signal);
+        if (admitted === undefined) return null;
+        if (!admitted.ok) return `${admitted.refusal.code}: ${admitted.refusal.message}`;
+        admitted.release();
+        return null;
+      },
+      afterIdentity: async () => {
+        if (!identitySelected) return null;
+        await computer.ensure();
+        await browser.page();
+        return this.policyState.read(
           context.userId,
           specialist.id,
-          {
-            name: projection.name,
-            args: projectedArgs,
-            behavior: projection.behavior,
-            ...(projection.validate === undefined ? {} : { validate: projection.validate }),
-          },
+          { name: 'browser_click', args: {}, behavior: SEAT_BUILTIN },
           false,
         );
-        const assessment = assessPolicy({
-          name: projection.name,
-          args: projectedArgs,
-          behavior: projection.behavior,
-          snapshot: state.snapshot,
-          memory: [],
+      },
+    });
+    // Call ids come from the model's provider and are unique only within one
+    // run, while the ledger keys them by conversation: the specialist's chat
+    // runs share it.
+    const callId = (id: string) => `${claim.runId}:${id}`;
+    const specialistPolicy: ToolDispatchPort = {
+      execute: async (name, args, id, action) => {
+        const decision = await policy.decide({
+          toolCall: { toolName: name, input: args, toolCallId: callId(id) },
         });
-        if (assessment.decision !== 'allow') {
-          const code = assessment.decision === 'ask' ? 'APPROVAL_REQUIRED' : 'POLICY_DENIED';
-          const desc = `${projection.name} (${code})`;
-          blockedActions.push(desc);
+        if (typeof decision === 'object') {
+          const code = /^([A-Z_]+):/.exec(decision.reason)?.[1] ?? 'POLICY_DENIED';
+          blockedActions.push(`${name} (${code})`);
+          return decision.reason;
+        }
+        if (decision === 'user-approval') {
+          // Nobody is there to answer: the proposal is withdrawn, never left
+          // pending where it would block the specialist's own chat.
+          const prompt = policy.prompt({
+            approvalId: callId(id),
+            toolCallId: callId(id),
+            toolName: name,
+            args,
+          });
+          await policy.cancel(prompt.toolCallId);
+          blockedActions.push(`${prompt.toolName} (APPROVAL_REQUIRED)`);
           return (
-            `${code}: ${projection.name} cannot run unattended inside a delegated task. ` +
-            'Do not retry it; include this blocked action in your handoff summary.'
+            `APPROVAL_REQUIRED: ${prompt.toolName} needs the user's approval, which a delegated ` +
+            'task cannot ask for. Do not retry it; include this blocked action in your handoff summary.'
           );
         }
-        const output = await action(parsedArgs);
-        recordToolArtifacts(projection.name, parsedArgs, output, files, deliverableIds);
+        const output = await policy.execute(name, args, callId(id), action);
+        const parsed = JsonSchema.safeParse(args ?? null);
+        if (parsed.success) recordToolArtifacts(name, parsed.data, output, files, deliverableIds);
         return output;
       },
-      skillPermit: () => () =>
-        Promise.reject(new Error('APPROVAL_REQUIRED: skill execution requires operator confirmation.')),
+      skillPermit: (id) => policy.skillPermit(callId(id)),
     };
 
     const preferences = userPreferences(specialist.user?.settings);
@@ -335,7 +642,7 @@ export class DelegateTaskService {
         seat: this.seatControl?.portFor(specialist.id),
         botId: specialist.id,
         botKind: specialist.kind ?? 'STANDARD',
-        ...(context.runId === undefined ? {} : { runId: context.runId }),
+        runId: claim.runId,
         botModelId: specialist.modelId,
         codingModelId: specialist.codingModelId ?? specialist.user?.settings?.codingModelId ?? null,
         reasoningEffort: readReasoningEffort(specialist.reasoningEffort),
@@ -353,13 +660,17 @@ export class DelegateTaskService {
           await computer.ensure();
           return this.sessions.restrictedFor(specialist.id);
         },
+        // In the same order as a chat turn's, for the same reasons; the seat
+        // released is this run's own, since the run holds the specialist's key.
         useIdentity: async (identityName: string) => {
+          identitySelected = false;
           const granted = await this.identities.grant(context.userId, specialist.id, identityName);
           try {
             await this.seats.releaseSeatForBot(specialist.id);
           } finally {
             await browser.reset();
           }
+          identitySelected = true;
           return granted;
         },
         ...(context.reportDelegatedUsage === undefined
@@ -417,7 +728,7 @@ export class DelegateTaskService {
         botId: specialist.id,
         botName: specialist.name,
         chainId: position.chainId,
-        ...(context.runId === undefined ? {} : { parentRunId: context.runId }),
+        parentRunId,
         resolved: resolvedModel,
         reasoningEffort: readReasoningEffort(specialist.reasoningEffort),
         systemPrefix: blocks.prefix,
@@ -441,21 +752,18 @@ export class DelegateTaskService {
             : outcome.status;
 
       return {
-        ok: true,
-        handoff: {
-          status,
-          botId: specialist.id,
-          botName: specialist.name,
-          summary: outcome.summary,
-          deliverableIds: [...deliverableIds],
-          files: [...files],
-          ...(blockedActions.length > 0 ? { blockedActions } : {}),
-          ...(outcome.error === undefined ? {} : { error: outcome.error }),
-          usage: {
-            inputTokens: outcome.usage.inputTokens,
-            outputTokens: outcome.usage.outputTokens,
-            steps: outcome.steps,
-          },
+        status,
+        botId: specialist.id,
+        botName: specialist.name,
+        summary: outcome.summary,
+        deliverableIds: [...deliverableIds],
+        files: [...files],
+        ...(blockedActions.length > 0 ? { blockedActions } : {}),
+        ...(outcome.error === undefined ? {} : { error: outcome.error }),
+        usage: {
+          inputTokens: outcome.usage.inputTokens,
+          outputTokens: outcome.usage.outputTokens,
+          steps: outcome.steps,
         },
       };
     } finally {
@@ -469,5 +777,12 @@ export class DelegateTaskService {
         }
       }
     }
+  }
+
+  private findSpecialist(userId: string, botId: string) {
+    return this.prisma.bot.findFirst({
+      where: { id: botId, userId },
+      select: TURN_BOT_SELECT,
+    });
   }
 }
