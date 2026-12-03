@@ -19,12 +19,16 @@ import { memoryTools } from '../src/agent/memory-tools.js';
 import type { ToolDefinition as Tool } from '../src/agent/tool-contract.js';
 import type { ToolContext } from '../src/agent/tool-registry.js';
 import { MEMORY_DISTILL_WINDOW } from '../src/agent/agent-loop.config.js';
+import { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import {
+  MEMORY_DISTILL_MAX_CHARS,
   MemoryDistillService,
   type DistilledCandidate,
   type Extractor,
 } from '../src/memory/memory-distill.service.js';
 import { MemoryService, claimHashOf } from '../src/memory/memory.service.js';
+import { MessagesService } from '../src/messages/messages.service.js';
+import { TRANSCRIPT_SEARCH_MAX_CHARS } from '../src/messages/transcript-search.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
 
@@ -153,6 +157,25 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           'The other bot keeps its deploy notes in Notion.',
         );
       });
+
+      it('ranks all precise matches before applying the requested limit', async () => {
+        const b = await bot();
+        await prisma.memory.createMany({
+          data: Array.from({ length: 55 }, (_, index) => ({
+            userId: owner.userId,
+            botId: b.id,
+            kind: 'FACT',
+            source: 'TOLD',
+            text: `Archival schedule for fixture ${index}.`,
+          })),
+        });
+        const best = await fact('Archival schedule, archival schedule, archival schedule.', {
+          botId: b.id,
+        });
+        const hits = await memories.search(owner.userId, b.id, 'archival schedule', 50);
+        expect(hits).toHaveLength(50);
+        expect(hits[0]?.id).toBe(best.id);
+      });
     });
 
     describe('the tools', () => {
@@ -247,6 +270,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
               [
                 { text: 'Outages go to [[EMAIL_1]].', kind: 'RESOURCE', scope: 'workspace' },
                 { text: 'The deploy key is [[SECRET_1]].', kind: 'FACT', scope: 'workspace' },
+                { text: 'Use test card 4242 4242 4242 4242.', kind: 'FACT', scope: 'workspace' },
               ],
               seen,
             ),
@@ -263,6 +287,71 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           `Outages go to ops-${RUN_ID}@acme-example.com.`,
         ]);
         expect(stored[0]?.status).toBe('CANDIDATE');
+      });
+
+      it('projects public speech and redacts before clipping the transcript', async () => {
+        const b = await bot();
+        const marker = `boundary ${RUN_ID} `;
+        const oversized =
+          marker.padEnd(MEMORY_DISTILL_MAX_CHARS - 12, ' ') +
+          'sk-test-0123456789abcdefghijklmnopqrstuv';
+        await say(b.conversationId, [
+          oversized,
+          `<think>private reasoning ${RUN_ID}</think>Public reply ${RUN_ID}.`,
+          ...Array.from({ length: 14 }, (_, n) => `boundary line ${n} ${RUN_ID}`),
+        ]);
+        const seen: string[][] = [];
+        const service = distiller();
+        await service.sweep(() => Promise.resolve(extractor([], seen)));
+        await service.sweep(() => Promise.resolve(extractor([], seen)));
+        expect(seen[0]?.join('').length).toBeLessThanOrEqual(MEMORY_DISTILL_MAX_CHARS);
+        const transcript = seen.flat().join('\n');
+        expect(transcript).not.toContain('sk-test-');
+        expect(transcript).not.toContain('private reasoning');
+        expect(transcript).toContain(`Public reply ${RUN_ID}.`);
+      });
+
+      it('discards an extraction when a source is deleted and forgets a saved candidate by source', async () => {
+        const b = await bot();
+        await say(
+          b.conversationId,
+          Array.from({ length: 9 }, (_, n) => `source ${n} ${RUN_ID}`),
+        );
+        const messages = new MessagesService(prisma, new TurnEventBus(prisma), memories);
+        const proposed = `Source reports go into ${RUN_ID}.`;
+        const service = distiller();
+        const propose: Extractor = async (window) => {
+          const source = window.find((m) => m.text === `source 0 ${RUN_ID}`);
+          if (source === undefined) return [];
+          await messages.deleteMessages(owner.userId, b.id, {
+            messageId: source.messageId,
+            forget: true,
+          });
+          return [{ text: proposed, kind: 'FACT', scope: 'bot', messageId: source.messageId }];
+        };
+        await service.sweep(() => Promise.resolve(propose));
+        expect(await prisma.memory.count({ where: { userId: owner.userId, text: proposed } })).toBe(
+          0,
+        );
+        await service.sweep(() =>
+          Promise.resolve(async (window) => {
+            const source = window.find((m) => m.text === `source 1 ${RUN_ID}`);
+            return source === undefined
+              ? []
+              : [{ text: proposed, kind: 'FACT', scope: 'bot', messageId: source.messageId }];
+          }),
+        );
+        const saved = await prisma.memory.findFirstOrThrow({
+          where: { userId: owner.userId, text: proposed },
+        });
+        expect(saved.messageId).not.toBeNull();
+        await messages.deleteMessages(owner.userId, b.id, {
+          messageId: saved.messageId!,
+          forget: true,
+        });
+        expect(await prisma.memory.findUnique({ where: { id: saved.id } })).toMatchObject({
+          status: 'FORGOTTEN',
+        });
       });
 
       it('respects a fact the user erased from that bot alone', async () => {
@@ -330,6 +419,21 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       });
       const hits = await memories.searchTranscript(owner.userId, b.id, `${RUN_ID} hostname`);
       expect(hits.map((hit) => hit.excerpt).join(' ')).toContain(RUN_ID);
+    });
+
+    it('searches the beginning of an oversized latest message', async () => {
+      const b = await bot();
+      const marker = 'Oversized fixture heading';
+      await prisma.message.create({
+        data: {
+          conversationId: b.conversationId,
+          author: 'USER',
+          content: marker.padEnd(TRANSCRIPT_SEARCH_MAX_CHARS + 1, ' '),
+        },
+      });
+      const hits = await memories.searchTranscript(owner.userId, b.id, 'oversized fixture');
+      expect(hits).toHaveLength(1);
+      expect(hits[0]?.excerpt).toContain('<<Oversized>>');
     });
   },
 );

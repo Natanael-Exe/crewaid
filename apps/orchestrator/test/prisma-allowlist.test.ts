@@ -7916,14 +7916,24 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
       'CC-38: the window to distil, by the conversationId of the bot being swept. No principal — see the bot.findMany entry.',
   },
   {
-    file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
-    scope: 'MemoryDistillService.distillOne',
+    file: 'apps/orchestrator/src/memory/memory.service.ts',
+    scope: 'lockMemoryDistillation',
     receiver: 'tx',
     model: '$client',
     operation: '$executeRaw',
     policy: 'exempt',
     reason:
-      "CC-38: pg_advisory_xact_lock only, keyed by the owner's hash. Touches no table; serialises one owner's distillation writes between orchestrator processes (D-251).",
+      "Advisory lock only, keyed by the owner's hash. Serializes distillation commits with erasures and other extracts for the same owner.",
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
+    scope: 'MemoryDistillService.distillOne',
+    receiver: 'tx',
+    model: 'message',
+    operation: 'count',
+    policy: 'exempt',
+    reason:
+      'Checks whether any source message was deleted during extraction, scoped to the conversation and fetched message IDs of the bot being swept.',
   },
   {
     file: 'apps/orchestrator/src/memory/memory-distill.service.ts',

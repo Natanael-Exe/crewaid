@@ -267,11 +267,9 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             // A new fact often contradicts an old one rather than adding to
             // it ("deploys run on Tuesdays" beside "...on Fridays"). Shown,
             // never decided: similar text is just as often two true facts.
-            const conflicts = await memories.conflictsWith(
-              context.userId,
-              { botId, groupId },
-              claim,
-            );
+            const conflicts = await memories
+              .conflictsWith(context.userId, { botId, groupId }, claim)
+              .catch(() => []);
             if (conflicts.length === 0) return `Remembered: ${claim}`;
             return (
               `Remembered: ${claim}\n\nThese memories say something similar and may now be out ` +

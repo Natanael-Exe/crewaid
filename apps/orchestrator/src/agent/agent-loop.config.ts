@@ -181,8 +181,8 @@ export function readHistoryMessages(raw: string | undefined): number {
  * is useful. `AGENT_HISTORY_MESSAGES` is still the knob for that.
  */
 /**
- * How often the extraction sweep runs. **0 disables it, and 0
- * is the default.**
+ * How often the extraction sweep runs. **The default is five minutes.**
+ * Set the interval to 0 to disable it.
  *
  * Shipped off until D-251, and not out of caution about cost. D-064 puts
  * `remember` and `forget` on the `ask` fallthrough, so the operator was

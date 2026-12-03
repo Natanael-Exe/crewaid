@@ -85,9 +85,13 @@ export async function searchTranscripts(
     const raw = message.content.replaceAll('\u0000', '');
     const clean = message.author === 'BOT' ? projectPublicSpeech(raw) : raw;
     if (clean.trim() === '') continue;
-    if (chars + clean.length > TRANSCRIPT_SEARCH_MAX_CHARS) break;
-    searchable.push({ message, content: clean });
-    chars += clean.length;
+    const remaining = TRANSCRIPT_SEARCH_MAX_CHARS - chars;
+    if (remaining === 0) break;
+    // An oversized newest message can still be searched up to the bound.
+    if (searchable.length > 0 && clean.length > remaining) break;
+    const content = clean.slice(0, remaining);
+    searchable.push({ message, content });
+    chars += content.length;
   }
   if (searchable.length === 0) return [];
 
@@ -110,7 +114,7 @@ export async function searchTranscripts(
   if (ranked.length === 0) {
     ranked = await prisma.$queryRaw<{ position: bigint; excerpt: string; rank: number }[]>`
       WITH any_terms AS (
-        SELECT string_agg(lexeme, ' | ')::tsquery AS query
+        SELECT string_agg(quote_literal(lexeme), ' | ')::tsquery AS query
         FROM unnest(to_tsvector('english', ${query})) AS l(lexeme)
       )
       SELECT t.position,

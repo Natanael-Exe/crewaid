@@ -7,6 +7,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { projectPublicSpeech } from '@crewaid/shared';
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
@@ -18,7 +19,12 @@ import { askModelText } from '../models/text-call.js';
 import { answerInstructions, parseJsonAnswer } from '../models/structured-answer.js';
 import { PrivacyVault } from '../agent/execution/privacy-vault.js';
 import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
-import { claimHashOf, normalizeClaim } from './memory.service.js';
+import {
+  claimHashOf,
+  lockMemoryDistillation,
+  MEMORY_FACT_MAX_CHARS,
+  normalizeClaim,
+} from './memory.service.js';
 import {
   MEMORY_DISTILL_WINDOW,
   readMemoryDistillIntervalMs,
@@ -73,15 +79,6 @@ const SENSITIVE_TOKEN = /\[\[(?:SECRET|OTP|CARD|SSN)_T?\d+(?::[^\]\s]{1,80})?\]\
 export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(MemoryDistillService.name);
 
-  /**
-   * Unique among the four this database takes: 5_390_031 (attachment
-   * capacity), 5_390_039 (sandbox admission), 5_390_040 (workspace retention).
-   * Taken with the OWNER's hash as its second key: one lock per user, because
-   * a workspace fact is shared by every bot that user has, and two bots'
-   * passes deduplicating it at once would each find nothing and both insert.
-   */
-  private static readonly SWEEP_LOCK_KEY = 5_390_041;
-
   private readonly intervalMs: number;
   private readonly minMessages: number;
   private timer: NodeJS.Timeout | null = null;
@@ -123,7 +120,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
     this.timer = setInterval(() => {
       void this.sweep(async (userId) =>
         modelExtractor(await this.models.resolveUtility(userId), this.telemetry),
-      );
+      ).catch(() => this.logger.warn('could not run memory distillation sweep'));
     }, this.intervalMs).unref();
     this.logger.log(`memory distillation every ${this.intervalMs}ms`);
   }
@@ -246,28 +243,38 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
       take: MEMORY_DISTILL_WINDOW,
       select: { id: true, author: true, content: true, createdAt: true, sequence: true },
     });
-    // Bounded by characters as well as messages: twenty long messages are a
-    // prompt no extraction needs. The watermark advances only through what was
-    // read, so the rest is the next window rather than skipped.
-    const window: typeof fetched = [];
+    // Project what was actually said and redact before clipping. A credential
+    // straddling the character limit may be undetectable once cut in half.
+    const vault = new PrivacyVault();
+    const window: DistillMessage[] = [];
+    let last: (typeof fetched)[number] | undefined;
     let chars = 0;
     for (const message of fetched) {
-      if (window.length > 0 && chars + message.content.length > MEMORY_DISTILL_MAX_CHARS) break;
-      window.push(message);
-      chars += message.content.length;
+      const spoken = (
+        message.author === 'BOT' ? projectPublicSpeech(message.content) : message.content
+      ).trim();
+      if (spoken !== '') {
+        const redacted = vault.redactText(spoken);
+        if (window.length > 0 && chars + redacted.length > MEMORY_DISTILL_MAX_CHARS) break;
+        const text =
+          redacted.length <= MEMORY_DISTILL_MAX_CHARS
+            ? redacted
+            : redacted
+                .slice(0, MEMORY_DISTILL_MAX_CHARS)
+                .replace(/\[\[(?:EMAIL|PHONE|CARD|SSN|OTP|SECRET)_[^\]\n]*\]?$/, '');
+        window.push({
+          messageId: message.id,
+          author: message.author === 'USER' ? 'user' : 'assistant',
+          text,
+        });
+        chars += text.length;
+      }
+      last = message;
     }
-    const last = window[window.length - 1];
     if (last === undefined) return;
-
-    // The extraction model sees the transcript through the privacy vault: an
-    // email, key or card number in a conversation reaches it as a token.
-    const vault = new PrivacyVault();
-    const candidates = await extract(
-      window.map((m) => ({
-        author: m.author === 'USER' ? 'user' : 'assistant',
-        text: vault.redactText(m.content.slice(0, MEMORY_DISTILL_MAX_CHARS)),
-      })),
-    );
+    const candidates = window.length === 0 ? [] : await extract(window);
+    const sources = new Set(window.map((m) => m.messageId));
+    const through = last;
 
     // Everything from here runs under the owner's lock, and re-reads the
     // watermark inside it.
@@ -285,12 +292,19 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
     // dedupe below. A watermark advanced FIRST would skip the window entirely
     // and lose the only chance to notice what was in it.
     await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${MemoryDistillService.SWEEP_LOCK_KEY}::int, hashtext(${bot.userId}))`;
+      await lockMemoryDistillation(tx, bot.userId);
       const current = await tx.memoryDistillation.findUnique({
         where: { botId: bot.botId },
         select: { throughSequence: true },
       });
-      if (current?.throughSequence != null && current.throughSequence >= last.sequence) return;
+      if (current?.throughSequence != null && current.throughSequence >= through.sequence) return;
+      if (sources.size > 0) {
+        const remaining = await tx.message.count({
+          where: { conversationId: conversation.id, id: { in: [...sources] } },
+        });
+        // Discard an extraction if a delete changed its input while the model ran.
+        if (remaining !== sources.size) return;
+      }
 
       let written = 0;
       for (const candidate of candidates) {
@@ -299,7 +313,14 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         const proposed = candidate.text.trim();
         if (proposed === '' || SENSITIVE_TOKEN.test(proposed)) continue;
         const text = vault.resolveText(proposed).trim();
-        if (text === '') continue;
+        if (
+          text === '' ||
+          text.length > MEMORY_FACT_MAX_CHARS ||
+          SENSITIVE_TOKEN.test(new PrivacyVault().redactText(text))
+        )
+          continue;
+        const messageId = candidate.messageId ?? window[window.length - 1]?.messageId;
+        if (messageId === undefined || !sources.has(messageId)) continue;
         const scopeBotId = candidate.scope === 'bot' ? bot.botId : null;
         const hash = claimHashOf(text);
 
@@ -331,7 +352,10 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
             groupId: null,
             OR: [{ botId: null }, { botId: bot.botId }],
             status: { in: ['ACTIVE', 'CANDIDATE'] },
-            AND: [{ OR: [{ claimHash: hash }, { claimHash: null }] }],
+            AND: [
+              { OR: [{ claimHash: hash }, { claimHash: null }] },
+              { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+            ],
           },
           select: { text: true },
         });
@@ -352,7 +376,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
             status: 'CANDIDATE',
             text,
             claimHash: hash,
-            messageId: candidate.messageId ?? null,
+            messageId,
           },
         });
         written += 1;
@@ -362,15 +386,15 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         where: { botId: bot.botId },
         create: {
           botId: bot.botId,
-          throughMessageId: last.id,
-          throughCreatedAt: last.createdAt,
-          throughSequence: last.sequence,
+          throughMessageId: through.id,
+          throughCreatedAt: through.createdAt,
+          throughSequence: through.sequence,
           candidatesWritten: written,
         },
         update: {
-          throughMessageId: last.id,
-          throughCreatedAt: last.createdAt,
-          throughSequence: last.sequence,
+          throughMessageId: through.id,
+          throughCreatedAt: through.createdAt,
+          throughSequence: through.sequence,
           lastRunAt: new Date(),
           candidatesWritten: { increment: written },
         },
@@ -387,9 +411,13 @@ export interface DistilledCandidate {
   readonly messageId?: string | null;
 }
 
-export type Extractor = (
-  window: ReadonlyArray<{ author: 'user' | 'assistant'; text: string }>,
-) => Promise<DistilledCandidate[]>;
+interface DistillMessage {
+  readonly messageId: string;
+  readonly author: 'user' | 'assistant';
+  readonly text: string;
+}
+
+export type Extractor = (window: readonly DistillMessage[]) => Promise<DistilledCandidate[]>;
 
 /**
  * An extractor for one owner's bots.
@@ -410,9 +438,10 @@ const CandidateSchema = z.object({
   facts: z
     .array(
       z.object({
-        text: z.string().max(300),
+        text: z.string().max(MEMORY_FACT_MAX_CHARS),
         kind: z.enum(['PREFERENCE', 'CONVENTION', 'FACT', 'DECISION', 'RESOURCE']),
         scope: z.enum(['workspace', 'bot']),
+        sourceMessage: z.number().int().positive(),
       }),
     )
     .max(5),
@@ -435,7 +464,7 @@ export function modelExtractor(
   telemetry?: AiTelemetrySink,
 ): Extractor {
   return async (window) => {
-    const transcript = window.map((m) => `${m.author}: ${m.text}`).join('\n');
+    const transcript = window.map((m, index) => `${index + 1}. ${m.author}: ${m.text}`).join('\n');
     const started = Date.now();
     // Recorded with usage unknown: this plain-text call does not report it,
     // and an unknown must never read as a measured zero.
@@ -477,7 +506,8 @@ export function modelExtractor(
           'anything about the current state of a task. It is normal and correct to return an ' +
           'empty list.\n\n' +
           'Mark a fact `workspace` when it is true no matter which assistant is asked, and `bot` ' +
-          'when it is about this assistant’s own role.\n\n' +
+          'when it is about this assistant’s own role. Set `sourceMessage` to the number of ' +
+          'the message that establishes each fact.\n\n' +
           `---\n${transcript}\n---`,
       });
       record('success');
@@ -489,6 +519,9 @@ export function modelExtractor(
     if (!parsed.ok) throw new Error(`memory distillation was unreadable: ${parsed.problem}`);
     const shape = CandidateSchema.safeParse(parsed.value);
     if (!shape.success) throw new Error('memory distillation did not match the requested shape');
-    return shape.data.facts.map((f) => ({ text: f.text, kind: f.kind, scope: f.scope }));
+    return shape.data.facts.flatMap(({ sourceMessage, ...fact }) => {
+      const source = window[sourceMessage - 1];
+      return source === undefined ? [] : [{ ...fact, messageId: source.messageId }];
+    });
   };
 }

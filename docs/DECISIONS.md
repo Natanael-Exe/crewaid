@@ -10585,6 +10585,7 @@ Phase 3 / PR 3.1. Everything runs on stock Postgres 16; the migration (`20261204
   - Each extraction is held to 60 seconds and 24,000 characters, and is reported as an `AiTelemetryEvent`.
   - The window follows `MemoryDistillation.throughSequence` instead of `createdAt`, which skipped a message sharing a millisecond with the window's end.
   - Dedupe, writes and watermark run under one per-owner advisory lock, which re-reads the watermark, so two replicas never insert the same fact.
+  - Each candidate cites its source message. A deletion with **Forget** can erase it, and deleting a message while extraction is running discards the result for that window.
   - A bot-private erasure now blocks a bot-scoped candidate.
   - Which bots are due is one SQL statement instead of a count per bot.
   - A user with no model set up is skipped quietly.

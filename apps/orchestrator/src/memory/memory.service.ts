@@ -79,6 +79,11 @@ export function claimHashOf(text: string): string {
   return createHash('sha256').update(normalizeClaim(text)).digest('hex');
 }
 
+/** Serializes extraction commits with other extracts and erasures by this owner. */
+export async function lockMemoryDistillation(tx: Prisma.TransactionClient, userId: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(5390041::int, hashtext(${userId}))`;
+}
+
 /**
  * Postgres's unique-violation code, as Prisma reports it.
  *
@@ -263,31 +268,43 @@ export class MemoryService {
     // reason not to, in a file where the R7 audit turns on nothing reaching
     // this SQL except through a placeholder.
     const bounded = Math.max(1, Math.min(50, Math.trunc(limit)));
+    const pool = Math.max(FUSION_POOL, bounded);
     const groupScope = groupId !== undefined && groupId !== null && groupId !== '' ? groupId : null;
 
     const strict = await this.prisma.$queryRaw<FusionRow[]>`
-      SELECT id, "botId", "groupId", "authorBotId", kind, source, status, text, detail,
-             confirmations, "sourceRef", "createdAt", "lastUsedAt", "expiresAt", "updatedAt",
-             CASE WHEN to_tsvector('english', "text") @@ english.q
-                  THEN ts_rank_cd(to_tsvector('english', "text"), english.q) END AS "englishRank",
-             CASE WHEN to_tsvector('simple', "text") @@ simple.q
-                  THEN ts_rank_cd(to_tsvector('simple', "text"), simple.q) END AS "simpleRank"
-      FROM "Memory",
-           websearch_to_tsquery('english', ${trimmed}) AS english(q),
-           websearch_to_tsquery('simple', ${trimmed}) AS simple(q)
-      WHERE "userId" = ${userId}
-        AND (
-          ("botId" IS NULL AND "groupId" IS NULL)
-          OR "botId" = ${botId}
-          OR (${groupScope}::text IS NOT NULL AND "groupId" = ${groupScope})
-        )
-        AND status IN ('ACTIVE', 'CANDIDATE')
-        AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
-        AND (to_tsvector('english', "text") @@ english.q OR to_tsvector('simple', "text") @@ simple.q)
-      LIMIT ${FUSION_POOL * 2}
+      WITH matched AS (
+        SELECT id, "botId", "groupId", "authorBotId", kind, source, status, text, detail,
+               confirmations, "sourceRef", "createdAt", "lastUsedAt", "expiresAt", "updatedAt",
+               CASE WHEN to_tsvector('english', "text") @@ english.q
+                    THEN ts_rank_cd(to_tsvector('english', "text"), english.q) END AS "englishRank",
+               CASE WHEN to_tsvector('simple', "text") @@ simple.q
+                    THEN ts_rank_cd(to_tsvector('simple', "text"), simple.q) END AS "simpleRank"
+        FROM "Memory",
+             websearch_to_tsquery('english', ${trimmed}) AS english(q),
+             websearch_to_tsquery('simple', ${trimmed}) AS simple(q)
+        WHERE "userId" = ${userId}
+          AND (
+            ("botId" IS NULL AND "groupId" IS NULL)
+            OR "botId" = ${botId}
+            OR (${groupScope}::text IS NOT NULL AND "groupId" = ${groupScope})
+          )
+          AND status IN ('ACTIVE', 'CANDIDATE')
+          AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
+          AND (to_tsvector('english', "text") @@ english.q OR to_tsvector('simple', "text") @@ simple.q)
+      )
+      (SELECT * FROM matched WHERE "englishRank" IS NOT NULL
+       ORDER BY "englishRank" DESC, confirmations DESC, "updatedAt" DESC, id COLLATE "C"
+       LIMIT ${pool})
+      UNION
+      (SELECT * FROM matched WHERE "simpleRank" IS NOT NULL
+       ORDER BY "simpleRank" DESC, confirmations DESC, "updatedAt" DESC, id COLLATE "C"
+       LIMIT ${pool})
     `;
     if (strict.length > 0) {
-      return fuse([rankedBy(strict, 'englishRank'), rankedBy(strict, 'simpleRank')], bounded);
+      return fuse(
+        [rankedBy(strict, 'englishRank', pool), rankedBy(strict, 'simpleRank', pool)],
+        bounded,
+      );
     }
 
     // The ANY fallback, and why it is a fallback
@@ -322,7 +339,7 @@ export class MemoryService {
     const [anyTerm, fuzzy] = await Promise.all([
       this.prisma.$queryRaw<FusionRow[]>`
         WITH any_terms AS (
-          SELECT string_agg(lexeme, ' | ')::tsquery AS q
+          SELECT string_agg(quote_literal(lexeme), ' | ')::tsquery AS q
           FROM unnest(to_tsvector('english', ${trimmed})) AS t(lexeme)
         )
         SELECT m.id, m."botId", m."groupId", m."authorBotId", m.kind, m.source, m.status, m.text,
@@ -339,8 +356,8 @@ export class MemoryService {
           AND m.status IN ('ACTIVE', 'CANDIDATE')
           AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
           AND to_tsvector('english', m."text") @@ any_terms.q
-        ORDER BY "englishRank" DESC, m.confirmations DESC, m."updatedAt" DESC
-        LIMIT ${FUSION_POOL}
+        ORDER BY "englishRank" DESC, m.confirmations DESC, m."updatedAt" DESC, m.id COLLATE "C"
+        LIMIT ${pool}
       `,
       // Not index-assisted, deliberately: the trigram operators take their
       // threshold from a session setting, and a per-user scan is bounded by
@@ -361,8 +378,8 @@ export class MemoryService {
           AND status IN ('ACTIVE', 'CANDIDATE')
           AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
           AND memory_word_similarity(${trimmed}::text, "text") >= ${MEMORY_FUZZY_FLOOR}
-        ORDER BY similarity DESC, confirmations DESC, "updatedAt" DESC
-        LIMIT ${FUSION_POOL}
+        ORDER BY similarity DESC, confirmations DESC, "updatedAt" DESC, id COLLATE "C"
+        LIMIT ${pool}
       `,
     ]);
     // The ANY list comes first, so it wins a tie at equal fused score: a
@@ -783,6 +800,7 @@ export class MemoryService {
   ): Promise<void> {
     const claimHash = claimHashOf(memory.text);
     await this.prisma.$transaction(async (tx) => {
+      await lockMemoryDistillation(tx, userId);
       await tx.memory.update({
         where: { id: memory.id },
         data: { status: 'FORGOTTEN', supersededAt: new Date() },
@@ -805,6 +823,7 @@ export class MemoryService {
   /** Direct user corrections preserve scope and suppress re-extraction of the old claim. */
   async editOwned(userId: string, id: string, text: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      await lockMemoryDistillation(tx, userId);
       const old = await tx.memory.findFirst({
         where: { userId, id, status: { in: ['ACTIVE', 'CANDIDATE'] } },
       });
@@ -838,6 +857,7 @@ export class MemoryService {
 
   async forgetOwned(userId: string, id: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      await lockMemoryDistillation(tx, userId);
       const memory = await tx.memory.findFirst({ where: { id, userId } });
       if (!memory) throw new NotFoundException('Memory not found.');
       await tx.memory.update({
@@ -898,15 +918,21 @@ type FusionRow = Omit<MemorySearchHit, 'rank' | 'similarity'> & {
 };
 
 /** The rows `column` matched, best first; ties go to confirmations, then recency. */
-function rankedBy(rows: readonly FusionRow[], column: 'englishRank' | 'simpleRank'): FusionRow[] {
+function rankedBy(
+  rows: readonly FusionRow[],
+  column: 'englishRank' | 'simpleRank',
+  limit: number,
+): FusionRow[] {
   return rows
     .filter((row) => row[column] !== null && row[column] !== undefined)
     .sort(
       (a, b) =>
         (b[column] ?? 0) - (a[column] ?? 0) ||
         b.confirmations - a.confirmations ||
-        b.updatedAt.getTime() - a.updatedAt.getTime(),
-    );
+        b.updatedAt.getTime() - a.updatedAt.getTime() ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    )
+    .slice(0, limit);
 }
 
 /**
