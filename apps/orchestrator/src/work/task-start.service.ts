@@ -1,6 +1,12 @@
-import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
-import { startBriefClosing, type StartTaskResponse } from '@crewaid/shared';
+import { BotWorkTriggersSchema, startBriefClosing, type StartTaskResponse } from '@crewaid/shared';
 import { triggerRowColumns } from '../agent/persistence/transcript.js';
 import { TanStackTurns } from '../agent/tanstack-turns.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
@@ -36,9 +42,10 @@ type Claimed = { readonly messageId: string; readonly fresh: boolean };
  * system prompt, so the cached prefix is unchanged by it.
  */
 @Injectable()
-export class TaskStartService {
+export class TaskStartService implements OnModuleInit, OnModuleDestroy {
   /** In-process single flight per brief: a dispatch in progress is not repeated. */
   private readonly dispatching = new Map<string, Promise<void>>();
+  private readonly unsubscribers: Array<() => void> = [];
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -47,6 +54,54 @@ export class TaskStartService {
     @Inject(WorkEvents) private readonly events: WorkEvents,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
   ) {}
+
+  onModuleInit(): void {
+    const unsubSeries = this.events.onSeriesFired?.((event) => {
+      if (!event.autoStart || event.assigneeBotId === null) return;
+      const startKey = `series:${event.seriesId}:${event.occursAt.toISOString()}`;
+      void this.start(event.userId, event.taskId, startKey).catch((error: unknown) => {
+        this.logger.warn('task.series.autostart.failed', {
+          seriesId: event.seriesId,
+          taskId: event.taskId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      });
+    });
+    // A bot is never woken for its own change: it already knows, and a bot
+    // that assigns itself work or resumes its own blocked task would otherwise
+    // get a second turn about what it just did.
+    const unsubAssigned = this.events.onTaskAssigned?.((event) => {
+      if (event.actorBotId === event.assigneeBotId) return;
+      void this.wakeForTrigger(
+        event.userId,
+        event.assigneeBotId,
+        event.taskId,
+        'onAssigned',
+        `[System Event] Task assigned to you: "${event.title}" (taskId: ${event.taskId}). Call task_read to inspect the brief and decide next steps.`,
+      );
+    });
+    const unsubUnblocked = this.events.onTaskUnblocked?.((event) => {
+      if (event.actorBotId === event.assigneeBotId) return;
+      const noteLine =
+        event.note !== undefined && event.note.trim() !== ''
+          ? `\nUser note: ${event.note.trim()}`
+          : '';
+      void this.wakeForTrigger(
+        event.userId,
+        event.assigneeBotId,
+        event.taskId,
+        'onUnblocked',
+        `[System Event] Blocked task updated: "${event.title}" (taskId: ${event.taskId}).${noteLine}\nCall task_read to inspect and continue.`,
+      );
+    });
+    for (const unsub of [unsubSeries, unsubAssigned, unsubUnblocked]) {
+      if (unsub !== undefined) this.unsubscribers.push(unsub);
+    }
+  }
+
+  onModuleDestroy(): void {
+    for (const unsub of this.unsubscribers.splice(0)) unsub();
+  }
 
   async start(userId: string, taskId: string, startKey: string): Promise<StartTaskResponse> {
     const claimed = await this.prisma.$transaction((tx) =>
@@ -90,6 +145,10 @@ export class TaskStartService {
     let recovered = 0;
     for (const event of started) {
       if (event.messageId === null || event.message === null) continue;
+      // A later turn counts as well as the brief's own: a brief that arrived
+      // while the bot was busy is answered by whichever run settlement folds
+      // it into (RunSettlementService), and that run has another trigger.
+      // Keying on the brief's own turn alone would run it again on every boot.
       const later = await this.prisma.agentTurn.count({
         where: {
           botId: event.message.conversation.botId,
@@ -288,5 +347,48 @@ export class TaskStartService {
   /** For tests and shutdown: resolves once every dispatch this process began has settled. */
   async settled(): Promise<void> {
     await Promise.all([...this.dispatching.values()]);
+  }
+
+  /** Wakes an assigned bot only when its opt-in `workTriggers` enables the event (D-249). */
+  private async wakeForTrigger(
+    userId: string,
+    botId: string,
+    taskId: string,
+    trigger: 'onAssigned' | 'onUnblocked',
+    text: string,
+  ): Promise<void> {
+    try {
+      const bot = await this.prisma.bot.findFirst({
+        where: { id: botId, userId },
+        select: { id: true, workTriggers: true, conversation: { select: { id: true } } },
+      });
+      if (bot === null) return;
+      const parsed = BotWorkTriggersSchema.safeParse(bot.workTriggers ?? {});
+      if (!parsed.success || parsed.data[trigger] !== true) return;
+      const conversationId =
+        bot.conversation?.id ??
+        (
+          await this.prisma.conversation.create({
+            data: { botId },
+            select: { id: true },
+          })
+        ).id;
+      const message = await this.prisma.message.create({
+        data: {
+          conversationId,
+          ...triggerRowColumns(botId, text),
+          taskId,
+        },
+      });
+      this.bus.emitCreated(botId, { ...message, attachments: [] });
+      this.dispatch(userId, message.id);
+    } catch (error) {
+      this.logger.warn('task.work_trigger.failed', {
+        botId,
+        taskId,
+        trigger,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }

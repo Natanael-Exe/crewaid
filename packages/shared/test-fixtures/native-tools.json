@@ -226,5 +226,29 @@
       "revision": "1"
     },
     "invalid": {}
+  },
+  "project_list": {
+    "valid": { "status": "ACTIVE" },
+    "invalid": { "status": "DELETED" }
+  },
+  "goal_list": {
+    "valid": { "status": "ACTIVE" },
+    "invalid": { "status": "INVALID" }
+  },
+  "goal_read": {
+    "valid": { "goalId": "goal_123" },
+    "invalid": {}
+  },
+  "goal_update": {
+    "valid": { "goalId": "goal_123", "status": "ACHIEVED" },
+    "invalid": { "goalId": "goal_123", "status": "DONE" }
+  },
+  "schedule_followup": {
+    "valid": { "delaySeconds": 300, "prompt": "Check deploy status." },
+    "invalid": { "prompt": "Missing delay and runAt" }
+  },
+  "cancel_followup": {
+    "valid": { "followupId": "fup_123" },
+    "invalid": { "followupId": "" }
   }
 }

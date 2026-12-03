@@ -23,6 +23,8 @@ import {
   BOT_GROUP_NAME_MAX,
   BotGroupSchema,
   BotSchema,
+  BotWebhookSchema,
+  BotWorkTriggersSchema,
   RoutineSchema,
   SandboxSchema,
   SkillSchema,
@@ -176,6 +178,8 @@ export const UpdateBotBodySchema = z
     groupId: CuidSchema.nullable(),
     /** the voice this bot speaks in, or null for the house voice. */
     voiceId: z.string().min(1).max(64).nullable(),
+    /** Opt-in Work reactivity switches (D-249). */
+    workTriggers: BotWorkTriggersSchema,
   })
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'at least one field must be provided');
@@ -1172,6 +1176,8 @@ export const CreateRoutineBodySchema = z
       .nullable()
       .optional(),
     prompt: z.string().nullish(),
+    preCheckPrompt: z.string().max(2000).nullish(),
+    silentOnNoAction: z.boolean().optional(),
     skillId: CuidSchema.nullish(),
     skillParams: JsonSchema.nullish(),
     enabled: z.boolean().optional(),
@@ -1194,6 +1200,8 @@ export const UpdateRoutineBodySchema = z
       .regex(/^\d{4}-\d{2}-\d{2}$/)
       .nullable(),
     prompt: z.string().nullable(),
+    preCheckPrompt: z.string().max(2000).nullable(),
+    silentOnNoAction: z.boolean(),
     skillId: CuidSchema.nullable(),
     skillParams: JsonSchema.nullable(),
     enabled: z.boolean(),
@@ -1212,6 +1220,50 @@ export const RoutineResponseSchema = RoutineSchema;
  */
 export const ListRoutinesResponseSchema = z.array(RoutineSchema);
 export type ListRoutinesResponse = z.infer<typeof ListRoutinesResponseSchema>;
+
+// Inbound Bot Webhooks (D-249)
+
+/** Matches `/hooks/:botId/:hookId` (with optional API prefix) — exact 2-segment public HMAC route. */
+const BOT_WEBHOOK_HOOK_RE = /^\/hooks\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})$/;
+
+export function matchBotWebhookHookPath(
+  pathname: string,
+): { readonly botId: string; readonly hookId: string } | null {
+  const stripped = pathname.startsWith(`${API_PREFIX}/`)
+    ? pathname.slice(API_PREFIX.length)
+    : pathname;
+  const match = BOT_WEBHOOK_HOOK_RE.exec(stripped);
+  if (match === null || match[1] === undefined || match[2] === undefined) return null;
+  return { botId: match[1], hookId: match[2] };
+}
+
+export const CreateBotWebhookBodySchema = z.object({
+  name: z.string().min(1).max(80),
+  promptTemplate: z.string().min(1).max(4000),
+  enabled: z.boolean().optional(),
+  rateLimitPerHour: z.number().int().min(1).max(1000).optional(),
+});
+export type CreateBotWebhookBody = z.infer<typeof CreateBotWebhookBodySchema>;
+
+export const UpdateBotWebhookBodySchema = z
+  .object({
+    name: z.string().min(1).max(80),
+    promptTemplate: z.string().min(1).max(4000),
+    enabled: z.boolean(),
+    rateLimitPerHour: z.number().int().min(1).max(1000),
+  })
+  .partial()
+  .refine((body) => Object.keys(body).length > 0, 'at least one field must be provided');
+export type UpdateBotWebhookBody = z.infer<typeof UpdateBotWebhookBodySchema>;
+
+export const CreateBotWebhookResponseSchema = BotWebhookSchema.extend({
+  /** Returned once on creation so the caller can configure HMAC-SHA256 signing. */
+  secret: z.string().min(1),
+});
+export type CreateBotWebhookResponse = z.infer<typeof CreateBotWebhookResponseSchema>;
+
+export const ListBotWebhooksResponseSchema = z.array(BotWebhookSchema);
+export type ListBotWebhooksResponse = z.infer<typeof ListBotWebhooksResponseSchema>;
 
 // Usage
 

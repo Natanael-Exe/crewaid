@@ -52,6 +52,11 @@ const EXEMPT: readonly Exemption[] = [
       'D-233: Telegram posts here, not a person. The id names a Telegram bot, not a Crewaid row, and the post is refused 401 unless its secret header matches the digest stored for that bot; the update is then resolved to its one owner by bot, Telegram user and chat.',
   },
   {
+    route: 'POST /hooks/:botId/:hookId',
+    reason:
+      'D-249: External services post here with an HMAC-SHA256 signature header rather than a user session. WebhooksService authenticates the raw body against the sealed secret bound to that hook and returns 401 for missing, disabled, or mis-signed hooks before touching bot state.',
+  },
+  {
     route: 'GET /templates/:id',
     reason:
       'D-229: a first-party catalog definition, identical for every authenticated account; no user-owned resource is addressed.',

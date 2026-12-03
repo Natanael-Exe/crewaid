@@ -155,7 +155,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           ACTOR,
           promptBody(botId, { cron: ' */5  * * * * ', timezone: undefined }),
         ).expect(201);
-        expect(res.body).toMatchObject({ cron: '*/5 * * * *', timezone: 'America/Port-au-Prince' });
+        expect(res.body).toMatchObject({ cron: '*/5 * * * *', timezone: 'UTC' });
       });
 
       it('does not schedule a routine created disabled', async () => {

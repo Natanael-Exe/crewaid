@@ -1,6 +1,16 @@
 import { HttpException, Inject, Injectable } from '@nestjs/common';
 import type { Prisma, Task, TaskStatus } from '@prisma/client';
-import { TaskStatusSchema, rankBetween, type Repeat, type UpdateTaskBody } from '@crewaid/shared';
+import {
+  CalendarDateSchema,
+  GoalStatusSchema,
+  ProjectStatusSchema,
+  TaskStatusSchema,
+  rankBetween,
+  type GoalStatus,
+  type ProjectStatus,
+  type Repeat,
+  type UpdateTaskBody,
+} from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { GoalsService } from './goals.service.js';
 import { ProjectsService } from './projects.service.js';
@@ -44,6 +54,7 @@ export type TaskCreateInput = {
   readonly goalId?: string | undefined;
   readonly parentId?: string | undefined;
   readonly assignee?: string | undefined;
+  readonly dueOn?: string | undefined;
   readonly after?: string | undefined;
   readonly repeat?: string | undefined;
 };
@@ -55,9 +66,27 @@ export type TaskUpdateInput = {
   readonly assignee?: string | null | undefined;
   readonly title?: string | undefined;
   readonly brief?: string | undefined;
+  readonly dueOn?: string | null | undefined;
   readonly projectId?: string | null | undefined;
   readonly goalId?: string | null | undefined;
   readonly repeat?: string | null | undefined;
+};
+
+export type GoalListInput = {
+  readonly status?: GoalStatus | undefined;
+  readonly projectId?: string | undefined;
+};
+
+export type GoalUpdateInput = {
+  readonly goalId: string;
+  readonly title?: string | undefined;
+  readonly outcome?: string | null | undefined;
+  readonly targetOn?: string | null | undefined;
+  readonly status?: GoalStatus | undefined;
+};
+
+export type ProjectListInput = {
+  readonly status?: ProjectStatus | undefined;
 };
 
 /** A tool's answer when it could not do what was asked, in words the model can act on. */
@@ -187,6 +216,7 @@ export class WorkToolsService {
   }
 
   async create(userId: string, actor: WorkActor, input: TaskCreateInput): Promise<string> {
+    const dueOn = input.dueOn === undefined ? undefined : this.calendarDate(input.dueOn, 'dueOn');
     const assignee =
       input.assignee === undefined ? null : await this.assigneeOf(userId, actor, input.assignee);
     const rank = input.after === undefined ? undefined : await this.rankAfter(userId, input.after);
@@ -197,6 +227,7 @@ export class WorkToolsService {
       ...(input.goalId !== undefined && { goalId: input.goalId }),
       ...(input.parentId !== undefined && { parentId: input.parentId }),
       ...(assignee !== null && { assigneeBotId: assignee }),
+      ...(dueOn !== undefined && { dueOn }),
       ...(rank !== undefined && { rank }),
       ...(input.repeat !== undefined && { repeat: parseRepeat(input.repeat) }),
     });
@@ -211,16 +242,20 @@ export class WorkToolsService {
     const task = await this.prisma.task.findFirst({ where: { id: input.taskId, userId } });
     if (task === null) throw new ToolRefusal(`There is no task ${JSON.stringify(input.taskId)}.`);
 
+    // Validate all inputs (status, dueOn, assignee, repeat) BEFORE committing any
+    // write so a bad repeat string never leaves a partial task update behind (D-249).
     const body: { -readonly [K in keyof UpdateTaskBody]: UpdateTaskBody[K] } = {};
     if (input.status !== undefined) body.status = this.status(input.status);
-    // The note on a move to BLOCKED is also the reason the card shows: one
-    // field on the definition instead of two (PRD-WORK the budget), and a
-    // blocked task's reason is exactly what that note says.
-    if (body.status === 'BLOCKED' && input.note !== undefined && input.note.trim() !== '') {
-      body.blockedReason = input.note.trim();
+    const trimmedNote = input.note?.trim() ?? '';
+    const noteIsBlockedReason = body.status === 'BLOCKED' && trimmedNote !== '';
+    if (noteIsBlockedReason) {
+      body.blockedReason = trimmedNote;
     }
     if (input.title !== undefined) body.title = input.title;
     if (input.brief !== undefined) body.brief = input.brief;
+    if (input.dueOn !== undefined) {
+      body.dueOn = input.dueOn === null ? null : this.calendarDate(input.dueOn, 'dueOn');
+    }
     if (input.projectId !== undefined) body.projectId = input.projectId;
     if (input.goalId !== undefined) body.goalId = input.goalId;
     if (input.assignee !== undefined) {
@@ -228,34 +263,116 @@ export class WorkToolsService {
         input.assignee === null ? null : await this.assigneeOf(userId, actor, input.assignee);
     }
 
+    let parsedRepeat: Repeat | null | undefined;
+    if (input.repeat !== undefined) {
+      if (task.seriesId === null)
+        throw new ToolRefusal('This task does not repeat; create a recurring task instead.');
+      parsedRepeat = input.repeat === null ? null : parseRepeat(input.repeat);
+    }
+
     const done: string[] = [];
     if (Object.keys(body).length > 0) {
       const card = await this.tasks.update(userId, actor, task.id, body);
       done.push(`Updated ${this.line(card, null)}.`);
     }
-    if (input.note !== undefined && input.note.trim() !== '') {
-      await this.tasks.addNote(userId, actor, task.id, input.note.trim());
+    // Avoid duplicating a BLOCKED note: `body.blockedReason` already records it on STATUS_CHANGED.
+    if (trimmedNote !== '' && !noteIsBlockedReason) {
+      await this.tasks.addNote(userId, actor, task.id, trimmedNote);
       done.push('Note added.');
     }
-    if (input.repeat !== undefined) {
-      if (task.seriesId === null)
-        throw new ToolRefusal('This task does not repeat; create a recurring task instead.');
-      const repeat = input.repeat === null ? null : parseRepeat(input.repeat);
+    if (input.repeat !== undefined && task.seriesId !== null) {
       await this.series.update(
         userId,
         task.seriesId,
-        repeat === null
+        parsedRepeat === null || parsedRepeat === undefined
           ? { enabled: false }
           : {
-              cron: repeat.cron,
-              timezone: repeat.timezone,
-              endsOn: repeat.endsOn ?? null,
+              cron: parsedRepeat.cron,
+              timezone: parsedRepeat.timezone,
+              endsOn: parsedRepeat.endsOn ?? null,
               enabled: true,
             },
       );
       done.push(input.repeat === null ? 'It will not repeat again.' : 'Its schedule changed.');
     }
     return done.length > 0 ? done.join(' ') : 'Nothing to change.';
+  }
+
+  async listProjects(userId: string, input: ProjectListInput): Promise<string> {
+    const status = input.status === undefined ? undefined : ProjectStatusSchema.parse(input.status);
+    const rows = await this.projects.list(userId, status === undefined ? {} : { status });
+    if (rows.length === 0) return 'No projects match.';
+    return rows
+      .map(
+        (p) =>
+          `${p.id} [${p.status}] ${p.name} · ${p.openTaskCount} open tasks · ${p.goalCount} goals`,
+      )
+      .join('\n');
+  }
+
+  async listGoals(userId: string, input: GoalListInput): Promise<string> {
+    const status = input.status === undefined ? undefined : GoalStatusSchema.parse(input.status);
+    const rows = await this.goals.list(userId, {
+      ...(status !== undefined && { status }),
+      ...(input.projectId !== undefined && { projectId: input.projectId }),
+    });
+    if (rows.length === 0) return 'No goals match.';
+    return rows
+      .map((g) =>
+        [
+          `${g.id} [${g.status}] ${g.title}`,
+          g.targetOn === null ? null : `target ${g.targetOn}`,
+          `${g.progress.done}/${g.progress.total} tasks`,
+        ]
+          .filter((part): part is string => part !== null)
+          .join(' · '),
+      )
+      .join('\n');
+  }
+
+  async readGoal(userId: string, goalId: string): Promise<string> {
+    const detail = await this.goals.get(userId, goalId);
+    const out = [
+      `${detail.id} [${detail.status}] ${detail.title}`,
+      [
+        detail.projectId === null ? null : `project ${detail.projectId}`,
+        detail.targetOn === null ? null : `target ${detail.targetOn}`,
+        `${detail.progress.done}/${detail.progress.total} tasks done`,
+      ]
+        .filter((part): part is string => part !== null)
+        .join(' · '),
+      '',
+      detail.outcome?.trim() || '(no outcome)',
+    ];
+    if (detail.tasks.length > 0) {
+      out.push('', 'Tasks:', ...detail.tasks.map((task) => this.line(task, null)));
+    }
+    if (detail.routines.length > 0) {
+      out.push(
+        '',
+        'Routines:',
+        ...detail.routines.map((r) => `${r.id} ${r.name} (${r.cron} ${r.timezone})`),
+      );
+    }
+    return out.join('\n');
+  }
+
+  async updateGoal(userId: string, input: GoalUpdateInput): Promise<string> {
+    const targetOn =
+      input.targetOn === undefined
+        ? undefined
+        : input.targetOn === null
+          ? null
+          : this.calendarDate(input.targetOn, 'targetOn');
+    const body = {
+      ...(input.title !== undefined && { title: input.title }),
+      ...(input.outcome !== undefined && { outcome: input.outcome }),
+      ...(targetOn !== undefined && { targetOn }),
+      ...(input.status !== undefined && { status: GoalStatusSchema.parse(input.status) }),
+    };
+    if (Object.keys(body).length === 0) return 'Nothing to change.';
+    const updated = await this.goals.update(userId, input.goalId, body);
+    return `Updated goal ${updated.id} [${updated.status}] ${updated.title}.`;
   }
 
   async createProject(
@@ -302,6 +419,14 @@ export class WorkToolsService {
     if (wanted === 'open') return [...OPEN_STATUSES];
     if (wanted === 'any') return [...TaskStatusSchema.options];
     return [this.status(wanted)];
+  }
+
+  private calendarDate(value: string, field: string): string {
+    const parsed = CalendarDateSchema.safeParse(value.trim());
+    if (!parsed.success) {
+      throw new ToolRefusal(`${field} must be YYYY-MM-DD, got ${JSON.stringify(value)}.`);
+    }
+    return parsed.data;
   }
 
   private status(value: string): TaskStatus {

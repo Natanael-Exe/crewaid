@@ -173,6 +173,15 @@ export class TasksService {
       return created;
     });
     this.announce(task, null);
+    if (task.assigneeBotId !== null) {
+      this.events.emitTaskAssigned?.({
+        userId,
+        taskId: task.id,
+        title: task.title,
+        assigneeBotId: task.assigneeBotId,
+        actorBotId: actor.kind === 'BOT' ? actor.botId : null,
+      });
+    }
     const [card] = await taskCards(this.prisma, userId, [task]);
     return { task: card ?? null, series: null };
   }
@@ -250,6 +259,29 @@ export class TasksService {
       return updated;
     });
     this.announce(task, before);
+    const prior = before as Task | null;
+    if (task.assigneeBotId !== null && task.assigneeBotId !== prior?.assigneeBotId) {
+      this.events.emitTaskAssigned?.({
+        userId,
+        taskId: task.id,
+        title: task.title,
+        assigneeBotId: task.assigneeBotId,
+        actorBotId: actor.kind === 'BOT' ? actor.botId : null,
+      });
+    }
+    if (
+      prior?.status === 'BLOCKED' &&
+      (task.status === 'TODO' || task.status === 'IN_PROGRESS') &&
+      task.assigneeBotId !== null
+    ) {
+      this.events.emitTaskUnblocked?.({
+        userId,
+        taskId: task.id,
+        title: task.title,
+        assigneeBotId: task.assigneeBotId,
+        actorBotId: actor.kind === 'BOT' ? actor.botId : null,
+      });
+    }
     const [card] = await taskCards(this.prisma, userId, [task]);
     if (card === undefined) throw new NotFoundException('Task not found');
     return card;
@@ -274,11 +306,22 @@ export class TasksService {
 
   /** `POST /tasks/:id/notes`, and a bot's `task_update({note})`. */
   async addNote(userId: string, actor: WorkActor, taskId: string, text: string) {
-    const event = await this.prisma.$transaction(async (tx) => {
-      await ownedTask(tx, userId, taskId);
-      return writeTaskEvent(tx, userId, taskId, actor, 'NOTE', { text });
+    const { event, task } = await this.prisma.$transaction(async (tx) => {
+      const owned = await ownedTask(tx, userId, taskId);
+      const written = await writeTaskEvent(tx, userId, taskId, actor, 'NOTE', { text });
+      return { event: written, task: owned };
     });
     this.events.task(userId, taskId);
+    if (actor.kind === 'USER' && task.status === 'BLOCKED' && task.assigneeBotId !== null) {
+      this.events.emitTaskUnblocked?.({
+        userId,
+        taskId: task.id,
+        title: task.title,
+        assigneeBotId: task.assigneeBotId,
+        actorBotId: null,
+        note: text,
+      });
+    }
     return event;
   }
 

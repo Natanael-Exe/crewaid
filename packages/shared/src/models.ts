@@ -81,6 +81,15 @@ export const AvatarShapeSchema = z.enum([
 ]);
 export type AvatarShape = z.infer<typeof AvatarShapeSchema>;
 
+/** Opt-in Work reactivity switches stored on `Bot.workTriggers` (D-249). */
+export const BotWorkTriggersSchema = z
+  .object({
+    onAssigned: z.boolean().optional(),
+    onUnblocked: z.boolean().optional(),
+  })
+  .strict();
+export type BotWorkTriggers = z.infer<typeof BotWorkTriggersSchema>;
+
 export const BotSchema = z.object({
   kind: z.enum(['STANDARD', 'MAIN']).default('STANDARD'),
   id: CuidSchema,
@@ -123,6 +132,8 @@ export const BotSchema = z.object({
   approvalMode: ApprovalModeSchema.default('AUTO'),
   /** This bot's voice on the server's current speech provider; null is that provider's house voice. */
   voiceId: z.string().min(1).max(64).nullable().default(null),
+  /** Opt-in Work reactivity switches (D-249). */
+  workTriggers: BotWorkTriggersSchema.optional(),
   /**
    * The computer this bot works on. Null means detached — a bot that
    * has never started, or one whose machine was deleted out from under it.
@@ -511,6 +522,10 @@ export const RoutineSchema = z
       .regex(/^\d{4}-\d{2}-\d{2}$/)
       .nullable(),
     prompt: z.string().nullable(),
+    /** Optional cheap utility-model pre-check prompt (D-249). */
+    preCheckPrompt: z.string().nullable().default(null),
+    /** When true, no-action ticks record SUCCEEDED without posting chat messages (D-249). */
+    silentOnNoAction: z.boolean().default(true),
     skillId: CuidSchema.nullable(),
     skillParams: JsonSchema.nullable(),
     enabled: z.boolean(),
@@ -526,3 +541,18 @@ export const RoutineSchema = z
     'exactly one of prompt or skillId must be set',
   );
 export type Routine = z.infer<typeof RoutineSchema>;
+
+/** Inbound signed webhook configuration for a bot (never includes signing secret material, D-249). */
+export const BotWebhookSchema = z.object({
+  id: CuidSchema,
+  userId: CuidSchema,
+  botId: CuidSchema,
+  name: z.string().min(1).max(80),
+  promptTemplate: z.string().min(1).max(4000),
+  enabled: z.boolean(),
+  rateLimitPerHour: z.number().int().min(1).max(1000),
+  lastFiredAt: DateTimeSchema.nullable(),
+  createdAt: DateTimeSchema,
+  updatedAt: DateTimeSchema,
+});
+export type BotWebhook = z.infer<typeof BotWebhookSchema>;

@@ -177,6 +177,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     // D-144: Ask for approval, Approve for me or Full access, per bot.
     'approvalMode',
     'pluginGrantRevision',
+    // D-249: opt-in Work reactivity switches.
+    'workTriggers',
     'createdAt',
     'updatedAt',
     // D-046: the computer this bot works on. §3 had a bare `sandbox Sandbox?`
@@ -618,6 +620,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'timezone',
     'endsOn',
     'prompt',
+    'preCheckPrompt',
+    'silentOnNoAction',
     'skillId',
     'skillParams',
     'enabled',
@@ -690,6 +694,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'timezone',
     'endsOn',
     'enabled',
+    'autoStart',
     'lastFiredAt',
     'origin',
     'createdAt',
@@ -906,6 +911,37 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'startedAt',
     'endedAt',
   ],
+  // D-249: event-driven proactivity tables.
+  BotFollowup: ['id', 'userId', 'botId', 'runAt', 'prompt', 'status', 'createdAt', 'firedAt'],
+  ManagedProcessWatch: [
+    'id',
+    'userId',
+    'botId',
+    'sandboxId',
+    'processId',
+    'command',
+    'notifyOnExit',
+    'status',
+    'exitCode',
+    'createdAt',
+    'exitedAt',
+  ],
+  BotWebhook: [
+    'id',
+    'userId',
+    'botId',
+    'name',
+    'secretCiphertext',
+    'secretHash',
+    'promptTemplate',
+    'enabled',
+    'rateLimitPerHour',
+    'rateWindowStartedAt',
+    'rateWindowCount',
+    'lastFiredAt',
+    'createdAt',
+    'updatedAt',
+  ],
 };
 
 /** PRD §3 enums, name → exact members in declaration order. */
@@ -991,6 +1027,8 @@ const EXPECTED_ENUMS: Record<string, readonly string[]> = {
   WorkflowChainStatus: ['ACTIVE', 'WRAPPING_UP', 'STOPPED', 'CLOSED'],
   BoardRevisionKind: ['INIT_SNAPSHOT', 'ADD', 'UPDATE', 'DELETE', 'RESTORE', 'EXTERNAL_EDIT'],
   LocalConnectorStatus: ['ONLINE', 'OFFLINE', 'REVOKED'],
+  FollowupStatus: ['PENDING', 'FIRED', 'CANCELLED'],
+  ProcessWatchStatus: ['ACTIVE', 'EXITED', 'STOPPED'],
 };
 
 /** Known model names, used to tell a relation field from a scalar one. */
@@ -1074,8 +1112,8 @@ describe('M0-03 — Prisma schema matches PRD §3 verbatim', () => {
       expect(sandbox).toMatch(/heightPx\s+Int\s+@default\(800\)/);
     });
 
-    it('keeps the Routine default timezone from §3', () => {
-      expect(blockOf('model', 'Routine')).toMatch(/@default\("America\/Port-au-Prince"\)/);
+    it('defaults Routine timezone to UTC (D-249)', () => {
+      expect(blockOf('model', 'Routine')).toMatch(/@default\("UTC"\)/);
     });
 
     it('cascades bot deletion into its sandbox (M2: destroy within 10s)', () => {

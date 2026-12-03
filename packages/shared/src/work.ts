@@ -240,6 +240,7 @@ export const TaskSeriesSchema = z.object({
   timezone: TimezoneSchema,
   endsOn: CalendarDateSchema.nullable(),
   enabled: z.boolean(),
+  autoStart: z.boolean().default(false),
   lastFiredAt: DateTimeSchema.nullable(),
   origin: TaskOriginSchema,
   createdAt: DateTimeSchema,
@@ -533,6 +534,8 @@ export const CreateTaskBodySchema = z.object({
   rank: RankSchema.optional(),
   /** Makes it a recurring task: a series, and its first occurrence when due. */
   repeat: RepeatSchema.optional(),
+  /** When true on a recurring task, automatically starts each new occurrence on its assignee (D-249). */
+  autoStart: z.boolean().optional(),
 });
 export type CreateTaskBody = z.infer<typeof CreateTaskBodySchema>;
 
@@ -635,6 +638,7 @@ export const UpdateTaskSeriesBodySchema = z
     timezone: TimezoneSchema,
     endsOn: CalendarDateSchema.nullable(),
     enabled: z.boolean(),
+    autoStart: z.boolean(),
   })
   .partial()
   .refine((body) => Object.keys(body).length > 0, 'at least one field must be provided');

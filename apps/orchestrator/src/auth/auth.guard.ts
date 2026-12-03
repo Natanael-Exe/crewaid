@@ -10,6 +10,7 @@ import {
   API_PREFIX,
   MCP_OAUTH_CALLBACK_PATH,
   TELEGRAM_MANAGER_WEBHOOK_PATH,
+  matchBotWebhookHookPath,
   telegramBotWebhookId,
   type Principal,
 } from '@crewaid/shared';
@@ -143,15 +144,18 @@ export class AuthGuard implements CanActivate {
       return true;
     }
 
-    // Telegram's two webhooks check their own secret header before reading
-    // anything. POST only, the manager path exactly, and a person's bot
-    // path as exactly one numeric segment: every other Telegram route, from
-    // status to Confirm, still needs a session.
+    // Telegram's two webhooks and signed per-bot inbound hooks check their own
+    // secret/HMAC header before reading anything. POST only, exact path shapes:
+    // every other route still needs an authenticated session.
     if (request.method === 'POST') {
       const route = pathname.startsWith(`${API_PREFIX}/`)
         ? pathname.slice(API_PREFIX.length)
         : pathname;
-      if (route === TELEGRAM_MANAGER_WEBHOOK_PATH || telegramBotWebhookId(route) !== null)
+      if (
+        route === TELEGRAM_MANAGER_WEBHOOK_PATH ||
+        telegramBotWebhookId(route) !== null ||
+        matchBotWebhookHookPath(route) !== null
+      )
         return true;
     }
 

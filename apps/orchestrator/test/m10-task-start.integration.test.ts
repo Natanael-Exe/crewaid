@@ -10,6 +10,7 @@ import {
 import type { ScriptPart as LanguageModelV4StreamPart } from './model-resolution-fake.js';
 import { CreateTaskResponseSchema, StartTaskResponseSchema } from '@crewaid/shared';
 
+import { triggerRowColumns } from '../src/agent/persistence/transcript.js';
 import { TanStackTurns } from '../src/agent/tanstack-turns.js';
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -247,6 +248,40 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('M10-BE-04 â€
     await starts.settled();
     expect(await turnsFor(messageId)).toHaveLength(1);
     expect(await briefsOf(task.id)).toHaveLength(1);
+  });
+
+  it('does not run a brief again at boot when a later turn already took it in', async () => {
+    const { task, bot } = await assignedTask();
+    const startTurn = vi
+      .spyOn(turns, 'startStored')
+      .mockRejectedValueOnce(new Error('bot was busy'));
+    const { messageId } = StartTaskResponseSchema.parse(
+      (await start(task.id, randomUUID()).expect(202)).body,
+    );
+    await starts.settled();
+    startTurn.mockRestore();
+
+    // The person wrote next, and that message's run folded the brief in: the
+    // run has its own trigger, not the brief.
+    const conversation = await prisma.conversation.findUniqueOrThrow({
+      where: { botId: bot.id },
+      select: { id: true },
+    });
+    const next = await prisma.message.create({
+      data: { conversationId: conversation.id, ...triggerRowColumns(bot.id, 'any news?') },
+    });
+    await prisma.agentTurn.create({
+      data: {
+        botId: bot.id,
+        conversationId: conversation.id,
+        triggerMessageId: next.id,
+        status: 'completed',
+      },
+    });
+
+    await starts.recoverPendingStarts();
+    await starts.settled();
+    expect(await turnsFor(messageId)).toHaveLength(0);
   });
 
   it('refuses what cannot start, and a key already used for another task', async () => {
