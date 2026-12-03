@@ -143,8 +143,10 @@ describe('validateCompiled — the §6 timing rule (M3-QA-03)', () => {
   it('accepts the waitFor predicate the rule demands', () => {
     const defects = defectsOf(
       answer({
+        // A whole module since D-252: the validator parses the script as the
+        // runner loads it, and the runner calls its default export.
         script:
-          'let last = await ctx.screenshot(); await ctx.waitFor(async () => { const next = await ctx.screenshot(); const done = last.equals(next); last = next; return done; }, 15000);',
+          'export default async function run(ctx) { let last = await ctx.screenshot(); await ctx.waitFor(async () => { const next = await ctx.screenshot(); const done = last.equals(next); last = next; return done; }, 15000); }',
       }),
     );
 
@@ -201,7 +203,8 @@ describe('validateCompiled — every defect in one verdict', () => {
     const defects = defectsOf(
       answer({
         name: 'SearchTheWeb',
-        script: 'await sleep(10); await new Promise((r) => setTimeout(r, 10));',
+        script:
+          'export default async function run(ctx) { await sleep(10); await new Promise((r) => setTimeout(r, 10)); }',
         params: [
           { name: 'query', type: 'string', description: 'dup', required: true },
           { name: 'query', type: 'string', description: 'dup', required: false },

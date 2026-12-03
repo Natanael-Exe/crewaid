@@ -1,10 +1,13 @@
 import {
   API_ROUTES,
+  SkillRevisionSchema,
   SkillWithSourceSchema,
   type Skill,
+  type SkillRevision,
   type UpdateSkillBody,
 } from '@crewaid/shared';
 import type { ApiClient } from './apiClient';
+import { ApiRequestError, normalizeApiFailure } from './apiError';
 
 /**
  * REST skill review routes.
@@ -17,7 +20,8 @@ import type { ApiClient } from './apiClient';
  * without a second read that could race the next edit;
  * - revise takes a plain-language change and answers the NEW version the
  * compiler wrote from it — the path an edit takes when the person does
- * not want to (or should not have to) read the script;
+ * not want to (or should not have to) read the script (the server runs it as
+ * a job since D-252; this call waits on the job);
  * - the discard answers nothing: the draft is gone, and the id the caller
  * sent is the only fact there was to learn;
  * - approve answers the same shape with `status` moved to `APPROVED` (a
@@ -51,23 +55,49 @@ export function updateSkill(
   });
 }
 
+/** How often a revision in flight is asked about. */
+const REVISION_POLL_MS = 1_500;
+/**
+ * How long the dialog waits for one. Two bounded compiler attempts are six
+ * minutes; the server reports a revision that outlived fifteen as FAILED.
+ */
+const REVISION_WAIT_MS = 16 * 60_000;
+
 /**
  * `POST /skills/:id/revise` — a change in plain language, compiled.
  *
- * A model call bounded by the same deadline a compile gets, so the caller
- * should expect the dialog to wait; the answer is the next version row, back
- * to `DRAFT` like every other model-written version.
+ * Since D-252 the route answers 202 with a revision and the compile runs as a
+ * job, so this polls the revision until it settles and then reads the version
+ * it wrote — the next version row, back to `DRAFT` like every other
+ * model-written version. The caller still sees one call that resolves to the
+ * new skill, so the dialog waits exactly as it did. A revision the compiler
+ * refused is a 400-shaped failure, which the dialog already words as "say it
+ * differently".
  */
-export function reviseSkill(
+export async function reviseSkill(
   client: ApiClient,
   skillId: string,
   instruction: string,
 ): Promise<Skill> {
-  return client.request(API_ROUTES.skills.revise, {
+  let revision: SkillRevision = await client.request(API_ROUTES.skills.revise, {
     params: { id: skillId },
     body: { instruction },
-    schema: SkillWithSourceSchema,
+    schema: SkillRevisionSchema,
   });
+  const deadline = Date.now() + REVISION_WAIT_MS;
+  while (revision.status === 'PENDING' || revision.status === 'RUNNING') {
+    if (Date.now() > deadline) throw new ApiRequestError(normalizeApiFailure(undefined));
+    await new Promise((resolve) => setTimeout(resolve, REVISION_POLL_MS));
+    revision = await client.request(API_ROUTES.skills.getRevision, {
+      params: { id: skillId, revisionId: revision.id },
+      schema: SkillRevisionSchema,
+    });
+  }
+  if (revision.status !== 'SUCCEEDED' || revision.resultSkillId === null) {
+    // The sentence is the server's, for logs; the dialog renders its own copy.
+    throw new ApiRequestError(normalizeApiFailure(400, revision.error ?? undefined));
+  }
+  return getSkill(client, revision.resultSkillId);
 }
 
 /** `DELETE /skills/:id` — throw a DRAFT away; 204, so there is nothing to parse. */

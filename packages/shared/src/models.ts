@@ -407,6 +407,24 @@ export const SkillRunSchema = z.object({
 });
 export type SkillRun = z.infer<typeof SkillRunSchema>;
 
+/**
+ * A plain-language revision in flight (D-252): what `POST /skills/:id/revise`
+ * answers (202) and `GET /skills/:id/revisions/:revisionId` reports. The
+ * compile behind it can take minutes, so the client holds this row and polls
+ * it, and opens `resultSkillId` — the new DRAFT version — once it SUCCEEDED.
+ * `error` is the operator sentence for a revision that FAILED.
+ */
+export const SkillRevisionSchema = z.object({
+  id: CuidSchema,
+  skillId: CuidSchema,
+  status: RunStatusSchema,
+  resultSkillId: CuidSchema.nullable(),
+  error: z.string().nullable(),
+  createdAt: DateTimeSchema,
+  endedAt: DateTimeSchema.nullable(),
+});
+export type SkillRevision = z.infer<typeof SkillRevisionSchema>;
+
 // Mcp
 
 export const McpServerSchema = z

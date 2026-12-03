@@ -33,7 +33,24 @@ import { resolveWorkspacePath } from './workspace-paths.js';
  * tool result the model can react to, not an exception". A DRAFT skill, a
  * name that is not there, a script that threw — the model can choose
  * differently when told, and cannot when the turn dies.
+ *
+ * The outcome is data (D-252)
+ *
+ * `{ status, result, logs, error }`: the script's return value is the point
+ * of running most skills (the total it read, the rows it scraped), and a
+ * prose summary that dropped it made the run's answer unreachable. The failed
+ * half keeps the error and the logs together, because that pair is what
+ * `revise_skill` repairs a skill from.
  */
+
+/** What one run came to, as the model reads it. */
+export interface SkillRunOutcome {
+  readonly status: string;
+  /** The script's return value as JSON carried it; null for a run that failed. */
+  readonly result: unknown;
+  readonly logs: string | null;
+  readonly error: string | null;
+}
 
 export interface SkillRunPort {
   runForBot(
@@ -43,7 +60,7 @@ export interface SkillRunPort {
     params: Record<string, unknown>,
     signal?: AbortSignal,
     permit?: (revision: string, params: unknown) => Promise<void>,
-  ): Promise<{ status: string; logs: string | null; error: string | null }>;
+  ): Promise<SkillRunOutcome>;
 }
 
 export interface AttachmentPort {
@@ -85,6 +102,19 @@ function shellQuote(value: string): string {
 /** Tool results are persisted verbatim; a whole log is not a tool result. */
 const MAX_LOG_CHARS = 4_000;
 
+/**
+ * The same bound for the run's value. The bridge allows a result up to
+ * 256 KB; past this the model gets the head of its JSON and a flag, which is
+ * enough to see the shape and ask for less.
+ */
+const MAX_RESULT_CHARS = 16_000;
+
+function boundedResult(result: unknown): { result: unknown; resultTruncated?: true } {
+  const encoded = JSON.stringify(result ?? null);
+  if (encoded.length <= MAX_RESULT_CHARS) return { result: result ?? null };
+  return { result: `${encoded.slice(0, MAX_RESULT_CHARS)}…`, resultTruncated: true };
+}
+
 export function skillTools(deps: {
   skills: SkillRunPort;
   attachments: AttachmentPort;
@@ -96,8 +126,9 @@ export function skillTools(deps: {
       build: (context: ToolContext) =>
         tool({
           description:
-            "Run one of this bot's approved skills by name. Only APPROVED skills are " +
-            'runnable — a skill still in draft cannot be run. Returns the run outcome.',
+            "Run one of this bot's approved skills by name (list_skills names them). Only " +
+            'APPROVED skills are runnable — a skill still in draft cannot be run. Returns ' +
+            '{ status, result, logs, error }: result is what the script returned.',
           inputSchema: NativeToolInputs.run_skill,
           execute: async (
             input: {
@@ -116,16 +147,21 @@ export function skillTools(deps: {
                 options.abortSignal,
                 context.policy?.skillPermit(options.toolCallId),
               );
-              const logs = (outcome.logs ?? '').slice(0, MAX_LOG_CHARS);
-              const truncated = (outcome.logs ?? '').length > MAX_LOG_CHARS ? ' …(truncated)' : '';
-              if (outcome.status === 'SUCCEEDED') {
-                return `${name} succeeded.${logs === '' ? '' : `\n${logs}${truncated}`}`;
-              }
+              const logs =
+                outcome.logs === null
+                  ? null
+                  : outcome.logs.length > MAX_LOG_CHARS
+                    ? `${outcome.logs.slice(0, MAX_LOG_CHARS)} …(truncated)`
+                    : outcome.logs;
               // The failure a skill reports is the interesting half of the
-              // result — the model can often fix the params and retry.
-              return `${name} ${outcome.status.toLowerCase()}: ${outcome.error ?? 'no reason given'}${
-                logs === '' ? '' : `\n${logs}${truncated}`
-              }`;
+              // result — the model can often fix the params and retry, or
+              // repair the script with revise_skill.
+              return {
+                status: outcome.status,
+                ...boundedResult(outcome.result),
+                logs,
+                error: outcome.error,
+              };
             } catch (error) {
               return failure('run_skill', error);
             }

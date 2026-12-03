@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, type Browser } from 'playwright-core';
 
-import { runSkill, type SkillHost } from './executor.js';
+import { clickAt, runSkill, type SkillHost } from './executor.js';
 import { createBrowserPage, type BrowserPage } from './browser.js';
 import { createDesktopHost } from './host.js';
 import type { SkillModule } from './index.js';
@@ -35,10 +35,21 @@ const USAGE = 'usage: runner.mjs <outcome-file>   (request JSON on stdin)';
 export interface SkillRunRequest {
   readonly script: string;
   readonly params: unknown;
+  /**
+   * The bridge's bearer token for this run (D-252), bound to this run's seat
+   * and good for one call: starting that seat's browser. It arrives on stdin
+   * because argv and the environment are readable by every process on the
+   * machine; it stays in this module's closures because the script shares the
+   * process and must never hold it.
+   */
+  readonly bridgeToken?: string;
 }
 
 /** The bridge validated this shape, so a violation here is a runner bug, not input. */
 export class SkillRequestError extends Error {}
+
+/** `secrets.token_urlsafe` output: what the bridge mints. */
+const BRIDGE_TOKEN = /^[A-Za-z0-9_-]{16,256}$/;
 
 export function parseRequest(raw: string): SkillRunRequest {
   let value: unknown;
@@ -59,7 +70,18 @@ export function parseRequest(raw: string): SkillRunRequest {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
     throw new SkillRequestError('params must be a JSON object');
   }
-  return { script, params };
+  const bridgeToken = record['bridgeToken'];
+  if (bridgeToken === undefined) return { script, params };
+  if (typeof bridgeToken !== 'string' || !BRIDGE_TOKEN.test(bridgeToken)) {
+    throw new SkillRequestError('bridgeToken must be an opaque url-safe token');
+  }
+  return { script, params, bridgeToken };
+}
+
+/** How the runner reaches the bridge: a `fetch` taken before the script loaded, and its token. */
+interface BridgeAccess {
+  readonly fetch: typeof fetch;
+  readonly token: string | undefined;
 }
 
 export interface RunOneOptions {
@@ -80,7 +102,11 @@ export interface RunOneOptions {
   readonly connectBrowser?: (endpoint: string) => Promise<Browser>;
 }
 
-async function connectSeatBrowser(options: RunOneOptions, signal: AbortSignal): Promise<Browser> {
+async function connectSeatBrowser(
+  options: RunOneOptions,
+  signal: AbortSignal,
+  bridge: BridgeAccess,
+): Promise<Browser> {
   const { botId, seatId, cdpEndpoint } = options;
   if (!botId || !seatId || !cdpEndpoint)
     throw new Error('Browser replay requires the bridge-authorized private seat.');
@@ -96,9 +122,14 @@ async function connectSeatBrowser(options: RunOneOptions, signal: AbortSignal): 
     endpoint.password
   )
     throw new Error('Browser replay requires a seat-local CDP endpoint.');
-  const response = await fetch('http://127.0.0.1:7070/seats/browser', {
+  const response = await bridge.fetch('http://127.0.0.1:7070/seats/browser', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      // The bridge refuses a call from inside a live run without this
+      // run's token (D-252); a run the bridge started always has one.
+      ...(bridge.token === undefined ? {} : { Authorization: `Bearer ${bridge.token}` }),
+    },
     body: JSON.stringify({ botId }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
   });
@@ -122,7 +153,7 @@ async function connectSeatBrowser(options: RunOneOptions, signal: AbortSignal): 
   )
     throw new Error('Browser readiness did not match the authorized private seat.');
   // Chrome reports its internal listening port; use only the authorized relay.
-  const discovery = await fetch(new URL('/json/version', endpoint), {
+  const discovery = await bridge.fetch(new URL('/json/version', endpoint), {
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     headers: { Connection: 'close' },
   });
@@ -157,10 +188,21 @@ export async function runOne(
   options: RunOneOptions = {},
 ): Promise<number> {
   const request = parseRequest(raw);
+  // Taken before the script is loaded: the script shares this process and
+  // can replace `globalThis.fetch`, and the bridge call carries the token.
+  const bridge: BridgeAccess = { fetch: globalThis.fetch, token: request.bridgeToken };
   const workspace = await mkdtemp(join(tmpdir(), 'crewaid-skill-'));
-  const page = options.page ?? createBrowserPage((signal) => connectSeatBrowser(options, signal));
+  const host = options.host ?? createDesktopHost();
+  // The page is built before the run's log exists; its ladder lines are
+  // relayed into that log once `runSkill` hands it over.
+  let pageLog: (message: string) => void = () => undefined;
+  const page =
+    options.page ??
+    createBrowserPage((signal) => connectSeatBrowser(options, signal, bridge), {
+      desktopClick: (x, y) => clickAt(host, x, y),
+      log: (message) => pageLog(message),
+    });
   try {
-    const host = options.host ?? createDesktopHost();
     const loadModule =
       options.loadModule ??
       ((space: string, source: string) => loadModuleFromSource(space, source));
@@ -168,6 +210,9 @@ export async function runOne(
       host,
       loadModule: (source) => loadModule(workspace, source),
       page,
+      bindPageLog: (log) => {
+        pageLog = log;
+      },
     });
     writeFileSync(outcomePath, JSON.stringify(outcome));
     return 0;

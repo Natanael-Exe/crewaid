@@ -47,6 +47,7 @@ export type SkillModule<TParams = unknown> = (
 // real desktop commands; `loader.ts` the real module import; `runner.ts` the
 // in-container CLI the bridge spawns; Playwright owns browser mechanics.
 export {
+  clickAt,
   createSkillContext,
   runSkill,
   MAX_DETAIL_CHARS,
@@ -74,14 +75,21 @@ export { loadModuleFromSource } from './loader.js';
 export {
   createBrowserPage,
   createUnavailablePage,
+  LADDER_CANDIDATE_TIMEOUT_MS,
   PAGE_DEFAULT_TIMEOUT_MS,
   PAGE_MAX_TIMEOUT_MS,
 } from './browser.js';
 export type {
   BrowserPage,
+  BrowserPageOptions,
   BrowserScope,
+  BrowserTab,
+  ClickAnyOptions,
+  ClickAnyResult,
   ConnectBrowser,
+  GotoOptions,
   LoadState,
   PageActionOptions,
+  ScrollOptions,
   WaitForSelectorOptions,
 } from './browser.js';

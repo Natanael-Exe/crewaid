@@ -13,13 +13,17 @@ export interface SkillCompileJobData {
 /**
  * The worker for the `skill.compile` job.
  *
- * Why concurrency is one
+ * Why concurrency is four, not one
  *
- * A compile is a model call over a trace of up to 5000 events.
- * Running several at once is how one operator teaching three tasks in a row
- * hits a provider rate limit that then fails all three — and a recording is
- * expensive to produce, so the failure costs a person's time rather than a
- * retry.
+ * A compile is a model call over a trace of up to 5000 events, and it was
+ * kept to one at a time so an operator teaching three tasks in a row would
+ * not hit a provider rate limit that failed all three. That queue is shared
+ * by every user of the process, though, so one person's six-minute
+ * recording held everybody else's compiles behind it. D-252 bounds each call
+ * instead — the trace is held to `TRACE_TOKEN_BUDGET` and the corrective
+ * retry reads it from cache — which is what makes four at once affordable.
+ * Each job still resolves its OWNER's model, so concurrent compiles of
+ * different people land on different keys.
  *
  * Why this class is only registered sometimes
  *
@@ -30,7 +34,9 @@ export interface SkillCompileJobData {
  * the whole run — the same shape as `SANDBOX_RECONCILE_ON_BOOT`. Without that,
  * every suite would consume every other suite's compile jobs.
  */
-@Processor(SKILL_COMPILE_JOB, { concurrency: 1 })
+export const SKILL_COMPILE_CONCURRENCY = 4;
+
+@Processor(SKILL_COMPILE_JOB, { concurrency: SKILL_COMPILE_CONCURRENCY })
 export class SkillCompileProcessor extends WorkerHost {
   private readonly logger = new Logger(SkillCompileProcessor.name);
 

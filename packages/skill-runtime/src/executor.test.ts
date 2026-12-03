@@ -8,7 +8,7 @@ import {
   WAIT_POLL_MS,
   type SkillHost,
 } from './executor.js';
-import type { BrowserPage } from './browser.js';
+import { createUnavailablePage, type BrowserPage } from './browser.js';
 import type { SkillModule } from './index.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xde, 0xad]);
@@ -262,6 +262,9 @@ describe('runSkill — the injected page', () => {
     return {
       clicks,
       page: {
+        // The primitives this suite does not exercise fail loudly, as an
+        // unavailable page's do.
+        ...createUnavailablePage(),
         frameLocator: () => fakePage().page,
         click(selector) {
           clicks.push(selector);

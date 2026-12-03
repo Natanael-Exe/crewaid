@@ -144,6 +144,7 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
     return dir;
   }
 
+  // Allow the hello and three real subprocesses to use their individual frame deadlines.
   it('runs local confirmation, local-only permission prompt, summary redaction, and chatty stderr drain', async () => {
     const workspace = makeWorkspace();
     const srv = await startMockOrchestrator();
@@ -282,7 +283,7 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
     expect(result3.status).toBe('completed');
     expect(result3.summary).toContain('Completed after chatty stderr output');
     expect(stderrBytes).toBeGreaterThan(250_000);
-  });
+  }, 40_000);
 
   it('declines locally without spawning harness and enforces local CONNECTOR_BUSY', async () => {
     const workspace = makeWorkspace();

@@ -52,7 +52,7 @@ function tools(overrides: {
   context?: Partial<ToolContext>;
 }) {
   const skills: SkillRunPort = {
-    runForBot: async () => ({ status: 'SUCCEEDED', logs: null, error: null }),
+    runForBot: async () => ({ status: 'SUCCEEDED', result: null, logs: null, error: null }),
     ...overrides.skills,
   };
   const attachments: AttachmentPort = {
@@ -145,11 +145,17 @@ describe('M5-BE-06 run_skill', () => {
   it('reports a failed run with its reason, which is the useful half', async () => {
     const { call } = tools({
       skills: {
-        runForBot: async () => ({ status: 'FAILED', logs: 'step 1 ok', error: 'bad param q' }),
+        runForBot: async () => ({
+          status: 'FAILED',
+          result: null,
+          logs: 'step 1 ok',
+          error: 'bad param q',
+        }),
       },
     });
 
-    const result = await call('run_skill', { name: 'summarize' });
+    // An outcome object since D-252: { status, result, logs, error }.
+    const result = JSON.stringify(await call('run_skill', { name: 'summarize' }));
 
     expect(result).toContain('bad param q');
     expect(result).toContain('step 1 ok');
@@ -160,11 +166,16 @@ describe('M5-BE-06 run_skill', () => {
     // megabyte would put a megabyte in every later step's context.
     const { call } = tools({
       skills: {
-        runForBot: async () => ({ status: 'SUCCEEDED', logs: 'x'.repeat(20_000), error: null }),
+        runForBot: async () => ({
+          status: 'SUCCEEDED',
+          result: null,
+          logs: 'x'.repeat(20_000),
+          error: null,
+        }),
       },
     });
 
-    const result = await call('run_skill', { name: 'noisy' });
+    const result = JSON.stringify(await call('run_skill', { name: 'noisy' }));
 
     expect(result.length).toBeLessThan(5_000);
     expect(result).toContain('truncated');

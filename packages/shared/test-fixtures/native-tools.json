@@ -79,6 +79,22 @@
       "script": "export default async () => {};"
     }
   },
+  "revise_skill": {
+    "valid": {
+      "name": "apply_coupon",
+      "failureSummary": "The coupon field moved behind a toggle.",
+      "updatedScript": "export default async function run(ctx) { ctx.log('x'); }"
+    },
+    "invalid": { "name": "Apply Coupon", "failureSummary": "", "updatedScript": "x" }
+  },
+  "list_skills": {
+    "valid": {},
+    "invalid": { "botId": "bot_1" }
+  },
+  "read_skill": {
+    "valid": { "name": "apply_coupon", "scriptOffset": 24000 },
+    "invalid": { "name": "apply_coupon", "scriptOffset": -1 }
+  },
   "use_identity": {
     "valid": { "identity": "company-google" },
     "invalid": { "name": "company-google" }
