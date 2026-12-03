@@ -10497,3 +10497,65 @@ Upgrades Crewaid from a passive cron wrapper to an event-driven proactive runtim
 - **Durable process-exit wakeups (`ManagedProcessWatch`).** `MachineProcessService` persists active background process watches in Postgres, recovers them on boot, and when `notifyOnExit: true` was set on `process_start` (and the process exited naturally rather than via `process_stop`), wakes the bot via a registered exit-wakeup callback carrying the exit code and last 40 lines of output. Every orchestrator process re-watches every `ACTIVE` row at boot, so one exit can be seen more than once (several replicas, or a rolling restart); only the watcher whose conditional update moves the row out of `ACTIVE` reports it. `process_stop` and a cancelled coding run settle the row as `STOPPED` before the kill, so no watcher reports a stop the bot asked for. A process that has already exited when `process_start` returns wakes nobody: the tool result says so.
 - **Work reactivity and tool surface upgrades.** `TaskStartService.recoverPendingStarts` keeps its rule: a brief with no turn of its own and no later turn of its bot is owed one. A brief that arrived while its bot was busy is answered by whichever run settlement folds it into, and that run has another trigger, so keying on the brief's own turn alone would run it again at every boot. `WorkToolsService.update` validates `repeat` before mutating the task and avoids duplicating `BLOCKED` notes as separate `NOTE` events. Bots gain `goal_list`, `goal_read`, `goal_update`, `project_list`, and `dueOn` on `task_create`/`task_update`, plus opt-in auto-wakeups for `TaskSeries.autoStart`, `Bot.workTriggers.onAssigned`, and `Bot.workTriggers.onUnblocked`. A bot is never woken for its own change (assigning itself a task, resuming its own blocked one). The four new tools raise the PRD-WORK §8 cap on the Work tool definitions, sent with every step of every bot, from 500 to 800 estimated tokens.
 - **Signed inbound webhooks (`BotWebhook`, `POST /hooks/:botId/:hookId`).** Each webhook stores an AES-256-GCM sealed signing secret (`secretCiphertext`, bound to `{ userId, connectionId }`) plus `secretHash`. Public `POST /hooks/:botId/:hookId` requests are explicitly exempted in `AuthGuard` (exact two-segment match only) and verified with timing-safe HMAC-SHA256 before reading bot state, rate-limited per hour on the row itself (a fixed hourly window in `rateWindowStartedAt`/`rateWindowCount`, taken by conditional updates, so a restart does not reset it and a second orchestrator process does not double it), framed inside `<untrusted_output source="webhook:...">`, and handed to `TanStackTurns.startStored`.
+
+## D-250 — Dual-mode parallel multi-agent orchestration, group-scoped collaboration, and event-driven multi-bot channels (2026-12-02)
+
+**Status:** accepted · **Amends:** D-047, D-233 · **Builds on:** D-136, D-165, D-243, D-247, D-248
+
+Unblocks parallel multi-agent execution, closes silent inter-bot/channel drop bugs, and upgrades Telegram and Voice to event-driven streaming delivery (PR 2.3):
+
+- **Decoupled parallel inter-bot delivery (`BotMessageProcessor` concurrency 16 + `dispatchStored`).**
+  `BotMessageProcessor` raises worker concurrency from `1` to `16`, serializes inbound message inserts
+  per recipient conversation under `SELECT ... FROM "Conversation" ... FOR UPDATE`, and dispatches the
+  receiving bot's turn fire-and-forget via `TanStackTurns.dispatchStored` instead of blocking the worker
+  on multi-minute LLM runs. Fanning out `send_message` to multiple specialists now runs them concurrently.
+  The row lock means a reader following `sequence` never passes a row still being written; it does not
+  keep send order, so two messages to one bot delivered at the same moment land in the order their jobs
+  reach the lock.
+- **Safe non-zero default chain ceilings (amending D-047) & model-visible failure events.**
+  `CHAIN_MAX_HOPS` defaults to `12`, `CHAIN_MAX_REPEAT_SENDS` to `3`, and `CHAIN_MAX_TOKENS` to
+  `500_000` (setting `0` explicitly still disables a ceiling). Delivery failures (`botGone`,
+  `deliveryFailed`, hop/repeat/token limits) still post the operator `SYSTEM` notice AND inject a
+  model-visible `[System Event]` user-role notification into the sender's thread, waking the sender
+  when `expectReply` was true. `send_message` propagates `routineId` and `goalId` alongside `taskId`,
+  and `resolveFiling` honors `Message.goalId` so delegated routine/goal deliverables do not land unfiled.
+- **Parallel isolated `delegate_task` specialist sub-runner.**
+  Adds `delegate_task({ botId, goal, inputs?, outputFormat?, maxSteps? })`, which runs target specialists
+  concurrently inside isolated ephemeral sub-contexts (`agent/execution/delegated-turn-runner.ts`),
+  reusing each specialist's persona, memory, policy rules and tools without spamming the specialist's
+  user chat, charging token usage back to the parent turn/chain, and returning a compact structured
+  handoff (`{ status, botId, botName, summary, deliverableIds, files }`).
+  The specialist acts on its own computer, browser and seat, so a delegation is a run of that bot like
+  any other: an `AgentTurn` holding the specialist's active key, claimed under the same bot-row lock as a
+  chat run and marked with `delegatedByRunId`. A specialist that is busy, or waiting on an approval, is
+  refused; each specialist takes one task at a time. Every tool call goes through
+  `createPolicyRuntime` as a chat turn's does (preflight, dispatch ledger keyed by the run, commit
+  outcomes, seat-identity fence); a call that needs approval is withdrawn and reported as a blocked
+  action, since nobody can answer it. Closing the run starts one run for whatever reached the
+  specialist meanwhile, as a chat run's settlement would, and a sweep closes a delegated run past its
+  time limit whose process died (`WORKER_LOST`). Telegram leaves delegated runs out of the
+  specialist's chat.
+- **Group-scoped memory (`Memory.groupId`), hardened `BoardStoreService`, and durable `WorkflowControlService`.**
+  `Memory` adds `groupId` (`onDelete: Cascade`) so bots in a `BotGroup` can share group-scoped facts
+  without leaking across groups. `BoardStoreService` scopes by `groupId ?? userId` instead of transient
+  `sandboxId`, checks optimistic-lock `updateMany.count === 1`, and lets teammates clean up entries whose
+  owner bot was deleted. Each board is projected to its own file, since bots of two boards can share a
+  machine: a group's to `/home/bot/groups/<groupId>/BOARD.md`, the board of bots outside any group to
+  `/home/bot/shared/BOARD.md`. Existing `sandbox:<id>` rows move with the migration: each entry to its
+  owner's group board when it has one, everything else and the history to the user's board. `WorkflowControlService` updates `respondedOwners` atomically inside a locked
+  transaction and schedules wrap-up deadlines on durable BullMQ delayed jobs when Redis is configured.
+- **Event-driven multi-bot Telegram (`TelegramConnection.botCursors`) & resilient streaming Voice.**
+  `TurnEventBus` notifies internal subscribers even with zero desktop sockets connected; `TelegramQueueService`
+  pushes deliveries immediately on `run.settled`, `approval.requested`, and `message.attachments`, sends
+  `sendChatAction('typing')` on `run.started`, and drops the 2s global DB poll to a 60s safety sweep.
+  Each push job delivers only its event's bot and has its own job id, since BullMQ ignores an add whose
+  id is already waiting or running. `TelegramMessagingService` tracks per-bot cursors in `botCursors`
+  (never wiping unread replies on `/bot` switch); a zero watermark counts only what was created since the
+  cursor's start, and a bot with no cursor starts at `TelegramConnection.botCursorsSince` (a connection
+  that predates this change takes the migration's time), so no bot's history is replayed into the chat.
+  It delivers outputs and approvals across all bots prefixed with `[BotName]` + inline `"Reply to"`
+  buttons for non-selected bots, and `/approvals` still explains an approval of the selected bot that
+  Telegram cannot show when another bot's can be shown, delivers `VOICE_NOTE` clips via `sendVoice`, and distinguishes `409`
+  conflict codes. `SpokenReplyService` detects folded/steered voice notes, finds prose across multi-run
+  continuations, speaks stall/limit closing replies, and synthesizes sentence-chunked streaming TTS via
+  `VoiceService.speakStreamed`.

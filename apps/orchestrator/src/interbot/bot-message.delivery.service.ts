@@ -75,7 +75,10 @@ export class BotMessageDeliveryService {
     @Optional() @Inject(WorkflowControlService) private readonly workflow?: WorkflowControlService,
   ) {}
 
-  async deliver(job: BotMessageJobData): Promise<DeliveryOutcome> {
+  async deliver(
+    job: BotMessageJobData,
+    options?: { readonly awaitTurn?: boolean },
+  ): Promise<DeliveryOutcome> {
     const context = this.logger.child({
       botId: job.toBotId,
       chainId: job.chainId,
@@ -139,7 +142,16 @@ export class BotMessageDeliveryService {
       // transcript would be the first it heard of a conversation that never
       // happened.
       if (sender !== undefined) {
-        await this.notice.post(sender.id, job.chainId, botGoneNotice(job.toBotName));
+        const noticeText = botGoneNotice(job.toBotName);
+        await this.notice.post(sender.id, job.chainId, noticeText);
+        await this.notice.notifyModel?.({
+          userId: job.userId,
+          botId: sender.id,
+          chainId: job.chainId,
+          hopCount: job.hopCount,
+          content: noticeText,
+          wake: job.expectReply !== false,
+        });
       }
       return { kind: 'bot-gone', missing };
     }
@@ -166,6 +178,14 @@ export class BotMessageDeliveryService {
       const notice = hopLimitNotice(maxHops);
       await this.notice.post(sender.id, job.chainId, notice);
       await this.notice.post(receiver.id, job.chainId, notice);
+      await this.notice.notifyModel?.({
+        userId: job.userId,
+        botId: sender.id,
+        chainId: job.chainId,
+        hopCount: job.hopCount,
+        content: notice,
+        wake: job.expectReply !== false,
+      });
       return { kind: 'hop-limit', maxHops };
     }
 
@@ -189,6 +209,14 @@ export class BotMessageDeliveryService {
         const notice = repeatCapNotice(receiver.name, maxRepeatSends);
         await this.notice.post(sender.id, job.chainId, notice);
         await this.notice.post(receiver.id, job.chainId, notice);
+        await this.notice.notifyModel?.({
+          userId: job.userId,
+          botId: sender.id,
+          chainId: job.chainId,
+          hopCount: job.hopCount,
+          content: notice,
+          wake: job.expectReply !== false,
+        });
         return { kind: 'repeat-cap', alreadySent, cap: maxRepeatSends };
       }
     }
@@ -209,6 +237,14 @@ export class BotMessageDeliveryService {
         const notice = tokenBudgetNotice(spent, budget);
         await this.notice.post(sender.id, job.chainId, notice);
         await this.notice.post(receiver.id, job.chainId, notice);
+        await this.notice.notifyModel?.({
+          userId: job.userId,
+          botId: sender.id,
+          chainId: job.chainId,
+          hopCount: job.hopCount,
+          content: notice,
+          wake: job.expectReply !== false,
+        });
         return { kind: 'token-budget', spent, budget };
       }
     }
@@ -220,6 +256,11 @@ export class BotMessageDeliveryService {
     // row creation itself — a throw there wrote nothing, and trying again is
     // safe. Everything after it is sync, catches its own failures, or is
     // caught below.
+    const [taskId, routineId, goalId] = await Promise.all([
+      this.taskStillOwned(job),
+      this.routineStillOwned(job),
+      this.goalStillOwned(job),
+    ]);
     let row: Awaited<ReturnType<MessagesService['createInboundBotMessage']>>;
     try {
       row = await this.messages.createInboundBotMessage({
@@ -230,7 +271,9 @@ export class BotMessageDeliveryService {
         hopCount: job.hopCount,
         expectReply: job.expectReply ?? true,
         deliveryKey: job.deliveryKey ?? null,
-        taskId: await this.taskStillOwned(job),
+        taskId,
+        routineId,
+        goalId,
       });
     } catch (error) {
       context.warn('interbot.delivery.create-failed', {
@@ -290,21 +333,31 @@ export class BotMessageDeliveryService {
       return { kind: 'delivered', messageId: row.id };
     }
 
-    // "The receiving bot's turn triggers as if a user had messaged
-    // it." Awaited: this IS the background, and a job that resolves before
-    // the run is admitted would report a delivery that has not happened yet.
+    // "The receiving bot's turn triggers as if a user had messaged it." The
+    // admission is awaited, because a job that resolves before the run is
+    // admitted would report a delivery that has not happened yet. The run is
+    // not (D-250): a delivery worker never waits out a multi-minute turn, and
+    // a fan-out starts every recipient at once. Callers that need settlement
+    // (isolated tests) pass `{ awaitTurn: true }`.
+    //
     // A run's own failures close the run, so what escapes here is
     // infrastructural — and it is caught rather than thrown, because a
-    // thrown failure would retry the job over a row that already exists. A delivered message whose turn never started is not lost: it
-    // sits in the receiver's transcript and is in the history of the next
-    // turn anyone starts there.
+    // thrown failure would retry the job over a row that already exists. A
+    // delivered message whose turn never started is not lost: it sits in the
+    // receiver's transcript and is in the history of the next turn anyone
+    // starts there.
+    const triggerPayload = {
+      id: row.id,
+      content: row.content,
+      chainId: job.chainId,
+      hopCount: job.hopCount,
+    };
     try {
-      await this.turns.startStored(job.userId, receiver.id, {
-        id: row.id,
-        content: row.content,
-        chainId: job.chainId,
-        hopCount: job.hopCount,
-      });
+      if (options?.awaitTurn === true || typeof this.turns.dispatchStored !== 'function') {
+        await this.turns.startStored(job.userId, receiver.id, triggerPayload);
+      } else {
+        await this.turns.dispatchStored(job.userId, receiver.id, triggerPayload);
+      }
     } catch (error) {
       context.error('interbot.delivery.turn-failed', {
         detail: error instanceof Error ? error.message : 'unknown',
@@ -327,5 +380,23 @@ export class BotMessageDeliveryService {
       select: { id: true },
     });
     return task?.id ?? null;
+  }
+
+  private async routineStillOwned(job: BotMessageJobData): Promise<string | null> {
+    if (job.routineId === undefined || job.routineId === null) return null;
+    const routine = await this.prisma.routine.findFirst({
+      where: { id: job.routineId, bot: { userId: job.userId } },
+      select: { id: true },
+    });
+    return routine?.id ?? null;
+  }
+
+  private async goalStillOwned(job: BotMessageJobData): Promise<string | null> {
+    if (job.goalId === undefined || job.goalId === null) return null;
+    const goal = await this.prisma.goal.findFirst({
+      where: { id: job.goalId, userId: job.userId },
+      select: { id: true },
+    });
+    return goal?.id ?? null;
   }
 }

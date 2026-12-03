@@ -29,11 +29,20 @@ import {
   commandArguments,
   privateSender,
   telegramCommand,
+  type TelegramButton,
   type TelegramIncoming,
   type TelegramJob,
   type TelegramMessage,
 } from './telegram.protocol.js';
 import { telegramDigest } from './telegram.config.js';
+import {
+  cursorOrDefault,
+  cursorsToJson,
+  deliverySince,
+  parseBotCursors,
+  updateBotCursor,
+  type BotCursorMap,
+} from './telegram-cursors.js';
 
 const AWAITING_DECISION =
   'This conversation is waiting for a decision. Use /approvals, then send your message again.';
@@ -176,13 +185,17 @@ export class TelegramMessagingService {
       return;
     }
     if (command === 'approvals') {
-      if (await this.approvals(connection, true)) return;
-      await this.text(
-        connection,
-        (await this.chat.awaitingApproval(connection.userId, bot.id, bot.conversation.id))
-          ? `${bot.name} is waiting for a decision Telegram can’t show. Open Crewaid to answer it.`
-          : `${bot.name} has no pending chat approvals.`,
-      );
+      const shown = await this.approvals(connection, true);
+      if (shown.has(bot.id)) return;
+      // Another bot's prompt does not answer for this one: a row with nothing
+      // to resume still blocks its chat, so say why Telegram shows nothing.
+      if (await this.chat.awaitingApproval(connection.userId, bot.id, bot.conversation.id))
+        await this.text(
+          connection,
+          `${bot.name} is waiting for a decision Telegram can’t show. Open Crewaid to answer it.`,
+        );
+      else if (shown.size === 0)
+        await this.text(connection, `${bot.name} has no pending chat approvals.`);
       return;
     }
     // `/new` starts a topic, as the app's does; `/new plan the launch` also
@@ -238,7 +251,9 @@ export class TelegramMessagingService {
         forwardedProps: { attachmentIds: incoming.attachmentIds },
       });
       const admitted = await this.chat.admit(connection.userId, bot.id, parsed);
-      if (admitted.kind === 'deferred')
+      if (admitted.kind === 'started') {
+        void this.sendTyping(connection);
+      } else if (admitted.kind === 'deferred')
         await this.text(
           connection,
           `${bot.name} is working. Your message is queued for the next reply.`,
@@ -253,7 +268,7 @@ export class TelegramMessagingService {
         await this.text(
           connection,
           error.getStatus() === 409
-            ? AWAITING_DECISION
+            ? conflictCopy(error, bot.name)
             : 'The message could not be accepted. Check the file type, voice setup and account allowance in Crewaid.',
         );
         return;
@@ -431,6 +446,23 @@ export class TelegramMessagingService {
       );
   }
 
+  /** Best-effort typing indicator so Telegram shows live progress while a bot works (D-250). */
+  async notifyTyping(userId: string, connectionId: string): Promise<void> {
+    const connection = await this.accounts.owned(userId, connectionId);
+    if (!connection) return;
+    await this.sendTyping(connection);
+  }
+
+  private async sendTyping(connection: TelegramConnection): Promise<void> {
+    const api = this.client(connection);
+    if (typeof api.chatAction !== 'function') return;
+    try {
+      await api.chatAction(connection.chatId, 'typing');
+    } catch {
+      // Typing indicators are ephemeral UX hints; never fail or disconnect on transient errors.
+    }
+  }
+
   private async select(
     connection: TelegramConnection,
     botId: string,
@@ -445,29 +477,44 @@ export class TelegramMessagingService {
       if (announce) await this.text(connection, `You’re already talking to ${bot.name}.`);
       return true;
     }
-    const [lastMessage, lastRun] = await Promise.all([
-      this.prisma.message.findFirst({
-        where: {
-          conversationId: bot.conversation.id,
-          conversation: { bot: { userId: connection.userId } },
-        },
-        orderBy: { sequence: 'desc' },
-        select: { sequence: true },
-      }),
-      this.prisma.agentTurn.findFirst({
-        where: { botId, bot: { userId: connection.userId } },
-        orderBy: { sequence: 'desc' },
-        select: { sequence: true, status: true },
-      }),
-    ]);
+    const now = new Date();
+    // D-250: preserve existing per-bot cursors across `/bots` switches so
+    // switching away and back never wipes unread messages, runs, or approvals.
+    let cursors = parseBotCursors(connection);
+    let targetCursor = cursors[botId];
+    if (targetCursor === undefined) {
+      const [lastMessage, lastRun] = await Promise.all([
+        this.prisma.message.findFirst({
+          where: {
+            conversationId: bot.conversation.id,
+            conversation: { bot: { userId: connection.userId } },
+          },
+          orderBy: { sequence: 'desc' },
+          select: { sequence: true },
+        }),
+        this.prisma.agentTurn.findFirst({
+          where: { botId, bot: { userId: connection.userId } },
+          orderBy: { sequence: 'desc' },
+          select: { sequence: true, status: true },
+        }),
+      ]);
+      targetCursor = {
+        lastMessageSequence: lastMessage?.sequence ?? 0,
+        lastRunSequence: lastRun ? lastRun.sequence - (lastRun.status === 'running' ? 1 : 0) : 0,
+        notifiedInterruptIds: [],
+        selectedAt: now.toISOString(),
+      };
+      cursors = { ...cursors, [botId]: targetCursor };
+    }
     const updated = await this.prisma.telegramConnection.updateMany({
       where: { id: connection.id, userId: connection.userId },
       data: {
         selectedBotId: botId,
-        selectedAt: new Date(),
-        lastMessageSequence: lastMessage?.sequence ?? 0,
-        lastRunSequence: lastRun ? lastRun.sequence - (lastRun.status === 'running' ? 1 : 0) : 0,
-        notifiedInterruptIds: [],
+        selectedAt: targetCursor.selectedAt ? new Date(targetCursor.selectedAt) : now,
+        lastMessageSequence: targetCursor.lastMessageSequence,
+        lastRunSequence: targetCursor.lastRunSequence,
+        notifiedInterruptIds: [...targetCursor.notifiedInterruptIds],
+        botCursors: cursorsToJson(cursors),
       },
     });
     if (updated.count !== 1) return false;
@@ -570,15 +617,33 @@ export class TelegramMessagingService {
     return true;
   }
 
-  async approvals(connection: TelegramConnection, force = false): Promise<boolean> {
-    if (!connection.selectedBotId) return false;
-    const bot = await this.selected(connection);
-    if (!bot) return false;
-    const prompt = approvalPrompt(await this.pending(connection.userId, connection.selectedBotId));
+  /** Every bot's pending batch; returns the bots that have one. */
+  async approvals(connection: TelegramConnection, force = false): Promise<ReadonlySet<string>> {
+    const shown = new Set<string>();
+    let cursors = parseBotCursors(connection);
+    for (const bot of await this.botsForDelivery(connection)) {
+      const outcome = await this.deliverBotApprovals(connection, bot, cursors, force);
+      cursors = outcome.cursors;
+      if (outcome.hasPending) shown.add(bot.id);
+    }
+    return shown;
+  }
+
+  private async deliverBotApprovals(
+    connection: TelegramConnection,
+    bot: { readonly id: string; readonly name: string },
+    cursors: BotCursorMap,
+    force: boolean,
+  ): Promise<{ readonly cursors: BotCursorMap; readonly hasPending: boolean }> {
+    const fallbackSince = connection.botCursorsSince;
+    const cursor = cursorOrDefault(cursors, bot.id, fallbackSince);
+    const prompt = approvalPrompt(await this.pending(connection.userId, bot.id));
     const ids = prompt?.rows.map((row) => row.id) ?? [];
-    if (prompt && (force || ids.some((id) => !connection.notifiedInterruptIds.includes(id)))) {
-      if (!(await this.accounts.owned(connection.userId, connection.id))) return false;
-      const buttons = [
+    if (prompt && (force || ids.some((id) => !cursor.notifiedInterruptIds.includes(id)))) {
+      if (!(await this.accounts.owned(connection.userId, connection.id))) {
+        return { cursors, hasPending: false };
+      }
+      const actionButtons: TelegramButton[] = [
         ...(prompt.complete
           ? [
               {
@@ -592,156 +657,254 @@ export class TelegramMessagingService {
           callback_data: `r:${prompt.first.id}:${prompt.digest}`,
         },
       ];
+      const rows: TelegramButton[][] = [
+        actionButtons,
+        ...(connection.selectedBotId !== bot.id
+          ? [[{ text: `Reply to ${bot.name}`.slice(0, 60), callback_data: `b:${bot.id}` }]]
+          : []),
+      ];
       await this.send(() =>
-        this.client(connection).text(connection.chatId, `${bot.name}\n\n${prompt.text}`, [buttons]),
+        this.client(connection).text(connection.chatId, `[${bot.name}]\n\n${prompt.text}`, rows),
       );
     }
     // Every delivery scan lands here; an unchanged batch is not a write.
-    const notified = connection.notifiedInterruptIds;
-    if (ids.length !== notified.length || ids.some((id) => !notified.includes(id)))
-      await this.prisma.telegramConnection.updateMany({
-        where: {
-          id: connection.id,
-          userId: connection.userId,
-          selectedBotId: connection.selectedBotId,
-        },
-        data: { notifiedInterruptIds: ids },
+    const notified = cursor.notifiedInterruptIds;
+    if (ids.length !== notified.length || ids.some((id) => !notified.includes(id))) {
+      const nextCursors = updateBotCursor(cursors, bot.id, fallbackSince, {
+        notifiedInterruptIds: ids,
       });
-    return prompt !== null;
+      await this.prisma.telegramConnection.updateMany({
+        where: { id: connection.id, userId: connection.userId },
+        data: {
+          botCursors: cursorsToJson(nextCursors),
+          ...(connection.selectedBotId === bot.id ? { notifiedInterruptIds: ids } : {}),
+        },
+      });
+      return { cursors: nextCursors, hasPending: prompt !== null };
+    }
+    return { cursors, hasPending: prompt !== null };
   }
 
-  /** Persistent sequence cursors make closed-desktop and restart delivery equivalent. */
-  async deliver(userId: string, connectionId: string): Promise<void> {
-    const connection = await this.accounts.owned(userId, connectionId);
-    if (!connection || !connection.selectedBotId) return;
-    const bot = await this.selected(connection);
-    if (!bot?.conversation) return;
-    const api = this.client(connection);
-    const messages = await this.prisma.message.findMany({
+  /**
+   * The user's bots with a chat, the selected one first. `onlyBotId` narrows it
+   * to the bot an event was about: the other bots have nothing new from it.
+   */
+  private async botsForDelivery(
+    connection: TelegramConnection,
+    onlyBotId?: string,
+  ): Promise<Array<{ id: string; name: string; conversation: { id: string } }>> {
+    const rows = await this.prisma.bot.findMany({
       where: {
-        conversationId: bot.conversation.id,
-        sequence: { gt: connection.lastMessageSequence },
-        author: 'BOT',
-        fromBotId: bot.id,
-        conversation: { bot: { userId } },
+        userId: connection.userId,
+        ...(onlyBotId === undefined ? {} : { id: onlyBotId }),
       },
-      orderBy: { sequence: 'asc' },
-      take: 20,
-      select: {
-        content: true,
-        parts: true,
-        runId: true,
-        sequence: true,
-        run: { select: { status: true } },
-      },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true, name: true, conversation: { select: { id: true } } },
     });
-    for (const message of messages) {
-      if (message.run?.status === 'running') break;
-      if (!(await this.accounts.owned(userId, connection.id))) return;
-      const visuals = await this.visualSummariesForMessage(userId, bot.conversation.id, message);
-      const body = [message.content.trim(), ...visuals].filter(Boolean).join('\n\n');
-      if (body && !(await this.send(() => api.text(connection.chatId, `${bot.name}\n\n${body}`))))
-        await this.text(
-          connection,
-          `A reply from ${bot.name} couldn’t be sent to Telegram. Open Crewaid to read it.`,
-        );
-      await this.prisma.telegramConnection.updateMany({
-        where: { id: connection.id, userId, selectedBotId: bot.id },
-        data: { lastMessageSequence: message.sequence },
-      });
-    }
-    // Spoken replies and generated files can attach after text has been delivered.
-    // Their receipts must not share the message sequence cursor.
-    const files = await this.prisma.attachment.findMany({
-      where: {
-        ownerId: userId,
-        createdAt: { gte: connection.selectedAt },
-        message: {
+    const bots = rows.flatMap((row) =>
+      row.conversation === null
+        ? []
+        : [{ id: row.id, name: row.name, conversation: row.conversation }],
+    );
+    const selected = bots.findIndex((bot) => bot.id === connection.selectedBotId);
+    if (selected > 0) bots.unshift(...bots.splice(selected, 1));
+    return bots;
+  }
+
+  /**
+   * Persistent per-bot sequence cursors (D-250) make closed-desktop, multi-bot,
+   * and restart delivery equivalent without wiping unread messages on `/bots`
+   * switch. A push for one bot's event passes `onlyBotId`; the scan passes none.
+   */
+  async deliver(userId: string, connectionId: string, onlyBotId?: string): Promise<void> {
+    const connection = await this.accounts.owned(userId, connectionId);
+    if (!connection) return;
+    const bots = await this.botsForDelivery(connection, onlyBotId);
+    if (bots.length === 0) return;
+    const api = this.client(connection);
+    const fallbackSince = connection.botCursorsSince;
+    let cursors = parseBotCursors(connection);
+
+    for (const bot of bots) {
+      const cursor = cursorOrDefault(cursors, bot.id, fallbackSince);
+      // A bot this chat has never delivered from starts at the cursor's time,
+      // not at sequence 0, which would send its whole history.
+      const since = deliverySince(cursor, fallbackSince);
+      const isSelected = connection.selectedBotId === bot.id;
+      const switchButtons: TelegramButton[][] | undefined = isSelected
+        ? undefined
+        : [[{ text: `Reply to ${bot.name}`.slice(0, 60), callback_data: `b:${bot.id}` }]];
+
+      const messages = await this.prisma.message.findMany({
+        where: {
           conversationId: bot.conversation.id,
-          conversation: { bot: { userId } },
+          sequence: { gt: cursor.lastMessageSequence },
+          ...(cursor.lastMessageSequence === 0 ? { createdAt: { gte: since } } : {}),
           author: 'BOT',
           fromBotId: bot.id,
-          OR: [{ runId: null }, { run: { status: { not: 'running' } } }],
+          conversation: { bot: { userId } },
         },
-        telegramDeliveries: { none: { connectionId: connection.id } },
-      },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: 20,
-      select: { id: true },
-    });
-    for (const file of files) {
-      if (!(await this.accounts.owned(userId, connection.id))) return;
-      let opened: Awaited<ReturnType<AttachmentsService['openForDownload']>> | undefined;
-      try {
-        opened = await this.attachments.openForDownload(userId, file.id);
-      } catch (error) {
-        if (!(error instanceof HttpException) || ![404, 410].includes(error.getStatus()))
-          throw error;
-        await this.text(connection, 'An attached file is no longer available in Crewaid.');
-      }
-      if (opened) {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        try {
-          for await (const chunk of opened.stream) {
-            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-            size += bytes.length;
-            if (size > AttachmentsService.MAX_BYTES) break;
-            chunks.push(bytes);
-          }
-        } finally {
-          opened.stream.destroy();
-        }
-        const { filename, mimeType } = opened.attachment;
-        const sent =
-          size <= AttachmentsService.MAX_BYTES &&
-          (await this.send(() =>
-            api.document(connection.chatId, Buffer.concat(chunks), filename, mimeType),
-          ));
-        if (!sent)
+        orderBy: { sequence: 'asc' },
+        take: 20,
+        select: {
+          content: true,
+          parts: true,
+          runId: true,
+          sequence: true,
+          run: { select: { status: true } },
+        },
+      });
+      for (const message of messages) {
+        if (message.run?.status === 'running') break;
+        if (!(await this.accounts.owned(userId, connection.id))) return;
+        const visuals = await this.visualSummariesForMessage(userId, bot.conversation.id, message);
+        const body = [message.content.trim(), ...visuals].filter(Boolean).join('\n\n');
+        if (
+          body &&
+          !(await this.send(() =>
+            api.text(connection.chatId, `[${bot.name}]\n\n${body}`, switchButtons),
+          ))
+        ) {
           await this.text(
             connection,
-            `${filename} couldn’t be sent to Telegram. Open Crewaid to download it.`,
+            `A reply from ${bot.name} couldn’t be sent to Telegram. Open Crewaid to read it.`,
           );
+        }
+        cursors = updateBotCursor(cursors, bot.id, fallbackSince, {
+          lastMessageSequence: message.sequence,
+        });
+        await this.prisma.telegramConnection.updateMany({
+          where: { id: connection.id, userId },
+          data: {
+            botCursors: cursorsToJson(cursors),
+            ...(isSelected ? { lastMessageSequence: message.sequence } : {}),
+          },
+        });
       }
-      // A disconnect deletes the connection and its receipts. Never recreate a
-      // receipt for work that was revoked while the provider request was in flight.
-      if (!(await this.accounts.owned(userId, connection.id))) return;
-      await this.prisma.telegramAttachmentDelivery.upsert({
+
+      // Spoken replies and generated files can attach after text has been delivered.
+      // Their receipts must not share the message sequence cursor.
+      const files = await this.prisma.attachment.findMany({
         where: {
-          connectionId_attachmentId: { connectionId: connection.id, attachmentId: file.id },
+          ownerId: userId,
+          createdAt: { gte: since },
+          message: {
+            conversationId: bot.conversation.id,
+            conversation: { bot: { userId } },
+            author: 'BOT',
+            fromBotId: bot.id,
+            OR: [{ runId: null }, { run: { status: { not: 'running' } } }],
+          },
+          telegramDeliveries: { none: { connectionId: connection.id } },
         },
-        create: {
-          connection: { connect: { id: connection.id, userId } },
-          attachment: { connect: { id: file.id, ownerId: userId } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: 20,
+        select: { id: true, kind: true },
+      });
+      for (const file of files) {
+        if (!(await this.accounts.owned(userId, connection.id))) return;
+        let opened: Awaited<ReturnType<AttachmentsService['openForDownload']>> | undefined;
+        try {
+          opened = await this.attachments.openForDownload(userId, file.id);
+        } catch (error) {
+          if (!(error instanceof HttpException) || ![404, 410].includes(error.getStatus()))
+            throw error;
+          await this.text(connection, 'An attached file is no longer available in Crewaid.');
+        }
+        if (opened) {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          try {
+            for await (const chunk of opened.stream) {
+              const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+              size += bytes.length;
+              if (size > AttachmentsService.MAX_BYTES) break;
+              chunks.push(bytes);
+            }
+          } finally {
+            opened.stream.destroy();
+          }
+          const { filename, mimeType } = opened.attachment;
+          const bytes = Buffer.concat(chunks);
+          const isVoiceNote = file.kind === 'VOICE_NOTE' && typeof api.voice === 'function';
+          const sent =
+            size <= AttachmentsService.MAX_BYTES &&
+            (await this.send(() =>
+              isVoiceNote
+                ? api.voice!(connection.chatId, bytes, filename, mimeType)
+                : api.document(connection.chatId, bytes, filename, mimeType),
+            ));
+          if (!sent)
+            await this.text(
+              connection,
+              `${filename} couldn’t be sent to Telegram. Open Crewaid to download it.`,
+            );
+        }
+        // A disconnect deletes the connection and its receipts. Never recreate a
+        // receipt for work that was revoked while the provider request was in flight.
+        if (!(await this.accounts.owned(userId, connection.id))) return;
+        await this.prisma.telegramAttachmentDelivery.upsert({
+          where: {
+            connectionId_attachmentId: { connectionId: connection.id, attachmentId: file.id },
+          },
+          create: {
+            connection: { connect: { id: connection.id, userId } },
+            attachment: { connect: { id: file.id, ownerId: userId } },
+          },
+          update: {},
+        });
+      }
+
+      const approvalOutcome = await this.deliverBotApprovals(connection, bot, cursors, false);
+      cursors = approvalOutcome.cursors;
+
+      const latestCursor = cursorOrDefault(cursors, bot.id, fallbackSince);
+      const runs = await this.prisma.agentTurn.findMany({
+        where: {
+          botId: bot.id,
+          bot: { userId },
+          sequence: { gt: latestCursor.lastRunSequence },
+          ...(latestCursor.lastRunSequence === 0 ? { startedAt: { gte: since } } : {}),
+          // A delegation reports to its coordinator, not to the specialist's chat.
+          delegatedByRunId: null,
         },
-        update: {},
+        orderBy: { sequence: 'asc' },
+        take: 20,
+        select: {
+          sequence: true,
+          status: true,
+          messages: {
+            where: { author: 'BOT', content: { not: '' } },
+            take: 1,
+            select: { id: true },
+          },
+        },
       });
-    }
-    await this.approvals(connection);
-    const runs = await this.prisma.agentTurn.findMany({
-      where: { botId: bot.id, bot: { userId }, sequence: { gt: connection.lastRunSequence } },
-      orderBy: { sequence: 'asc' },
-      take: 20,
-      select: {
-        sequence: true,
-        status: true,
-        messages: { where: { author: 'BOT', content: { not: '' } }, take: 1, select: { id: true } },
-      },
-    });
-    for (const run of runs) {
-      if (run.status === 'running') break;
-      if (run.status === 'completed' && run.messages.length === 0)
-        await this.text(connection, `${bot.name} finished.`);
-      if (run.status === 'failed' || run.status === 'aborted')
-        await this.text(
-          connection,
-          `${bot.name}: ${run.status === 'failed' ? 'work could not finish. Open Crewaid for details.' : 'work stopped.'}`,
-        );
-      await this.prisma.telegramConnection.updateMany({
-        where: { id: connection.id, userId, selectedBotId: bot.id },
-        data: { lastRunSequence: run.sequence },
-      });
+      for (const run of runs) {
+        if (run.status === 'running') break;
+        if (run.status === 'completed' && run.messages.length === 0)
+          await this.send(() =>
+            api.text(connection.chatId, `[${bot.name}] finished.`, switchButtons),
+          );
+        if (run.status === 'failed' || run.status === 'aborted')
+          await this.send(() =>
+            api.text(
+              connection.chatId,
+              `[${bot.name}] ${run.status === 'failed' ? 'work could not finish. Open Crewaid for details.' : 'work stopped.'}`,
+              switchButtons,
+            ),
+          );
+        cursors = updateBotCursor(cursors, bot.id, fallbackSince, {
+          lastRunSequence: run.sequence,
+        });
+        await this.prisma.telegramConnection.updateMany({
+          where: { id: connection.id, userId },
+          data: {
+            botCursors: cursorsToJson(cursors),
+            ...(isSelected ? { lastRunSequence: run.sequence } : {}),
+          },
+        });
+      }
     }
   }
 
@@ -820,6 +983,20 @@ function isVisualRefusal(output: string): boolean {
     typeof text === 'string' &&
     (text.startsWith('present_visual failed:') || text.startsWith('present_visual refused:'))
   );
+}
+
+/** Distinguishes 409 conflict codes cleanly instead of blaming approvals for every 409 (D-250). */
+function conflictCopy(error: HttpException, botName: string): string {
+  const response = error.getResponse();
+  const code =
+    typeof response === 'object' && response !== null && 'code' in response
+      ? (response as { code?: unknown }).code
+      : undefined;
+  if (code === 'THREAD_AWAITING_APPROVAL') return AWAITING_DECISION;
+  if (code === 'RUN_BUSY') {
+    return `${botName} is busy right now. Try again in a moment.`;
+  }
+  return `${botName} could not accept that right now. Try again in a moment.`;
 }
 
 /** A 4xx other than 403 (blocked, which disconnects) and 429 (later) is refused for good. */

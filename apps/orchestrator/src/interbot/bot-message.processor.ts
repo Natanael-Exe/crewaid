@@ -1,23 +1,34 @@
-import { Inject, Logger } from '@nestjs/common';
+import { Inject, Logger, Optional } from '@nestjs/common';
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import type { Job } from 'bullmq';
 
 import { BotMessageDeliveryService } from './bot-message.delivery.service.js';
-import { BOT_MESSAGE_JOB, DELIVERY_ATTEMPTS, type BotMessageJobData } from './bot-message.queue.js';
+import {
+  BOT_MESSAGE_JOB,
+  DELIVERY_ATTEMPTS,
+  WORKFLOW_DEADLINE_JOB,
+  type BotMessageJobData,
+  type WorkflowDeadlineJobData,
+} from './bot-message.queue.js';
 import { ChainNoticeService } from './chain-notice.service.js';
 import { deliveryFailedNotice } from './chain.js';
+import { WorkflowControlService } from './workflow-control.service.js';
 
 /**
- * The worker for the inter-bot delivery.
+ * The worker for the inter-bot delivery, and for workflow wrap-up deadlines.
  *
- * Why concurrency is one
+ * Why concurrency is 16 (D-250)
  *
- * Not for rate limiting, as in `skill-compile.processor.ts`, but for
- * ORDERING. Two messages sent to the same bot are answered one turn at a
- * time regardless — `startTurn` defers while a turn is running — so
- * delivering them in parallel buys nothing and costs the guarantee that they
- * land in the transcript in the order they were sent. A conversation whose
- * messages arrive out of order is worse than a slow one.
+ * It was one, for ordering, while a delivery waited out the receiving bot's
+ * turn: two messages to one bot are answered a turn at a time regardless, so
+ * parallel delivery bought nothing. A delivery now stores the message and
+ * dispatches the turn without waiting (`dispatchStored`), so one slot would
+ * hold every other bot's fan-out, across accounts, behind a queue of inserts.
+ * Each message still lands under its conversation's row lock
+ * (`MessagesService.createInboundBotMessage`), so a reader following
+ * `sequence` never sees a later row before an earlier one. What this gives up
+ * is send order between two messages to one bot delivered at the same moment:
+ * they land in the order their jobs reach that lock.
  *
  * Why this class is only registered sometimes
  *
@@ -27,7 +38,15 @@ import { deliveryFailedNotice } from './chain.js';
  * only when the worker is enabled, which `vitest.config.mts` turns off for
  * the run; the suites that need one drive a worker of their own.
  */
-@Processor(BOT_MESSAGE_JOB, { concurrency: 1 })
+export const BOT_MESSAGE_CONCURRENCY = 16;
+
+type InterbotQueueJobData = BotMessageJobData | WorkflowDeadlineJobData;
+
+function isWorkflowDeadlineJob(job: Job<InterbotQueueJobData>): boolean {
+  return job.name === WORKFLOW_DEADLINE_JOB;
+}
+
+@Processor(BOT_MESSAGE_JOB, { concurrency: BOT_MESSAGE_CONCURRENCY })
 export class BotMessageProcessor extends WorkerHost {
   private readonly logger = new Logger(BotMessageProcessor.name);
 
@@ -36,12 +55,13 @@ export class BotMessageProcessor extends WorkerHost {
     private readonly delivery: BotMessageDeliveryService,
     @Inject(ChainNoticeService)
     private readonly notice: ChainNoticeService,
+    @Optional() @Inject(WorkflowControlService) private readonly workflow?: WorkflowControlService,
   ) {
     super();
   }
 
   /**
-   * One delivery.
+   * One delivery, or one workflow's wrap-up deadline.
    *
    * `deliver` returns its refusals rather than throwing them, so this rarely
    * rejects: a hop over the ceiling and a deleted bot are both correct
@@ -49,8 +69,12 @@ export class BotMessageProcessor extends WorkerHost {
    * connection, a database that is away — after `DELIVERY_ATTEMPTS` tries,
    * and where that ends is the notice below.
    */
-  async process(job: Job<BotMessageJobData>): Promise<void> {
-    await this.delivery.deliver(job.data);
+  async process(job: Job<InterbotQueueJobData>): Promise<void> {
+    if (isWorkflowDeadlineJob(job)) {
+      await this.workflow?.finalizeWrapUp(job.data.userId, job.data.chainId, 'deadline');
+      return;
+    }
+    await this.delivery.deliver(job.data as BotMessageJobData);
   }
 
   /**
@@ -62,16 +86,25 @@ export class BotMessageProcessor extends WorkerHost {
    * the tool result it holds said "queued", which was true when it was said,
    * and nothing since has corrected it. The notice is that correction, posted
    * to the sender's own transcript by the same service every refusal uses —
-   * a failed notice must not fail the handler that is reporting the failure.
+   * a failed notice must not fail the handler that is reporting the failure —
+   * and also put where the sender's model reads it (D-250).
    *
    * Only attempted jobs are told. `job` can be undefined on a worker-level
    * error with no job attached, and the sender of nothing is told nothing.
    */
   @OnWorkerEvent('failed')
-  async onFailed(job: Job<BotMessageJobData> | undefined, error: Error): Promise<void> {
+  async onFailed(job: Job<InterbotQueueJobData> | undefined, error: Error): Promise<void> {
+    if (job !== undefined && isWorkflowDeadlineJob(job)) {
+      this.logger.error(
+        `${WORKFLOW_DEADLINE_JOB} job ${job.id ?? 'unknown'} failed ` +
+          `(chain ${job.data.chainId}): ${error.message}`,
+      );
+      return;
+    }
+    const deliveryJob = job as Job<BotMessageJobData> | undefined;
     this.logger.error(
-      `${BOT_MESSAGE_JOB} job ${job?.id ?? 'unknown'} failed ` +
-        `(chain ${job?.data.chainId ?? 'unknown'}, hop ${job?.data.hopCount ?? '?'}): ` +
+      `${BOT_MESSAGE_JOB} job ${deliveryJob?.id ?? 'unknown'} failed ` +
+        `(chain ${deliveryJob?.data.chainId ?? 'unknown'}, hop ${deliveryJob?.data.hopCount ?? '?'}): ` +
         error.message,
     );
     // This fires on EVERY failed attempt, and a transient failure that a
@@ -79,12 +112,17 @@ export class BotMessageProcessor extends WorkerHost {
     // message that is on its way, and "delivered" a moment later, is two
     // notices where one would have been true. Only the attempt that used up
     // the last retry is the ending.
-    if (job === undefined || job.attemptsMade < DELIVERY_ATTEMPTS) return;
-    await this.notice.post(
-      job.data.fromBotId,
-      job.data.chainId,
-      deliveryFailedNotice(job.data.toBotName, error.message),
-    );
+    if (deliveryJob === undefined || deliveryJob.attemptsMade < DELIVERY_ATTEMPTS) return;
+    const noticeText = deliveryFailedNotice(deliveryJob.data.toBotName, error.message);
+    await this.notice.post(deliveryJob.data.fromBotId, deliveryJob.data.chainId, noticeText);
+    await this.notice.notifyModel?.({
+      userId: deliveryJob.data.userId,
+      botId: deliveryJob.data.fromBotId,
+      chainId: deliveryJob.data.chainId,
+      hopCount: deliveryJob.data.hopCount,
+      content: noticeText,
+      wake: deliveryJob.data.expectReply !== false,
+    });
   }
 
   @OnWorkerEvent('error')

@@ -5,7 +5,7 @@ import { PresentVisualInputSchema } from './visuals.js';
 
 const id = z.string();
 const KIND = z.enum(['preference', 'convention', 'fact', 'decision', 'task_state', 'resource']);
-const SCOPE = z.enum(['workspace', 'mine']);
+const SCOPE = z.enum(['workspace', 'group', 'mine']);
 const MAX_CONTENT_CHARS = 8000;
 const profileFields = {
   name: z.string().min(1).max(64).describe('The teammate’s display name, e.g. "Quill".'),
@@ -121,12 +121,52 @@ export const NativeToolInputs = {
           'and plainly; your caveats about how it might fail are noise to it.',
       ),
     taskId: z.string().nullable().optional().describe('Omit: keep your task; null: none.'),
+    routineId: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Omit: keep your routine provenance; null: none.'),
+    goalId: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Omit: keep your goal provenance; null: none.'),
     expectReply: z
       .boolean()
       .optional()
       .describe(
         'Set false for FYI notices that belong in context without starting a turn or expecting a reply. Defaults to true.',
       ),
+  }),
+  delegate_task: z.object({
+    botId: z
+      .string()
+      .min(1)
+      .describe("The specialist teammate's name or id (e.g. Quill, @Quill, or its id)."),
+    goal: z
+      .string()
+      .min(1)
+      .max(MAX_CONTENT_CHARS)
+      .describe(
+        'Concrete objective, necessary context, and what done looks like for the specialist.',
+      ),
+    inputs: z
+      .record(z.string(), JsonSchema)
+      .optional()
+      .describe('Optional structured key/value inputs handed to the specialist.'),
+    outputFormat: z
+      .string()
+      .min(1)
+      .max(1000)
+      .optional()
+      .describe('Optional requested output structure for the compressed handoff summary.'),
+    maxSteps: z
+      .number()
+      .int()
+      .min(1)
+      .max(20)
+      .optional()
+      .describe('Maximum tool steps the specialist may take (default 8, max 20).'),
   }),
   schedule_routine: z.object({
     name: z.string().min(1).max(80).describe('A short name the user will recognise.'),
@@ -202,7 +242,7 @@ export const NativeToolInputs = {
         .boolean()
         .optional()
         .describe(
-          'Set true to explicitly restore /home/bot/shared/BOARD.md from durable managed history.',
+          'Set true to explicitly restore your board file from durable managed history.',
         ),
     })
     .describe('Optional restore flag; pass {} for a normal read.'),
@@ -303,6 +343,7 @@ export const NativeToolInputs = {
     scope: SCOPE.describe(
       '`workspace` — true no matter which of your bots is asked, and your name is ' +
         'recorded beside it so your teammates can tell whose work the fact describes. ' +
+        '`group` — shared only across bots in your current group. ' +
         '`mine` — true about your own role and work. Choose deliberately; there is no default.',
     ),
     // Resolve the omitted detail before binding a policy proposal.

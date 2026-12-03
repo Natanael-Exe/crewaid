@@ -76,10 +76,43 @@ type Outgoing = { readonly frame: ServerFrame; readonly seq: number };
 
 type Registration = { readonly audience: SocketAudience; readonly since: number };
 
+/**
+ * In-process lifecycle event pushed to channel subscribers (e.g. Telegram) even
+ * when zero desktop WebSocket clients are connected (D-250).
+ */
+export type InternalBotEvent =
+  | {
+      readonly type: 'run.started';
+      readonly botId: string;
+      readonly threadId: string;
+      readonly runId: string;
+    }
+  | {
+      readonly type: 'run.settled';
+      readonly botId: string;
+      readonly threadId: string;
+      readonly runId: string;
+      readonly outcome: RunSettledOutcome;
+    }
+  | {
+      readonly type: 'approval.requested';
+      readonly botId: string;
+      readonly turnId: string;
+      readonly toolCallId: string;
+    }
+  | {
+      readonly type: 'message.attachments';
+      readonly botId: string;
+      readonly messageId: string;
+    };
+
+export type InternalBotEventListener = (event: InternalBotEvent) => void;
+
 @Injectable()
 export class TurnEventBus {
   private readonly logger = new Logger(TurnEventBus.name);
   private readonly clients = new Map<WebSocket, Registration>();
+  private readonly botListeners = new Set<InternalBotEventListener>();
   /** `Bot.userId` by bot id. Never evicted: a bot's owner cannot change. */
   private readonly owners = new Map<string, string>();
   /** Frames waiting on their bot's owner, in the order they were emitted. */
@@ -88,6 +121,28 @@ export class TurnEventBus {
   private seq = 0;
 
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+
+  /** Subscribe an in-process channel listener to bot lifecycle events (D-250). */
+  onBotEvent(listener: InternalBotEventListener): () => void {
+    this.botListeners.add(listener);
+    return () => {
+      this.botListeners.delete(listener);
+    };
+  }
+
+  private notifyBotListeners(event: InternalBotEvent): void {
+    for (const listener of this.botListeners) {
+      try {
+        listener(event);
+      } catch (error: unknown) {
+        this.logger.warn(
+          `Bot event listener failed for ${event.type} (${event.botId}): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+  }
 
   add(client: WebSocket, audience: SocketAudience): () => void {
     this.clients.set(client, { audience, since: this.seq });
@@ -140,6 +195,7 @@ export class TurnEventBus {
     }>,
   ): void {
     this.emit('message.attachments', botId, { messageId, attachments });
+    this.notifyBotListeners({ type: 'message.attachments', botId, messageId });
   }
 
   /** Rows removed from a bot's conversation, after the delete committed. */
@@ -172,6 +228,12 @@ export class TurnEventBus {
     },
   ): void {
     this.emit('approval.requested', botId, { botId, ...request });
+    this.notifyBotListeners({
+      type: 'approval.requested',
+      botId,
+      turnId: request.turnId,
+      toolCallId: request.toolCallId,
+    });
   }
 
   emitApprovalResolved(
@@ -208,6 +270,7 @@ export class TurnEventBus {
    */
   emitRunStarted(botId: string, threadId: string, runId: string): void {
     this.emit('run.started', botId, { botId, threadId, runId });
+    this.notifyBotListeners({ type: 'run.started', botId, threadId, runId });
   }
 
   /**
@@ -227,6 +290,13 @@ export class TurnEventBus {
     reply: string | null;
   }): void {
     this.emit('run.settled', payload.botId, { ...payload, messageIds: [...payload.messageIds] });
+    this.notifyBotListeners({
+      type: 'run.settled',
+      botId: payload.botId,
+      threadId: payload.threadId,
+      runId: payload.runId,
+      outcome: payload.outcome,
+    });
   }
 
   /**

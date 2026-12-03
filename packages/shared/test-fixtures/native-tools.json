@@ -37,8 +37,24 @@
   },
   "project_create": { "valid": { "name": "Launch" }, "invalid": {} },
   "send_message": {
-    "valid": { "toBot": "Quill", "content": "Write the report", "taskId": null },
+    "valid": {
+      "toBot": "Quill",
+      "content": "Write the report",
+      "taskId": null,
+      "routineId": null,
+      "goalId": "goal-1"
+    },
     "invalid": { "toBot": "Quill" }
+  },
+  "delegate_task": {
+    "valid": {
+      "botId": "Quill",
+      "goal": "Summarise Q2 competitor pricing changes",
+      "inputs": { "region": "US" },
+      "outputFormat": "Bullet list with prices",
+      "maxSteps": 6
+    },
+    "invalid": { "botId": "", "goal": "" }
   },
   "schedule_routine": {
     "valid": { "name": "Morning", "cron": "0 9 * * *", "prompt": "Check inbox" },

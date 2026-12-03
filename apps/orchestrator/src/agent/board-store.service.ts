@@ -4,7 +4,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import type { ToolContext } from './tool-registry.js';
 import { MACHINE_HOME } from './workspace-paths.js';
 
-/** Canonical path where the durable board is projected for sandbox tools & humans. */
+/** Where the board of a user's bots outside any group is projected on each of their machines. */
 export const MANAGED_BOARD_PATH = `${MACHINE_HOME}/shared/BOARD.md`;
 const MANAGED_BOARD_MARKER = '<!-- crewaid-managed-board -->';
 const MAX_BOARD_CHARS = 32_000;
@@ -27,6 +27,7 @@ export type ManagedBoardWriteResult =
   | { readonly kind: 'absent' }
   | { readonly kind: 'not-found' }
   | { readonly kind: 'ambiguous' }
+  | { readonly kind: 'conflict' }
   | { readonly kind: 'not-owner'; readonly ownerName: string }
   | { readonly kind: 'too-large'; readonly would: number; readonly limit: number }
   | { readonly kind: 'failed'; readonly detail: string };
@@ -42,15 +43,31 @@ export interface ManagedBoardRow {
   readonly version: number;
 }
 
+/** One board: its durable key, and the file on the machine it is projected to. */
+export interface BoardScope {
+  readonly key: string;
+  readonly path: string;
+}
+
 /**
- * Deterministic scope key matching `/home/bot/shared/BOARD.md`: shared across
- * all bots on the same sandbox machine, falling back to the user scope when a
- * bot has no sandbox attached yet.
+ * Durable scope decoupled from transient sandbox container ids (D-250): bots
+ * inside a BotGroup share `group:<groupId>`, and ungrouped bots share
+ * `user:<userId>`, so board history survives sandbox rebuilds. Each scope has
+ * its own file. Bots of different scopes can share a machine, and one file for
+ * all of them would have each board overwrite the others and save them as
+ * outside edits; the group's board lives in the group's own folder.
  */
-export function boardScopeKey(context: Pick<ToolContext, 'userId' | 'sandboxId'>): string {
-  return context.sandboxId !== undefined && context.sandboxId !== null && context.sandboxId !== ''
-    ? `sandbox:${context.sandboxId}`
-    : `user:${context.userId}`;
+export function boardScope(context: Pick<ToolContext, 'userId' | 'groupId'>): BoardScope {
+  return context.groupId !== undefined && context.groupId !== null && context.groupId !== ''
+    ? {
+        key: `group:${context.groupId}`,
+        path: `${MACHINE_HOME}/groups/${context.groupId}/BOARD.md`,
+      }
+    : { key: `user:${context.userId}`, path: MANAGED_BOARD_PATH };
+}
+
+export function boardScopeKey(context: Pick<ToolContext, 'userId' | 'groupId'>): string {
+  return boardScope(context).key;
 }
 
 /**
@@ -92,8 +109,8 @@ function parseLegacyEntries(raw: string): string[] {
 
 /**
  * Durable per-owner board storage backing `board_read`, `board_add`, and
- * `board_update`, projecting a readable Markdown file to
- * `/home/bot/shared/BOARD.md`.
+ * `board_update`, projecting a readable Markdown file to each scope's path
+ * (`boardScope`).
  *
  * Guarantees:
  * 1. First adoption snapshots any pre-existing `BOARD.md` into `BoardRevision`
@@ -137,14 +154,15 @@ export class BoardStoreService {
     context: ToolContext,
     options?: { readonly restore?: boolean },
   ): Promise<ManagedBoardReadResult> {
-    const scopeKey = boardScopeKey(context);
+    const scope = boardScope(context);
+    const scopeKey = scope.key;
     return this.withScopeLock(`${context.userId}:${scopeKey}`, async () => {
       try {
-        await this.ensureInitialized(context, scopeKey);
+        await this.ensureInitialized(context, scope);
         const entries = await this.listActive(this.prisma, context.userId, scopeKey);
-        const disk = await this.readDisk(context);
+        const disk = await this.readDisk(context, scope.path);
         if (entries.length === 0) {
-          if (!disk.ok) return { kind: 'failed', detail: `could not read ${MANAGED_BOARD_PATH}` };
+          if (!disk.ok) return { kind: 'failed', detail: `could not read ${scope.path}` };
           if (disk.text === null) return { kind: 'absent' };
           return disk.text.trim() === '' ? { kind: 'empty' } : { kind: 'read', text: disk.text };
         }
@@ -156,7 +174,7 @@ export class BoardStoreService {
         if (options?.restore !== true && !differs) return { kind: 'read', text: rendered };
 
         const displaced = await this.saveOutsideEdits(context, scopeKey, rendered, disk);
-        await this.tryWriteDisk(context, rendered);
+        await this.tryWriteDisk(context, scope.path, rendered);
         if (
           options?.restore === true ||
           displaced ||
@@ -188,10 +206,11 @@ export class BoardStoreService {
 
   async add(context: ToolContext, rawEntry: string): Promise<ManagedBoardWriteResult> {
     const text = rawEntry.trim();
-    const scopeKey = boardScopeKey(context);
+    const scope = boardScope(context);
+    const scopeKey = scope.key;
     return this.withScopeLock(`${context.userId}:${scopeKey}`, async () => {
       try {
-        await this.ensureInitialized(context, scopeKey);
+        await this.ensureInitialized(context, scope);
         const ownerName = await this.resolveOwnerName(context);
 
         const { outcome, before } = await this.prisma.$transaction(async (tx): Promise<{
@@ -236,7 +255,7 @@ export class BoardStoreService {
         });
 
         if (outcome.kind === 'written') {
-          await this.project(context, scopeKey, before, outcome.text);
+          await this.project(context, scope, before, outcome.text);
         }
         return outcome;
       } catch (error) {
@@ -250,10 +269,11 @@ export class BoardStoreService {
     find: string,
     replace: string,
   ): Promise<ManagedBoardWriteResult> {
-    const scopeKey = boardScopeKey(context);
+    const scope = boardScope(context);
+    const scopeKey = scope.key;
     return this.withScopeLock(`${context.userId}:${scopeKey}`, async () => {
       try {
-        await this.ensureInitialized(context, scopeKey);
+        await this.ensureInitialized(context, scope);
         const { outcome, before } = await this.prisma.$transaction(async (tx): Promise<{
           outcome: ManagedBoardWriteResult;
           before: string;
@@ -281,7 +301,15 @@ export class BoardStoreService {
 
           const target = matches[0]!;
           if (target.ownerBotId !== null && target.ownerBotId !== context.botId) {
-            return done({ kind: 'not-owner', ownerName: target.ownerName });
+            // D-250: protect active teammates' entries, but allow teammates to
+            // edit or clean up orphaned entries left behind by deleted bots.
+            const ownerAlive = await tx.bot.findFirst({
+              where: { id: target.ownerBotId, userId: context.userId },
+              select: { id: true },
+            });
+            if (ownerAlive !== null) {
+              return done({ kind: 'not-owner', ownerName: target.ownerName });
+            }
           }
 
           const matchedToken = target.content.includes(find) ? find : needle;
@@ -306,12 +334,15 @@ export class BoardStoreService {
             return done({ kind: 'too-large', would: rendered.length, limit: MAX_BOARD_CHARS });
           }
 
-          await tx.boardEntry.updateMany({
+          const updated = await tx.boardEntry.updateMany({
             where: { id: target.id, userId: context.userId, scopeKey, version: target.version },
             data: removing
               ? { deleted: true, version: { increment: 1 } }
               : { content: nextContent, version: { increment: 1 } },
           });
+          if (updated.count !== 1) {
+            return done({ kind: 'conflict' });
+          }
           await tx.boardRevision.create({
             data: {
               userId: context.userId,
@@ -330,7 +361,7 @@ export class BoardStoreService {
         });
 
         if (outcome.kind === 'written' || outcome.kind === 'removed') {
-          await this.project(context, scopeKey, before, outcome.text);
+          await this.project(context, scope, before, outcome.text);
         }
         return outcome;
       } catch (error) {
@@ -347,7 +378,8 @@ export class BoardStoreService {
     context: ToolContext,
     revisionId?: string,
   ): Promise<{ readonly restored: boolean; readonly text: string }> {
-    const scopeKey = boardScopeKey(context);
+    const scope = boardScope(context);
+    const scopeKey = scope.key;
     return this.withScopeLock(`${context.userId}:${scopeKey}`, async () => {
       const current = renderManagedBoard(
         await this.listActive(this.prisma, context.userId, scopeKey),
@@ -363,7 +395,7 @@ export class BoardStoreService {
       } else {
         snapshot = current;
       }
-      await this.project(context, scopeKey, current, snapshot);
+      await this.project(context, scope, current, snapshot);
       await this.prisma.boardRevision.create({
         data: {
           userId: context.userId,
@@ -377,7 +409,8 @@ export class BoardStoreService {
     });
   }
 
-  private async ensureInitialized(context: ToolContext, scopeKey: string): Promise<void> {
+  private async ensureInitialized(context: ToolContext, scope: BoardScope): Promise<void> {
+    const scopeKey = scope.key;
     const existingRevision = await this.prisma.boardRevision.findFirst({
       where: { userId: context.userId, scopeKey },
       select: { id: true },
@@ -388,10 +421,10 @@ export class BoardStoreService {
     // A read that FAILED is not an empty board — carrying on would write that
     // first revision and the next projection would overwrite the legacy file
     // without it ever having been imported.
-    const disk = await this.readDisk(context);
+    const disk = await this.readDisk(context, scope.path);
     if (!disk.ok) {
       throw new Error(
-        `could not read ${MANAGED_BOARD_PATH} to adopt it; try again once this computer is reachable`,
+        `could not read ${scope.path} to adopt it; try again once this computer is reachable`,
       );
     }
     const rawDisk = disk.text;
@@ -451,10 +484,10 @@ export class BoardStoreService {
     return row?.name.trim() || context.botId;
   }
 
-  private async readDisk(context: ToolContext): Promise<DiskRead> {
+  private async readDisk(context: ToolContext, path: string): Promise<DiskRead> {
     try {
       const session = await context.session();
-      return { ok: true, text: await session.readTextFile({ path: MANAGED_BOARD_PATH }) };
+      return { ok: true, text: await session.readTextFile({ path }) };
     } catch {
       return { ok: false };
     }
@@ -489,18 +522,23 @@ export class BoardStoreService {
   /** Writes the managed board to disk, saving any outside edits it would replace. */
   private async project(
     context: ToolContext,
-    scopeKey: string,
+    scope: BoardScope,
     before: string,
     next: string,
   ): Promise<void> {
-    await this.saveOutsideEdits(context, scopeKey, before, await this.readDisk(context));
-    await this.tryWriteDisk(context, next);
+    await this.saveOutsideEdits(
+      context,
+      scope.key,
+      before,
+      await this.readDisk(context, scope.path),
+    );
+    await this.tryWriteDisk(context, scope.path, next);
   }
 
-  private async tryWriteDisk(context: ToolContext, content: string): Promise<void> {
+  private async tryWriteDisk(context: ToolContext, path: string, content: string): Promise<void> {
     try {
       const session = await context.session();
-      await session.writeTextFile({ path: MANAGED_BOARD_PATH, content });
+      await session.writeTextFile({ path, content });
     } catch {
       // Durable Postgres state is authoritative; sandbox write is best-effort projection.
     }

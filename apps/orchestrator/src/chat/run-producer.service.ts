@@ -89,6 +89,7 @@ export class RunProducerService {
       buildMemoryBlock(this.memories, this.memoryBudgetChars, {
         userId: lease.userId,
         botId: bot.id,
+        groupId: bot.group?.id ?? null,
         triggerContent: trigger.triggerContent,
       }).catch((error: unknown): TurnMemory | undefined => {
         logger.warn('turn.memory.unavailable', {

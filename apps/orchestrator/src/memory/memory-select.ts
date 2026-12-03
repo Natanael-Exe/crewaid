@@ -24,8 +24,10 @@ import type { MemoryKind, MemorySource, MemoryStatus } from '@prisma/client';
  */
 export interface SelectableMemory {
   readonly id: string;
-  /** NULL = user-global. Set = private to that bot. */
+  /** NULL = user-global (or group-scoped when `groupId` is set). Set = private to that bot. */
   readonly botId: string | null;
+  /** Optional group scope (D-250): shared only across bots in the same BotGroup. */
+  readonly groupId?: string | null;
   /**
    * The bot that established the claim, when one did. Rendered beside SHARED
    * rows only — a private row's author is already its scope — because an

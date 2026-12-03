@@ -1,4 +1,4 @@
-import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 
 import { ToolRegistry } from '../agent/tool-registry.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
@@ -6,6 +6,8 @@ import { BOT_MESSAGE_QUEUE, type BotMessageQueue } from './bot-message.queue.js'
 import { ChainBudgetService } from './chain-budget.service.js';
 import { ChainNoticeService } from './chain-notice.service.js';
 import { CHAIN_LIMITS, type ChainLimits } from './chain.config.js';
+import { DelegateTaskService } from './delegate-task.service.js';
+import { delegateTaskTool } from './delegate-task.tool.js';
 import { PrismaPeerDirectory } from './peer-directory.js';
 import { sendMessageTool } from './send-message.tool.js';
 import { TaskContext } from './task-context.js';
@@ -23,6 +25,7 @@ export class SendMessageRegistrar implements OnModuleInit {
     @Inject(TaskContext) private readonly tasks: TaskContext,
     @Inject(WorkflowControlService) private readonly workflow: WorkflowControlService,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
+    @Optional() @Inject(DelegateTaskService) private readonly delegateTask?: DelegateTaskService,
   ) {}
 
   onModuleInit(): void {
@@ -38,5 +41,8 @@ export class SendMessageRegistrar implements OnModuleInit {
         logger: this.logger,
       }),
     );
+    if (this.delegateTask !== undefined) {
+      this.registry.register(delegateTaskTool({ service: this.delegateTask }));
+    }
   }
 }

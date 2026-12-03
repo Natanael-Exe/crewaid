@@ -37,6 +37,9 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'lastMessageSequence',
     'lastRunSequence',
     'notifiedInterruptIds',
+    // D-250: per-bot delivery cursor map across all bots on the connection.
+    'botCursors',
+    'botCursorsSince',
     'createdAt',
     'updatedAt',
   ],
@@ -233,6 +236,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'taskId',
     // D-136: the routine that posted it, for filing its outputs under a goal.
     'routineId',
+    // D-250: the goal propagated across inter-bot delegations for deliverable filing.
+    'goalId',
     // D-147: a `/new` boundary; the history seed starts after the newest one.
     'startsTopic',
     // D-248: live soft-steering inbox target run and consumption timestamp.
@@ -302,6 +307,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'resumesRunId',
     // D-159 §3.7: when the run's event log closed.
     'eventsClosedAt',
+    // D-250: the coordinator run a delegated specialist run carries out.
+    'delegatedByRunId',
   ],
   // D-159 §3.6, D-165: a durable human-in-the-loop pause (InterruptStore).
   RunInterrupt: [
@@ -559,6 +566,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'id',
     'userId',
     'botId',
+    // D-250: group-scoped memory shared only across bots in the same BotGroup.
+    'groupId',
     'authorBotId',
     'kind',
     'source',

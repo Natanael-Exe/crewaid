@@ -35,12 +35,11 @@ import {
  */
 
 describe('M7-BE-02 CHAIN_MAX_HOPS', () => {
-  it('is off unless set, and §6/M7s number is written down but not applied', () => {
+  it('defaults to safe non-zero ceiling (D-250) and allows explicit 0 opt-out', () => {
     expect(readMaxHops(undefined)).toBe(DEFAULT_MAX_HOPS);
     expect(readMaxHops('')).toBe(DEFAULT_MAX_HOPS);
-    expect(DEFAULT_MAX_HOPS).toBe(0);
-    // Kept as the value an operator who wants §6/M7's behaviour copies, and
-    // the value the acceptance-criterion test sets (D-047).
+    expect(DEFAULT_MAX_HOPS).toBe(12);
+    expect(readMaxHops('0')).toBe(0);
     expect(SPECIFIED_MAX_HOPS).toBe(10);
   });
 
@@ -49,10 +48,21 @@ describe('M7-BE-02 CHAIN_MAX_HOPS', () => {
     expect(readMaxHops('1')).toBe(1);
     expect(readChainLimits({ CHAIN_MAX_HOPS: '6' })).toEqual({
       maxHops: 6,
-      maxTokens: 0,
-      maxRepeatSends: 0,
+      maxTokens: DEFAULT_MAX_CHAIN_TOKENS,
+      maxRepeatSends: DEFAULT_MAX_REPEAT_SENDS,
     });
-    expect(readChainLimits({})).toEqual({ maxHops: 0, maxTokens: 0, maxRepeatSends: 0 });
+    expect(readChainLimits({})).toEqual({
+      maxHops: DEFAULT_MAX_HOPS,
+      maxTokens: DEFAULT_MAX_CHAIN_TOKENS,
+      maxRepeatSends: DEFAULT_MAX_REPEAT_SENDS,
+    });
+    expect(
+      readChainLimits({
+        CHAIN_MAX_HOPS: '0',
+        CHAIN_MAX_TOKENS: '0',
+        CHAIN_MAX_REPEAT_SENDS: '0',
+      }),
+    ).toEqual({ maxHops: 0, maxTokens: 0, maxRepeatSends: 0 });
   });
 
   it('refuses a value that would look configured and never fire', () => {
@@ -86,14 +96,15 @@ describe('M7-BE-02 what the ceiling means', () => {
 });
 
 describe('M7-BE-03 CHAIN_MAX_TOKENS', () => {
-  it('is off unless set, with §6/M7s number written down but not applied', () => {
+  it('defaults to 500,000 tokens (D-250) and allows explicit 0 opt-out', () => {
     expect(readMaxChainTokens(undefined)).toBe(DEFAULT_MAX_CHAIN_TOKENS);
-    expect(DEFAULT_MAX_CHAIN_TOKENS).toBe(0);
+    expect(DEFAULT_MAX_CHAIN_TOKENS).toBe(500_000);
+    expect(readMaxChainTokens('0')).toBe(0);
     expect(SPECIFIED_MAX_CHAIN_TOKENS).toBe(200_000);
     expect(readChainLimits({ CHAIN_MAX_TOKENS: '200000' })).toEqual({
-      maxHops: 0,
+      maxHops: DEFAULT_MAX_HOPS,
       maxTokens: 200_000,
-      maxRepeatSends: 0,
+      maxRepeatSends: DEFAULT_MAX_REPEAT_SENDS,
     });
   });
 
@@ -119,14 +130,15 @@ describe('M7-BE-03 CHAIN_MAX_TOKENS', () => {
 });
 
 describe('M7-BE-04 CHAIN_MAX_REPEAT_SENDS', () => {
-  it('is off unless set, with §6/M7s number written down but not applied', () => {
+  it('defaults to 3 repeat sends per pair (D-250) and allows explicit 0 opt-out', () => {
     expect(readMaxRepeatSends(undefined)).toBe(DEFAULT_MAX_REPEAT_SENDS);
-    expect(DEFAULT_MAX_REPEAT_SENDS).toBe(0);
+    expect(DEFAULT_MAX_REPEAT_SENDS).toBe(3);
+    expect(readMaxRepeatSends('0')).toBe(0);
     expect(SPECIFIED_MAX_REPEAT_SENDS).toBe(3);
-    expect(readChainLimits({ CHAIN_MAX_REPEAT_SENDS: '3' })).toEqual({
-      maxHops: 0,
-      maxTokens: 0,
-      maxRepeatSends: 3,
+    expect(readChainLimits({ CHAIN_MAX_REPEAT_SENDS: '5' })).toEqual({
+      maxHops: DEFAULT_MAX_HOPS,
+      maxTokens: DEFAULT_MAX_CHAIN_TOKENS,
+      maxRepeatSends: 5,
     });
   });
 

@@ -60,15 +60,25 @@ function kindOf(value: RememberInput['kind']) {
  * A shared row carries its author's name when one is known — the label that
  * stops a bot reading a teammate's work as its own. */
 function renderMemory(
-  rows: readonly { botId: string | null; text: string; authorBotId?: string | null }[],
+  rows: readonly {
+    botId: string | null;
+    groupId?: string | null;
+    text: string;
+    authorBotId?: string | null;
+  }[],
   authorNames?: ReadonlyMap<string, string>,
 ): string {
-  const global = rows.filter((r) => r.botId === null);
+  const global = rows.filter((r) => r.botId === null && (r.groupId ?? null) === null);
+  const group = rows.filter((r) => r.botId === null && (r.groupId ?? null) !== null);
   const own = rows.filter((r) => r.botId !== null);
   const parts: string[] = [];
   if (global.length > 0)
     parts.push(
       `Shared with your other bots:\n${global.map((r) => renderEntry(r, authorNames)).join('')}`,
+    );
+  if (group.length > 0)
+    parts.push(
+      `Shared with your group:\n${group.map((r) => renderEntry(r, authorNames)).join('')}`,
     );
   if (own.length > 0) parts.push(`Yours alone:\n${own.map((r) => renderEntry(r)).join('')}`);
   return parts.join('\n');
@@ -88,7 +98,12 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             'have been told long enough ago to have been trimmed from your context.',
           inputSchema: NativeToolInputs.memory_read,
           execute: async () => {
-            const rows = await memories.liveFor(context.userId, context.botId);
+            const rows = await memories.liveFor(
+              context.userId,
+              context.botId,
+              ['ACTIVE'],
+              context.groupId ?? null,
+            );
             if (rows.length === 0) {
               // One answer for absent and empty, because they mean the same
               // thing to a model: nothing has been remembered yet. A "failed"
@@ -146,7 +161,15 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               );
             }
 
+            if (
+              scope === 'group' &&
+              (context.groupId === undefined || context.groupId === null || context.groupId === '')
+            ) {
+              return 'remember refused: you are not in a group; choose scope "mine" or "workspace".';
+            }
+
             const botId = scope === 'mine' ? context.botId : null;
+            const groupId = scope === 'group' ? (context.groupId ?? null) : null;
 
             // An unconfirmed guess the user then states out loud
             // becomes a fact, rather than a second row beside it.
@@ -156,15 +179,25 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             // the guess stayed unconfirmed and invisible to injection, and the
             // new row carried none of its provenance. The user's confirmation
             // is exactly the evidence the candidate was waiting for.
-            const candidate = await memories.findEquivalent(context.userId, botId, claim, [
-              'CANDIDATE',
-            ]);
+            const candidate = await memories.findEquivalent(
+              context.userId,
+              botId,
+              claim,
+              ['CANDIDATE'],
+              groupId,
+            );
             if (candidate !== null) {
               await memories.promote(candidate.id);
               return `Remembered: ${candidate.text}`;
             }
 
-            const existing = await memories.findEquivalent(context.userId, botId, claim);
+            const existing = await memories.findEquivalent(
+              context.userId,
+              botId,
+              claim,
+              ['ACTIVE'],
+              groupId,
+            );
             if (existing !== null) {
               // Answered as a success, because it IS one — the fact is
               // remembered — and a refusal would make the model try to write
@@ -175,7 +208,11 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               return `Already remembered: ${existing.text}`;
             }
 
-            const used = await memories.totalCharsFor(context.userId, context.botId);
+            const used = await memories.totalCharsFor(
+              context.userId,
+              context.botId,
+              context.groupId ?? null,
+            );
             if (used + claim.length + 3 > MEMORY_TOTAL_MAX_CHARS) {
               // Consolidate rather than refuse or silently drop. A memory at
               // capacity usually holds several near-duplicates that one
@@ -194,7 +231,8 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             await memories.write({
               userId: context.userId,
               botId,
-              // The establishing bot, for both scopes: a private row's author
+              groupId,
+              // The establishing bot, for every scope: a private row's author
               // is already its `botId`, but writing it unconditionally keeps
               // the author a property of the WRITE rather than of the scope.
               authorBotId: context.botId,
@@ -225,7 +263,13 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             if (text === '') return 'memory_search refused: a query is required';
 
             const [facts, transcript] = await Promise.all([
-              memories.search(context.userId, context.botId, text, SEARCH_MAX_FACTS),
+              memories.search(
+                context.userId,
+                context.botId,
+                text,
+                SEARCH_MAX_FACTS,
+                context.groupId ?? null,
+              ),
               memories.searchTranscript(context.userId, context.botId, text, SEARCH_MAX_EXCERPTS),
             ]);
 
@@ -316,7 +360,7 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             id,
           }: {
             fact: string;
-            scope?: 'mine' | 'workspace' | undefined;
+            scope?: 'mine' | 'group' | 'workspace' | undefined;
             id?: string | undefined;
           }) => {
             const claim = fact.trim();
@@ -325,19 +369,35 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             // CANDIDATE included: this guard runs BEFORE the match, so an
             // ACTIVE-only read makes `forget` claim the memory is empty while
             // memory_search is returning the very row being dismissed.
-            const rows = await memories.liveFor(context.userId, context.botId, [
-              'ACTIVE',
-              'CANDIDATE',
-            ]);
+            const rows = await memories.liveFor(
+              context.userId,
+              context.botId,
+              ['ACTIVE', 'CANDIDATE'],
+              context.groupId ?? null,
+            );
             if (rows.length === 0) return 'Nothing has been remembered yet.';
 
-            let matches = await memories.matching(context.userId, context.botId, claim);
+            let matches = await memories.matching(
+              context.userId,
+              context.botId,
+              claim,
+              context.groupId ?? null,
+            );
             if (id !== undefined) {
               matches = matches.filter((row) => row.id === id);
             } else if (scope === 'mine') {
               matches = matches.filter((row) => row.botId === context.botId);
+            } else if (scope === 'group') {
+              matches = matches.filter(
+                (row) =>
+                  row.botId === null &&
+                  row.groupId === (context.groupId ?? null) &&
+                  row.groupId !== null,
+              );
             } else if (scope === 'workspace') {
-              matches = matches.filter((row) => row.botId === null);
+              matches = matches.filter(
+                (row) => row.botId === null && (row.groupId ?? null) === null,
+              );
             }
             if (matches.length === 0) {
               return (
@@ -347,8 +407,8 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
             }
             if (matches.length > 1) {
               return (
-                'forget failed: that matches more than one fact (e.g. both workspace and private scopes). ' +
-                'Pass scope ("mine" or "workspace") or id to select exactly one.'
+                'forget failed: that matches more than one fact (e.g. workspace, group, and private scopes). ' +
+                'Pass scope ("mine", "group", or "workspace") or id to select exactly one.'
               );
             }
 

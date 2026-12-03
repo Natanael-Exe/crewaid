@@ -22,6 +22,12 @@ export interface TanStackTurnSource {
    * resolve at once when the trigger is left for the run that will answer it.
    */
   startStored(userId: string, botId: string, trigger: StoredTrigger): Promise<void>;
+  /**
+   * Admit and launch a stored trigger without awaiting run settlement (D-250).
+   * Used by decoupled background workers (e.g. inter-bot delivery) so starting
+   * a turn never holds a queue worker slot across multi-minute LLM execution.
+   */
+  dispatchStored?(userId: string, botId: string, trigger: StoredTrigger): Promise<void>;
   /** The Stop. True when a run this worker produces was aborted in-process. */
   cancel(userId: string, botId: string): boolean;
   /** Cancels only one specific runId on a bot without disturbing unrelated runs. */
@@ -60,6 +66,16 @@ export class TanStackTurns {
     if (this.source === undefined)
       return Promise.reject(new Error('No TanStack turn source is bound.'));
     return this.source.startStored(userId, botId, trigger);
+  }
+
+  dispatchStored(userId: string, botId: string, trigger: StoredTrigger): Promise<void> {
+    if (this.source === undefined)
+      return Promise.reject(new Error('No TanStack turn source is bound.'));
+    if (this.source.dispatchStored !== undefined) {
+      return this.source.dispatchStored(userId, botId, trigger);
+    }
+    void this.source.startStored(userId, botId, trigger).catch(() => undefined);
+    return Promise.resolve();
   }
 
   cancel(userId: string, botId: string): boolean {

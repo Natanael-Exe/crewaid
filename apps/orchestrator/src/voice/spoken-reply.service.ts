@@ -7,7 +7,7 @@ import { spokenDurationMs } from '../models/voice/voice-engine.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { botVoiceId } from './bot-voices.js';
 import { VOICE_CONFIG, type VoiceConfig } from './voice.config.js';
-import { VoiceService } from './voice.service.js';
+import { VoiceService, type SpokenAudioChunk } from './voice.service.js';
 
 /** The run a spoken reply answers, as the producer that settled it knows it. */
 export type SpokenRun = {
@@ -16,6 +16,13 @@ export type SpokenRun = {
   readonly threadId: string;
   readonly runId: string;
   readonly triggerMessageId: string;
+  /**
+   * Every trigger, folded, or soft-steered message ID settled by this turn (D-250).
+   * Checked together so a voice note folded or steered mid-run is still answered aloud.
+   */
+  readonly triggerMessageIds?: readonly string[] | undefined;
+  /** Optional streaming callback invoked as each sentence chunk finishes synthesizing. */
+  readonly onChunk?: ((chunk: SpokenAudioChunk) => void | Promise<void>) | undefined;
 };
 
 /**
@@ -54,9 +61,12 @@ export class SpokenReplyService {
 
   /** The clip's attachment id, or null when this run is not answered aloud. */
   async speakReply(run: SpokenRun): Promise<string | null> {
+    const candidateTriggers = [
+      ...new Set([run.triggerMessageId, ...(run.triggerMessageIds ?? [])]),
+    ];
     const spoken = await this.prisma.attachment.count({
       where: {
-        messageId: run.triggerMessageId,
+        messageId: { in: candidateTriggers },
         kind: 'VOICE_NOTE',
         message: {
           author: 'USER',
@@ -66,13 +76,24 @@ export class SpokenReplyService {
     });
     if (spoken === 0) return null;
 
+    // D-250: look across all runs answering this trigger (continuations, tool-only
+    // final runs, and stall/limit closing runs) so multi-run replies are never dropped.
     const reply = await this.prisma.message.findFirst({
       where: {
         conversationId: run.threadId,
-        runId: run.runId,
         author: 'BOT',
         content: { not: '' },
         conversation: { botId: run.botId, bot: { userId: run.userId } },
+        OR: [
+          { runId: run.runId },
+          {
+            run: {
+              triggerMessageId: run.triggerMessageId,
+              botId: run.botId,
+              bot: { userId: run.userId },
+            },
+          },
+        ],
       },
       orderBy: { sequence: 'desc' },
       select: { id: true, content: true },
@@ -82,7 +103,10 @@ export class SpokenReplyService {
     if (text === '') return null;
 
     const voiceId = await botVoiceId(this.prisma, run.userId, run.botId, this.voiceConfig.speech);
-    const audio = await this.voice.speak(run.userId, text, voiceId);
+    const audio =
+      typeof this.voice.speakStreamed === 'function'
+        ? await this.voice.speakStreamed(run.userId, text, voiceId, run.onChunk)
+        : await this.voice.speak(run.userId, text, voiceId);
 
     const stored = await this.attachments.store(
       { userId: run.userId },

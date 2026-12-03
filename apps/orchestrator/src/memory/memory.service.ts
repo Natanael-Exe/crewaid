@@ -129,22 +129,40 @@ export class MemoryService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * The turn-start read: this user's global memory plus this bot's own.
+   * Builds the scope disjunction for a bot: account-wide workspace memories
+   * (`botId = null, groupId = null`), the bot's private memories (`botId`),
+   * and — when the bot belongs to a group — group-scoped memories (`groupId`).
+   */
+  private scopeClauses(botId: string, groupId?: string | null): Prisma.MemoryWhereInput[] {
+    return [
+      { botId: null, groupId: null },
+      { botId },
+      ...(groupId !== undefined && groupId !== null && groupId !== '' ? [{ groupId }] : []),
+    ];
+  }
+
+  /**
+   * The turn-start read: this user's global memory, this bot's own, and its
+   * group's (D-250).
    *
-   * One filter rather than two queries, which is the reason scope is two
+   * One filter rather than separate queries, which is the reason scope is
    * nullable columns instead of an enum. Ordering is left to
    * `selectForInjection` — SQL cannot express "authority beats confirmations"
    * without encoding table in a CASE expression that would then drift
    * from the version the corpus tests.
    */
-  async candidatesForInjection(userId: string, botId: string): Promise<SelectableMemory[]> {
+  async candidatesForInjection(
+    userId: string,
+    botId: string,
+    groupId?: string | null,
+  ): Promise<SelectableMemory[]> {
     const now = new Date();
     return this.prisma.memory.findMany({
       where: {
         userId,
         status: 'ACTIVE',
         AND: [
-          { OR: [{ botId: null }, { botId }] },
+          { OR: this.scopeClauses(botId, groupId) },
           { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         ],
       },
@@ -153,6 +171,7 @@ export class MemoryService {
       select: {
         id: true,
         botId: true,
+        groupId: true,
         authorBotId: true,
         kind: true,
         source: true,
@@ -190,6 +209,7 @@ export class MemoryService {
     botId: string,
     query: string,
     limit = 8,
+    groupId?: string | null,
   ): Promise<MemorySearchHit[]> {
     const trimmed = query.trim();
     if (trimmed === '') return [];
@@ -198,15 +218,20 @@ export class MemoryService {
     // reason not to, in a file where the R7 audit turns on nothing reaching
     // this SQL except through a placeholder.
     const bounded = Math.max(1, Math.min(50, Math.trunc(limit)));
+    const groupScope = groupId !== undefined && groupId !== null && groupId !== '' ? groupId : null;
 
     const strict = await this.prisma.$queryRaw<MemorySearchHit[]>`
-      SELECT id, "botId", "authorBotId", kind, source, status, text, confirmations, "sourceRef",
+      SELECT id, "botId", "groupId", "authorBotId", kind, source, status, text, confirmations, "sourceRef",
              "createdAt", "lastUsedAt", "expiresAt",
              ts_rank_cd(to_tsvector('english', "text"),
                         websearch_to_tsquery('english', ${trimmed})) AS rank
       FROM "Memory"
       WHERE "userId" = ${userId}
-        AND ("botId" IS NULL OR "botId" = ${botId})
+        AND (
+          ("botId" IS NULL AND "groupId" IS NULL)
+          OR "botId" = ${botId}
+          OR (${groupScope}::text IS NOT NULL AND "groupId" = ${groupScope})
+        )
         AND status IN ('ACTIVE', 'CANDIDATE')
         AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
         AND to_tsvector('english', "text") @@ websearch_to_tsquery('english', ${trimmed})
@@ -245,12 +270,16 @@ export class MemoryService {
         SELECT string_agg(lexeme, ' | ')::tsquery AS q
         FROM unnest(to_tsvector('english', ${trimmed})) AS t(lexeme)
       )
-      SELECT m.id, m."botId", m."authorBotId", m.kind, m.source, m.status, m.text, m.confirmations,
+      SELECT m.id, m."botId", m."groupId", m."authorBotId", m.kind, m.source, m.status, m.text, m.confirmations,
              m."sourceRef", m."createdAt", m."lastUsedAt", m."expiresAt",
              ts_rank_cd(to_tsvector('english', m."text"), any_terms.q) AS rank
       FROM "Memory" m, any_terms
       WHERE m."userId" = ${userId}
-        AND (m."botId" IS NULL OR m."botId" = ${botId})
+        AND (
+          (m."botId" IS NULL AND m."groupId" IS NULL)
+          OR m."botId" = ${botId}
+          OR (${groupScope}::text IS NOT NULL AND m."groupId" = ${groupScope})
+        )
         AND m.status IN ('ACTIVE', 'CANDIDATE')
         AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
         AND to_tsvector('english', m."text") @@ any_terms.q
@@ -381,6 +410,7 @@ export class MemoryService {
     userId: string,
     botId: string,
     statuses: readonly MemoryStatus[] = ['ACTIVE'],
+    groupId?: string | null,
   ): Promise<SelectableMemory[]> {
     const now = new Date();
     return this.prisma.memory.findMany({
@@ -388,7 +418,7 @@ export class MemoryService {
         userId,
         status: { in: [...statuses] },
         AND: [
-          { OR: [{ botId: null }, { botId }] },
+          { OR: this.scopeClauses(botId, groupId) },
           { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         ],
       },
@@ -396,6 +426,7 @@ export class MemoryService {
       select: {
         id: true,
         botId: true,
+        groupId: true,
         authorBotId: true,
         kind: true,
         source: true,
@@ -428,14 +459,14 @@ export class MemoryService {
   }
 
   /** Rendered size of the live memory, for the capacity check. */
-  async totalCharsFor(userId: string, botId: string): Promise<number> {
+  async totalCharsFor(userId: string, botId: string, groupId?: string | null): Promise<number> {
     const now = new Date();
     const rows = await this.prisma.memory.findMany({
       where: {
         userId,
         status: 'ACTIVE',
         AND: [
-          { OR: [{ botId: null }, { botId }] },
+          { OR: this.scopeClauses(botId, groupId) },
           { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         ],
       },
@@ -445,11 +476,12 @@ export class MemoryService {
   }
 
   /**
-   * An exact restatement of something already held.
+   * An exact restatement of something already held in this exact scope.
    *
    * Matched on the normalised claim rather than the raw text, so "Deploys run
    * from the repo root" and "deploys run from the repo root." are one fact and
-   * not two.
+   * not two. The scope is matched exactly, `groupId` included: the same claim
+   * held privately and for the group are two memories with two audiences.
    *
    * ACTIVE only by DEFAULT, and the default is for `remember`: a user saying
    * "remember X" when X exists only as an unconfirmed CANDIDATE should be able
@@ -465,6 +497,7 @@ export class MemoryService {
     botId: string | null,
     text: string,
     statuses: readonly MemoryStatus[] = ['ACTIVE'],
+    groupId: string | null = null,
   ): Promise<{ id: string; text: string; confirmations: number } | null> {
     const target = normalizeClaim(text);
     const hash = claimHashOf(text);
@@ -472,6 +505,7 @@ export class MemoryService {
       where: {
         userId,
         botId,
+        groupId,
         status: { in: [...statuses] },
         OR: [{ claimHash: hash }, { claimHash: null }],
       },
@@ -488,14 +522,15 @@ export class MemoryService {
    * repo root" did not also match "...root and nowhere else" — a substring
    * match makes one fact capable of erasing a longer one that merely starts
    * the same way. Equality has no such edge, and the one genuine ambiguity it
-   * leaves is real: the same claim held both globally and privately, which the
-   * model should be asked to disambiguate rather than have guessed for it.
+   * leaves is real: the same claim held in two scopes, which the model should
+   * be asked to disambiguate rather than have guessed for it.
    */
   async matching(
     userId: string,
     botId: string,
     text: string,
-  ): Promise<{ id: string; botId: string | null; text: string }[]> {
+    groupId?: string | null,
+  ): Promise<{ id: string; botId: string | null; groupId: string | null; text: string }[]> {
     const target = normalizeClaim(text);
     const hash = claimHashOf(text);
     const rows = await this.prisma.memory.findMany({
@@ -507,11 +542,11 @@ export class MemoryService {
         userId,
         status: { in: ['ACTIVE', 'CANDIDATE'] },
         AND: [
-          { OR: [{ botId: null }, { botId }] },
+          { OR: this.scopeClauses(botId, groupId) },
           { OR: [{ claimHash: hash }, { claimHash: null }] },
         ],
       },
-      select: { id: true, botId: true, text: true },
+      select: { id: true, botId: true, groupId: true, text: true },
     });
     return rows.filter((r) => normalizeClaim(r.text) === target);
   }
@@ -551,6 +586,8 @@ export class MemoryService {
   async write(input: {
     userId: string;
     botId: string | null;
+    /** Optional group scope (D-250); mutually exclusive with botId. */
+    groupId?: string | null;
     /** The bot establishing the claim. Recorded so shared facts render with a name. */
     authorBotId?: string | null;
     kind: MemoryKind;
@@ -558,15 +595,22 @@ export class MemoryService {
     detail?: string | undefined;
     messageId?: string | undefined;
   }): Promise<void> {
+    const groupId = input.groupId ?? null;
     // TASK_STATE REPLACES; every other kind accumulates.
     //
-    // Two live "where the work stands" rows for one bot is not a richer
+    // Two live "where the work stands" rows for one scope is not a richer
     // memory, it is a contradiction the bot has no way to resolve: both were
     // true when written and neither says which is now. So the previous one is
     // superseded here rather than left to expire on its own clock.
     if (input.kind === 'TASK_STATE') {
       await this.prisma.memory.updateMany({
-        where: { userId: input.userId, botId: input.botId, kind: 'TASK_STATE', status: 'ACTIVE' },
+        where: {
+          userId: input.userId,
+          botId: input.botId,
+          groupId,
+          kind: 'TASK_STATE',
+          status: 'ACTIVE',
+        },
         data: { status: 'SUPERSEDED', supersededAt: new Date() },
       });
     }
@@ -575,6 +619,7 @@ export class MemoryService {
       data: {
         userId: input.userId,
         botId: input.botId,
+        groupId,
         authorBotId: input.authorBotId ?? null,
         kind: input.kind,
         source: 'TOLD',

@@ -504,6 +504,32 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
    * settles, or immediately if a live run/approval leaves the trigger deferred.
    */
   async startStored(userId: string, botId: string, trigger: StoredTrigger): Promise<void> {
+    const started = await this.launchStored(userId, botId, trigger);
+    await started?.settled;
+  }
+
+  /**
+   * Admits and launches a stored trigger without awaiting run settlement (D-250)
+   * so background delivery workers never block on multi-minute LLM runs.
+   */
+  async dispatchStored(userId: string, botId: string, trigger: StoredTrigger): Promise<void> {
+    const started = await this.launchStored(userId, botId, trigger);
+    if (started !== null) {
+      void started.settled.catch((error: unknown) => {
+        this.logger.warn('turn.dispatched.settled_failed', {
+          botId,
+          triggerMessageId: trigger.id,
+          detail: error instanceof Error ? error.message : 'unknown',
+        });
+      });
+    }
+  }
+
+  private async launchStored(
+    userId: string,
+    botId: string,
+    trigger: StoredTrigger,
+  ): Promise<{ readonly settled: Promise<void> } | null> {
     if (trigger.chainId !== null) {
       const chain = await this.prisma.workflowChainState.findFirst({
         where: { chainId: trigger.chainId, userId },
@@ -515,17 +541,15 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
           chainId: trigger.chainId,
           status: chain.status,
         });
-        return;
+        return null;
       }
     }
     const bot = await this.prisma.bot.findFirst({
       where: { id: botId, userId },
       select: TURN_BOT_SELECT,
     });
-    if (bot?.conversation == null) return;
-    await (
-      await this.runStored(userId, bot, bot.conversation.id, trigger)
-    )?.settled;
+    if (bot?.conversation == null) return null;
+    return this.runStored(userId, bot, bot.conversation.id, trigger);
   }
 
   /**

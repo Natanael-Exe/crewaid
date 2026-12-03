@@ -153,6 +153,65 @@ describe.skipIf(!url)('Telegram durable queue (real Redis)', () => {
     expect(handle.mock.calls[0]?.[0]).toEqual(handle.mock.calls[1]?.[0]);
     expect(handle.mock.calls[1]?.[0].targetBotId).toBe('first-bot');
   });
+  it('queues every bot event’s push, even while the chat already has a delivery waiting', async () => {
+    const conn = {
+      id: 'push-connection',
+      userId: 'push-user',
+      chatId: '77',
+      telegramBotId: '7077',
+    };
+    const pusher = new TelegramQueueService(
+      { ...config, worker: false },
+      messaging,
+      accounts,
+      bots,
+      {
+        ...prisma,
+        bot: {
+          findUnique: async () => ({ userId: conn.userId, user: { telegramConnection: conn } }),
+        },
+      } as unknown as PrismaService,
+      logger,
+    );
+    await pusher.onModuleInit();
+    connections.push(pusher);
+    const lane = queues[telegramLane(`${conn.telegramBotId}:${conn.chatId}`)]!;
+    await lane.pause();
+    try {
+      // The scan's job for this connection can be waiting at any moment.
+      await lane.add(
+        'delivery',
+        { userId: conn.userId, connectionId: conn.id },
+        { jobId: `delivery-${conn.id}` },
+      );
+      await pusher.handleBotEvent({
+        type: 'approval.requested',
+        botId: 'first-bot',
+        turnId: 'turn',
+        toolCallId: 'call',
+      });
+      await pusher.handleBotEvent({
+        type: 'message.attachments',
+        botId: 'first-bot',
+        messageId: 'm',
+      });
+      await pusher.handleBotEvent({
+        type: 'message.attachments',
+        botId: 'second-bot',
+        messageId: 'm',
+      });
+      const queued = await lane.getJobs(['waiting', 'paused', 'prioritized', 'delayed']);
+      expect(
+        queued
+          .filter((entry) => entry.data.connectionId === conn.id)
+          .map((entry) => (entry.data as { botId?: string }).botId ?? 'scan')
+          .sort(),
+      ).toEqual(['first-bot', 'first-bot', 'scan', 'second-bot']);
+    } finally {
+      await lane.obliterate({ force: true });
+      await lane.resume();
+    }
+  });
   it('serializes boot reconciliation across replicas and repeats it after cleanup', async () => {
     let active = 0;
     let maximum = 0;

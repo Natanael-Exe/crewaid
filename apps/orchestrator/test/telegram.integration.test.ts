@@ -249,6 +249,33 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       return rows.filter((row) => row.content === text).length;
     }
 
+    /**
+     * Earlier cases leave crew members of this owner waiting on a decision.
+     * Per-bot delivery announces each of those once to a new connection
+     * (D-250), which the cases that call this do not measure.
+     */
+    const cancelLeftoverApprovals = () =>
+      prisma.runInterrupt.updateMany({
+        where: { userId: owner.userId, status: 'pending' },
+        data: { status: 'cancelled', resolvedAt: new Date() },
+      });
+
+    /** The connections the safety-net scan would queue a delivery for. */
+    async function scanned(): Promise<string[]> {
+      const lanes = Array.from({ length: TELEGRAM_LANES }, () => ({ add: vi.fn() }));
+      const scanner = new TelegramQueueService(
+        null,
+        messaging,
+        accounts,
+        bots,
+        prisma,
+        app.get(StructuredLogger),
+      ) as unknown as { lanes: typeof lanes; scan: () => Promise<void> };
+      scanner.lanes = lanes;
+      await scanner.scan();
+      return lanes.flatMap((lane) => lane.add.mock.calls.map(([, data]) => data.connectionId));
+    }
+
     async function idle(botId: string) {
       await vi.waitFor(
         async () => {
@@ -938,6 +965,40 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         data: { status: 'cancelled', resolvedAt: new Date() },
       });
     });
+    it('explains an approval Telegram can’t show even when another crew member’s can be shown', async () => {
+      await cancelLeftoverApprovals();
+      await connect();
+      const other = await crewMember();
+      const crew = await crewMember();
+      await handle(callback(`b:${other.id}`));
+      await handle(update('gated please'));
+      await idle(other.id);
+      await handle(callback(`b:${crew.id}`));
+      await handle(update('gated please'));
+      await idle(crew.id);
+      const pending = await prisma.runInterrupt.findFirstOrThrow({
+        where: { userId: owner.userId, conversationId: crew.conversation!.id, status: 'pending' },
+      });
+      await prisma.runInterrupt.update({
+        where: { id: pending.id },
+        data: {
+          nativeInterruptId: null,
+          nativePayload: Prisma.DbNull,
+          nativeStatus: null,
+          nativeRequestedAt: null,
+        },
+      });
+      api.text.mockClear();
+      await handle(update('/approvals'));
+      const texts = api.text.mock.calls.map(([, text]) => text);
+      expect(
+        texts.some(
+          (text) => text.startsWith(`[${other.name}]`) && text.includes('Approval requested'),
+        ),
+      ).toBe(true);
+      expect(texts.at(-1)).toContain(`${crew.name} is waiting for a decision Telegram can’t show`);
+      await cancelLeftoverApprovals();
+    });
     it('writes the announced approval batch only when it changes', async () => {
       const connection = await connect();
       const crew = await crewMember();
@@ -950,24 +1011,10 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       expect((await accounts.owned(owner.userId, connection.id))!.updatedAt).toEqual(before);
     });
     it('scans only connections with something to deliver', async () => {
+      await cancelLeftoverApprovals();
       const connection = await connect();
       const crew = await crewMember();
       await handle(callback(`b:${crew.id}`));
-      const lanes = Array.from({ length: TELEGRAM_LANES }, () => ({ add: vi.fn() }));
-      const scanner = new TelegramQueueService(
-        null,
-        messaging,
-        accounts,
-        bots,
-        prisma,
-        app.get(StructuredLogger),
-      ) as unknown as { lanes: typeof lanes; scan: () => Promise<void> };
-      scanner.lanes = lanes;
-      const scanned = async () => {
-        for (const lane of lanes) lane.add.mockClear();
-        await scanner.scan();
-        return lanes.flatMap((lane) => lane.add.mock.calls.map(([, data]) => data.connectionId));
-      };
       expect(await scanned()).not.toContain(connection.id);
       await handle(update('hello'));
       await idle(crew.id);
@@ -981,6 +1028,69 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       expect(await scanned()).not.toContain(connection.id);
       await prisma.bot.delete({ where: { id: crew.id } });
       expect(await scanned()).not.toContain(connection.id);
+    });
+
+    it('sends another crew member’s new replies under its name, and none of its earlier history', async () => {
+      await cancelLeftoverApprovals();
+      const connection = await connect();
+      const first = await crewMember();
+      const second = await crewMember();
+      await handle(callback(`b:${second.id}`));
+      await handle(update('hello'));
+      await idle(second.id);
+      await handle(callback(`b:${first.id}`));
+      // As the migration leaves a connection made before per-bot cursors: none,
+      // and a baseline of the deploy. Every crew member here has history.
+      await prisma.telegramConnection.update({
+        where: { id: connection.id },
+        data: { botCursors: {}, botCursorsSince: new Date() },
+      });
+      expect(await scanned()).not.toContain(connection.id);
+      api.text.mockClear();
+      await messaging.deliver(owner.userId, connection.id);
+      expect(api.text).not.toHaveBeenCalled();
+
+      // A new reply from the crew member not selected still arrives, named,
+      // with a button that switches to it.
+      await handle(callback(`b:${second.id}`));
+      await handle(update('again'));
+      await handle(callback(`b:${first.id}`));
+      await idle(second.id);
+      expect(await scanned()).toContain(connection.id);
+      api.text.mockClear();
+      await messaging.deliver(owner.userId, connection.id);
+      const replies = api.text.mock.calls.filter(([, text]) =>
+        text.startsWith(`[${second.name}]\n\n`),
+      );
+      expect(replies).toHaveLength(1);
+      expect(replies[0]?.[2]?.flat()).toEqual([
+        { text: `Reply to ${second.name}`.slice(0, 60), callback_data: `b:${second.id}` },
+      ]);
+      expect(await scanned()).not.toContain(connection.id);
+      api.text.mockClear();
+      await messaging.deliver(owner.userId, connection.id);
+      expect(api.text).not.toHaveBeenCalled();
+    });
+
+    it('leaves a delegated run out of the specialist’s chat', async () => {
+      await cancelLeftoverApprovals();
+      const connection = await connect();
+      const crew = await crewMember();
+      await handle(callback(`b:${crew.id}`));
+      await prisma.agentTurn.create({
+        data: {
+          botId: crew.id,
+          conversationId: crew.conversation!.id,
+          triggerMessageId: randomUUID(),
+          status: 'completed',
+          endedAt: new Date(),
+          delegatedByRunId: 'coordinator-run',
+        },
+      });
+      expect(await scanned()).not.toContain(connection.id);
+      api.text.mockClear();
+      await messaging.deliver(owner.userId, connection.id);
+      expect(api.text).not.toHaveBeenCalled();
     });
 
     it.each(['connection', 'pending'] as const)(

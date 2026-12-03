@@ -1,12 +1,14 @@
 import {
   Inject,
   Injectable,
+  Optional,
   ServiceUnavailableException,
   type OnModuleInit,
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { Queue, Worker, type Job } from 'bullmq';
 import { z } from 'zod';
+import { TurnEventBus, type InternalBotEvent } from '../agent/turn-event.bus.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { TelegramMessagingService } from './telegram-messaging.service.js';
@@ -22,6 +24,8 @@ import {
 } from './telegram.protocol.js';
 
 export const TELEGRAM_QUEUE = 'telegram.channel';
+/** Safety-net sweep interval (60s) backing event-driven push delivery (D-250). */
+export const TELEGRAM_FALLBACK_SCAN_MS = 60_000;
 /**
  * One chat's updates and deliveries run in order, on one lane; different chats
  * run in parallel. A lane is a queue with a global concurrency of one, so the
@@ -55,14 +59,20 @@ const JobSchema = z.object({
   codeHash: z.string().optional(),
   incoming: IncomingSchema.optional(),
 });
-const DeliverySchema = z.object({ userId: z.string(), connectionId: z.string() });
-type QueueData = Partial<TelegramJob> & { userId?: string };
+const DeliverySchema = z.object({
+  userId: z.string(),
+  connectionId: z.string(),
+  botId: z.string().optional(),
+});
+type QueueData = Partial<TelegramJob> & { userId?: string; botId?: string };
 
 @Injectable()
 export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
   private lanes: Array<Queue<QueueData>> = [];
   private scanQueue: Queue<QueueData> | undefined;
   private workers: Array<Worker<QueueData>> = [];
+  private unsubscribeEvents: (() => void) | undefined;
+
   constructor(
     @Inject(TELEGRAM_CONFIG) private readonly config: TelegramConfig | null,
     @Inject(TelegramMessagingService) private readonly messaging: TelegramMessagingService,
@@ -70,6 +80,7 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
     @Inject(TelegramBotsService) private readonly bots: TelegramBotsService,
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
+    @Optional() @Inject(TurnEventBus) private readonly turnEvents?: TurnEventBus,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -90,11 +101,22 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
     };
     this.lanes = Array.from({ length: TELEGRAM_LANES }, (_, lane) => open(telegramLaneQueue(lane)));
     this.scanQueue = open(TELEGRAM_SCAN_QUEUE);
+    // D-250: event-driven push delivery triggered immediately on run settlement,
+    // approval interrupts, and late attachments — even when no desktop client is open.
+    this.unsubscribeEvents = this.turnEvents?.onBotEvent((event) => {
+      void this.handleBotEvent(event).catch((error: unknown) => {
+        this.logger.warn('telegram.push.failed', {
+          type: event.type,
+          botId: event.botId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      });
+    });
     if (!config.worker) return;
     for (const queue of [...this.lanes, this.scanQueue]) await queue.setGlobalConcurrency(1);
     await this.scanQueue.upsertJobScheduler(
       'telegram-delivery-scan',
-      { every: 2000 },
+      { every: TELEGRAM_FALLBACK_SCAN_MS },
       { name: 'scan', data: {}, opts: { removeOnComplete: true, removeOnFail: true } },
     );
     await this.scanQueue.upsertJobScheduler(
@@ -179,13 +201,47 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
     } else if (job.name === 'delivery') {
       const data = DeliverySchema.parse(job.data);
       try {
-        await this.messaging.deliver(data.userId, data.connectionId);
+        await this.messaging.deliver(data.userId, data.connectionId, data.botId);
       } catch (error) {
         if (error instanceof TelegramApiError && error.status === 403)
           await this.accounts.disconnect(data.userId, data.connectionId);
         else throw error;
       }
     }
+  }
+
+  /** Pushes delivery immediately (or typing hint on run start) for the bot's Telegram owner. */
+  async handleBotEvent(event: InternalBotEvent): Promise<void> {
+    if (this.lanes.length === 0) return;
+    const bot = await this.prisma.bot.findUnique({
+      where: { id: event.botId },
+      select: {
+        userId: true,
+        user: {
+          select: {
+            telegramConnection: {
+              select: { id: true, userId: true, chatId: true, telegramBotId: true },
+            },
+          },
+        },
+      },
+    });
+    const conn = bot?.user.telegramConnection;
+    if (!conn) return;
+    if (event.type === 'run.started') {
+      await this.messaging.notifyTyping(conn.userId, conn.id);
+      return;
+    }
+    // No job id: BullMQ ignores an add whose id is waiting or running, and the
+    // scan's `delivery-<connection>` job, or a push for this bot whose pass
+    // already read past a late attachment, would then hold this event until
+    // the next scan. Each pass reads from the cursors, so a second one for the
+    // same change sends nothing.
+    await this.lanes[telegramLane(`${conn.telegramBotId}:${conn.chatId}`)]?.add(
+      'delivery',
+      { userId: conn.userId, connectionId: conn.id, botId: event.botId },
+      { priority: 5, removeOnComplete: true, removeOnFail: true },
+    );
   }
 
   async enqueue(job: TelegramJob): Promise<void> {
@@ -210,10 +266,14 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Queues delivery only for connections with something to deliver: a reply or
-   * a run past its watermark, an unreceipted file, or an approval batch not yet
-   * announced (the same batch `approvalPrompt` shows: the oldest run's). An idle connection costs nothing but its index probes,
-   * and one whose selected bot was deleted is never selected again.
+   * Safety-net sweep behind event-driven push delivery (D-250). Queues delivery
+   * only for connections with something to deliver: a reply or a run past a
+   * bot's watermark, an unreceipted file, or an approval batch not yet
+   * announced (the same batch `approvalPrompt` shows: the oldest run's). An
+   * idle connection costs nothing but its index probes. Each bot's cursor is
+   * resolved as `parseBotCursors` and `deliverySince` resolve it, so a
+   * connection is queued exactly when `deliver` would send something: a zero
+   * watermark counts only what was created since the cursor's start.
    */
   private async scan(): Promise<void> {
     let cursor = '';
@@ -221,25 +281,56 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
       const rows = await this.prisma.$queryRaw<
         Array<{ id: string; userId: string; chatId: string; telegramBotId: string }>
       >`
-        SELECT c."id", c."userId", c."chatId", c."telegramBotId"
+        SELECT DISTINCT c."id", c."userId", c."chatId", c."telegramBotId"
         FROM "TelegramConnection" c
-        JOIN "Bot" b ON b."id" = c."selectedBotId" AND b."userId" = c."userId"
+        JOIN "Bot" b ON b."userId" = c."userId"
         JOIN "Conversation" v ON v."botId" = b."id"
+        CROSS JOIN LATERAL (
+          SELECT
+            CASE
+              WHEN e IS NOT NULL THEN COALESCE((e ->> 'lastMessageSequence')::int, 0)
+              WHEN b."id" = c."selectedBotId" THEN c."lastMessageSequence"
+              ELSE 0
+            END AS "messageSequence",
+            CASE
+              WHEN e IS NOT NULL THEN COALESCE((e ->> 'lastRunSequence')::int, 0)
+              WHEN b."id" = c."selectedBotId" THEN c."lastRunSequence"
+              ELSE 0
+            END AS "runSequence",
+            CASE
+              WHEN e IS NOT NULL THEN COALESCE(
+                (e ->> 'selectedAt')::timestamptz AT TIME ZONE 'UTC',
+                c."botCursorsSince"
+              )
+              WHEN b."id" = c."selectedBotId" THEN c."selectedAt"
+              ELSE c."botCursorsSince"
+            END AS "since",
+            CASE
+              WHEN e IS NOT NULL THEN COALESCE(e -> 'notifiedInterruptIds', '[]'::jsonb)
+              WHEN b."id" = c."selectedBotId"
+                THEN to_jsonb(COALESCE(c."notifiedInterruptIds", '{}'))
+              ELSE '[]'::jsonb
+            END AS "notified"
+          FROM (SELECT c."botCursors" -> b."id" AS e) entry
+        ) k
         WHERE c."id" > ${cursor} AND (
           EXISTS (
             SELECT 1 FROM "Message" m
-            WHERE m."conversationId" = v."id" AND m."sequence" > c."lastMessageSequence"
+            WHERE m."conversationId" = v."id" AND m."sequence" > k."messageSequence"
+              AND (k."messageSequence" > 0 OR m."createdAt" >= k."since")
               AND m."author" = 'BOT' AND m."fromBotId" = b."id"
           )
           OR EXISTS (
             SELECT 1 FROM "AgentTurn" t
-            WHERE t."botId" = b."id" AND t."sequence" > c."lastRunSequence"
+            WHERE t."botId" = b."id" AND t."sequence" > k."runSequence"
+              AND (k."runSequence" > 0 OR t."startedAt" >= k."since")
+              AND t."delegatedByRunId" IS NULL
           )
           OR EXISTS (
             SELECT 1 FROM "Attachment" a
             JOIN "Message" m ON m."id" = a."messageId"
             WHERE m."conversationId" = v."id" AND m."author" = 'BOT' AND m."fromBotId" = b."id"
-              AND a."ownerId" = c."userId" AND a."createdAt" >= c."selectedAt"
+              AND a."ownerId" = c."userId" AND a."createdAt" >= k."since"
               AND NOT EXISTS (
                 SELECT 1 FROM "TelegramAttachmentDelivery" d
                 WHERE d."connectionId" = c."id" AND d."attachmentId" = a."id"
@@ -258,7 +349,7 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
             )
               AND i."userId" = c."userId" AND i."status" = 'pending'
               AND i."nativeStatus" = 'pending' AND i."nativeInterruptId" IS NOT NULL
-              AND NOT (i."id" = ANY(COALESCE(c."notifiedInterruptIds", '{}')))
+              AND NOT (k."notified" @> to_jsonb(i."id"))
           )
         )
         ORDER BY c."id"
@@ -276,6 +367,8 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.unsubscribeEvents?.();
+    this.unsubscribeEvents = undefined;
     await Promise.all(this.workers.map((worker) => worker.close()));
     await Promise.all(
       [...this.lanes, ...(this.scanQueue ? [this.scanQueue] : [])].map((queue) => queue.close()),

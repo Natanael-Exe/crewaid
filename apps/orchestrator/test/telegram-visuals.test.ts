@@ -20,6 +20,11 @@ function harness(options: {
   });
 
   const prisma = {
+    bot: {
+      findMany: vi.fn(async () => [
+        { id: 'bot-1', name: 'Analyst', conversation: { id: 'conv-1' } },
+      ]),
+    },
     message: { findMany: messageFindMany },
     telegramConnection: {
       updateMany: vi.fn(async (args: { data?: { lastMessageSequence?: number } }) => {
@@ -42,6 +47,7 @@ function harness(options: {
     lastMessageSequence: 0,
     lastRunSequence: 0,
     selectedAt: new Date(),
+    botCursorsSince: new Date(),
     notifiedInterruptIds: [],
   };
 
@@ -163,7 +169,7 @@ describe('Telegram visual summary delivery', () => {
     });
 
     await service.deliver('user-1', 'conn-1');
-    expect(sent).toEqual(['Analyst\n\nHere is what I found.']);
+    expect(sent).toEqual(['[Analyst]\n\nHere is what I found.']);
     expect(cursorUpdates).toEqual([6]);
   });
 
