@@ -277,6 +277,25 @@ describe('Phase 3 — Deliverable immutable snapshots & exact lookup', () => {
     ]);
   });
 
+  it('keeps same-named outputs from separate workspace folders active on the same task', async () => {
+    const { tx, deliverables } = makeMemoryTx();
+    for (const folder of ['research', 'launch']) {
+      const stored = await recordFileDeliverable(tx, {
+        userId: 'user_1',
+        attachmentId: `att_${folder}`,
+        replyId: 'msg_1',
+        title: 'report.md',
+        filing: {
+          triggerMessageId: 'trig_1',
+          taskId: 'task_alpha',
+          sourcePath: `/home/bot/shared/${folder}/report.md`,
+        },
+      });
+      expect(stored.version).toBe(1);
+    }
+    expect(deliverables.map((item) => item.supersededById)).toEqual([null, null]);
+  });
+
   it('serves GET /deliverables/:id with publisherName, reviewState, and supersededById and enforces ownership', async () => {
     const { tx } = makeMemoryTx();
     await recordFileDeliverable(tx, {

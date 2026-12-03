@@ -75,6 +75,7 @@ export function routineTools(
           timezone?: string | undefined;
           prompt: string;
           endsOn?: string | undefined;
+          goalId?: string | undefined;
           preCheckPrompt?: string | undefined;
           silentOnNoAction?: boolean | undefined;
         }) => {
@@ -85,6 +86,7 @@ export function routineTools(
                 botId: context.botId,
                 name: input.name,
                 cron: input.cron,
+                ...(input.goalId !== undefined && { goalId: input.goalId }),
                 ...(input.timezone !== undefined && { timezone: input.timezone }),
                 ...(input.endsOn !== undefined && { endsOn: input.endsOn }),
                 ...(input.preCheckPrompt !== undefined && {

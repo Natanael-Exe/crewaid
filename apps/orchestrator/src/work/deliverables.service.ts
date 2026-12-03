@@ -30,6 +30,26 @@ export class DeliverablesService {
 
   /** `GET /deliverables` — newest first, a page at a time. */
   async list(userId: string, query: ListDeliverablesQuery): Promise<ListDeliverablesResponse> {
+    const { conversationBotId, q } = query;
+    const filters: Prisma.DeliverableWhereInput[] = [];
+    if (q !== undefined) {
+      filters.push({
+        OR: [
+          { title: { contains: q, mode: 'insensitive' } },
+          { summary: { contains: q, mode: 'insensitive' } },
+        ],
+      });
+    }
+    if (conversationBotId !== undefined) {
+      const conversation = { botId: conversationBotId };
+      filters.push({
+        OR: [
+          { botId: conversationBotId },
+          { attachment: { message: { conversation } } },
+          { message: { conversation } },
+        ],
+      });
+    }
     const where: Prisma.DeliverableWhereInput = {
       userId,
       ...(query.projectId !== undefined && { projectId: query.projectId }),
@@ -40,16 +60,7 @@ export class DeliverablesService {
       ...(query.kind !== undefined && { kind: query.kind }),
       ...(query.unfiled === true && { taskId: null, goalId: null, projectId: null }),
       // Under AND, because the cursor below adds an OR of its own.
-      ...(query.q !== undefined && {
-        AND: [
-          {
-            OR: [
-              { title: { contains: query.q, mode: 'insensitive' as const } },
-              { summary: { contains: query.q, mode: 'insensitive' as const } },
-            ],
-          },
-        ],
-      }),
+      ...(filters.length > 0 && { AND: filters }),
     };
     const cursor =
       query.before === undefined

@@ -33,13 +33,13 @@ const CONTEXT: ToolContext = {
  * the thing it stands for rather than the code being wrong.
  */
 function fakeSession(
-  options: { bytes?: Uint8Array | null; size?: number; statExit?: number } = {},
+  options: { bytes?: Uint8Array | null; size?: number; statExit?: number; path?: string } = {},
 ) {
   return async () =>
     ({
       run: async () => ({
         exitCode: options.statExit ?? 0,
-        stdout: String(options.size ?? options.bytes?.length ?? 0),
+        stdout: `${options.size ?? options.bytes?.length ?? 0} 1000\n${options.path ?? '/home/bot/report.pdf'}\n`,
         stderr: '',
       }),
       readBinaryFile: async () => options.bytes ?? null,
@@ -220,7 +220,7 @@ describe('M5-BE-06 attach_file', () => {
     expect(result).toBe('attach_file failed: no file at /home/bot/missing.txt');
   });
 
-  it('reports a store refusal as a result', async () => {
+  it('reports an unsupported attachment type as a result', async () => {
     const { call } = tools({
       attachments: {
         storeFromBot: async () => {
@@ -249,7 +249,11 @@ describe('M5-BE-06 attach_file refuses before it buffers', () => {
       context: {
         session: async () =>
           ({
-            run: async () => ({ exitCode: 0, stdout: String(100 * 1024 * 1024), stderr: '' }),
+            run: async () => ({
+              exitCode: 0,
+              stdout: `${100 * 1024 * 1024} 1000\n/home/bot/huge.pdf\n`,
+              stderr: '',
+            }),
             readBinaryFile: async () => {
               read = true;
               return new Uint8Array(1);
@@ -282,10 +286,10 @@ describe('M5-BE-06 attach_file refuses before it buffers', () => {
       },
     });
 
-    await call('attach_file', { path: "/home/bot/shared/x'; rm -rf /; echo '" });
+    await call('attach_file', { path: "/home/bot/shared/x'; echo '.md" });
 
     // Every metacharacter stays inside the quotes; the only unquoted region
     // is the escaped quote itself.
-    expect(commands[0]).toBe(`stat -L -c %s '/home/bot/shared/x'\\''; rm -rf /; echo '\\'''`);
+    expect(commands[0]).toContain(`realpath -e -- '/home/bot/shared/x'\\''; echo '\\''.md'`);
   });
 });

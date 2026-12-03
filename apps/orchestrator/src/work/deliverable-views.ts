@@ -12,10 +12,12 @@ export async function deliverableViews(
   where: Prisma.DeliverableWhereInput,
   take: number,
 ): Promise<DeliverableView[]> {
+  const message = { select: { conversation: { select: { botId: true } } } } as const;
   const rows = await tx.deliverable.findMany({
     where: { ...where, userId },
     include: {
-      attachment: true,
+      attachment: { include: { message } },
+      message,
       bot: { select: { name: true } },
       task: { select: { id: true, title: true } },
       goal: { select: { id: true, title: true } },
@@ -23,24 +25,28 @@ export async function deliverableViews(
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take,
   });
-  return rows.map(({ searchText: _searchText, attachment, bot, ...row }) => ({
-    ...row,
-    publisherName: bot?.name ?? null,
-    // A deliverable's file is claimed by the reply it came with, or held by
-    // the deliverable alone once that reply was deleted — reported
-    // with a null message, so it still downloads but opens no conversation.
-    attachment:
-      attachment === null
-        ? null
-        : {
-            id: attachment.id,
-            messageId: attachment.messageId,
-            filename: attachment.filename,
-            mimeType: attachment.mimeType,
-            sizeBytes: attachment.sizeBytes,
-            storageKey: attachment.storageKey,
-            kind: attachment.kind,
-            durationMs: attachment.durationMs,
-          },
-  }));
+  return rows.map(
+    ({ searchText: _searchText, attachment, bot, message: sourceMessage, ...row }) => ({
+      ...row,
+      publisherName: bot?.name ?? null,
+      conversationBotId:
+        attachment?.message?.conversation.botId ?? sourceMessage?.conversation.botId ?? row.botId,
+      // A deliverable's file is claimed by the reply it came with, or held by
+      // the deliverable alone once that reply was deleted — reported
+      // with a null message, so it still downloads but opens no conversation.
+      attachment:
+        attachment === null
+          ? null
+          : {
+              id: attachment.id,
+              messageId: attachment.messageId,
+              filename: attachment.filename,
+              mimeType: attachment.mimeType,
+              sizeBytes: attachment.sizeBytes,
+              storageKey: attachment.storageKey,
+              kind: attachment.kind,
+              durationMs: attachment.durationMs,
+            },
+    }),
+  );
 }

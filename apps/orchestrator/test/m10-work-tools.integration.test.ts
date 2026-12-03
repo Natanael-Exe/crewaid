@@ -1,7 +1,13 @@
 import { toolReach } from '../src/agent/tool-registry.js';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
+import type { ToolSandboxSession } from '@crewaid/sandbox-core';
+import { createTurnFileTracker } from '../src/agent/turn-file-tracker.js';
+import { AgentAttachmentService } from '../src/agent/agent-attachment.service.js';
+import { TurnEventBus } from '../src/agent/turn-event.bus.js';
+import { DeliverablesService } from '../src/work/deliverables.service.js';
+import { TasksService } from '../src/work/tasks.service.js';
 import type { ToolSet } from '../src/agent/tool-contract.js';
 import {
   MockLanguageModelV4,
@@ -137,6 +143,129 @@ describe.skipIf(!DATABASE_URL)('M10-BE-06 — task tools', () => {
   }
 
   const idOf = (text: string) => /\b(c[a-z0-9]{20,})\b/.exec(text)?.[1] ?? '';
+
+  it('files explicit and cited task outputs under the task with delegated publisher and conversation attribution', async () => {
+    const coordinator = await bot(ACTOR, 'Coordinator');
+    const specialist = await bot(ACTOR, 'Specialist');
+    const outsider = await bot(FOREIGN, 'Unrelated');
+    const task = await prisma.task.create({
+      data: { userId: ACTOR.userId, title: 'Review the launch outputs', rank: 'i' },
+    });
+    const { context, replyId } = await turn(ACTOR, coordinator);
+    const report = '/home/bot/shared/launch-report.md';
+    const checklist = '/home/bot/shared/launch-checklist.md';
+    const run = vi.fn(async ({ command }: { command: string }) => {
+      const path = [report, checklist].find((candidate) => command.includes(candidate));
+      if (path === undefined) return { exitCode: 1, stdout: '', stderr: '' };
+      return {
+        exitCode: 0,
+        stdout: `6 ${Math.floor(Date.now() / 1000)}
+${path}
+`,
+        stderr: '',
+      };
+    });
+    const session = vi.fn(
+      async () =>
+        ({
+          run,
+          readBinaryFile: async () => Buffer.from('output'),
+        }) as unknown as ToolSandboxSession,
+    );
+    const tracker = createTurnFileTracker();
+    const tools = registry.toolSetFor({
+      ...context,
+      botId: specialist.id,
+      publisherBotId: specialist.id,
+      announceToolCallId: 'outer_call',
+      fileTracker: tracker,
+      computerWasRequested: () => false,
+      session,
+    });
+    const announce = vi.spyOn(app.get(TurnEventBus), 'emitMessageAttachments');
+    try {
+      const updated = await call(tools, 'task_update', {
+        taskId: task.id,
+        status: 'IN_REVIEW',
+        files: [report, '/home/bot/shared/missing.md'],
+        note: `Ready for review. See (${checklist},).`,
+      });
+      expect(updated).toMatch(/Attached launch-report.md \(deliverableId=c[a-z0-9]+\)/);
+      expect(updated).toMatch(/Attached launch-checklist.md \(deliverableId=c[a-z0-9]+\)/);
+      expect(updated).toContain('Could not attach /home/bot/shared/missing.md');
+      expect(tracker.touchedTaskIds).toEqual(new Set([task.id]));
+      expect(tracker.attachedPaths).toEqual(new Set([report, checklist]));
+      expect(announce).toHaveBeenCalledWith(
+        coordinator.id,
+        replyId,
+        expect.any(Array),
+        'outer_call',
+      );
+      const detail = await app.get(TasksService).get(ACTOR.userId, task.id);
+      expect(detail.status).toBe('IN_REVIEW');
+      expect(detail.deliverables).toHaveLength(2);
+      expect(detail.events.filter((event) => event.type === 'DELIVERABLE_LINKED')).toEqual(
+        Array.from({ length: 2 }, () =>
+          expect.objectContaining({
+            actorBotId: specialist.id,
+            conversationBotId: coordinator.id,
+            messageId: replyId,
+          }),
+        ),
+      );
+
+      const deliverables = app.get(DeliverablesService);
+      const first = await deliverables.list(ACTOR.userId, {
+        conversationBotId: coordinator.id,
+        q: 'launch',
+        limit: 1,
+      });
+      expect(first.nextCursor).not.toBeNull();
+      const next = await deliverables.list(ACTOR.userId, {
+        conversationBotId: coordinator.id,
+        q: 'launch',
+        before: first.nextCursor ?? '',
+        limit: 1,
+      });
+      expect([...first.items, ...next.items]).toEqual(
+        Array.from({ length: 2 }, () =>
+          expect.objectContaining({
+            botId: specialist.id,
+            conversationBotId: coordinator.id,
+            attachment: expect.objectContaining({ messageId: replyId }),
+          }),
+        ),
+      );
+      expect(
+        (await deliverables.list(ACTOR.userId, { botId: coordinator.id, q: 'launch', limit: 10 }))
+          .items,
+      ).toEqual([]);
+      expect(await call(tools, 'task_read', { taskId: task.id })).toContain(first.items[0]?.id);
+      const noWake = vi.fn(async () => {
+        throw new Error('Computer should stay asleep');
+      });
+      const nextTools = registry.toolSetFor({
+        ...context,
+        botId: specialist.id,
+        fileTracker: createTurnFileTracker(),
+        computerWasRequested: () => false,
+        session: noWake,
+      });
+      await call(nextTools, 'task_update', { taskId: task.id, note: `See ${report}.` });
+      expect(noWake).not.toHaveBeenCalled();
+      await expect(
+        app.get(AgentAttachmentService).storeFromBot({
+          userId: ACTOR.userId,
+          messageId: replyId,
+          filename: 'foreign.md',
+          bytes: Buffer.from('output'),
+          filing: { triggerMessageId: context.trigger.id, publisherBotId: outsider.id },
+        }),
+      ).rejects.toThrow('Publisher bot not found');
+    } finally {
+      announce.mockRestore();
+    }
+  });
 
   it('is registered as five contained tools', () => {
     for (const name of ['task_list', 'task_read', 'task_create', 'task_update', 'project_create']) {

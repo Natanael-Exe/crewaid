@@ -29,6 +29,11 @@ import { TanStackTurns } from '../agent/tanstack-turns.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { TURN_BOT_SELECT } from '../agent/turn-assembly.js';
 import { createTurnBrowser } from '../agent/turn-browser.js';
+import { createTurnFileTracker } from '../agent/turn-file-tracker.js';
+import {
+  captureCandidates,
+  WorkspaceFileCaptureService,
+} from '../work/workspace-file-capture.service.js';
 import { createTurnComputer } from '../agent/turn-computer.js';
 import { buildMemoryBlock, type TurnMemory } from '../agent/turn-memory.js';
 import { NO_PLUGIN_TOOLS, TurnPlugins, type BotPluginTools } from '../agent/turn-plugins.js';
@@ -58,6 +63,8 @@ export type DelegateTaskInput = {
   readonly inputs?: Record<string, Json> | undefined;
   readonly outputFormat?: string | undefined;
   readonly maxSteps?: number | undefined;
+  readonly taskId?: string | undefined;
+  readonly goalId?: string | undefined;
 };
 
 export type DelegateTaskHandoff = {
@@ -106,7 +113,8 @@ const DELEGATED_SPECIALIST_NOTE =
   'You are executing an isolated delegated task for a coordinator teammate. ' +
   'Complete the objective using your own expertise and allowed tools, and reply with a concise, ' +
   'factual handoff summary containing concrete results, created file paths, and any blocked actions. ' +
-  'Do not address the end user directly or invent facts.';
+  'Publish every user-ready file with attach_file. It appears in the coordinator’s chat and Deliverables. ' +
+  'Include the resulting deliverableIds in your handoff. Address the coordinator and report only verified results.';
 
 export type DelegatedTurnExecutor = (input: DelegatedTurnInput) => Promise<DelegatedTurnResult>;
 
@@ -147,9 +155,8 @@ function recordToolArtifacts(
     }
   }
   if (typeof output === 'string') {
-    const deliverableMatch = /deliverable(?:Id)?["'\s:=]+([a-z0-9_-]{8,})/i.exec(output);
-    if (deliverableMatch?.[1]) {
-      deliverableIds.add(deliverableMatch[1]);
+    for (const match of output.matchAll(/\bdeliverableId=([a-z0-9_-]{8,})\b/gi)) {
+      if (match[1] !== undefined) deliverableIds.add(match[1]);
     }
   } else if (typeof output === 'object' && output !== null && !Array.isArray(output)) {
     const id = (output as Record<string, unknown>)['deliverableId'];
@@ -205,6 +212,9 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     @Optional() @Inject(TurnEventBus) private readonly events?: TurnEventBus,
     @Optional() @Inject(TanStackTurns) private readonly turns?: TanStackTurns,
     @Optional() private readonly executeTurn: DelegatedTurnExecutor = runDelegatedTurn,
+    @Optional()
+    @Inject(WorkspaceFileCaptureService)
+    private readonly fileCapture?: WorkspaceFileCaptureService,
   ) {}
 
   onModuleInit(): void {
@@ -392,7 +402,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
   async run(
     context: ToolContext,
     input: DelegateTaskInput,
-    options?: { readonly signal?: AbortSignal },
+    options?: { readonly signal?: AbortSignal; readonly parentToolCallId?: string },
   ): Promise<DelegateTaskResult> {
     const parentRunId = context.runId;
     if (parentRunId === undefined)
@@ -505,7 +515,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     specialist: NonNullable<Awaited<ReturnType<DelegateTaskService['findSpecialist']>>>,
     position: ReturnType<typeof nextHop>,
     claim: Extract<SpecialistClaim, { kind: 'claimed' }>,
-    options?: { readonly signal?: AbortSignal },
+    options?: { readonly signal?: AbortSignal; readonly parentToolCallId?: string },
   ): Promise<DelegateTaskHandoff> {
     const specialistLogger = this.logger.child({
       botId: specialist.id,
@@ -542,6 +552,18 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
       botId: specialist.id,
       logger: specialistLogger,
     });
+    const fileTracker = createTurnFileTracker();
+    // Nested tools share the coordinator call's reserved result row, including tool events.
+    const announceToolCallId = context.announceToolCallId ?? options?.parentToolCallId;
+    const attachmentHost = () => context.attachmentHost(options?.parentToolCallId ?? claim.runId);
+    const defaultFiling = {
+      taskId: input.taskId ?? context.defaultFiling?.taskId,
+      goalId: input.goalId ?? context.defaultFiling?.goalId,
+    };
+    const session = async () => {
+      await computer.ensure();
+      return this.sessions.restrictedFor(specialist.id);
+    };
     const browser = createTurnBrowser({
       computer,
       connect: () => this.browsers.connect(specialist.id),
@@ -649,17 +671,19 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         botName: specialist.name,
         sandboxId: specialist.sandboxId,
         groupId: specialist.group?.id ?? null,
-        attachmentHost: context.attachmentHost,
+        attachmentHost,
+        announceToolCallId,
+        publisherBotId: specialist.id,
+        defaultFiling,
+        fileTracker,
+        computerWasRequested: () => computer.wasRequested(),
         trigger: {
           id: context.trigger.id,
           chainId: position.chainId,
           hopCount: position.hopCount,
         },
         browser: () => browser.page(),
-        session: async () => {
-          await computer.ensure();
-          return this.sessions.restrictedFor(specialist.id);
-        },
+        session,
         // In the same order as a chat turn's, for the same reasons; the seat
         // released is this run's own, since the run holds the specialist's key.
         useIdentity: async (identityName: string) => {
@@ -742,6 +766,45 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         telemetry: this.telemetry,
       });
 
+      const capture = this.fileCapture;
+      if (outcome.status === 'completed' && computer.wasRequested() && capture !== undefined) {
+        try {
+          const workspace = { botId: specialist.id, groupId: specialist.group?.id ?? null };
+          const candidates = await captureCandidates(
+            capture,
+            outcome.summary,
+            fileTracker,
+            workspace,
+            session,
+            true,
+          );
+          const captured = await capture.captureImplicit({
+            ...workspace,
+            userId: context.userId,
+            session,
+            candidates,
+            tracker: fileTracker,
+            computerWasRequested: () => computer.wasRequested(),
+            messageId: attachmentHost,
+            toolCallId: announceToolCallId,
+            signal: options?.signal,
+            filing: {
+              ...defaultFiling,
+              triggerMessageId: context.trigger.id,
+              publisherBotId: specialist.id,
+            },
+          });
+          for (const file of captured) {
+            if ('error' in file) continue;
+            files.add(file.path);
+            if (file.deliverableId !== null) deliverableIds.add(file.deliverableId);
+          }
+        } catch (error) {
+          specialistLogger.warn('turn.deliverable_capture.failed', {
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       context.reportDelegatedUsage?.(outcome.usage);
 
       const status: DelegateTaskHandoff['status'] =

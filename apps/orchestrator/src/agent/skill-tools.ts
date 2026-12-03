@@ -1,4 +1,4 @@
-import { basename } from 'node:path';
+import { posix } from 'node:path';
 import { tool } from './tool-contract.js';
 import { NativeToolInputs } from '@crewaid/shared';
 
@@ -7,7 +7,8 @@ import { ATTACHMENT_MAX_BYTES } from '@crewaid/shared';
 import { SEAT_BUILTIN, CONTAINED_BUILTIN } from './tool-registry.js';
 import type { RegisteredTool, ToolContext } from './tool-registry.js';
 import type { DeliverableFiling } from '../work/file-deliverable.js';
-import { resolveWorkspacePath } from './workspace-paths.js';
+import { MIME_BY_EXTENSION } from './agent-attachment.service.js';
+import { resolveAttachmentPath, statWorkspaceAttachment } from './workspace-attachment-file.js';
 
 /**
  * `run_skill` and `attach_file`.
@@ -51,6 +52,7 @@ export interface AttachmentPort {
   storeFromBot(input: {
     userId: string;
     messageId: string;
+    toolCallId?: string | undefined;
     filename: string;
     bytes: Buffer;
     /** Files it as a deliverable. */
@@ -68,18 +70,6 @@ export interface AttachmentPort {
 function failure(action: string, error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error);
   return `${action} failed: ${detail}`;
-}
-
-/**
- * POSIX single-quoting for a path the MODEL supplied.
- *
- * `run` takes a shell string, so a path is interpolated into one. Single
- * quotes make every character literal except a single quote itself, which is
- * closed, escaped and reopened. Without this, a path is an injection point
- * into the bot's own computer.
- */
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 /** Tool results are persisted verbatim; a whole log is not a tool result. */
@@ -138,8 +128,8 @@ export function skillTools(deps: {
       build: (context: ToolContext) =>
         tool({
           description:
-            "Attach a file from this bot's computer to the reply, so the operator can " +
-            'download it from the chat.',
+            'Publish a file from the computer to chat as a preview card and file it in Deliverables. ' +
+            'Use for every user-facing output; the user cannot see sandbox folders.',
           inputSchema: NativeToolInputs.attach_file,
           execute: async (
             input: {
@@ -151,62 +141,56 @@ export function skillTools(deps: {
             options,
           ) => {
             const { path, note } = input;
-            const verdict = resolveWorkspacePath(
-              context.botId,
-              path,
-              context.groupId ?? null,
-              context.workingDirectory,
-            );
+            const verdict = resolveAttachmentPath(context, path);
             if (!verdict.ok) return `attach_file refused: ${verdict.reason}`;
             const targetPath = verdict.path;
             try {
-              // The REDUCED session. A tool cannot stop the sandbox or
-              // change its network policy, and this is the object that makes
-              // that true rather than a rule anyone has to remember.
-              const session = await context.session();
-
-              // Size is checked BEFORE the bytes are read, following symlinks
-              // (`-L`) so a symlink to a large file cannot bypass the check.
-              const sized = await session.run({
-                command: `stat -L -c %s ${shellQuote(targetPath)}`,
-                ...(options.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
-              });
-              if (sized.exitCode !== 0) {
-                return failure('attach_file', new Error(`no file at ${targetPath}`));
-              }
-              const size = Number.parseInt(String(sized.stdout).trim(), 10);
-              if (Number.isFinite(size) && size > ATTACHMENT_MAX_BYTES) {
-                return failure(
-                  'attach_file',
-                  new Error(
-                    `${targetPath} is ${size} bytes, over the ${ATTACHMENT_MAX_BYTES}-byte attachment limit`,
-                  ),
+              const extension = posix.extname(targetPath).toLowerCase();
+              if (!MIME_BY_EXTENSION.has(extension)) {
+                throw new Error(
+                  `${posix.basename(targetPath)} has no attachable type (${extension || 'no extension'})`,
                 );
               }
-
-              const bytes = await session.readBinaryFile({ path: targetPath });
-              // null, not a throw, is how the session reports a path that is
-              // not there — and a model that mistyped a path needs to be told
-              // which path, not handed an empty attachment.
-              if (bytes === null) {
-                return failure('attach_file', new Error(`no file at ${targetPath}`));
+              const session = await context.session();
+              const file = await statWorkspaceAttachment(
+                session,
+                context,
+                targetPath,
+                options.abortSignal,
+              );
+              if (file === null || file.size <= 0) throw new Error(`no file at ${targetPath}`);
+              if (file.size > ATTACHMENT_MAX_BYTES) {
+                throw new Error(
+                  `${targetPath} is ${file.size} bytes, over the ${ATTACHMENT_MAX_BYTES}-byte attachment limit`,
+                );
               }
+              if (!MIME_BY_EXTENSION.has(posix.extname(file.path).toLowerCase())) {
+                throw new Error(`${posix.basename(targetPath)} has no attachable type`);
+              }
+              const bytes = await session.readBinaryFile({
+                path: file.path,
+                maxBytes: ATTACHMENT_MAX_BYTES,
+              });
+              if (bytes === null) throw new Error(`no file at ${targetPath}`);
               const buffer = Buffer.from(bytes);
               const stored = await deps.attachments.storeFromBot({
                 userId: context.userId,
                 // The host this call files under: the reply being
                 // composed, or this call's own tool result.
                 messageId: await context.attachmentHost(options.toolCallId),
-                filename: basename(targetPath),
+                toolCallId: context.announceToolCallId ?? options.toolCallId,
+                filename: posix.basename(targetPath),
                 bytes: buffer,
                 filing: {
                   triggerMessageId: context.trigger.id,
                   sourcePath: targetPath,
                   ...(note !== undefined && { summary: note }),
-                  ...(input.taskId !== undefined && { taskId: input.taskId }),
-                  ...(input.goalId !== undefined && { goalId: input.goalId }),
+                  taskId: input.taskId ?? context.defaultFiling?.taskId,
+                  goalId: input.goalId ?? context.defaultFiling?.goalId,
+                  publisherBotId: context.publisherBotId,
                 },
               });
+              context.fileTracker?.recordAttached(targetPath);
               const metaParts = [
                 `attachmentId=${stored.id}`,
                 ...(stored.deliverableId !== null && stored.deliverableId !== undefined

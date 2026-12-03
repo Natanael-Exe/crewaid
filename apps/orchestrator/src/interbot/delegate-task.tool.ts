@@ -1,4 +1,4 @@
-import { NativeToolInputs, type Json } from '@crewaid/shared';
+import { NativeToolInputs } from '@crewaid/shared';
 import { tool } from '../agent/tool-contract.js';
 import {
   CONTAINED_BUILTIN,
@@ -11,7 +11,7 @@ export interface DelegateTaskPort {
   run(
     context: ToolContext,
     input: DelegateTaskInput,
-    options?: { readonly signal?: AbortSignal },
+    options?: { readonly signal?: AbortSignal; readonly parentToolCallId?: string },
   ): Promise<DelegateTaskResult>;
 }
 
@@ -36,18 +36,10 @@ export function delegateTaskTool(deps: { readonly service: DelegateTaskPort }): 
           'each specialist takes one task at a time. ' +
           'Use send_message instead when the teammate should own an ongoing conversation or await human approval.',
         inputSchema: NativeToolInputs.delegate_task,
-        execute: async (
-          input: {
-            botId: string;
-            goal: string;
-            inputs?: Record<string, Json> | undefined;
-            outputFormat?: string | undefined;
-            maxSteps?: number | undefined;
-          },
-          options,
-        ) => {
+        execute: async (input: DelegateTaskInput, options) => {
           try {
             const result = await deps.service.run(context, input, {
+              parentToolCallId: options.toolCallId,
               ...(options.abortSignal === undefined ? {} : { signal: options.abortSignal }),
             });
             if (!result.ok) {

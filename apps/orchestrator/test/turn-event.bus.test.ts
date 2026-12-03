@@ -61,6 +61,32 @@ describe('TurnEventBus', () => {
     expect(frames.every((frame) => typeof frame.id === 'string')).toBe(true);
   });
 
+  it('announces claimed files with the tool call when available', async () => {
+    const bus = busFor();
+    const client = new FakeClient();
+    bus.add(client as never, listeningAs(OWNER));
+    const file = {
+      id: 'attachment',
+      messageId: 'tr_result',
+      filename: 'report.md',
+      mimeType: 'text/markdown',
+      sizeBytes: 10,
+      storageKey: '2026-12/report.md',
+    };
+    bus.emitMessageAttachments('cm-bot', 'tr_result', [file], 'outer_call');
+    bus.emitMessageAttachments('cm-bot', 'assistant_reply', [
+      { ...file, messageId: 'assistant_reply' },
+    ]);
+    await settle();
+    const frames = client.frames.map((raw) => ServerFrameSchema.parse(JSON.parse(raw)));
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatchObject({
+      type: 'message.attachments',
+      payload: { messageId: 'tr_result', toolCallId: 'outer_call' },
+    });
+    expect(frames[1]?.payload).not.toHaveProperty('toolCallId');
+  });
+
   it('announces a roster change so an open window re-reads it', async () => {
     // The frame carries no row on purpose: the client's repair is the same
     // `GET /bots` that owns the full shape, and this says WHEN that read is

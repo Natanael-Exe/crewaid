@@ -100,6 +100,7 @@ export class TasksService {
       }),
       this.prisma.taskEvent.findMany({
         where: { userId, taskId },
+        include: { message: { select: { conversation: { select: { botId: true } } } } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: DETAIL_EVENTS,
       }),
@@ -124,7 +125,12 @@ export class TasksService {
     return {
       ...card,
       subtaskRows: await taskCards(this.prisma, userId, subtasks),
-      events: this.wireEvents(events),
+      events: this.wireEvents(
+        events.map(({ message, ...event }) => ({
+          ...event,
+          conversationBotId: message?.conversation.botId ?? null,
+        })),
+      ),
       deliverables,
       seriesRow,
       lastLinkedMessageId: linked?.id ?? null,

@@ -1,7 +1,10 @@
 import { tool } from '../agent/tool-contract.js';
-import { NativeToolInputs } from '@crewaid/shared';
+import { extractWorkspacePaths, NativeToolInputs } from '@crewaid/shared';
 
 import { CONTAINED_BUILTIN, OBSERVING_BUILTIN } from '../agent/tool-registry.js';
+import { createTurnFileTracker, isReviewOrDone } from '../agent/turn-file-tracker.js';
+import { resolveAttachmentPath } from '../agent/workspace-attachment-file.js';
+import type { WorkspaceFileCaptureService } from './workspace-file-capture.service.js';
 import type { RegisteredTool, ToolContext } from '../agent/tool-registry.js';
 import {
   refusalText,
@@ -24,9 +27,8 @@ import {
  *
  * They are sent with every step of every turn of every bot, whether or not
  * that bot ever touches a task, so PRD-WORK §8 caps all of them together
- * (800 estimated tokens since D-249 added the project and goal tools; 500
- * before) and `m10-work-tools.test.ts` measures it. What guidance there is
- * follows §6.1: these are the user's tasks, use them when asked or when your
+ * (860 estimated tokens with file publishing), which `m10-work-tools.test.ts` measures.
+ * The tool guidance follows §6.1: these are the user's tasks, use them when asked or when your
  * work came from one, suggest a split before making one, and a note on a
  * status change helps whoever reads the task later.
  */
@@ -62,7 +64,10 @@ async function answer(run: () => Promise<string>): Promise<string> {
   }
 }
 
-export function workTools(port: Port): RegisteredTool[] {
+export function workTools(
+  port: Port,
+  capture?: Pick<WorkspaceFileCaptureService, 'captureExplicit' | 'captureImplicit'>,
+): RegisteredTool[] {
   // The message a change is logged against is this call's own host —
   // the reply being composed, or the call's tool result row.
   const actor = async (context: ToolContext, toolCallId: string) =>
@@ -100,12 +105,70 @@ export function workTools(port: Port): RegisteredTool[] {
     ),
     contained('task_update', (context) =>
       tool({
-        description: 'Change a task; add a note when you change status. repeat: null stops it.',
+        description:
+          'Update a task; pass files to publish deliverables, add a note on status change. repeat: null stops it.',
         inputSchema: NativeToolInputs.task_update,
         execute: (input: TaskUpdateInput, options) =>
-          answer(async () =>
-            port.update(context.userId, await actor(context, options.toolCallId), input),
-          ),
+          answer(async () => {
+            const host = await context.attachmentHost(options.toolCallId);
+            const updated = await port.update(
+              context.userId,
+              await port.actor(context.userId, context.botId, host),
+              input,
+            );
+            if (isReviewOrDone(input.status)) context.fileTracker?.recordTouchedTask(input.taskId);
+            const files = input.files ?? [];
+            const cited = extractWorkspacePaths(input.note ?? '');
+            if (capture === undefined || (files.length === 0 && cited.length === 0)) return updated;
+
+            const tracker = context.fileTracker ?? createTurnFileTracker();
+            const request = {
+              userId: context.userId,
+              botId: context.botId,
+              groupId: context.groupId,
+              workingDirectory: context.workingDirectory,
+              session: context.session,
+              messageId: () => Promise.resolve(host),
+              filing: {
+                triggerMessageId: context.trigger.id,
+                taskId: input.taskId,
+                publisherBotId: context.publisherBotId,
+              },
+              toolCallId: context.announceToolCallId ?? options.toolCallId,
+              tracker,
+              signal: options.abortSignal,
+            };
+            const explicit = new Set(
+              files.map((path) => {
+                const verdict = resolveAttachmentPath(context, path);
+                return verdict.ok ? verdict.path : path;
+              }),
+            );
+            const candidates = cited
+              .filter((path) => !explicit.has(path))
+              .map((path) => ({ path, mode: 'cited' as const }));
+            const outcomes = await capture.captureExplicit({ ...request, paths: files });
+            if (candidates.length > 0) {
+              const implicit = await capture
+                .captureImplicit({
+                  ...request,
+                  candidates,
+                  computerWasRequested: context.computerWasRequested ?? (() => false),
+                  allowWakeIfUnfiled: true,
+                })
+                .catch(() => []);
+              outcomes.push(...implicit);
+            }
+            return [
+              updated,
+              ...outcomes.map((file) => {
+                if ('error' in file) return `Could not attach ${file.path}: ${file.error}`;
+                const filed =
+                  file.deliverableId === null ? '' : ` (deliverableId=${file.deliverableId})`;
+                return `Attached ${file.filename}${filed}`;
+              }),
+            ].join('\n');
+          }),
       }),
     ),
     observing('project_list', (context) =>

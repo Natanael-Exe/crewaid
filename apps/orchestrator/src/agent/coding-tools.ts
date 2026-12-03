@@ -391,6 +391,7 @@ export function codingTools(): RegisteredTool[] {
               }
 
               await session.writeTextFile({ path: verdict.path, content: updated });
+              context.fileTracker?.recordWritten(verdict.path);
 
               const firstEndLine = firstStartLine + Math.max(0, addedPerMatch - 1);
               const countText =

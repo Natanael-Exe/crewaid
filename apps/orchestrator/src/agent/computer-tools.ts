@@ -416,6 +416,7 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
               if (abortSignal?.aborted) {
                 return 'shell: the turn was cancelled before the command started.';
               }
+              context.fileTracker?.markShellUsed();
               const result = await session.run({
                 command:
                   `setsid timeout --kill-after=${SHELL_KILL_AFTER} ${SHELL_TIMEOUT_S}s ` +
@@ -566,7 +567,8 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
           description:
             `Write a text file on this bot’s computer, creating or replacing it. Your own area ` +
             `is ${MACHINE_HOME}/agents/${context.botId}; ${MACHINE_HOME}/shared is the team's, and ` +
-            'anything you put there every other bot on this machine can read.',
+            'anything you put there every other bot on this machine can read. ' +
+            'Files written here are invisible to the user until published with attach_file.',
           inputSchema: NativeToolInputs.fs_write,
           execute: async ({ path, content }: { path: string; content: string }) => {
             const verdict = resolveWorkspacePath(
@@ -593,6 +595,7 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
             try {
               const session = await context.session();
               await session.writeTextFile({ path: verdict.path, content });
+              context.fileTracker?.recordWritten(verdict.path);
               return `wrote ${bytes.toLocaleString('en-US')} bytes to ${verdict.path}`;
             } catch (error) {
               return failure(`fs_write ${JSON.stringify(verdict.path)}`, error);

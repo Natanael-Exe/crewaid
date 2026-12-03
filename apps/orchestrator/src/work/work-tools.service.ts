@@ -61,6 +61,7 @@ export type TaskCreateInput = {
 
 export type TaskUpdateInput = {
   readonly taskId: string;
+  readonly files?: string[] | undefined;
   readonly status?: string | undefined;
   readonly note?: string | undefined;
   readonly assignee?: string | null | undefined;
@@ -198,7 +199,7 @@ export class WorkToolsService {
         'Deliverables:',
         ...task.deliverables.map(
           (item) =>
-            `${item.title} (${item.kind}${item.sourcePath ? `, ${item.sourcePath}` : item.url ? `, ${item.url}` : ''})`,
+            `${item.id} ${item.title} (${item.kind}${item.sourcePath ? `, ${item.sourcePath}` : item.url ? `, ${item.url}` : ''})`,
         ),
       );
     }

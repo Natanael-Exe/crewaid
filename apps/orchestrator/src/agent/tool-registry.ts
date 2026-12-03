@@ -7,6 +7,7 @@ import type { ToolDispatchPort } from './policy/runtime.js';
 
 import type { ToolSandboxSession } from '@crewaid/sandbox-core';
 
+import type { TurnFileTracker } from './turn-file-tracker.js';
 import type { BrowserPage } from './browser-page.js';
 import type { IdentityGrant } from '../sandbox/identity.service.js';
 import type { SeatPort } from './seat-admission.js';
@@ -215,6 +216,12 @@ export type ToolContext = {
    * Computed per call so the execution backend can attach it to the reserved tool result row.
    */
   readonly attachmentHost: (toolCallId: string) => Promise<string>;
+  readonly publisherBotId?: string | undefined;
+  readonly announceToolCallId?: string | undefined;
+  readonly defaultFiling?:
+    { readonly taskId?: string | undefined; readonly goalId?: string | undefined } | undefined;
+  readonly fileTracker?: TurnFileTracker;
+  readonly computerWasRequested?: () => boolean;
   /**
    * The message that started this turn, as far as chain accounting needs it.
    *

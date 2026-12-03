@@ -193,8 +193,13 @@ export class TurnEventBus {
       readonly kind?: 'FILE' | 'VOICE_NOTE';
       readonly durationMs?: number | null;
     }>,
+    toolCallId?: string,
   ): void {
-    this.emit('message.attachments', botId, { messageId, attachments });
+    this.emit('message.attachments', botId, {
+      messageId,
+      attachments,
+      ...(toolCallId === undefined ? {} : { toolCallId }),
+    });
     this.notifyBotListeners({ type: 'message.attachments', botId, messageId });
   }
 
