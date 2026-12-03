@@ -10509,6 +10509,9 @@ Unblocks parallel multi-agent execution, closes silent inter-bot/channel drop bu
   per recipient conversation under `SELECT ... FROM "Conversation" ... FOR UPDATE`, and dispatches the
   receiving bot's turn fire-and-forget via `TanStackTurns.dispatchStored` instead of blocking the worker
   on multi-minute LLM runs. Fanning out `send_message` to multiple specialists now runs them concurrently.
+  The row lock means a reader following `sequence` never passes a row still being written; it does not
+  keep send order, so two messages to one bot delivered at the same moment land in the order their jobs
+  reach the lock.
 - **Safe non-zero default chain ceilings (amending D-047) & model-visible failure events.**
   `CHAIN_MAX_HOPS` defaults to `12`, `CHAIN_MAX_REPEAT_SENDS` to `3`, and `CHAIN_MAX_TOKENS` to
   `500_000` (setting `0` explicitly still disables a ceiling). Delivery failures (`botGone`,
@@ -10519,22 +10522,40 @@ Unblocks parallel multi-agent execution, closes silent inter-bot/channel drop bu
 - **Parallel isolated `delegate_task` specialist sub-runner.**
   Adds `delegate_task({ botId, goal, inputs?, outputFormat?, maxSteps? })`, which runs target specialists
   concurrently inside isolated ephemeral sub-contexts (`agent/execution/delegated-turn-runner.ts`),
-  reusing each specialist's persona, memory, policy rules (refusing approval-gated actions cleanly), and
-  tools without spamming the specialist's user chat, charging token usage back to the parent turn/chain,
-  and returning a compact structured handoff (`{ status, botId, botName, summary, deliverableIds, files }`).
+  reusing each specialist's persona, memory, policy rules and tools without spamming the specialist's
+  user chat, charging token usage back to the parent turn/chain, and returning a compact structured
+  handoff (`{ status, botId, botName, summary, deliverableIds, files }`).
+  The specialist acts on its own computer, browser and seat, so a delegation is a run of that bot like
+  any other: an `AgentTurn` holding the specialist's active key, claimed under the same bot-row lock as a
+  chat run and marked with `delegatedByRunId`. A specialist that is busy, or waiting on an approval, is
+  refused; each specialist takes one task at a time. Every tool call goes through
+  `createPolicyRuntime` as a chat turn's does (preflight, dispatch ledger keyed by the run, commit
+  outcomes, seat-identity fence); a call that needs approval is withdrawn and reported as a blocked
+  action, since nobody can answer it. Closing the run starts one run for whatever reached the
+  specialist meanwhile, as a chat run's settlement would, and a sweep closes a delegated run past its
+  time limit whose process died (`WORKER_LOST`). Telegram leaves delegated runs out of the
+  specialist's chat.
 - **Group-scoped memory (`Memory.groupId`), hardened `BoardStoreService`, and durable `WorkflowControlService`.**
   `Memory` adds `groupId` (`onDelete: Cascade`) so bots in a `BotGroup` can share group-scoped facts
   without leaking across groups. `BoardStoreService` scopes by `groupId ?? userId` instead of transient
   `sandboxId`, checks optimistic-lock `updateMany.count === 1`, and lets teammates clean up entries whose
-  owner bot was deleted. `WorkflowControlService` updates `respondedOwners` atomically inside a locked
+  owner bot was deleted. Each board is projected to its own file, since bots of two boards can share a
+  machine: a group's to `/home/bot/groups/<groupId>/BOARD.md`, the board of bots outside any group to
+  `/home/bot/shared/BOARD.md`. Existing `sandbox:<id>` rows move with the migration: each entry to its
+  owner's group board when it has one, everything else and the history to the user's board. `WorkflowControlService` updates `respondedOwners` atomically inside a locked
   transaction and schedules wrap-up deadlines on durable BullMQ delayed jobs when Redis is configured.
 - **Event-driven multi-bot Telegram (`TelegramConnection.botCursors`) & resilient streaming Voice.**
   `TurnEventBus` notifies internal subscribers even with zero desktop sockets connected; `TelegramQueueService`
   pushes deliveries immediately on `run.settled`, `approval.requested`, and `message.attachments`, sends
   `sendChatAction('typing')` on `run.started`, and drops the 2s global DB poll to a 60s safety sweep.
-  `TelegramMessagingService` tracks per-bot cursors in `botCursors` (never wiping unread replies on `/bot`
-  switch), delivers outputs and approvals across all bots prefixed with `[BotName]` + inline `"Reply to"`
-  buttons for non-selected bots, delivers `VOICE_NOTE` clips via `sendVoice`, and distinguishes `409`
+  Each push job delivers only its event's bot and has its own job id, since BullMQ ignores an add whose
+  id is already waiting or running. `TelegramMessagingService` tracks per-bot cursors in `botCursors`
+  (never wiping unread replies on `/bot` switch); a zero watermark counts only what was created since the
+  cursor's start, and a bot with no cursor starts at `TelegramConnection.botCursorsSince` (a connection
+  that predates this change takes the migration's time), so no bot's history is replayed into the chat.
+  It delivers outputs and approvals across all bots prefixed with `[BotName]` + inline `"Reply to"`
+  buttons for non-selected bots, and `/approvals` still explains an approval of the selected bot that
+  Telegram cannot show when another bot's can be shown, delivers `VOICE_NOTE` clips via `sendVoice`, and distinguishes `409`
   conflict codes. `SpokenReplyService` detects folded/steered voice notes, finds prose across multi-run
   continuations, speaks stall/limit closing replies, and synthesizes sentence-chunked streaming TTS via
   `VoiceService.speakStreamed`.
