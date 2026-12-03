@@ -15,6 +15,7 @@ import { ScreenCard, type ScreenCardProps } from '../screen/ScreenCard';
 import type { RecordingView, WakeStatus } from '../state/chatReducer';
 import type { ChatController } from '../state/useChat';
 import type { BotCall } from '../voice/useBotCall';
+import { BotDeliverablesSection } from '../work/BotDeliverablesSection';
 import { BotTasksSection } from '../work/BotTasksSection';
 import { DeliverablePane } from '../work/DeliverablePane';
 import { GoalDetailsPane } from '../work/GoalDetailsPane';
@@ -67,6 +68,7 @@ export interface RightRailWorkProps {
   readonly selectedGoalId: string | null;
   readonly selectedDeliverable: DeliverableView | null;
   readonly tasksRevision: number;
+  readonly deliverablesRevision: number;
   readonly goalsRevision: number;
   readonly bots: readonly BotWithSandbox[];
   readonly projects: readonly ProjectWithCounts[];
@@ -76,12 +78,15 @@ export interface RightRailWorkProps {
   readonly onCloseGoal: () => void;
   readonly onOpenConversation: (botId: string, messageId: string | null) => void;
   readonly onSeeAllBotTasks: (botId: string) => void;
+  readonly onSeeAllBotDeliverables: (botId: string | null) => void;
+  readonly onOpenDeliverable: (deliverable: DeliverableView) => void;
   readonly onOpenDeliverableById?: ((deliverableId: string) => void) | undefined;
 }
 
 export interface RightRailHandoffProps {
   readonly latest: LatestHandoffSummary | null;
   readonly onJumpToHandoff: (messageId: string) => void;
+  readonly onDismiss?: (() => void) | undefined;
   readonly actions: HandoffActions;
 }
 
@@ -313,6 +318,7 @@ export function RightRail({
                   handoff={handoff.latest}
                   onJumpToHandoff={handoff.onJumpToHandoff}
                   actions={handoff.actions}
+                  onDismiss={handoff.onDismiss}
                 />
               )}
 
@@ -323,6 +329,17 @@ export function RightRail({
                   revision={work.tasksRevision}
                   onOpenTask={work.onOpenTask}
                   onSeeAll={() => work.onSeeAllBotTasks(bot.id)}
+                />
+              )}
+
+              {bot === null ? null : (
+                <BotDeliverablesSection
+                  key={bot.id}
+                  client={client}
+                  botId={bot.id}
+                  revision={work.deliverablesRevision}
+                  onOpenDeliverable={work.onOpenDeliverable}
+                  onSeeAll={work.onSeeAllBotDeliverables}
                 />
               )}
 

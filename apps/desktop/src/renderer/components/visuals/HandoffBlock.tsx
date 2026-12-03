@@ -12,6 +12,7 @@ import {
   type VisualHandoffItem,
 } from '@crewaid/shared';
 import { useT } from '../../i18n/i18n';
+import { textOfPart } from '../../state/transcriptRows';
 import type { TranscriptMessage } from '../../state/viewTypes';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
 import { resultValue } from '../tools/toolPresentation';
@@ -38,9 +39,13 @@ export interface LatestHandoffSummary {
   readonly title: string | undefined;
   readonly block: VisualHandoffBlock;
   readonly revisionCount: number;
+  readonly decisionsResolved: boolean;
+  readonly hasLaterBotTurn: boolean;
 }
 
-function toolCallsInPart(part: TranscriptMessage['parts'][number]): readonly (FoldedToolPart | TranscriptMessage['parts'][number])[] {
+function toolCallsInPart(
+  part: TranscriptMessage['parts'][number],
+): readonly (FoldedToolPart | TranscriptMessage['parts'][number])[] {
   if (part.type === 'tool-activity') {
     const calls = (part as Partial<ToolActivityPart>).calls;
     return Array.isArray(calls) ? calls : [];
@@ -59,9 +64,11 @@ function toolCallsInPart(part: TranscriptMessage['parts'][number]): readonly (Fo
 export function extractLatestHandoff(
   messages: readonly TranscriptMessage[],
 ): LatestHandoffSummary | null {
-  let latest: LatestHandoffSummary | null = null;
+  let latest: Omit<LatestHandoffSummary, 'decisionsResolved' | 'hasLaterBotTurn'> | null = null;
   let count = 0;
-  for (const msg of messages) {
+  let handoffIndex = -1;
+  const currentTopic = messages.findLastIndex(isTopicStart);
+  for (const [offset, msg] of messages.slice(currentTopic + 1).entries()) {
     for (const part of msg.parts) {
       for (const candidate of toolCallsInPart(part)) {
         const toolName = isFoldedToolPart(candidate)
@@ -79,6 +86,7 @@ export function extractLatestHandoff(
         for (const block of payload.blocks) {
           if (block.kind === 'handoff') {
             count += 1;
+            handoffIndex = currentTopic + 1 + offset;
             latest = {
               messageId: msg.id,
               title: payload.title,
@@ -90,10 +98,74 @@ export function extractLatestHandoff(
       }
     }
   }
-  return latest;
+  if (latest === null) return null;
+  let triggered = false;
+  let hasLaterBotTurn = false;
+  for (const message of messages.slice(handoffIndex + 1)) {
+    if (message.author === 'USER' || (message.author === 'BOT' && message.fromBotId != null)) {
+      triggered = true;
+    } else if (
+      triggered &&
+      message.author === 'BOT' &&
+      message.parts.some((part) => part.type === 'text' && textOfPart(part).trim() !== '')
+    ) {
+      hasLaterBotTurn = true;
+      break;
+    }
+  }
+  return {
+    ...latest,
+    decisionsResolved: handoffDecisionsResolvedAfter(messages, handoffIndex),
+    hasLaterBotTurn,
+  };
 }
 
-function isOpenableItem(item: VisualHandoffItem): boolean {
+function isTopicStart(message: TranscriptMessage): boolean {
+  return message.author === 'SYSTEM' && message.startsTopic === true;
+}
+
+function isHumanReply(message: TranscriptMessage): boolean {
+  return (
+    message.author === 'USER' && message.taskId === undefined && message.routineId === undefined
+  );
+}
+
+export function handoffDecisionsResolvedAfter(
+  messages: readonly TranscriptMessage[],
+  messageIndex: number,
+): boolean {
+  for (const message of messages.slice(messageIndex + 1)) {
+    if (isTopicStart(message)) return false;
+    if (isHumanReply(message)) return true;
+  }
+  return false;
+}
+
+/** Index the historical handoffs' reply state once for the transcript. */
+export function answeredHandoffMessageIds(
+  messages: readonly TranscriptMessage[],
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  let replied = false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined) continue;
+    if (isTopicStart(message)) replied = false;
+    else if (isHumanReply(message)) replied = true;
+    else if (message.author === 'BOT' && replied) ids.add(message.id);
+  }
+  return ids;
+}
+
+export function isActionableRightRailHandoff(summary: LatestHandoffSummary): boolean {
+  return (
+    summary.block.readyToReview.some(isOpenableItem) ||
+    (!summary.decisionsResolved &&
+      (summary.block.waitingOnYou.length > 0 || !summary.hasLaterBotTurn))
+  );
+}
+
+export function isOpenableItem(item: VisualHandoffItem): boolean {
   return (
     item.status !== 'unpublished' &&
     (item.deliverableId !== undefined || item.attachmentId !== undefined)
@@ -107,9 +179,11 @@ function isOpenableItem(item: VisualHandoffItem): boolean {
 export function HandoffBlock({
   block,
   actions,
+  decisionsResolved = false,
 }: {
   readonly block: VisualHandoffBlock;
   readonly actions?: HandoffActions | undefined;
+  readonly decisionsResolved?: boolean | undefined;
 }) {
   const t = useT();
   const pathLabel = t('tools.path');
@@ -274,7 +348,22 @@ export function HandoffBlock({
       ) : null}
 
       {/* 4. Waiting on you — Review-then-send decisions (visually distinct from tool approvals) */}
-      {block.waitingOnYou.length > 0 ? (
+      {block.waitingOnYou.length > 0 && decisionsResolved ? (
+        <section
+          data-handoff-decisions-resolved
+          className="flex flex-col gap-1.5 border-t border-separator/70 pt-3 text-muted"
+        >
+          <h4 className="m-0 text-micro font-semibold uppercase tracking-[0.04em]">
+            {t('visuals.handoff.decisionsHistory')} · {t('visuals.handoff.decisionsAnswered')}
+          </h4>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-caption">
+            {block.waitingOnYou.map((decision) => (
+              <li key={decision.id}>{clean(decision.question)}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {block.waitingOnYou.length > 0 && !decisionsResolved ? (
         <section
           data-handoff-section="waiting-on-you"
           className="flex flex-col gap-2.5 border-t border-separator/70 pt-3"

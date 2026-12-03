@@ -39,6 +39,9 @@ export const visuals = {
   'visuals.handoff.recommendation': 'Recommendation',
   'visuals.handoff.consequence': 'Impact',
   'visuals.handoff.currentHandoff': 'Current handoff',
+  'visuals.handoff.decisionsAnswered': 'Answered',
+  'visuals.handoff.decisionsHistory': 'Decisions',
+  'visuals.handoff.dismiss': 'Dismiss handoff',
   'visuals.handoff.jumpToCard': 'View in chat',
   'visuals.handoff.pendingDecisions': {
     one: '{count} pending decision',

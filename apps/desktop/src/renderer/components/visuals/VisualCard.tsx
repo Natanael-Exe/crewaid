@@ -31,9 +31,11 @@ function errorMessage(row: FoldedToolPart): string | undefined {
 function VisualBlockView({
   block,
   handoffActions,
+  handoffDecisionsResolved,
 }: {
   readonly block: VisualBlock;
   readonly handoffActions?: HandoffActions | undefined;
+  readonly handoffDecisionsResolved?: boolean | undefined;
 }) {
   switch (block.kind) {
     case 'metrics':
@@ -49,7 +51,13 @@ function VisualBlockView({
     case 'callout':
       return <CalloutBlock block={block} />;
     case 'handoff':
-      return <HandoffBlock block={block} actions={handoffActions} />;
+      return (
+        <HandoffBlock
+          block={block}
+          actions={handoffActions}
+          decisionsResolved={handoffDecisionsResolved}
+        />
+      );
     case 'checks':
       return <ChecksBlock block={block} />;
     case 'diff':
@@ -66,10 +74,12 @@ export function VisualCard({
   row,
   status,
   handoffActions,
+  handoffDecisionsResolved,
 }: {
   readonly row: FoldedToolPart;
   readonly status: DisplayStatus;
   readonly handoffActions?: HandoffActions | undefined;
+  readonly handoffDecisionsResolved?: boolean | undefined;
 }) {
   const t = useT();
 
@@ -160,6 +170,7 @@ export function VisualCard({
             key={`${block.kind}-${idx}`}
             block={block}
             handoffActions={handoffActions}
+            handoffDecisionsResolved={handoffDecisionsResolved}
           />
         ))}
       </div>

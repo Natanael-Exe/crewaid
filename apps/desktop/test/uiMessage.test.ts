@@ -269,3 +269,29 @@ describe('native AG-UI transcript projection', () => {
     expect(rows.some((row) => row.live)).toBe(false);
   });
 });
+
+it('folds tool file attachments and stored ids onto the assistant row, preserving routine triggers', () => {
+  const file = {
+    id: 'clxfil00000000000000001',
+    filename: 'report.md',
+    mimeType: 'text/markdown',
+    sizeBytes: 9,
+  };
+  const toolRow: Message = {
+    id: 'tr_result',
+    role: 'tool',
+    toolCallId: 'call',
+    content: 'Attached',
+    metadata: metadata({ author: 'TOOL', attachments: [file, file] }),
+  };
+  const routine = message({
+    id: 'trigger',
+    role: 'user',
+    metadata: metadata({ author: 'USER', routineId: TASK }),
+  });
+  const rows = toTranscript([routine, call(), toolRow], SELF, false);
+  expect(rows.map((row) => row.id)).toEqual(['trigger', 'anchor']);
+  expect(rows[0]?.routineId).toBe(TASK);
+  expect(rows[1]?.foldedMessageIds).toEqual(['tr_result']);
+  expect(rows[1]?.attachments).toEqual([{ ...file, kind: 'FILE', durationMs: null }]);
+});

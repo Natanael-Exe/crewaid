@@ -648,7 +648,12 @@ describe('what a person reads when the chat fails (D-228)', () => {
           { type: 'TEXT_MESSAGE_START', messageId: 'reply-code', role: 'assistant' },
           { type: 'TEXT_MESSAGE_CONTENT', messageId: 'reply-code', delta: 'Done!' },
           { type: 'TEXT_MESSAGE_END', messageId: 'reply-code' },
-          { type: 'RUN_FINISHED', runId: 'run-code', threadId: 'thread', outcome: { type: 'success' } },
+          {
+            type: 'RUN_FINISHED',
+            runId: 'run-code',
+            threadId: 'thread',
+            outcome: { type: 'success' },
+          },
         ]);
       }),
     );
@@ -665,4 +670,110 @@ describe('what a person reads when the chat fails (D-228)', () => {
       filesChangedCount: 1,
     });
   });
+});
+
+describe('live attachment announcements', () => {
+  it.each(['tool result alias', 'future assistant message'])(
+    'keeps a file on a %s through SSE write-backs',
+    async (target) => {
+      let push: (rows: unknown[]) => void = () => {};
+      let close: () => void = () => {};
+      const { chat, runs } = await client(
+        vi.fn(async (input) => {
+          if (!new URL(String(input)).searchParams.has('runId')) return hydrate();
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                let sequence = 1;
+                push = (rows) => {
+                  controller.enqueue(new TextEncoder().encode(encode(rows, sequence)));
+                  sequence += rows.length;
+                };
+                close = () => controller.close();
+                push(events('live-output', 'Partial').slice(0, 3));
+              },
+            }),
+            { headers: { 'content-type': 'text/event-stream' } },
+          );
+        }),
+      );
+      runs.announce('live-output');
+      await until(() =>
+        chat.getSnapshot().messages.some((message) => message.content === 'Partial'),
+      );
+      const file = {
+        id: 'clxfil00000000000000001',
+        messageId: 'tr_claimed',
+        filename: 'report.md',
+        mimeType: 'text/markdown',
+        sizeBytes: 9,
+        storageKey: '2026-12/report.md',
+      };
+      const visibleFiles = () =>
+        chat
+          .getSnapshot()
+          .messages.flatMap((message) => toTranscriptMessage(message, 'bot').attachments ?? []);
+      if (target === 'tool result alias') {
+        push([
+          {
+            type: 'TOOL_CALL_START',
+            toolCallId: 'call_attach',
+            toolCallName: 'attach_file',
+            parentMessageId: 'reply',
+          },
+          { type: 'TOOL_CALL_ARGS', toolCallId: 'call_attach', delta: '{"path":"report.md"}' },
+        ]);
+        await until(() =>
+          chat
+            .getSnapshot()
+            .messages.some(
+              (message) =>
+                message.role === 'assistant' &&
+                message.toolCalls?.some((call) => call.id === 'call_attach') === true,
+            ),
+        );
+        chat.applyAttachments({
+          messageId: 'tr_claimed',
+          toolCallId: 'call_attach',
+          attachments: [file],
+        });
+        expect(visibleFiles().map((attachment) => attachment.id)).toEqual([file.id]);
+        push([{ type: 'TOOL_CALL_END', toolCallId: 'call_attach' }]);
+      } else {
+        chat.applyAttachments({ messageId: 'final', attachments: [file] });
+        expect(visibleFiles()).toEqual([]);
+        push([
+          { type: 'TEXT_MESSAGE_END', messageId: 'reply' },
+          { type: 'TEXT_MESSAGE_START', messageId: 'final', role: 'assistant' },
+        ]);
+      }
+      const replyId = target === 'future assistant message' ? 'final' : 'reply';
+      push([{ type: 'TEXT_MESSAGE_CONTENT', messageId: replyId, delta: ' with report' }]);
+      await until(() =>
+        chat
+          .getSnapshot()
+          .messages.some(
+            (message) => message.id === replyId && String(message.content).includes('with report'),
+          ),
+      );
+      expect(visibleFiles().map((attachment) => attachment.id)).toEqual([file.id]);
+      push([
+        { type: 'TEXT_MESSAGE_END', messageId: replyId },
+        {
+          type: 'RUN_FINISHED',
+          runId: 'live-output',
+          threadId: 'thread',
+          outcome: { type: 'success' },
+        },
+      ]);
+      close();
+      await until(() => !chat.getSnapshot().sessionGenerating);
+      expect(visibleFiles().map((attachment) => attachment.id)).toEqual([file.id]);
+      expect(
+        chat.agent.messages.flatMap(
+          (message) => toTranscriptMessage(message, 'bot').attachments ?? [],
+        ),
+      ).toEqual([expect.objectContaining({ id: file.id })]);
+    },
+  );
 });

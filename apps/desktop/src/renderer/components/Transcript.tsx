@@ -1,4 +1,10 @@
-import type { Bot, Json, ProviderExplanation, ToolInfo, WorkflowChainSummary } from '@crewaid/shared';
+import type {
+  Bot,
+  Json,
+  ProviderExplanation,
+  ToolInfo,
+  WorkflowChainSummary,
+} from '@crewaid/shared';
 import { Button, ScrollShadow } from '@heroui/react';
 import { IconArrowLeft } from '@tabler/icons-react';
 import { useEffect, useMemo } from 'react';
@@ -31,9 +37,10 @@ import {
   JumpToLatestButton,
   OlderHistoryBanner,
 } from './transcript/TranscriptStates';
-import { useTranscriptScroll } from './transcript/useTranscriptScroll';
+import { resolveFocusMessageId, useTranscriptScroll } from './transcript/useTranscriptScroll';
 import { WorkflowControls } from './transcript/WorkflowControls';
 import {
+  answeredHandoffMessageIds,
   extractLatestHandoff,
   type HandoffActions,
   type LatestHandoffSummary,
@@ -255,11 +262,14 @@ export function Transcript({
     onReachTop,
   });
 
+  const answeredHandoffs = useMemo(() => answeredHandoffMessageIds(messages), [messages]);
+  const visibleFocusId =
+    focusMessageId == null ? focusMessageId : resolveFocusMessageId(messages, focusMessageId);
   const tail = useMemo(() => {
     const visible = messages.filter((message) => hasVisibleTranscriptContent(message, showBotWork));
-    const groupedReceipts = coalesceDeliveryReceipts(visible, focusMessageId);
-    return showBotWork ? coalesceRoutineMessages(groupedReceipts, focusMessageId) : groupedReceipts;
-  }, [messages, showBotWork, focusMessageId]);
+    const groupedReceipts = coalesceDeliveryReceipts(visible, visibleFocusId);
+    return showBotWork ? coalesceRoutineMessages(groupedReceipts, visibleFocusId) : groupedReceipts;
+  }, [messages, showBotWork, visibleFocusId]);
   const writing = messages.at(-1)?.live === true;
   const hasApprovals = approvals !== undefined && approvals.length > 0;
   const botNameById = useMemo(() => {
@@ -388,7 +398,8 @@ export function Transcript({
                   settled={msg.live !== true}
                   showWork={showBotWork}
                   autoplayVoice={msg.id === spokenReplyId}
-                  focused={focusMessageId === msg.id}
+                  focused={visibleFocusId === msg.id}
+                  handoffDecisionsResolved={answeredHandoffs.has(msg.id)}
                   onOpenPeerExchange={onOpenPeerExchange}
                 />
               );

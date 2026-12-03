@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { DeliverableView } from '@crewaid/shared';
 
+import { BotDeliverablesList } from '../src/renderer/work/BotDeliverablesSection';
 import { DeliverableRow } from '../src/renderer/work/DeliverablesView';
 import { byteSize, parseCsv } from '../src/renderer/work/deliverablesState';
 
@@ -59,6 +60,18 @@ describe('a deliverable row', () => {
     task: { id: 't1', title: 'Write the PRD' },
     goal: { id: 'g1', title: 'Ship the MVP' },
   };
+
+  it('shows active files with publisher metadata, or nothing for an empty rail', () => {
+    const props = { botId: 'coordinator', onOpenDeliverable: () => {}, onSeeAll: () => {} };
+    const active = { ...item, botId: 'specialist', publisherName: 'Quill', supersededById: null };
+    const old = { ...active, id: 'old', title: 'old version', supersededById: active.id };
+    const html = renderToStaticMarkup(<BotDeliverablesList {...props} items={[active, old]} />);
+    expect(html).toContain('PRD.md');
+    expect(html).toContain('Quill');
+    expect(html).toContain('file_type_markdown');
+    expect(html).not.toContain('old version');
+    expect(renderToStaticMarkup(<BotDeliverablesList {...props} items={[old]} />)).toBe('');
+  });
 
   it('names what it is filed under, and says Unfiled when it is not', () => {
     const filed = renderToStaticMarkup(

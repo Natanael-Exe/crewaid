@@ -21,7 +21,7 @@ import type { ChatError, PendingApproval } from '../state/chatReducer';
 import { findExchangeMessageId } from '../state/transcriptRows';
 import type { ExchangeFocus } from '../state/useShellNavigation';
 import type { TranscriptMessage } from '../state/viewTypes';
-import { createTranscriptProjection, crewaidMetadataIn } from './uiMessage';
+import { createTranscriptProjection } from './uiMessage';
 import type { ThreadPreviewCache } from './threadPreviewCache';
 import { crewaidChat, createRunAnnouncements } from './crewaidChat';
 import type { ChatEndpoint } from './chatEndpoint';
@@ -149,49 +149,6 @@ const MAX_FOCUS_PAGES = 20;
  */
 type ToolApprovalInterrupt = ChatInterrupt;
 
-type MessageAttachmentsPayload = Extract<ServerFrame, { type: 'message.attachments' }>['payload'];
-
-/**
- * The rows with a `message.attachments` frame's files on their message, or
- * null when this window does not hold that message (a page it never loaded)
- * or already shows every file.
- */
-export function withAttachments(
-  messages: readonly Message[],
-  payload: MessageAttachmentsPayload,
-): Message[] | null {
-  const index = messages.findIndex((message) => message.id === payload.messageId);
-  const target = messages[index];
-  if (target === undefined) return null;
-  // From the parsed metadata, not the raw object: a reply streamed in this
-  // window carries none until a hydrate, and a partial `crewaid` would fail
-  // the schema on the way back out and take the attachment with it.
-  const crewaid = crewaidMetadataIn(target);
-  const ids = new Set(crewaid.attachments.map((a) => a.id));
-  const added = payload.attachments
-    .filter((a) => !ids.has(a.id))
-    .map((a) => ({
-      id: a.id,
-      filename: a.filename,
-      mimeType: a.mimeType,
-      sizeBytes: a.sizeBytes,
-      kind: a.kind,
-      durationMs: a.durationMs,
-    }));
-  if (added.length === 0) return null;
-  const meta = (target as { metadata?: unknown }).metadata;
-  const fields = typeof meta === 'object' && meta !== null ? meta : {};
-  const next = [...messages];
-  next[index] = {
-    ...target,
-    metadata: {
-      ...fields,
-      crewaid: { ...crewaid, attachments: [...crewaid.attachments, ...added] },
-    },
-  };
-  return next;
-}
-
 /** A BOT row by this bot itself, rather than a teammate's delivered message. */
 function isOwnReply(row: MessageWithAttachments, botId: string): boolean {
   return row.author === 'BOT' && (row.fromBotId === null || row.fromBotId === botId);
@@ -256,8 +213,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
    * message sent from Telegram or another window, a teammate's, a
    * routine's prompt, or the limit notice MOD-AI-17 posts between runs.
    * The bot's own reply is the one row its run streams, so it is left out;
-   * - `message.attachments` is a spoken reply, synthesised after
-   * its run ended, so it arrives after the run's log closed.
+   * - `message.attachments` carries files published during a run and spoken replies synthesized after it.
    */
   const appended = useRef(new Set<string>()).current;
   // The rows as last rendered. A frame lands between renders, so an append
@@ -340,10 +296,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
           return;
         }
         if (frame.type === 'message.attachments') {
-          const merged = withAttachments(rendered.current, frame.payload);
-          if (merged === null) return;
-          rendered.current = merged;
-          setMessages(rendered.current);
+          connection.applyAttachments(frame.payload);
           if (frame.payload.attachments.some((a) => a.kind === 'VOICE_NOTE'))
             setSpokenReplyId(frame.payload.messageId);
           return;
@@ -351,7 +304,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
         if (frame.type === 'message.created' && !isOwnReply(frame.payload, botId))
           appendStoredRow(frame.payload);
       }),
-    [botId, onFrames, announcements, setMessages, appendStoredRow, onStale],
+    [botId, onFrames, announcements, connection, setMessages, appendStoredRow, onStale],
   );
 
   /** What this window answered, until the thread's interrupts clear. */

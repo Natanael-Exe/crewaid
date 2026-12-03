@@ -3,10 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@novnc/novnc', () => ({ default: class {} }));
 
-import type { BotGroup, BotWithSandbox, DeliverableView, VisualHandoffBlock } from '@crewaid/shared';
+import type {
+  BotGroup,
+  BotWithSandbox,
+  DeliverableView,
+  VisualHandoffBlock,
+} from '@crewaid/shared';
 import {
   HandoffBlock,
   extractLatestHandoff,
+  isActionableRightRailHandoff,
 } from '../src/renderer/components/visuals/HandoffBlock';
 import { VisualCard } from '../src/renderer/components/visuals/VisualCard';
 import { RightRailHandoffSection } from '../src/renderer/components/visuals/RightRailHandoffSection';
@@ -155,7 +161,11 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
       ],
     });
 
-    const makeGroupedVisualMsg = (id: string, revision: number, outcome: string): TranscriptMessage => ({
+    const makeGroupedVisualMsg = (
+      id: string,
+      revision: number,
+      outcome: string,
+    ): TranscriptMessage => ({
       id,
       author: 'BOT',
       fromBotId: null,
@@ -378,5 +388,88 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
     expect(html).toContain('data-check-status="warning"');
     expect(html).toContain('packing-list.csv');
     expect(html).not.toContain('/home/bot/groups/cmww0x');
+  });
+});
+
+describe('handoff lifecycle', () => {
+  const row = (
+    id: string,
+    author: TranscriptMessage['author'],
+    extra: Partial<TranscriptMessage> = {},
+  ): TranscriptMessage => ({
+    id,
+    author,
+    createdAt: 0,
+    timeLabel: '',
+    parts: [{ type: 'text', text: 'Continuing here.' }],
+    ...extra,
+  });
+  const handoff = (block: VisualHandoffBlock) =>
+    row('handoff', 'BOT', {
+      parts: [
+        {
+          type: 'tool-call',
+          toolName: 'present_visual',
+          toolCallId: 'call_handoff',
+          input: { blocks: [block] },
+          output: 'Visual displayed in chat.',
+        },
+      ],
+    });
+  const compact = sampleHandoff({ readyToReview: [] });
+  const requiredSummary = (...rows: TranscriptMessage[]) => {
+    const summary = extractLatestHandoff(rows);
+    if (summary === null) throw new Error('Expected a handoff');
+    return summary;
+  };
+
+  it('keeps a fresh handoff through its takeaway and resets at the next topic', () => {
+    const messages = [handoff(compact), row('takeaway', 'BOT')];
+    const summary = requiredSummary(...messages);
+    expect(summary).toMatchObject({ decisionsResolved: false, hasLaterBotTurn: false });
+    expect(isActionableRightRailHandoff(summary)).toBe(true);
+    expect(
+      extractLatestHandoff([...messages, row('topic', 'SYSTEM', { startsTopic: true })]),
+    ).toBeNull();
+  });
+
+  it.each([{ routineId: 'routine' }, { taskId: 'task' }])(
+    'keeps human decisions pending after an automated trigger',
+    (extra) => {
+      const trigger = row('trigger', 'USER', extra);
+      const summary = requiredSummary(handoff(compact), trigger, row('later', 'BOT'));
+      expect(summary).toMatchObject({ decisionsResolved: false, hasLaterBotTurn: true });
+      expect(isActionableRightRailHandoff(summary)).toBe(true);
+      const noDecision = requiredSummary(
+        handoff({ ...compact, waitingOnYou: [] }),
+        trigger,
+        row('later', 'BOT'),
+      );
+      expect(isActionableRightRailHandoff(noDecision)).toBe(false);
+    },
+  );
+
+  it('resolves decisions after a human reply and keeps openable files available', () => {
+    const human = row('answer', 'USER');
+    const answered = requiredSummary(handoff(compact), human);
+    expect(answered.decisionsResolved).toBe(true);
+    expect(isActionableRightRailHandoff(answered)).toBe(false);
+
+    const filesRemain = requiredSummary(handoff(sampleHandoff()), human);
+    expect(isActionableRightRailHandoff(filesRemain)).toBe(true);
+    const rail = renderToStaticMarkup(
+      <RightRailHandoffSection
+        handoff={filesRemain}
+        onJumpToHandoff={vi.fn()}
+        actions={{}}
+        onDismiss={vi.fn()}
+      />,
+    );
+    expect(rail).toContain('data-rail-dismiss-handoff');
+    expect(rail).not.toContain('data-rail-pending-decisions');
+    const inline = renderToStaticMarkup(<HandoffBlock block={compact} decisionsResolved />);
+    expect(inline).toContain('data-handoff-decisions-resolved');
+    expect(inline).toContain('Decisions · Answered');
+    expect(inline).not.toContain('data-decision-option');
   });
 });

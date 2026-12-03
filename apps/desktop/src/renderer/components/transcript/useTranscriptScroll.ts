@@ -17,6 +17,16 @@ import type { PendingVoiceNote } from '../../voice/useVoiceOutbox';
 /** How long a jumped-to message stays highlighted before fading. */
 const FOCUS_MARK_MS = 2400;
 
+export function resolveFocusMessageId(
+  messages: readonly TranscriptMessage[],
+  focusMessageId: string,
+): string {
+  return (
+    messages.find((message) => message.foldedMessageIds?.includes(focusMessageId))?.id ??
+    focusMessageId
+  );
+}
+
 export interface UseTranscriptScrollOptions {
   botId: string;
   messages: readonly TranscriptMessage[];
@@ -84,8 +94,9 @@ export function useTranscriptScroll({
 
   useEffect(() => {
     if (focusMessageId === null || focusMessageId === undefined) return;
+    const resolvedId = resolveFocusMessageId(messages, focusMessageId);
     const el = scrollRef.current?.querySelector<HTMLElement>(
-      `[data-message="${CSS.escape(focusMessageId)}"]`,
+      `[data-message="${CSS.escape(resolvedId)}"]`,
     );
     if (el === null || el === undefined) return;
     following.current = false;

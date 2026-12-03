@@ -225,6 +225,7 @@ export type DeliverableFilter = {
   readonly goalId?: string;
   readonly taskId?: string;
   readonly botId?: string;
+  readonly conversationBotId?: string;
   /** The deliverable a file attachment was filed as, whichever bot published it. */
   readonly attachmentId?: string;
   readonly kind?: DeliverableView['kind'];
@@ -245,6 +246,7 @@ export function listDeliverables(
       goalId: filter.goalId,
       taskId: filter.taskId,
       botId: filter.botId,
+      conversationBotId: filter.conversationBotId,
       attachmentId: filter.attachmentId,
       kind: filter.kind,
       unfiled: filter.unfiled === undefined ? undefined : String(filter.unfiled),

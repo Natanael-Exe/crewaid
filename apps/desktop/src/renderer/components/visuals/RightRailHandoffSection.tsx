@@ -1,8 +1,8 @@
 import { Button } from '@heroui/react';
-import { IconArrowUpRight, IconFileText, IconMessageQuestion } from '@tabler/icons-react';
+import { IconArrowUpRight, IconFileText, IconMessageQuestion, IconX } from '@tabler/icons-react';
 import { useT } from '../../i18n/i18n';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
-import type { HandoffActions, LatestHandoffSummary } from './HandoffBlock';
+import { isOpenableItem, type HandoffActions, type LatestHandoffSummary } from './HandoffBlock';
 
 /**
  * Compact right-rail summary of the active conversation's latest handoff and
@@ -12,21 +12,19 @@ import type { HandoffActions, LatestHandoffSummary } from './HandoffBlock';
 export function RightRailHandoffSection({
   handoff,
   onJumpToHandoff,
+  onDismiss,
   actions,
 }: {
   readonly handoff: LatestHandoffSummary;
   readonly onJumpToHandoff: (messageId: string) => void;
   readonly actions: HandoffActions;
+  readonly onDismiss?: (() => void) | undefined;
 }) {
   const t = useT();
   const pathLabel = t('tools.path');
   const clean = (value: string) => formatPreviewInternalPaths(value, pathLabel);
   const { block } = handoff;
-  const openableFiles = block.readyToReview.filter(
-    (item) =>
-      item.status !== 'unpublished' &&
-      (item.deliverableId !== undefined || item.attachmentId !== undefined),
-  );
+  const openableFiles = block.readyToReview.filter(isOpenableItem);
 
   return (
     <section
@@ -37,15 +35,30 @@ export function RightRailHandoffSection({
         <h3 className="m-0 text-caption font-semibold text-foreground">
           {t('visuals.handoff.currentHandoff')}
         </h3>
-        <Button
-          size="sm"
-          variant="ghost"
-          data-rail-jump-handoff
-          onPress={() => onJumpToHandoff(handoff.messageId)}
-          className="h-6 min-h-0 rounded-full px-2 text-micro text-accent"
-        >
-          {t('visuals.handoff.jumpToCard')}
-        </Button>
+        <div className="flex items-center gap-0.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            data-rail-jump-handoff
+            onPress={() => onJumpToHandoff(handoff.messageId)}
+            className="h-6 min-h-0 rounded-full px-2 text-micro text-accent"
+          >
+            {t('visuals.handoff.jumpToCard')}
+          </Button>
+          {onDismiss === undefined ? null : (
+            <Button
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              aria-label={t('visuals.handoff.dismiss')}
+              data-rail-dismiss-handoff
+              onPress={onDismiss}
+              className="size-6 min-h-0 min-w-0 rounded-full text-muted hover:text-foreground"
+            >
+              <IconX aria-hidden className="size-3.5" stroke={1.8} />
+            </Button>
+          )}
+        </div>
       </div>
 
       <p className="m-0 line-clamp-3 text-caption leading-[18px] text-muted">
@@ -85,7 +98,7 @@ export function RightRailHandoffSection({
         </div>
       ) : null}
 
-      {block.waitingOnYou.length > 0 ? (
+      {!handoff.decisionsResolved && block.waitingOnYou.length > 0 ? (
         <div
           data-rail-pending-decisions
           className="flex flex-col gap-2 border-t border-separator/70 pt-2.5"

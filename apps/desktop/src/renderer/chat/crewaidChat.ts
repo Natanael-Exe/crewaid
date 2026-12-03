@@ -11,6 +11,7 @@ import { concatWith, defer, EMPTY, retry, tap, throwError, timer, type Observabl
 import {
   ChatHydrationSchema,
   ToolApprovalAnswerSchema,
+  type MessageAttachmentsPayload,
   type TranscriptAttachment,
 } from '@crewaid/shared';
 import type { ChatError } from '../state/chatReducer';
@@ -20,6 +21,7 @@ import { parseCodingProgress, type CodingTaskProgress } from './codingProgress';
 import { parseTurnPlan, type TurnPlanStep } from './turnPlan';
 import { parseTurnSteered } from './turnSteered';
 import { t } from '../i18n/i18n';
+import { crewaidMetadataIn } from './messageMetadata';
 
 export type RunAnnouncements = {
   readonly subscribe: (listener: (runId: string) => void) => () => void;
@@ -161,6 +163,51 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function applyAttachmentOverlay(
+  messages: Message[],
+  entries: readonly MessageAttachmentsPayload[],
+) {
+  let next = messages;
+  const unmatched: MessageAttachmentsPayload[] = [];
+  for (const entry of entries) {
+    let index = next.findIndex((message) => message.id === entry.messageId);
+    if (index === -1 && entry.toolCallId !== undefined) {
+      index = next.findLastIndex(
+        (message) =>
+          message.role === 'assistant' &&
+          message.toolCalls?.some((call) => call.id === entry.toolCallId) === true,
+      );
+    }
+    const message = next[index];
+    if (message === undefined) {
+      unmatched.push(entry);
+      continue;
+    }
+    const metadata = crewaidMetadataIn(message);
+    const ids = new Set(metadata.attachments.map((file) => file.id));
+    const attachments = [...metadata.attachments];
+    for (const file of entry.attachments) {
+      if (ids.has(file.id)) continue;
+      ids.add(file.id);
+      attachments.push({
+        id: file.id,
+        filename: file.filename,
+        mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes,
+        kind: file.kind,
+        durationMs: file.durationMs,
+      });
+    }
+    if (attachments.length === metadata.attachments.length) continue;
+    if (next === messages) next = [...messages];
+    next[index] = {
+      ...message,
+      metadata: { ...object(message.metadata), crewaid: { ...metadata, attachments } },
+    };
+  }
+  return { messages: next, unmatched };
+}
+
 /** One AG-UI state owner and one sequential run reader per mounted thread. */
 export class CrewaidChat {
   readonly agent: ChatAgent;
@@ -181,6 +228,8 @@ export class CrewaidChat {
   // at once, layered over the SDK's list, because the SDK's write-back would
   // erase them from it; they join that list once the read ends.
   private readonly sentWhileReading: Message[] = [];
+  // A later SDK event can overwrite the message holding a newly published file.
+  private pendingAttachments: MessageAttachmentsPayload[] = [];
   private readonly runStarts = new Map<string, number>();
   private readonly codingProgressByCall = new Map<string, CodingTaskProgress>();
   private activeTurnPlan: readonly TurnPlanStep[] = EMPTY_TURN_PLAN;
@@ -237,10 +286,12 @@ export class CrewaidChat {
   };
   readonly getSnapshot = (): ChatSnapshot => this.snapshot;
   private visibleMessages(): Message[] {
-    const messages = this.agent.messages;
-    if (this.sentWhileReading.length === 0) return messages;
-    const ids = new Set(messages.map((row) => row.id));
-    return [...messages, ...this.sentWhileReading.filter((row) => !ids.has(row.id))];
+    let messages = this.agent.messages;
+    if (this.sentWhileReading.length > 0) {
+      const ids = new Set(messages.map((row) => row.id));
+      messages = [...messages, ...this.sentWhileReading.filter((row) => !ids.has(row.id))];
+    }
+    return applyAttachmentOverlay(messages, this.pendingAttachments).messages;
   }
   private capture(): ChatSnapshot {
     return {
@@ -326,6 +377,7 @@ export class CrewaidChat {
     this.waiting.length = 0;
     this.held.length = 0;
     this.sentWhileReading.length = 0;
+    this.pendingAttachments.length = 0;
     this.opened.clear();
     this.runStarts.clear();
     this.codingProgressByCall.clear();
@@ -337,8 +389,29 @@ export class CrewaidChat {
     this.reader?.abort();
   };
   readonly setMessages = (messages: Message[]): void => {
+    if (this.readingRunId === undefined && this.pendingAttachments.length > 0) {
+      const merged = applyAttachmentOverlay(messages, this.pendingAttachments);
+      this.pendingAttachments = merged.unmatched;
+      messages = merged.messages;
+    }
     this.agent.setMessages(messages);
     this.changed(true);
+  };
+
+  readonly applyAttachments = (payload: MessageAttachmentsPayload): void => {
+    const current = this.pendingAttachments.findIndex(
+      (entry) => entry.messageId === payload.messageId && entry.toolCallId === payload.toolCallId,
+    );
+    const existing = this.pendingAttachments[current];
+    if (existing === undefined) this.pendingAttachments.push(payload);
+    else {
+      const files = new Map(
+        [...existing.attachments, ...payload.attachments].map((file) => [file.id, file]),
+      );
+      this.pendingAttachments[current] = { ...payload, attachments: [...files.values()] };
+    }
+    if (this.readingRunId === undefined) this.setMessages(this.agent.messages);
+    else this.changed(true);
   };
   /**
    * A stored row this window did not send: a message from Telegram or another
@@ -365,6 +438,7 @@ export class CrewaidChat {
     });
   }
   private async hydrate(before?: string): Promise<void> {
+    if (before === undefined) this.pendingAttachments.length = 0;
     const url = new URL(this.options.endpoint.url);
     url.searchParams.set('threadId', this.options.threadId);
     url.searchParams.set('limit', '150');
@@ -412,10 +486,7 @@ export class CrewaidChat {
   readonly loadOlderMessages = async (): Promise<void> => {
     if (this.cursor !== undefined) await this.hydrate(this.cursor);
   };
-  readonly sendMessage = async (
-    text: string,
-    data?: SendMessageOptions,
-  ): Promise<string> => {
+  readonly sendMessage = async (text: string, data?: SendMessageOptions): Promise<string> => {
     await this.hydration;
     if (this.lifetime.signal.aborted) throw new AdmissionError('The conversation was closed.');
     const message: Message = {
@@ -792,7 +863,8 @@ export class CrewaidChat {
             ]);
           }
           for (const message of this.held.splice(0)) this.appendStored(message);
-          this.changed(true);
+          if (this.pendingAttachments.length > 0) this.setMessages(this.agent.messages);
+          else this.changed(true);
         }
       }
     } finally {

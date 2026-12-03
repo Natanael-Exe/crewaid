@@ -1,9 +1,7 @@
 import { currentLocale } from '../i18n/i18n';
-import {
-  CrewaidMessageMetadataSchema,
-  projectPublicSpeech,
-  type CrewaidMessageMetadata,
-} from '@crewaid/shared';
+import { projectPublicSpeech } from '@crewaid/shared';
+import { crewaidMetadataIn } from './messageMetadata';
+export { crewaidMetadataIn } from './messageMetadata';
 import type { PendingApproval } from '../state/chatReducer';
 import type { Message } from '@ag-ui/core';
 import type { AnyPart } from '../components/PartRenderer';
@@ -16,19 +14,6 @@ import {
   type TranscriptMessage,
 } from '../state/viewTypes';
 
-const EMPTY_METADATA: CrewaidMessageMetadata = {
-  author: 'BOT',
-  fromBotId: null,
-  runId: null,
-  sequence: 0,
-  stopReason: null,
-  taskId: null,
-  routineId: null,
-  chainId: null,
-  hopCount: 0,
-  startsTopic: false,
-  attachments: [],
-};
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -37,15 +22,6 @@ function object(value: unknown): Record<string, unknown> | undefined {
 function metadata(message: Message): Record<string, unknown> | undefined {
   const value: unknown = message.metadata;
   return object(value);
-}
-export function crewaidMetadataIn(message: Message): CrewaidMessageMetadata {
-  const parsed = CrewaidMessageMetadataSchema.safeParse(metadata(message)?.['crewaid']);
-  return parsed.success
-    ? parsed.data
-    : {
-        ...EMPTY_METADATA,
-        author: message.role === 'user' ? 'USER' : message.role === 'system' ? 'SYSTEM' : 'BOT',
-      };
 }
 function content(message: Message): AnyPart[] {
   const body: unknown = message.content;
@@ -192,7 +168,13 @@ function row(
   const createdAt = new Date(
     typeof stamp === 'string' || typeof stamp === 'number' ? stamp : fallback,
   );
-  const attachments = toAttachmentViews(crewaid.attachments);
+  const byId = new Map<string, (typeof crewaid.attachments)[number]>();
+  for (const item of [message, ...related]) {
+    for (const attachment of crewaidMetadataIn(item).attachments) {
+      if (!byId.has(attachment.id)) byId.set(attachment.id, attachment);
+    }
+  }
+  const attachments = toAttachmentViews([...byId.values()]);
   return {
     id: message.id,
     author: crewaid.author === 'USER' ? 'USER' : crewaid.author === 'SYSTEM' ? 'SYSTEM' : 'BOT',
@@ -204,6 +186,8 @@ function row(
     ...(live ? { live: true as const } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
     ...(crewaid.taskId !== null ? { taskId: crewaid.taskId } : {}),
+    ...(crewaid.routineId !== null ? { routineId: crewaid.routineId } : {}),
+    ...(related.length > 0 ? { foldedMessageIds: related.map((item) => item.id) } : {}),
     ...(crewaid.chainId !== null ? { chainId: crewaid.chainId } : {}),
     ...(crewaid.startsTopic ? { startsTopic: true as const } : {}),
     ...(crewaid.author === 'BOT' && crewaid.fromBotId !== null && crewaid.fromBotId !== botId

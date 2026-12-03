@@ -31,10 +31,11 @@ import { useShellShortcuts } from './components/layout/shortcuts';
 import { usePaneLayout } from './components/layout/usePaneLayout';
 import { RightRail } from './components/RightRail';
 import { ConversationLoading, Transcript, type TranscriptWork } from './components/Transcript';
-import type {
-  HandoffActions,
-  HandoffArtifactTarget,
-  LatestHandoffSummary,
+import {
+  isActionableRightRailHandoff,
+  type HandoffActions,
+  type HandoffArtifactTarget,
+  type LatestHandoffSummary,
 } from './components/visuals/HandoffBlock';
 import { IconButtonTooltip } from './components/ui';
 import { ExperienceGate, useExperience } from './experience/ExperienceGate';
@@ -118,7 +119,18 @@ function AppShell({ session }: { session: LaunchSession }) {
     nonce: number;
     mode?: 'replace' | 'append';
   } | null>(null);
-  const [latestHandoff, setLatestHandoff] = useState<LatestHandoffSummary | null>(null);
+  const [threadHandoff, setThreadHandoff] = useState<{
+    botId: string | null;
+    summary: LatestHandoffSummary | null;
+  } | null>(null);
+  const [dismissedHandoffId, setDismissedHandoffId] = useState<string | null>(null);
+  const latestHandoff = threadHandoff?.botId === nav.selectedId ? threadHandoff.summary : null;
+  const onLatestHandoffChange = useCallback(
+    (summary: LatestHandoffSummary | null) => {
+      setThreadHandoff({ botId: nav.selectedId, summary });
+    },
+    [nav.selectedId],
+  );
   const [tools, setTools] = useState<readonly ToolInfo[]>([]);
   const [credentialRevision, setCredentialRevision] = useState(0);
   const [threadEpoch, setThreadEpoch] = useState(0);
@@ -156,7 +168,7 @@ function AppShell({ session }: { session: LaunchSession }) {
   useEffect(() => {
     if (nav.selectedId === null) return;
     let live = true;
-    listDeliverables(client, { botId: nav.selectedId, kind: 'FILE', limit: 100 })
+    listDeliverables(client, { conversationBotId: nav.selectedId, kind: 'FILE', limit: 100 })
       .then((page) => {
         if (!live) return;
         const map = new Map<string, { taskId: string; title: string }>();
@@ -414,7 +426,9 @@ function AppShell({ session }: { session: LaunchSession }) {
             if (match !== undefined) {
               nav.openDeliverable(match, false);
             } else {
-              setBotActionFailure(t('visuals.handoff.unavailableArtifact', { label: target.label }));
+              setBotActionFailure(
+                t('visuals.handoff.unavailableArtifact', { label: target.label }),
+              );
             }
           })
           .catch(() => {
@@ -440,8 +454,8 @@ function AppShell({ session }: { session: LaunchSession }) {
   );
 
   useEffect(() => {
-    setLatestHandoff(null);
-  }, [nav.selectedId]);
+    setDismissedHandoffId(null);
+  }, [nav.selectedId, latestHandoff?.messageId]);
 
   const shellError = nav.selectedId === null ? null : (chat.errorByBot[nav.selectedId] ?? null);
   const queue = useMessageQueue({ client, selectedId: nav.selectedId });
@@ -633,6 +647,8 @@ function AppShell({ session }: { session: LaunchSession }) {
                 />
               ) : (
                 <DeliverablesView
+                  key={nav.deliverablesBotFilter ?? 'all'}
+                  initialBotId={nav.deliverablesBotFilter}
                   client={client}
                   projectFilter={projectFilter}
                   revision={chat.work.deliverables}
@@ -713,7 +729,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     }
                     composerSeed={composerSeed}
                     handoffActions={handoffActions}
-                    onLatestHandoffChange={setLatestHandoff}
+                    onLatestHandoffChange={onLatestHandoffChange}
                     composerPlaceholder={
                       main && welcoming
                         ? t('app.shell.tellCrewaidWhatYouD')
@@ -878,6 +894,7 @@ function AppShell({ session }: { session: LaunchSession }) {
               selectedGoalId: nav.selectedGoalId,
               selectedDeliverable: nav.selectedDeliverable,
               tasksRevision: chat.work.tasks,
+              deliverablesRevision: chat.work.deliverables,
               goalsRevision: chat.work.goals,
               bots: chat.bots,
               projects: work.projects,
@@ -887,14 +904,20 @@ function AppShell({ session }: { session: LaunchSession }) {
               onCloseGoal: () => nav.setSelectedGoalId(null),
               onOpenConversation: nav.openConversation,
               onSeeAllBotTasks: nav.seeAllBotTasks,
+              onSeeAllBotDeliverables: nav.seeAllBotDeliverables,
+              onOpenDeliverable: nav.openDeliverable,
               onOpenDeliverableById: handleOpenDeliverableById,
             }}
             handoff={
-              selected === null
+              selected === null ||
+              latestHandoff === null ||
+              latestHandoff.messageId === dismissedHandoffId ||
+              !isActionableRightRailHandoff(latestHandoff)
                 ? undefined
                 : {
                     latest: latestHandoff,
                     onJumpToHandoff: (messageId) => nav.openConversation(selected.id, messageId),
+                    onDismiss: () => setDismissedHandoffId(latestHandoff.messageId),
                     actions: handoffActions,
                   }
             }

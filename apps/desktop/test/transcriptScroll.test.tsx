@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Bot } from '@crewaid/shared';
+import { resolveFocusMessageId } from '../src/renderer/components/transcript/useTranscriptScroll';
 import { JumpToLatestButton, Transcript } from '../src/renderer/components/Transcript';
 import {
   distanceFromBottom,
@@ -154,3 +155,18 @@ const bot = {
   createdAt: '2026-09-01T12:00:00.000Z',
   updatedAt: '2026-09-01T12:00:00.000Z',
 } as unknown as Bot;
+
+it('resolves a folded tool result to the row rendered in the transcript', () => {
+  const rows = [
+    {
+      id: 'assistant',
+      author: 'BOT' as const,
+      parts: [],
+      createdAt: 0,
+      timeLabel: '',
+      foldedMessageIds: ['tr_result'],
+    },
+  ];
+  expect(resolveFocusMessageId(rows, 'tr_result')).toBe('assistant');
+  expect(resolveFocusMessageId(rows, 'missing')).toBe('missing');
+});
