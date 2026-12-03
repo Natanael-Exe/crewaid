@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -7,6 +8,7 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SKILL_REVISE_QUEUE, type SkillReviseQueue } from './skill-revise.queue.js';
@@ -53,10 +55,8 @@ export class SkillReviseService {
   /**
    * When an unsettled revision is reported FAILED on read (D-252).
    *
-   * Two bounded attempts are six minutes; past fifteen the job that owned the
-   * row is gone — a restart, a worker that never picked it up — and nothing
-   * else will ever settle it. Settling on read covers the queued and the
-   * in-process path alike, with no boot hook racing other replicas' live jobs.
+   * Give waiting jobs fifteen minutes to start and running jobs fifteen
+   * minutes from their claim. Two model attempts can take up to six minutes.
    */
   static readonly STALE_AFTER_MS = 15 * 60_000;
 
@@ -98,10 +98,10 @@ export class SkillReviseService {
       await this.queue.enqueue(revision.id);
       return revision;
     } catch (error: unknown) {
-      await this.settle(revision.id, ['PENDING'], {
-        status: 'FAILED',
-        error: `the revision could not be queued: ${messageOf(error)}`,
-      });
+      await this.fail(
+        { id: revision.id, status: 'PENDING' },
+        `the revision could not be queued: ${messageOf(error)}`,
+      );
       return this.prisma.skillRevision.findFirstOrThrow({
         where: { id: revision.id, skill: { bot: { userId } } },
         select: REVISION_VIEW,
@@ -115,24 +115,29 @@ export class SkillReviseService {
    * revision by its own id, and this checks it is a revision OF that skill.
    */
   async status(userId: string, skillId: string, revisionId: string) {
-    const revision = await this.prisma.skillRevision.findFirst({
-      where: { id: revisionId, skill: { id: skillId, bot: { userId } } },
-      select: REVISION_VIEW,
+    const where = { id: revisionId, skill: { id: skillId, bot: { userId } } };
+    const row = await this.prisma.skillRevision.findFirst({
+      where,
+      select: { ...REVISION_VIEW, startedAt: true },
     });
-    if (revision === null) throw new NotFoundException('Revision not found');
+    if (row === null) throw new NotFoundException('Revision not found');
+    const { startedAt, ...revision } = row;
+    const deadline = new Date(Date.now() - SkillReviseService.STALE_AFTER_MS);
     const unsettled = revision.status === 'PENDING' || revision.status === 'RUNNING';
-    if (
-      !unsettled ||
-      Date.now() - revision.createdAt.getTime() < SkillReviseService.STALE_AFTER_MS
-    ) {
-      return revision;
-    }
-    await this.settle(revisionId, ['PENDING', 'RUNNING'], {
-      status: 'FAILED',
-      error: 'the revision did not finish — it may not have survived a restart; ask again',
-    });
+    if (!unsettled || (startedAt ?? revision.createdAt) > deadline) return revision;
+    // Recheck the deadline in the write: a worker may have just claimed an old job.
+    await this.fail(
+      {
+        ...where,
+        OR: [
+          { status: 'PENDING', createdAt: { lte: deadline } },
+          { status: 'RUNNING', startedAt: { lte: deadline } },
+        ],
+      },
+      'the revision did not finish — it may not have survived a restart; ask again',
+    );
     return this.prisma.skillRevision.findFirstOrThrow({
-      where: { id: revisionId, skill: { id: skillId, bot: { userId } } },
+      where,
       select: REVISION_VIEW,
     });
   }
@@ -164,46 +169,39 @@ export class SkillReviseService {
     const userId = revision.skill.bot?.userId;
     try {
       if (userId === undefined) throw new NotFoundException('Skill not found');
-      const written = await this.revise(userId, revision.skillId, revision.instruction);
-      await this.settle(revisionId, ['RUNNING'], {
-        status: 'SUCCEEDED',
-        resultSkillId: written.id,
-        error: null,
-      });
+      await this.revise(userId, revision.skillId, revision.instruction, revisionId);
     } catch (error: unknown) {
-      await this.settle(revisionId, ['RUNNING'], { status: 'FAILED', error: messageOf(error) });
+      await this.fail({ id: revisionId, status: 'RUNNING' }, messageOf(error));
     }
   }
 
   /** The job machinery failed (a stall, a lost connection): say so on the row. */
   async settleAbandoned(revisionId: string, reason: string): Promise<void> {
-    await this.settle(revisionId, ['PENDING', 'RUNNING'], {
-      status: 'FAILED',
-      error: `the revision job failed: ${reason}`,
-    });
+    await this.fail(
+      { id: revisionId, status: { in: ['PENDING', 'RUNNING'] } },
+      `the revision job failed: ${reason}`,
+    );
   }
 
   /** A terminal write, fenced to the states this caller owns. Never rejects. */
-  private async settle(
-    revisionId: string,
-    from: ReadonlyArray<'PENDING' | 'RUNNING'>,
-    outcome: { status: 'SUCCEEDED' | 'FAILED'; error: string | null; resultSkillId?: string },
+  private async fail(
+    where: Prisma.SkillRevisionWhereInput & { id: string },
+    error: string,
   ): Promise<void> {
     try {
       await this.prisma.skillRevision.updateMany({
-        where: { id: revisionId, status: { in: [...from] } },
-        data: { ...outcome, endedAt: new Date() },
+        where,
+        data: { status: 'FAILED', error, endedAt: new Date() },
       });
-    } catch (error: unknown) {
+    } catch (writeError: unknown) {
       this.logger.error(
-        `skill revision ${revisionId} settled ${outcome.status} and that could not be recorded: ` +
-          messageOf(error),
+        `skill revision ${where.id} failed and that could not be recorded: ${messageOf(writeError)}`,
       );
     }
   }
 
   /** Compile one sentence of change into the skill's next version. */
-  async revise(userId: string, skillId: string, instruction: string) {
+  async revise(userId: string, skillId: string, instruction: string, revisionId?: string) {
     const skill = await this.prisma.skill.findFirst({
       where: { id: skillId, bot: { userId } },
       select: {
@@ -242,7 +240,7 @@ export class SkillReviseService {
       );
     }
 
-    return await this.persist(userId, skill.id, revised.skill);
+    return this.persist(userId, skill.id, revised.skill, revisionId);
   }
 
   /** Resolve the model from the same owner-scoped bot that owns the skill. */
@@ -299,7 +297,12 @@ ${answerInstructions(CompiledSkillSchema)}`,
    * Allocate the next version, retrying transaction/write conflicts — the
    * shared Serializable-and-retry every version write now goes through.
    */
-  private async persist(userId: string, skillId: string, revised: ValidatedSkill) {
+  private async persist(
+    userId: string,
+    skillId: string,
+    revised: ValidatedSkill,
+    revisionId?: string,
+  ) {
     return withVersionWriteRetry(this.prisma, async (tx) => {
       const current = await tx.skill.findFirst({
         where: { id: skillId, bot: { userId } },
@@ -312,7 +315,7 @@ ${answerInstructions(CompiledSkillSchema)}`,
         select: { version: true },
       });
 
-      return await tx.skill.create({
+      const written = await tx.skill.create({
         data: {
           botId: current.botId,
           name: current.name,
@@ -325,6 +328,20 @@ ${answerInstructions(CompiledSkillSchema)}`,
           sourceRecordingId: current.sourceRecordingId,
         },
       });
+      if (revisionId !== undefined) {
+        // An expired or abandoned job must never leave a draft behind.
+        const settled = await tx.skillRevision.updateMany({
+          where: { id: revisionId, skill: { id: skillId, bot: { userId } }, status: 'RUNNING' },
+          data: {
+            status: 'SUCCEEDED',
+            resultSkillId: written.id,
+            error: null,
+            endedAt: new Date(),
+          },
+        });
+        if (settled.count !== 1) throw new ConflictException('The revision is no longer running.');
+      }
+      return written;
     });
   }
 }

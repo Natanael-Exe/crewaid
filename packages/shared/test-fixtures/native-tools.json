@@ -92,8 +92,8 @@
     "invalid": { "botId": "bot_1" }
   },
   "read_skill": {
-    "valid": { "name": "apply_coupon" },
-    "invalid": { "name": "apply_coupon", "version": 2 }
+    "valid": { "name": "apply_coupon", "scriptOffset": 24000 },
+    "invalid": { "name": "apply_coupon", "scriptOffset": -1 }
   },
   "use_identity": {
     "valid": { "identity": "company-google" },

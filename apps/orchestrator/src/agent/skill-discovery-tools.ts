@@ -83,9 +83,10 @@ export function skillDiscoveryTools(deps: { catalog: SkillCatalogPort }): Regist
         tool({
           description:
             'Read one approved skill by name: its params schema, its steps and its script. ' +
-            'Read a skill before repairing it with revise_skill.',
+            'If nextScriptOffset is present, read again with that value as scriptOffset. ' +
+            'Read the full script before repairing it with revise_skill. Restart if the version changes between reads.',
           inputSchema: NativeToolInputs.read_skill,
-          execute: async (input: { name: string }) => {
+          execute: async (input: { name: string; scriptOffset?: number | undefined }) => {
             try {
               const skill = await deps.catalog.readForBot(
                 context.userId,
@@ -98,15 +99,20 @@ export function skillDiscoveryTools(deps: { catalog: SkillCatalogPort }): Regist
                   'bot; list_skills names the ones that are.'
                 );
               }
-              const truncated = skill.script.length > MAX_SCRIPT_CHARS;
+              const offset = input.scriptOffset ?? 0;
+              let end = Math.min(offset + MAX_SCRIPT_CHARS, skill.script.length);
+              const boundary = skill.script.charCodeAt(end);
+              if (boundary >= 0xdc00 && boundary <= 0xdfff) end -= 1;
               return {
                 name: skill.name,
                 description: skill.description,
                 version: skill.version,
                 paramsSchema: skill.paramsSchema,
                 steps: skill.steps,
-                script: truncated ? skill.script.slice(0, MAX_SCRIPT_CHARS) : skill.script,
-                ...(truncated ? { scriptTruncated: true } : {}),
+                script: skill.script.slice(offset, end),
+                ...(end < skill.script.length
+                  ? { scriptTruncated: true, nextScriptOffset: end }
+                  : {}),
               };
             } catch (error) {
               return failure('read_skill', error);

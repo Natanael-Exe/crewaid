@@ -146,6 +146,27 @@ describe('(a) discovery — list_skills and read_skill', () => {
       /no approved skill named "nope"/,
     );
   });
+
+  it('can read the rest of a long script without splitting a Unicode character', async () => {
+    const script = ' '.repeat(23_999) + '🔧' + VALID_PAGE_SKILL;
+    const row = await catalog.readForBot('usr_1', 'bot_1', 'apply_coupon');
+    const read = executeOf(
+      skillDiscoveryTools({
+        catalog: { ...catalog, readForBot: async () => (row === null ? null : { ...row, script }) },
+      }),
+      'read_skill',
+    );
+
+    await expect(read({ name: 'apply_coupon' }, { toolCallId: 'first' })).resolves.toMatchObject({
+      script: ' '.repeat(23_999),
+      nextScriptOffset: 23_999,
+    });
+    await expect(
+      read({ name: 'apply_coupon', scriptOffset: 23_999 }, { toolCallId: 'next' }),
+    ).resolves.toMatchObject({
+      script: '🔧' + VALID_PAGE_SKILL,
+    });
+  });
 });
 
 describe('(a) run_skill answers the outcome and honours the turn’s AbortSignal', () => {

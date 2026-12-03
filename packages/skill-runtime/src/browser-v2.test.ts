@@ -139,6 +139,7 @@ describe('clickAny — the selector ladder', () => {
     });
     expect(f.calls.map((call) => call.selector)).toEqual(['#a', '#b']);
     expect(desktopClick).toHaveBeenCalledWith(640, 320);
+    expect(f.first.bringToFront).toHaveBeenCalledBefore(desktopClick);
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/recorded position 640,320/));
   });
 
@@ -159,6 +160,18 @@ describe('clickAny — the selector ladder', () => {
 
     await expect(attempt).rejects.toThrow();
     expect(desktopClick).not.toHaveBeenCalled();
+  });
+
+  it('finishes all candidates on the original tab before switching tabs', async () => {
+    const f = fixture({ '#missing': 'missing' });
+    const { page } = open(f);
+    await Promise.all([page.clickAny(['#missing', '#backup']), page.selectTab(1)]);
+
+    expect(f.calls.map(({ page, selector }) => [page, selector])).toEqual([
+      ['first', '#missing'],
+      ['first', '#backup'],
+    ]);
+    await expect(page.url()).resolves.toBe('https://docs.example/help');
   });
 
   it('refuses an empty ladder and non-finite coordinates', async () => {

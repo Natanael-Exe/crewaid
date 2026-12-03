@@ -4402,6 +4402,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
+    scope: 'SkillReviseService.persist',
+    receiver: 'tx',
+    model: 'skillRevision',
+    operation: 'updateMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
     scope: 'SkillReviseService.resolveModel',
     receiver: 'prisma',
     model: 'bot',
@@ -6816,7 +6825,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   {
     file: 'apps/orchestrator/src/skills/skills.service.ts',
     scope: 'SkillsService.reviseBotSkill',
-    receiver: 'prisma',
+    receiver: 'tx',
     model: 'skillRun',
     operation: 'findFirst',
     policy: 'scoped',
@@ -6828,6 +6837,16 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     receiver: 'tx',
     model: 'skill',
     operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skills.service.ts',
+    scope: 'SkillsService.reviseBotSkill',
+    receiver: 'tx',
+    model: 'skill',
+    operation: 'findFirst',
+    occurrence: 2,
     policy: 'scoped',
     ownershipToken: 'userId',
   },
@@ -6886,13 +6905,13 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
-    scope: 'SkillReviseService.settle',
+    scope: 'SkillReviseService.fail',
     receiver: 'prisma',
     model: 'skillRevision',
     operation: 'updateMany',
     policy: 'exempt',
     reason:
-      'D-252: the terminal write for one revision by id, pinned to the non-terminal states its caller owns; reached from the principal-free job and from the owner-scoped status read alike, so it carries no principal of its own.',
+      'Fails one revision by id and the current state the caller expects. The owner-scoped status read adds ownership to the filter, and the worker addresses only the job it owns.',
   },
   {
     file: 'apps/orchestrator/src/skills/skills.service.ts',

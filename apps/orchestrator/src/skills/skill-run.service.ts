@@ -332,6 +332,7 @@ export class SkillRunService {
     let standalone: Awaited<ReturnType<SkillExecutionPolicy['prepare']>> | undefined;
     let admission: SeatAdmission | undefined;
     try {
+      signal?.throwIfAborted();
       if (permit === undefined) {
         if (this.skillPolicy === undefined)
           throw new Error('POLICY_UNAVAILABLE: no skill execution policy is wired.');
@@ -340,6 +341,7 @@ export class SkillRunService {
       // HTTP, routine and model callers share this boundary; counting the
       // complete replay prevents a human grant halfway through its steps.
       admission = await this.seatControl?.seats.admit(botId, 'targeted', signal);
+      signal?.throwIfAborted();
       if (admission !== undefined && !admission.ok) {
         await standalone?.finish('failed');
         await this.settleFailed(

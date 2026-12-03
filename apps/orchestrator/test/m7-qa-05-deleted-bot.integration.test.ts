@@ -134,6 +134,14 @@ describe.skipIf(
     // the worker paused it comes to rest and the queue stays as it is —
     // which is what makes the next step observable instead of a race.
     await harness.worker.pause();
+    // Delivery can land before A's original turn releases its active key.
+    // A second trigger sent before that point is deferred instead of enqueuing.
+    await vi.waitFor(
+      async () => {
+        expect(await harness.prisma.agentTurn.findFirst({ where: { activeKey: a.id } })).toBeNull();
+      },
+      { timeout: 30_000, interval: 100 },
+    );
 
     // Now put exactly one job in the queue, addressed to B. This is the job
     // §6/M7 is about: enqueued for a bot that is about to stop existing.

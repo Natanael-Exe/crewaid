@@ -206,6 +206,30 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           app.get(SkillsService).readForBot(ACTOR, botId, name('siblings')),
         ).resolves.toBeNull();
       });
+
+      it('applies the catalog limit to names instead of counting every version', async () => {
+        const manyVersions = `a_${name('many_versions')}`;
+        const later = await skill({ name: `z_${name('later')}` });
+        await prisma.skill.createMany({
+          data: Array.from({ length: 501 }, (_, index) => ({
+            name: manyVersions,
+            botId,
+            description: 'A skill with a long history',
+            status: 'APPROVED',
+            script: SCRIPT,
+            paramsSchema: { type: 'object', properties: {} },
+            version: index + 1,
+          })),
+        });
+
+        const listed = await app.get(SkillsService).listForBot(ACTOR, botId);
+        expect(listed).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ name: manyVersions, version: 501 }),
+            expect.objectContaining({ name: later.name, version: 1 }),
+          ]),
+        );
+      });
     });
 
     describe('a busy bot', () => {
@@ -264,6 +288,14 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     describe('run_skill’s outcome', () => {
       const permit = async (): Promise<void> => undefined;
 
+      it('settles CANCELLED before a pre-aborted turn can use the seat', async () => {
+        const approved = await skill({ name: name('preaborted') });
+        const outcome = await app
+          .get(SkillRunService)
+          .runForBot(ACTOR, botId, approved.name, {}, AbortSignal.abort(), permit);
+        expect(outcome).toMatchObject({ status: 'CANCELLED', result: null });
+      });
+
       it('carries the script’s return value back to the caller', async () => {
         bridgeMode = 'answer';
         bridgeAnswer = { ok: true, result: { total: 3 }, logs: ['done'], durationMs: 5 };
@@ -311,7 +343,13 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     describe('revise_skill', () => {
       it('writes the repair as the next approved version, only against a failed run', async () => {
         const skills = app.get(SkillsService);
-        const original = await skill({ name: name('repair') });
+        const original = await skill({ name: name('repair'), description: 'Approved settings' });
+        const draft = await skill({
+          name: original.name,
+          status: 'DRAFT',
+          version: 2,
+          description: 'Settings awaiting review',
+        });
         const repaired =
           'export default async function run(ctx) { await ctx.page.clickAny(["#a", "#b"]); }';
 
@@ -344,12 +382,20 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
 
         expect(written).toMatchObject({
           name: original.name,
-          version: 2,
+          version: 3,
           revisedFromVersion: 1,
           failedRunId: failed.id,
         });
         const row = await prisma.skill.findUniqueOrThrow({ where: { id: written.id } });
-        expect(row).toMatchObject({ status: 'APPROVED', script: repaired, botId });
+        expect(row).toMatchObject({
+          status: 'APPROVED',
+          script: repaired,
+          botId,
+          description: original.description,
+        });
+        expect(await prisma.skill.findUnique({ where: { id: draft.id } })).toMatchObject({
+          status: 'DRAFT',
+        });
       });
     });
 
@@ -399,6 +445,58 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         });
         expect(next).toMatchObject({ name: original.name, version: 2, status: 'DRAFT' });
         expect(next.script).toBe(answer.script);
+      });
+
+      it('ages running jobs from their claim and rolls back drafts from expired jobs', async () => {
+        const original = await skill({ name: name('delayed'), status: 'DRAFT' });
+        const old = new Date(Date.now() - SkillReviseService.STALE_AFTER_MS - 1000);
+        const revision = await prisma.skillRevision.create({
+          data: { skillId: original.id, instruction: 'Change the log message.', createdAt: old },
+        });
+        const started = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        const answer = {
+          name: original.name,
+          description: 'Revised.',
+          params: [],
+          steps: ['Log a revised message.'],
+          script: 'export default async function run(ctx) { ctx.log("revised"); }',
+        };
+        scriptModel(
+          app,
+          () =>
+            new MockLanguageModelV4({
+              doGenerate: async () => {
+                started.resolve();
+                await finish.promise;
+                return {
+                  content: [{ type: 'text', text: JSON.stringify(answer) }],
+                  finishReason: 'stop',
+                  usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+                };
+              },
+            }),
+        );
+
+        const revisions = app.get(SkillReviseService);
+        const processing = revisions.process(revision.id);
+        try {
+          await Promise.race([started.promise, processing]);
+          await expect(revisions.status(ACTOR, original.id, revision.id)).resolves.toMatchObject({
+            status: 'RUNNING',
+          });
+          await prisma.skillRevision.update({
+            where: { id: revision.id },
+            data: { startedAt: old },
+          });
+          await expect(revisions.status(ACTOR, original.id, revision.id)).resolves.toMatchObject({
+            status: 'FAILED',
+          });
+        } finally {
+          finish.resolve();
+          await processing;
+        }
+        expect(await prisma.skill.count({ where: { botId, name: original.name } })).toBe(1);
       });
 
       it('fences the revision route by ownership', async () => {

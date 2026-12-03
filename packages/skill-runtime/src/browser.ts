@@ -249,8 +249,8 @@ export function createBrowserPage(
     signal: lifetime.signal,
   });
   const scope = (frames: readonly string[]): BrowserScope => {
-    const root = (): Page | FrameLocator => {
-      let target: Page | FrameLocator = current();
+    const root = (page = current()): Page | FrameLocator => {
+      let target: Page | FrameLocator = page;
       for (const selector of frames) target = target.frameLocator(selector);
       return target;
     };
@@ -264,40 +264,47 @@ export function createBrowserPage(
         const ladder = ladderOf(selectors);
         const fallback = coordinatesOf(options.fallbackCoords);
         const first = timeoutOf(options);
-        const misses: string[] = [];
-        for (const [index, target] of ladder.entries()) {
-          const timeout = index === 0 ? first : Math.min(first, LADDER_CANDIDATE_TIMEOUT_MS);
-          try {
-            await serial(() => root().locator(target).click({ timeout, signal: lifetime.signal }));
-          } catch (error) {
-            // A closed session is not a missing element: the run is over, and
-            // walking on down the ladder would act after it ended.
-            if (lifetime.signal.aborted) throw error;
-            misses.push(`${index + 1}) ${target} — ${reasonOf(error)}`);
-            continue;
+        // Keep every rung on the same tab, including the desktop fallback.
+        return serial<ClickAnyResult>(async () => {
+          const page = current();
+          const location = root(page);
+          const misses: string[] = [];
+          for (const [index, target] of ladder.entries()) {
+            const timeout = index === 0 ? first : Math.min(first, LADDER_CANDIDATE_TIMEOUT_MS);
+            try {
+              // A navigation timeout after dispatch must never cause a second click.
+              await location
+                .locator(target)
+                .click({ timeout, signal: lifetime.signal, noWaitAfter: true });
+            } catch (error) {
+              if (lifetime.signal.aborted || page.isClosed() || !browser?.isConnected())
+                throw error;
+              misses.push(`${index + 1}) ${target} — ${reasonOf(error)}`);
+              continue;
+            }
+            if (index > 0)
+              hooks.log?.(
+                `clickAny: ${misses.join('; ')}; clicked candidate ${index + 1} ${JSON.stringify(target)}`,
+              );
+            return { via: 'selector', index, selector: target };
           }
-          // The drift a ladder absorbed is the evidence a repair needs: the
-          // run succeeded, but candidate 1 no longer names the element.
-          if (index > 0)
+          if (fallback !== undefined) {
+            lifetime.signal.throwIfAborted();
+            if (hooks.desktopClick === undefined)
+              throw new Error('clickAny has fallbackCoords but no desktop to click them on.');
+            await page.bringToFront();
+            lifetime.signal.throwIfAborted();
+            const [x, y] = fallback;
+            await hooks.desktopClick(x, y);
             hooks.log?.(
-              `clickAny: ${misses.join('; ')}; clicked candidate ${index + 1} ${JSON.stringify(target)}`,
+              `clickAny: no selector resolved (${misses.join('; ')}); clicked the recorded position ${x},${y}`,
             );
-          return { via: 'selector', index, selector: target };
-        }
-        if (fallback !== undefined) {
-          lifetime.signal.throwIfAborted();
-          if (hooks.desktopClick === undefined)
-            throw new Error('clickAny has fallbackCoords but no desktop to click them on.');
-          const [x, y] = fallback;
-          await hooks.desktopClick(x, y);
-          hooks.log?.(
-            `clickAny: no selector resolved (${misses.join('; ')}); clicked the recorded position ${x},${y}`,
+            return { via: 'coordinates', x, y };
+          }
+          throw new Error(
+            `clickAny: none of ${ladder.length} selectors could be clicked: ${misses.join('; ')}`,
           );
-          return { via: 'coordinates', x, y };
-        }
-        throw new Error(
-          `clickAny: none of ${ladder.length} selectors could be clicked: ${misses.join('; ')}`,
-        );
+        });
       },
       async press(selector, key, options = {}) {
         const target = selectorOf(selector);
@@ -432,10 +439,10 @@ export function createBrowserPage(
               ? `There is no tab ${target}; tabs() lists the open ones.`
               : `There is no tab whose URL includes ${JSON.stringify(target.urlIncludes)}.`,
           );
-        selected = chosen;
         // To the front, so the seat's display shows the tab the skill acts
         // on — a coordinate fallback clicks what is on screen.
         await chosen.bringToFront();
+        selected = chosen;
       });
     },
     close() {

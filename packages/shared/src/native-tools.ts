@@ -241,9 +241,7 @@ export const NativeToolInputs = {
       restore: z
         .boolean()
         .optional()
-        .describe(
-          'Set true to explicitly restore your board file from durable managed history.',
-        ),
+        .describe('Set true to explicitly restore your board file from durable managed history.'),
     })
     .describe('Optional restore flag; pass {} for a normal read.'),
   board_add: z.object({
@@ -286,6 +284,12 @@ export const NativeToolInputs = {
   read_skill: z
     .object({
       name: z.string().describe('The skill name, as list_skills names it'),
+      scriptOffset: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('The nextScriptOffset returned by a previous read of this skill.'),
     })
     .strict(),
   use_identity: z.object({
@@ -424,7 +428,9 @@ export const NativeToolInputs = {
       .int()
       .min(1)
       .optional()
-      .describe('1-based ending line number (inclusive). Omit to read up to the 16k-character cap.'),
+      .describe(
+        '1-based ending line number (inclusive). Omit to read up to the 16k-character cap.',
+      ),
   }),
   fs_write: z.object({
     path: z.string().describe('An absolute path, or one relative to your own area'),
@@ -444,10 +450,7 @@ export const NativeToolInputs = {
   }),
   fs_grep: z.object({
     pattern: z.string().min(1).describe('Text or regex pattern to search for'),
-    path: z
-      .string()
-      .optional()
-      .describe('File or directory to search (defaults to your own area)'),
+    path: z.string().optional().describe('File or directory to search (defaults to your own area)'),
     glob: z.string().optional().describe('Optional filename glob filter, e.g. "*.ts"'),
     fixedStrings: z
       .boolean()

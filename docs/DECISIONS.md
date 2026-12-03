@@ -10605,15 +10605,15 @@ Makes approved skills something a bot can find, run for a value, and repair (PR 
   script, which never holds the token, cannot call the bridge at all. `Sec-Fetch-Site` now refuses a
   page's request as `Origin` did, because a top-level navigation carries no `Origin`.
 - **`revise_skill`** (`AUTHORITY_BUILTIN`) takes `{ name, failureSummary, updatedScript }` and writes
-  the repair as the next version only when the skill's newest settled run FAILED (a cancel is not a
-  failure). It lands APPROVED for `save_skill`'s reason: the approval card shows the whole script, so
-  approving the call is the review.
+  the repair as the next version when the latest settled run of the current approved version failed.
+  It carries forward metadata from that version and leaves newer drafts in review. The repair lands
+  APPROVED after the operator reviews the full script on the approval card.
 - **Plain-language revision is a job.** `POST /skills/:id/revise` writes a `SkillRevision` row and
   answers 202 with it; a `skill.revise` BullMQ job (the compile's worker switch, concurrency 2) settles
   it with `resultSkillId` or an operator sentence, and `GET /skills/:id/revisions/:revisionId` reports
-  it. Without Redis the job runs in-process, so revising works where it did. A revision unsettled
-  after 15 minutes is reported FAILED on read rather than by a boot hook that could race other
-  replicas. The desktop polls and still resolves to the new version.
+  it. Without Redis the job runs in-process. A revision expires on read after 15 minutes waiting
+  in the queue or 15 minutes from the worker's claim. The new draft and its success status commit
+  together, so an expired job cannot create a draft. The desktop polls until the revision settles.
 - **Every version write is Serializable with P2002/P2034 retry** (`withVersionWriteRetry`): compile,
   edit, revision, `save_skill`, `revise_skill`. Only the revision had it before.
 - **The compile is bounded, cached and measured.** The trace is held to 30K estimated tokens by
