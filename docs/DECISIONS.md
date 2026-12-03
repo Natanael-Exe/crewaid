@@ -10564,7 +10564,7 @@ Unblocks parallel multi-agent execution, closes silent inter-bot/channel drop bu
 
 **Status:** accepted · **Amends:** D-064, D-078 · **Builds on:** D-073, D-074, D-079, D-250
 
-Phase 3 / PR 3.1. Everything runs on stock Postgres 16; the migration (`20261204090000_p3_hybrid_memory`) enables the built-in `pg_trgm` extension and is otherwise additive.
+Phase 3 / PR 3.1. Everything runs on stock Postgres 16; the migration (`20261204090000_p3_hybrid_memory`) enables the built-in `pg_trgm` extension and is otherwise additive. Search calls the extension through two wrappers the migration creates in the app's own schema (`memory_word_similarity`, `memory_similarity`). An extension is installed once per database, wherever it was first created or a host put it, so an unqualified call could miss it.
 
 - **Hybrid search, still precise first.** `MemoryService.search` keeps CC-37's two passes.
   - **Precise pass:** every term must be present, now under both the `english` and the `simple` text-search configurations, through a new `Memory_text_simple_fts_idx`. `simple` neither stems nor drops English stopwords, so a name such as "Will" and text in another language match as written.

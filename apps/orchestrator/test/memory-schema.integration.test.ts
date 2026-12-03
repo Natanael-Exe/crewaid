@@ -59,6 +59,12 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-29 memory
       SELECT extname FROM pg_extension WHERE extname = 'pg_trgm'
     `;
     expect(extension).toHaveLength(1);
+    // Search calls pg_trgm through wrappers in this schema, wherever the
+    // extension itself was installed.
+    const [row] = await prisma.$queryRaw<{ similarity: number }[]>`
+      SELECT memory_word_similarity('stagng', 'Staging lives here') AS similarity
+    `;
+    expect(row?.similarity).toBeGreaterThan(0.4);
   });
 
   it('has no full-text index over the transcript, whose text is sealed', async () => {

@@ -344,11 +344,13 @@ export class MemoryService {
       `,
       // Not index-assisted, deliberately: the trigram operators take their
       // threshold from a session setting, and a per-user scan is bounded by
-      // what one user's memory holds.
+      // what one user's memory holds. `memory_word_similarity` is pg_trgm's
+      // function through a wrapper the migration made in this schema, since
+      // the extension may live in one this connection's search path misses.
       this.prisma.$queryRaw<FusionRow[]>`
         SELECT id, "botId", "groupId", "authorBotId", kind, source, status, text, detail,
                confirmations, "sourceRef", "createdAt", "lastUsedAt", "expiresAt", "updatedAt",
-               word_similarity(${trimmed}, "text") AS similarity
+               memory_word_similarity(${trimmed}::text, "text") AS similarity
         FROM "Memory"
         WHERE "userId" = ${userId}
           AND (
@@ -358,7 +360,7 @@ export class MemoryService {
           )
           AND status IN ('ACTIVE', 'CANDIDATE')
           AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
-          AND word_similarity(${trimmed}, "text") >= ${MEMORY_FUZZY_FLOOR}
+          AND memory_word_similarity(${trimmed}::text, "text") >= ${MEMORY_FUZZY_FLOOR}
         ORDER BY similarity DESC, confirmations DESC, "updatedAt" DESC
         LIMIT ${FUSION_POOL}
       `,
@@ -407,8 +409,8 @@ export class MemoryService {
         AND "groupId" IS NOT DISTINCT FROM ${scope.groupId}::text
         AND status = 'ACTIVE'
         AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
-        AND similarity("text", ${claim}) >= ${MEMORY_CONFLICT_FLOOR}
-      ORDER BY similarity("text", ${claim}) DESC, "updatedAt" DESC
+        AND memory_similarity("text", ${claim}::text) >= ${MEMORY_CONFLICT_FLOOR}
+      ORDER BY memory_similarity("text", ${claim}::text) DESC, "updatedAt" DESC
       LIMIT 4
     `;
     return rows.filter((row) => normalizeClaim(row.text) !== normalized).slice(0, 3);

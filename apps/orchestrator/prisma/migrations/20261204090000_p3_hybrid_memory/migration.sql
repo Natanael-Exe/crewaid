@@ -6,6 +6,30 @@
 -- ("Datenbankmigration") that no stemmer reaches.
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
+-- Memory search calls pg_trgm through these two wrappers, created in THIS
+-- schema. An extension is installed once per database, in whichever schema
+-- created it first or wherever a host puts it (Supabase uses `extensions`),
+-- so the line above may have found it somewhere this schema's search path
+-- does not reach, and an unqualified `word_similarity` would then not exist.
+-- The wrappers name the extension's schema, whatever it is.
+DO $$
+DECLARE
+  trgm_schema text;
+BEGIN
+  SELECT n.nspname INTO trgm_schema
+  FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+  WHERE e.extname = 'pg_trgm';
+  EXECUTE format(
+    'CREATE OR REPLACE FUNCTION memory_word_similarity(query text, body text) RETURNS real '
+      'LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS %L',
+    format('SELECT %I.word_similarity(query, body)', trgm_schema));
+  EXECUTE format(
+    'CREATE OR REPLACE FUNCTION memory_similarity(a text, b text) RETURNS real '
+      'LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS %L',
+    format('SELECT %I.similarity(a, b)', trgm_schema));
+END
+$$;
+
 -- The multilingual half: a 'simple' configuration neither stems nor drops
 -- English stopwords, so a name that is also an English word ("Will") and text
 -- in other languages match as written.
