@@ -333,10 +333,19 @@ export class BotMessageDeliveryService {
       return { kind: 'delivered', messageId: row.id };
     }
 
-    // D-250: admit and launch the receiving bot's turn fire-and-forget so
-    // inter-bot queue workers never block on multi-minute LLM runs and parallel
-    // fan-out starts every recipient bot immediately. Callers that explicitly
-    // need settlement (isolated tests) pass `{ awaitTurn: true }`.
+    // "The receiving bot's turn triggers as if a user had messaged it." The
+    // admission is awaited, because a job that resolves before the run is
+    // admitted would report a delivery that has not happened yet. The run is
+    // not (D-250): a delivery worker never waits out a multi-minute turn, and
+    // a fan-out starts every recipient at once. Callers that need settlement
+    // (isolated tests) pass `{ awaitTurn: true }`.
+    //
+    // A run's own failures close the run, so what escapes here is
+    // infrastructural — and it is caught rather than thrown, because a
+    // thrown failure would retry the job over a row that already exists. A
+    // delivered message whose turn never started is not lost: it sits in the
+    // receiver's transcript and is in the history of the next turn anyone
+    // starts there.
     const triggerPayload = {
       id: row.id,
       content: row.content,

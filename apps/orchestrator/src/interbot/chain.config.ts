@@ -1,24 +1,48 @@
 /**
  * The ceilings a chain of inter-bot messages runs under.
  *
- * D-250 amends D-047 to ship safe non-zero defaults (`12` hops, `3` repeats
- * per pair, `500_000` tokens across all participants) so runaway ping-pong
- * loops stop automatically out of the box. Setting any ceiling explicitly to
- * `0` still disables that wall for operators who want unbounded runs.
+ * Why they are on by default again (D-250, amending D-047)
  *
- * Read once at construction, and a malformed value throws there — a ceiling
- * that silently reads as `NaN` compares false against every measurement, so
- * it looks configured and never fires.
+ * D-047 shipped every ceiling off: "the product's job is to make spend and
+ * runaway loops visible and bounded by the OPERATOR, not to pick the bound for
+ * them." Ten hops is roughly five round trips — a PM delegating to a developer
+ * and a reviewer exhausts it before lunch — so the numbers §6/M7 writes down
+ * stayed written down here, as values an operator could copy.
+ *
+ * D-047 also recorded the argument against: "the operator can stop it"
+ * assumes the operator is watching, and the premise of an unattended team is
+ * that they are not. D-250 takes that side, so a loop between bots stops on
+ * its own: 12 hops, above the specified 10 so ordinary delegation does not
+ * reach it; 3 sends from one bot to one peer, as specified; 500,000 tokens,
+ * above the specified 200,000. An operator who wants no wall sets one to 0.
+ * The accounting is unchanged, every stop is logged under its `chainId`, and
+ * a chain that ends still says why in both transcripts.
+ *
+ * Read once at construction, and a malformed value throws there — the
+ * `auth.guard.ts` pattern, for the reason `agent-loop.config.ts` gives: a
+ * ceiling that silently reads as `NaN` compares false against every
+ * measurement, so it looks configured and never fires.
  */
 
-/** Historical §6/M7 reference value. */
+/**
+ * "at `MAX_HOPS` (default 10) delivery is dropped".
+ *
+ * The specified number, kept because an operator who wants exactly the
+ * specified behaviour needs something to copy.
+ */
 export const SPECIFIED_MAX_HOPS = 10;
 
-/** D-250: safe default hop ceiling across a chain; set `CHAIN_MAX_HOPS=0` to disable. */
+/** D-250: the shipped hop ceiling across a chain; `CHAIN_MAX_HOPS=0` removes it. */
 export const DEFAULT_MAX_HOPS = 12;
 
 /**
  * Shared by every chain ceiling; `0` is a legal value and means "no ceiling".
+ *
+ * A separate reader from `agent-loop.config.ts`'s `readOptionalCeiling`
+ * despite the identical shape, because the two families bound different
+ * things and their messages have to say which: a turn's ceiling stops one
+ * bot's work, a chain's stops a conversation between several. Sharing the
+ * function would mean sharing the sentence.
  */
 function readChainCeiling(
   key: string,
@@ -43,7 +67,10 @@ export function readMaxHops(raw: string | undefined): number {
   return readChainCeiling('CHAIN_MAX_HOPS', raw, 'hops', DEFAULT_MAX_HOPS);
 }
 
-/** Historical §6/M7 reference value. */
+/**
+ * "Each `chainId` carries a token budget (default 200,000 across all
+ * participants)."
+ */
 export const SPECIFIED_MAX_CHAIN_TOKENS = 200_000;
 
 /** D-250: safe default token ceiling across all participants in one chain; 0 disables it. */
@@ -54,10 +81,19 @@ export function readMaxChainTokens(raw: string | undefined): number {
   return readChainCeiling('CHAIN_MAX_TOKENS', raw, 'tokens', DEFAULT_MAX_CHAIN_TOKENS);
 }
 
-/** Historical §6/M7 reference value. */
+/**
+ * "A bot may not send more than 3 messages to the same bot within one
+ * chain."
+ *
+ * D-047 turned this off for being "a PM that may speak to its developer three
+ * times, ever". The COUNTER is the valuable part — a bot sending the same peer
+ * the same thing in a loop is the signal this rule was built to catch — and
+ * since D-250 the sender's model is told when it fires, so it can finish the
+ * work itself or tell the user instead of trying again.
+ */
 export const SPECIFIED_MAX_REPEAT_SENDS = 3;
 
-/** D-250: safe default per-pair send ceiling within one chain; 0 disables it. */
+/** D-250: the shipped per-pair send ceiling within one chain; 0 removes it. */
 export const DEFAULT_MAX_REPEAT_SENDS = 3;
 
 /** `CHAIN_MAX_REPEAT_SENDS` — messages from one bot to one peer, per chain. */
@@ -87,8 +123,9 @@ export function readChainLimits(env: NodeJS.ProcessEnv = process.env): ChainLimi
  * The DI token the resolved limits are provided under.
  *
  * Injected rather than read from `process.env` in each constructor, and the
- * difference is testability in the exact case that matters: D-047 ships every
- * ceiling OFF, so a suite proving that a limit FIRES has to configure one.
+ * difference is testability in the exact case that matters: a suite proving
+ * that a limit FIRES at a given value, or that 0 turns it off, has to
+ * configure one.
  * With an environment read per constructor that means mutating `process.env`
  * before a Nest context is built and hoping nothing else in the run reads it
  * first — which is a shared-state test, and the shared state is global.

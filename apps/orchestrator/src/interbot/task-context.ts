@@ -13,7 +13,8 @@ export type MessageWorkProvenance = {
  * `send_message` carries it so the recipient's message preserves which task,
  * routine, or goal the work came from, which files the recipient's deliverables
  * properly instead of leaving delegated routine work UNFILED (D-136 / D-250).
- * It is context, not a capability: owner-checked when sent and again at delivery.
+ * It is context, not a capability: owner-checked when sent, and again at
+ * delivery, since it may be gone by then.
  */
 @Injectable()
 export class TaskContext {

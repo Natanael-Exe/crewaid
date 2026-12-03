@@ -17,11 +17,25 @@ export type ModelFailureNoticeInput = {
 /**
  * How a chain tells its participants that it stopped or failed to deliver.
  *
+ * §6/M7 posts "a system message to both bots" when a chain is cut, and D-047
+ * keeps that sentence: "a chain that ends must still say why." One place
+ * knows how such a notice reaches a transcript, because two paths produce
+ * them — the tool refusing a send, and the worker dropping a delivery — and a
+ * notice that reached the database but not the socket would be invisible
+ * until the next history fetch.
+ *
  * `post` writes the operator-facing `SYSTEM` notice in the transcript.
  * `notifyModel` (D-250) writes a model-visible `[System Event]` trigger row so
  * the sender LLM learns when a queued delivery could not land (`botGone`,
  * `deliveryFailed`, or a chain ceiling) and wakes the sender when `expectReply`
  * was true so it does not sit waiting on a reply that can never arrive.
+ *
+ * A notice that fails must not fail what it was explaining
+ *
+ * Same posture as `ChatSendService`'s limit announcement: the refusal has
+ * already happened and is already correct. Turning a failed write into a
+ * failed turn would take the bot down over the sentence describing why it
+ * stopped, which is the one outcome worse than the operator not reading it.
  */
 @Injectable()
 export class ChainNoticeService {

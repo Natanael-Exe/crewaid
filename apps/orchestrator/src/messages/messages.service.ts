@@ -137,9 +137,11 @@ export class MessagesService {
     const deliveryKey = input.deliveryKey ?? null;
     try {
       return await this.prisma.$transaction(async (tx) => {
-        // D-250: lock the recipient conversation row so parallel BullMQ delivery
-        // workers (concurrency > 1) still land inbound messages in deterministic
-        // sequence order for each recipient bot.
+        // D-250: concurrent delivery workers insert into one recipient's
+        // conversation a row at a time. Each takes its sequence after the one
+        // before it committed, so a reader following `sequence` (Telegram's
+        // cursor, settlement) never passes a row still being written. It does
+        // not keep send order: concurrent jobs land in the order they lock.
         const locked = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM "Conversation" WHERE "botId" = ${input.toBotId} FOR UPDATE
         `;

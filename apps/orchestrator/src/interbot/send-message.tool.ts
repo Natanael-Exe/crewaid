@@ -421,7 +421,8 @@ export function sendMessageTool(deps: {
 
             // Omitted inherits Work provenance (task, routine, goal) from this
             // turn's trigger message; null clears it; a named id must belong to
-            // this user (D-136 / D-250).
+            // this user (D-136 / D-250). Resolved before the enqueue so a
+            // foreign id sends nothing rather than a message about nothing.
             const inherited =
               deps.tasks === undefined
                 ? { taskId: null, routineId: null, goalId: null }

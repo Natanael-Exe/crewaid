@@ -15,12 +15,28 @@ import { deliveryFailedNotice } from './chain.js';
 import { WorkflowControlService } from './workflow-control.service.js';
 
 /**
- * D-250: decoupled parallel delivery concurrency.
+ * The worker for the inter-bot delivery, and for workflow wrap-up deadlines.
  *
- * Inbound persistence serializes per recipient conversation via `FOR UPDATE` in
- * `MessagesService.createInboundBotMessage` and turns launch fire-and-forget via
- * `dispatchStored`, so 16 concurrent slots let multi-bot fan-out land in
- * milliseconds across accounts without waiting on any bot's LLM run.
+ * Why concurrency is 16 (D-250)
+ *
+ * It was one, for ordering, while a delivery waited out the receiving bot's
+ * turn: two messages to one bot are answered a turn at a time regardless, so
+ * parallel delivery bought nothing. A delivery now stores the message and
+ * dispatches the turn without waiting (`dispatchStored`), so one slot would
+ * hold every other bot's fan-out, across accounts, behind a queue of inserts.
+ * Each message still lands under its conversation's row lock
+ * (`MessagesService.createInboundBotMessage`), so a reader following
+ * `sequence` never sees a later row before an earlier one. What this gives up
+ * is send order between two messages to one bot delivered at the same moment:
+ * they land in the order their jobs reach that lock.
+ *
+ * Why this class is only registered sometimes
+ *
+ * Same reason `SkillCompileProcessor` is: a `@Processor` starts a real worker
+ * in every Nest context that includes it, and the integration suites boot the
+ * whole application against one shared Redis. `InterbotModule` registers it
+ * only when the worker is enabled, which `vitest.config.mts` turns off for
+ * the run; the suites that need one drive a worker of their own.
  */
 export const BOT_MESSAGE_CONCURRENCY = 16;
 
@@ -44,6 +60,15 @@ export class BotMessageProcessor extends WorkerHost {
     super();
   }
 
+  /**
+   * One delivery, or one workflow's wrap-up deadline.
+   *
+   * `deliver` returns its refusals rather than throwing them, so this rarely
+   * rejects: a hop over the ceiling and a deleted bot are both correct
+   * endings. What reaches the rejection path is the machinery — a lost Redis
+   * connection, a database that is away — after `DELIVERY_ATTEMPTS` tries,
+   * and where that ends is the notice below.
+   */
   async process(job: Job<InterbotQueueJobData>): Promise<void> {
     if (isWorkflowDeadlineJob(job)) {
       await this.workflow?.finalizeWrapUp(job.data.userId, job.data.chainId, 'deadline');
@@ -52,6 +77,21 @@ export class BotMessageProcessor extends WorkerHost {
     await this.delivery.deliver(job.data as BotMessageJobData);
   }
 
+  /**
+   * A delivery that failed leaves the SENDER believing it delegated work.
+   *
+   * There is nothing useful to write to the receiving bot — no message
+   * arrived, and starting a turn to explain that would be a turn nobody
+   * asked for. The SENDER is the other reader, and it is the one who can act:
+   * the tool result it holds said "queued", which was true when it was said,
+   * and nothing since has corrected it. The notice is that correction, posted
+   * to the sender's own transcript by the same service every refusal uses —
+   * a failed notice must not fail the handler that is reporting the failure —
+   * and also put where the sender's model reads it (D-250).
+   *
+   * Only attempted jobs are told. `job` can be undefined on a worker-level
+   * error with no job attached, and the sender of nothing is told nothing.
+   */
   @OnWorkerEvent('failed')
   async onFailed(job: Job<InterbotQueueJobData> | undefined, error: Error): Promise<void> {
     if (job !== undefined && isWorkflowDeadlineJob(job)) {
@@ -67,6 +107,11 @@ export class BotMessageProcessor extends WorkerHost {
         `(chain ${deliveryJob?.data.chainId ?? 'unknown'}, hop ${deliveryJob?.data.hopCount ?? '?'}): ` +
         error.message,
     );
+    // This fires on EVERY failed attempt, and a transient failure that a
+    // retry then delivers is not news: telling the sender "it failed" about a
+    // message that is on its way, and "delivered" a moment later, is two
+    // notices where one would have been true. Only the attempt that used up
+    // the last retry is the ending.
     if (deliveryJob === undefined || deliveryJob.attemptsMade < DELIVERY_ATTEMPTS) return;
     const noticeText = deliveryFailedNotice(deliveryJob.data.toBotName, error.message);
     await this.notice.post(deliveryJob.data.fromBotId, deliveryJob.data.chainId, noticeText);

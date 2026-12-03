@@ -840,6 +840,8 @@ export class TelegramMessagingService {
               `${filename} couldn’t be sent to Telegram. Open Crewaid to download it.`,
             );
         }
+        // A disconnect deletes the connection and its receipts. Never recreate a
+        // receipt for work that was revoked while the provider request was in flight.
         if (!(await this.accounts.owned(userId, connection.id))) return;
         await this.prisma.telegramAttachmentDelivery.upsert({
           where: {

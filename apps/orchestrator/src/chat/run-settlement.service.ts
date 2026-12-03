@@ -64,6 +64,8 @@ export class RunSettlementService {
       const effectivePriorityTriggerId =
         priorityTriggerId ?? (await this.priorityTriggerForRun(lease));
       if (outcome.status === 'completed') {
+        // Voice synthesis is started detached, so a waiting trigger starts
+        // without waiting on TTS.
         const triggerSpoken = (settledMessageIds: readonly string[]) => {
           this.spokenReplies?.replyAloud({
             userId: lease.userId,

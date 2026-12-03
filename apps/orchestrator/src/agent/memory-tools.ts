@@ -161,13 +161,24 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               );
             }
 
-            if (scope === 'group' && (context.groupId === undefined || context.groupId === null || context.groupId === '')) {
+            if (
+              scope === 'group' &&
+              (context.groupId === undefined || context.groupId === null || context.groupId === '')
+            ) {
               return 'remember refused: you are not in a group; choose scope "mine" or "workspace".';
             }
 
             const botId = scope === 'mine' ? context.botId : null;
             const groupId = scope === 'group' ? (context.groupId ?? null) : null;
 
+            // An unconfirmed guess the user then states out loud
+            // becomes a fact, rather than a second row beside it.
+            //
+            // Before this, `remember` looked at ACTIVE rows only, so saying
+            // "remember X" when X existed as a CANDIDATE created a DUPLICATE:
+            // the guess stayed unconfirmed and invisible to injection, and the
+            // new row carried none of its provenance. The user's confirmation
+            // is exactly the evidence the candidate was waiting for.
             const candidate = await memories.findEquivalent(
               context.userId,
               botId,
@@ -188,6 +199,11 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               groupId,
             );
             if (existing !== null) {
+              // Answered as a success, because it IS one — the fact is
+              // remembered — and a refusal would make the model try to write
+              // it another way. The confirmation count is the ranking signal
+              // this produces, where it is a TIEBREAK and never the
+              // first thing compared.
               await memories.confirm(existing.id);
               return `Already remembered: ${existing.text}`;
             }
@@ -198,6 +214,10 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               context.groupId ?? null,
             );
             if (used + claim.length + 3 > MEMORY_TOTAL_MAX_CHARS) {
+              // Consolidate rather than refuse or silently drop. A memory at
+              // capacity usually holds several near-duplicates that one
+              // sentence would replace, and the model is the thing that can
+              // tell which.
               return (
                 `remember refused: the memory is full (${used} of ${MEMORY_TOTAL_MAX_CHARS} ` +
                 'characters). Read it with memory_read, forget the entries that have stopped ' +
@@ -205,14 +225,22 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               );
             }
 
+            // A tombstone deliberately does NOT block this. The user erasing
+            // a fact stops it being re-derived automatically; it does not
+            // forbid them from establishing it again on purpose.
             await memories.write({
               userId: context.userId,
               botId,
               groupId,
+              // The establishing bot, for every scope: a private row's author
+              // is already its `botId`, but writing it unconditionally keeps
+              // the author a property of the WRITE rather than of the scope.
               authorBotId: context.botId,
               kind: kindOf(kind),
               text: claim,
               detail: detail.trim() === '' ? undefined : detail.trim(),
+              // What established this fact: the reply being composed,
+              // or the result row of this remember call.
               messageId: await context.attachmentHost(options.toolCallId),
             });
             return `Remembered: ${claim}`;
@@ -361,10 +389,15 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               matches = matches.filter((row) => row.botId === context.botId);
             } else if (scope === 'group') {
               matches = matches.filter(
-                (row) => row.botId === null && row.groupId === (context.groupId ?? null) && row.groupId !== null,
+                (row) =>
+                  row.botId === null &&
+                  row.groupId === (context.groupId ?? null) &&
+                  row.groupId !== null,
               );
             } else if (scope === 'workspace') {
-              matches = matches.filter((row) => row.botId === null && (row.groupId ?? null) === null);
+              matches = matches.filter(
+                (row) => row.botId === null && (row.groupId ?? null) === null,
+              );
             }
             if (matches.length === 0) {
               return (
