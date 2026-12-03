@@ -381,7 +381,7 @@ test('a plain-language change is compiled into the next version (D-098)', async 
       status: 'PENDING',
       resultSkillId: null,
       error: null,
-      createdAt: '2026-09-01T12:00:00.000Z',
+      createdAt: new Date('2026-09-01T12:00:00.000Z'),
       endedAt: null,
     };
     let sent: unknown = null;
@@ -406,7 +406,7 @@ test('a plain-language change is compiled into the next version (D-098)', async 
           ...revision,
           status: 'SUCCEEDED',
           resultSkillId: SKILL_V2,
-          endedAt: '2026-09-01T12:00:01.000Z',
+          endedAt: new Date('2026-09-01T12:00:01.000Z'),
         } satisfies SkillRevision,
       });
     });
