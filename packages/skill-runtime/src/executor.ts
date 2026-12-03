@@ -85,6 +85,17 @@ export const MAX_RESULT_BYTES = 256 * 1024;
 export const MAX_DETAIL_CHARS = 2_000;
 
 /**
+ * One left click at screen pixels, through the desktop.
+ *
+ * Shared by `ctx.click` and the browser page's `clickAny` fallback (D-252), so
+ * the ladder's last rung is exactly the click a recorded coordinate step
+ * makes — the same command, the same `--sync`.
+ */
+export async function clickAt(host: SkillHost, x: number, y: number): Promise<void> {
+  await host.runCommand('xdotool', ['mousemove', '--sync', String(x), String(y), 'click', '1']);
+}
+
+/**
  * Build the `SkillContext` the M3 compiler generates against,
  * with the browser half.
  *
@@ -107,7 +118,7 @@ export function createSkillContext(
   return {
     page,
     async click(x: number, y: number): Promise<void> {
-      await host.runCommand('xdotool', ['mousemove', '--sync', String(x), String(y), 'click', '1']);
+      await clickAt(host, x, y);
     },
     async doubleClick(x: number, y: number): Promise<void> {
       await host.runCommand('xdotool', [
@@ -162,11 +173,24 @@ export function createSkillContext(
 export async function runSkill(
   source: string,
   params: unknown,
-  deps: { host: SkillHost; loadModule: SkillModuleLoader; page?: BrowserPage },
+  deps: {
+    host: SkillHost;
+    loadModule: SkillModuleLoader;
+    page?: BrowserPage;
+    /**
+     * Receives this run's log, for a page built before the run existed — the
+     * runner's, whose `clickAny` reports the drift its ladder absorbed.
+     */
+    bindPageLog?: (log: (message: string) => void) => void;
+  },
 ): Promise<SkillRunOutcome> {
   const { host } = deps;
   const startedAt = host.now();
   const logs: string[] = [];
+  const log = (message: string): void => {
+    if (logs.length < MAX_LOG_ENTRIES) logs.push(clip(message, MAX_LOG_CHARS));
+  };
+  deps.bindPageLog?.(log);
 
   const fail = (code: SkillRunFailureCode, detail: string): SkillRunFailure => ({
     ok: false,
@@ -176,13 +200,7 @@ export async function runSkill(
     durationMs: elapsed(host, startedAt),
   });
 
-  const context = createSkillContext(
-    host,
-    (message) => {
-      if (logs.length < MAX_LOG_ENTRIES) logs.push(clip(message, MAX_LOG_CHARS));
-    },
-    deps.page,
-  );
+  const context = createSkillContext(host, log, deps.page);
 
   let module: SkillModule<unknown>;
   try {
