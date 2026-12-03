@@ -12,7 +12,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { triggerRowColumns } from '../agent/persistence/transcript.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { AttachmentsService } from '../attachments/attachments.service.js';
-import { MemoryService } from '../memory/memory.service.js';
+import { lockMemoryDistillation, MemoryService } from '../memory/memory.service.js';
 import { LIVE_TURN_STATUSES } from '../agent/agent-turn.types.js';
 
 /** What a `/new` boundary says in the transcript. */
@@ -265,6 +265,7 @@ export class MessagesService {
 
     const outcome = await this.prisma.$transaction(
       async (tx) => {
+        await lockMemoryDistillation(tx, userId);
         const running = await tx.agentTurn.findFirst({
           // A turn parked on an approval still holds its trigger and draft.
           where: { botId, status: { in: [...LIVE_TURN_STATUSES] }, bot: { userId } },

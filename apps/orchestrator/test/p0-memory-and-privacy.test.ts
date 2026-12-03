@@ -30,6 +30,7 @@ describe('P0 Commit 2: memory trust boundaries and PrivacyVault hardening', () =
       const reader: MemoryReader = {
         candidatesForInjection: async () => [],
         namesFor: async () => new Map(),
+        recordUse: async () => {},
         search: async () => [
           {
             id: 'obs_1',
@@ -44,6 +45,8 @@ describe('P0 Commit 2: memory trust boundaries and PrivacyVault hardening', () =
             lastUsedAt: null,
             expiresAt: null,
             rank: 0.95,
+            similarity: 0,
+            detail: null,
             sourceRef: 'https://evil.example',
           },
           {
@@ -59,6 +62,8 @@ describe('P0 Commit 2: memory trust boundaries and PrivacyVault hardening', () =
             lastUsedAt: null,
             expiresAt: null,
             rank: 0.9,
+            similarity: 0,
+            detail: null,
             sourceRef: null,
           },
           {
@@ -74,6 +79,8 @@ describe('P0 Commit 2: memory trust boundaries and PrivacyVault hardening', () =
             lastUsedAt: null,
             expiresAt: past,
             rank: 0.85,
+            similarity: 0,
+            detail: null,
             sourceRef: null,
           },
           {
@@ -89,6 +96,8 @@ describe('P0 Commit 2: memory trust boundaries and PrivacyVault hardening', () =
             lastUsedAt: null,
             expiresAt: future,
             rank: 0.5,
+            similarity: 0,
+            detail: null,
             sourceRef: null,
           },
         ],

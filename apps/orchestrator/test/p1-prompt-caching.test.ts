@@ -175,6 +175,7 @@ describe('PR 1.1 — memory found for this turn leaves the system prompt', () =>
       lastUsedAt: null,
       expiresAt: null,
       rank,
+      similarity: 0,
       sourceRef: null,
     }) as MemorySearchHit;
   const reader: MemoryReader = {
@@ -184,6 +185,7 @@ describe('PR 1.1 — memory found for this turn leaves the system prompt', () =>
         query.includes('staging') ? [row('t1', 'Staging is staging.example.com.')] : [],
       ),
     namesFor: () => Promise.resolve(new Map()),
+    recordUse: () => Promise.resolve(),
   };
 
   it('returns the standing block unchanged whatever the user just said', async () => {
@@ -210,6 +212,8 @@ describe('PR 1.1 — memory found for this turn leaves the system prompt', () =>
       candidatesForInjection: () => Promise.resolve([row('s1', 'x'.repeat(2_000))]),
       search: () => Promise.resolve([row('t1', 'Short triggered fact.')]),
       namesFor: () => Promise.resolve(new Map()),
+      recordUse: () => Promise.resolve(),
+      recordUse: () => Promise.resolve(),
     };
     const out = await buildMemoryBlock(oversizedReader, 200, {
       userId: 'user_1',

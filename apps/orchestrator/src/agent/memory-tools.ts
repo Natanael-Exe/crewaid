@@ -21,7 +21,24 @@ import {
 const SEARCH_MAX_FACTS = 8;
 const SEARCH_MAX_EXCERPTS = 5;
 const SEARCH_MAX_CHARS = 4_000;
-import { renderEntry } from '../memory/memory-select.js';
+import { neutralizeDelimiters, renderEntry } from '../memory/memory-select.js';
+
+/**
+ * A fact's `detail`, on the line below it: a DECISION's reason, where an
+ * OBSERVED claim was read, or a note such as a user's correction (D-251).
+ * Tools read it back so the reason travels with the claim; the injected block
+ * never carries it, because a rationale stated as fact is D-079's defect.
+ */
+function renderDetail(row: {
+  readonly kind?: string;
+  readonly source?: string;
+  readonly detail?: string | null;
+}): string {
+  const detail = row.detail?.trim() ?? '';
+  if (detail === '') return '';
+  const label = row.kind === 'DECISION' ? 'why' : row.source === 'OBSERVED' ? 'from' : 'note';
+  return `  ${label}: ${neutralizeDelimiters(detail).replace(/\s+/g, ' ')}\n`;
+}
 
 /**
  * M5-BE-21, moved to Postgres by CC-31 / D-073.
@@ -65,6 +82,9 @@ function renderMemory(
     groupId?: string | null;
     text: string;
     authorBotId?: string | null;
+    kind?: string;
+    source?: string;
+    detail?: string | null;
   }[],
   authorNames?: ReadonlyMap<string, string>,
 ): string {
@@ -74,13 +94,14 @@ function renderMemory(
   const parts: string[] = [];
   if (global.length > 0)
     parts.push(
-      `Shared with your other bots:\n${global.map((r) => renderEntry(r, authorNames)).join('')}`,
+      `Shared with your other bots:\n${global.map((r) => renderEntry(r, authorNames) + renderDetail(r)).join('')}`,
     );
   if (group.length > 0)
     parts.push(
-      `Shared with your group:\n${group.map((r) => renderEntry(r, authorNames)).join('')}`,
+      `Shared with your group:\n${group.map((r) => renderEntry(r, authorNames) + renderDetail(r)).join('')}`,
     );
-  if (own.length > 0) parts.push(`Yours alone:\n${own.map((r) => renderEntry(r)).join('')}`);
+  if (own.length > 0)
+    parts.push(`Yours alone:\n${own.map((r) => renderEntry(r) + renderDetail(r)).join('')}`);
   return parts.join('\n');
 }
 
@@ -243,7 +264,18 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               // or the result row of this remember call.
               messageId: await context.attachmentHost(options.toolCallId),
             });
-            return `Remembered: ${claim}`;
+            // A new fact often contradicts an old one rather than adding to
+            // it ("deploys run on Tuesdays" beside "...on Fridays"). Shown,
+            // never decided: similar text is just as often two true facts.
+            const conflicts = await memories
+              .conflictsWith(context.userId, { botId, groupId }, claim)
+              .catch(() => []);
+            if (conflicts.length === 0) return `Remembered: ${claim}`;
+            return (
+              `Remembered: ${claim}\n\nThese memories say something similar and may now be out ` +
+              `of date:\n${conflicts.map((c) => `- ${c.text}`).join('\n')}\n` +
+              'If one of them is no longer true, forget it.'
+            );
           },
         }),
     },
@@ -321,10 +353,18 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
                       f.botId === null && f.authorBotId != null
                         ? `[from ${authorNames.get(f.authorBotId) ?? 'a teammate'}] `
                         : '';
-                    return `- ${from}${f.text}${mark}`;
+                    return `- ${from}${f.text}${mark}\n${renderDetail(f)}`.trimEnd();
                   })
                   .join('\n')}`,
               );
+              // What a bot looked up is what it still uses: the ranking
+              // signal decay reads. A failed count must not fail the search.
+              await memories
+                .recordUse(
+                  context.userId,
+                  facts.map((f) => f.id),
+                )
+                .catch(() => undefined);
             }
             if (transcript.length > 0) {
               sections.push(

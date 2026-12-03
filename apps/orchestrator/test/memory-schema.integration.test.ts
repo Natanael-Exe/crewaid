@@ -47,6 +47,26 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-29 memory
     expect(rows[0]?.indexdef).toContain("to_tsvector('english'::regconfig, text)");
   });
 
+  it('has the multilingual full-text index and the trigram extension memory search uses', async () => {
+    const rows = await prisma.$queryRaw<{ indexdef: string }[]>`
+      SELECT indexdef FROM pg_indexes
+      WHERE schemaname = current_schema() AND tablename = 'Memory'
+        AND indexname = 'Memory_text_simple_fts_idx'
+    `;
+    expect(rows, 'Memory_text_simple_fts_idx is missing').toHaveLength(1);
+    expect(rows[0]?.indexdef).toContain("to_tsvector('simple'::regconfig, text)");
+    const extension = await prisma.$queryRaw<{ extname: string }[]>`
+      SELECT extname FROM pg_extension WHERE extname = 'pg_trgm'
+    `;
+    expect(extension).toHaveLength(1);
+    // Search calls pg_trgm through wrappers in this schema, wherever the
+    // extension itself was installed.
+    const [row] = await prisma.$queryRaw<{ similarity: number }[]>`
+      SELECT memory_word_similarity('stagng', 'Staging lives here') AS similarity
+    `;
+    expect(row?.similarity).toBeGreaterThan(0.4);
+  });
+
   it('has no full-text index over the transcript, whose text is sealed', async () => {
     // `content` holds ciphertext, so an index over it would be maintained on
     // every insert and could match nothing a person searched for.
