@@ -4,10 +4,13 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service.js';
+import { SKILL_REVISE_QUEUE, type SkillReviseQueue } from './skill-revise.queue.js';
+import { withVersionWriteRetry } from './skill-version-write.js';
 import {
   ModelResolutionService,
   type ResolvedTextModel,
@@ -25,6 +28,17 @@ import {
 } from './skill-compile.contract.js';
 import { validateCompiled, type ValidatedSkill, type Verdict } from './skill-validator.js';
 
+/** What a revision row answers on the wire (`SkillRevisionSchema`). */
+const REVISION_VIEW = {
+  id: true,
+  skillId: true,
+  status: true,
+  resultSkillId: true,
+  error: true,
+  createdAt: true,
+  endedAt: true,
+} as const;
+
 /** Compile a plain-language edit into a new, unapproved skill version. */
 @Injectable()
 export class SkillReviseService {
@@ -32,16 +46,161 @@ export class SkillReviseService {
 
   /**
    * The same bound as a compile attempt, for the same reason — a wedged
-   * provider must not hold a request open forever. The dialog waits on it.
+   * provider must not hold a job open forever.
    */
   static readonly DEADLINE_MS = 180_000;
+
+  /**
+   * When an unsettled revision is reported FAILED on read (D-252).
+   *
+   * Two bounded attempts are six minutes; past fifteen the job that owned the
+   * row is gone — a restart, a worker that never picked it up — and nothing
+   * else will ever settle it. Settling on read covers the queued and the
+   * in-process path alike, with no boot hook racing other replicas' live jobs.
+   */
+  static readonly STALE_AFTER_MS = 15 * 60_000;
 
   // Explicit tokens: vitest/esbuild emits no design:paramtypes, so type-based
   // DI resolution silently fails in the integration suite.
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(ModelResolutionService) private readonly models: ModelResolutionService,
+    /** Null without Redis: the job then runs in this process. */
+    @Optional()
+    @Inject(SKILL_REVISE_QUEUE)
+    private readonly queue: SkillReviseQueue | null = null,
   ) {}
+
+  /**
+   * `POST /skills/:id/revise` (D-252): record the revision and hand it to the
+   * job, answering at once. The client polls `status` for the outcome.
+   */
+  async request(userId: string, skillId: string, instruction: string) {
+    const skill = await this.prisma.skill.findFirst({
+      where: { id: skillId, bot: { userId } },
+      select: { id: true, botId: true },
+    });
+    if (skill === null || skill.botId === null) throw new NotFoundException('Skill not found');
+
+    const revision = await this.prisma.skillRevision.create({
+      data: { skillId: skill.id, instruction },
+      select: REVISION_VIEW,
+    });
+    if (this.queue === null) {
+      // No Redis: the same job, in this process. `process` settles every
+      // outcome on the row and never rejects.
+      void this.process(revision.id).catch((error: unknown) => {
+        this.logger.error(`skill revision ${revision.id} crashed: ${messageOf(error)}`);
+      });
+      return revision;
+    }
+    try {
+      await this.queue.enqueue(revision.id);
+      return revision;
+    } catch (error: unknown) {
+      await this.settle(revision.id, ['PENDING'], {
+        status: 'FAILED',
+        error: `the revision could not be queued: ${messageOf(error)}`,
+      });
+      return this.prisma.skillRevision.findFirstOrThrow({
+        where: { id: revision.id, skill: { bot: { userId } } },
+        select: REVISION_VIEW,
+      });
+    }
+  }
+
+  /**
+   * `GET /skills/:id/revisions/:revisionId`. `skillId` is part of the lookup
+   * for the reason `SkillRunService.status` gives: the guard fences the
+   * revision by its own id, and this checks it is a revision OF that skill.
+   */
+  async status(userId: string, skillId: string, revisionId: string) {
+    const revision = await this.prisma.skillRevision.findFirst({
+      where: { id: revisionId, skill: { id: skillId, bot: { userId } } },
+      select: REVISION_VIEW,
+    });
+    if (revision === null) throw new NotFoundException('Revision not found');
+    const unsettled = revision.status === 'PENDING' || revision.status === 'RUNNING';
+    if (
+      !unsettled ||
+      Date.now() - revision.createdAt.getTime() < SkillReviseService.STALE_AFTER_MS
+    ) {
+      return revision;
+    }
+    await this.settle(revisionId, ['PENDING', 'RUNNING'], {
+      status: 'FAILED',
+      error: 'the revision did not finish — it may not have survived a restart; ask again',
+    });
+    return this.prisma.skillRevision.findFirstOrThrow({
+      where: { id: revisionId, skill: { id: skillId, bot: { userId } } },
+      select: REVISION_VIEW,
+    });
+  }
+
+  /**
+   * The job: claim the row, compile the change, settle the row. Never
+   * rejects — every outcome, including a refusal the operator must read, is
+   * the row's to carry.
+   */
+  async process(revisionId: string): Promise<void> {
+    // The job carries only the id; the owner is read from the row, the way a
+    // compile reads it from its recording — a job has no signed-in caller.
+    const revision = await this.prisma.skillRevision.findUnique({
+      where: { id: revisionId },
+      select: {
+        status: true,
+        skillId: true,
+        instruction: true,
+        skill: { select: { bot: { select: { userId: true } } } },
+      },
+    });
+    if (revision?.status !== 'PENDING') return;
+    const claimed = await this.prisma.skillRevision.updateMany({
+      where: { id: revisionId, status: 'PENDING' },
+      data: { status: 'RUNNING', startedAt: new Date() },
+    });
+    if (claimed.count === 0) return;
+
+    const userId = revision.skill.bot?.userId;
+    try {
+      if (userId === undefined) throw new NotFoundException('Skill not found');
+      const written = await this.revise(userId, revision.skillId, revision.instruction);
+      await this.settle(revisionId, ['RUNNING'], {
+        status: 'SUCCEEDED',
+        resultSkillId: written.id,
+        error: null,
+      });
+    } catch (error: unknown) {
+      await this.settle(revisionId, ['RUNNING'], { status: 'FAILED', error: messageOf(error) });
+    }
+  }
+
+  /** The job machinery failed (a stall, a lost connection): say so on the row. */
+  async settleAbandoned(revisionId: string, reason: string): Promise<void> {
+    await this.settle(revisionId, ['PENDING', 'RUNNING'], {
+      status: 'FAILED',
+      error: `the revision job failed: ${reason}`,
+    });
+  }
+
+  /** A terminal write, fenced to the states this caller owns. Never rejects. */
+  private async settle(
+    revisionId: string,
+    from: ReadonlyArray<'PENDING' | 'RUNNING'>,
+    outcome: { status: 'SUCCEEDED' | 'FAILED'; error: string | null; resultSkillId?: string },
+  ): Promise<void> {
+    try {
+      await this.prisma.skillRevision.updateMany({
+        where: { id: revisionId, status: { in: [...from] } },
+        data: { ...outcome, endedAt: new Date() },
+      });
+    } catch (error: unknown) {
+      this.logger.error(
+        `skill revision ${revisionId} settled ${outcome.status} and that could not be recorded: ` +
+          messageOf(error),
+      );
+    }
+  }
 
   /** Compile one sentence of change into the skill's next version. */
   async revise(userId: string, skillId: string, instruction: string) {
@@ -75,8 +234,9 @@ export class SkillReviseService {
       revised = await this.ask(model, correctedTask(task, revised.defects), skill.name);
     }
     if (!revised.ok) {
-      // The operator is waiting, so the refusal is the response — a readable
-      // sentence about their change rather than a stalled dialog.
+      // The operator is waiting on the revision row, so the refusal is its
+      // error — a readable sentence about their change rather than a stalled
+      // dialog.
       throw new BadRequestException(
         `the compiler could not apply that change: ${revised.defects.join('; ')}`,
       );
@@ -135,51 +295,42 @@ ${answerInstructions(CompiledSkillSchema)}`,
     return verdict;
   }
 
-  /** Allocate the next version, retrying transaction/write conflicts. */
+  /**
+   * Allocate the next version, retrying transaction/write conflicts — the
+   * shared Serializable-and-retry every version write now goes through.
+   */
   private async persist(userId: string, skillId: string, revised: ValidatedSkill) {
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      try {
-        return await this.prisma.$transaction(
-          async (tx) => {
-            const current = await tx.skill.findFirst({
-              where: { id: skillId, bot: { userId } },
-            });
-            if (current === null) throw new NotFoundException('Skill not found');
+    return withVersionWriteRetry(this.prisma, async (tx) => {
+      const current = await tx.skill.findFirst({
+        where: { id: skillId, bot: { userId } },
+      });
+      if (current === null) throw new NotFoundException('Skill not found');
 
-            const latest = await tx.skill.findFirst({
-              where: { botId: current.botId, name: current.name, bot: { userId } },
-              orderBy: { version: 'desc' },
-              select: { version: true },
-            });
+      const latest = await tx.skill.findFirst({
+        where: { botId: current.botId, name: current.name, bot: { userId } },
+        orderBy: { version: 'desc' },
+        select: { version: true },
+      });
 
-            return await tx.skill.create({
-              data: {
-                botId: current.botId,
-                name: current.name,
-                description: revised.description,
-                paramsSchema: revised.paramsSchema,
-                steps: [...revised.steps],
-                script: revised.script,
-                version: (latest?.version ?? current.version) + 1,
-                status: 'DRAFT',
-                sourceRecordingId: current.sourceRecordingId,
-              },
-            });
-          },
-          { isolationLevel: 'Serializable' },
-        );
-      } catch (error: unknown) {
-        if (attempt === 3 || !isVersionWriteConflict(error)) throw error;
-      }
-    }
-    throw new Error('unreachable');
+      return await tx.skill.create({
+        data: {
+          botId: current.botId,
+          name: current.name,
+          description: revised.description,
+          paramsSchema: revised.paramsSchema,
+          steps: [...revised.steps],
+          script: revised.script,
+          version: (latest?.version ?? current.version) + 1,
+          status: 'DRAFT',
+          sourceRecordingId: current.sourceRecordingId,
+        },
+      });
+    });
   }
 }
 
-function isVersionWriteConflict(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('code' in error)) return false;
-  const code = (error as { code?: unknown }).code;
-  return code === 'P2002' || code === 'P2034';
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**

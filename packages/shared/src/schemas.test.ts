@@ -1497,6 +1497,27 @@ const pairs: Record<string, Pair> = {
     invalid: [''],
     invalidEach: [Array.from({ length: 31 }, () => 'a step'), ['x'.repeat(301)]],
   },
+  SkillRevisionSchema: {
+    schema: shared.SkillRevisionSchema,
+    valid: {
+      id: CUID,
+      skillId: CUID_2,
+      status: 'SUCCEEDED',
+      resultSkillId: CUID,
+      error: null,
+      createdAt: NOW,
+      endedAt: NOW,
+    },
+    invalid: {
+      id: CUID,
+      skillId: CUID_2,
+      status: 'DONE',
+      resultSkillId: null,
+      error: null,
+      createdAt: NOW,
+      endedAt: null,
+    },
+  },
   SkillRunSchema: {
     schema: SkillRunSchema,
     valid: {

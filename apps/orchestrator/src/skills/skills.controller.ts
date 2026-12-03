@@ -102,21 +102,33 @@ export class SkillsController {
   /**
    * `POST /skills/:id/revise` — a plain-language edit, compiled.
    *
-   * Answers 200 with the NEW version row, exactly like `PATCH`: the request
-   * changed one skill and the response is what the client should hold now.
-   * The body of the request is a sentence, never a script — the script is the
-   * compiler's to write, and this route is the one that keeps a person out of
-   * it.
+   * Answers 202 with a `SkillRevision` (D-252): the compile behind it takes
+   * minutes, which is a job's to spend, not an HTTP request's. The client
+   * polls the revision route and opens `resultSkillId` — the NEW version row,
+   * exactly what a `PATCH` answers — once it SUCCEEDED. The body of the
+   * request is a sentence, never a script — the script is the compiler's to
+   * write, and this route is the one that keeps a person out of it.
    */
   @Post(':id/revise')
   @OwnedResource('skill')
-  @HttpCode(HttpStatus.OK)
+  @HttpCode(HttpStatus.ACCEPTED)
   reviseSkill(
     @Param('id') id: string,
     @Body(new ZodValidationPipe(ReviseSkillBodySchema)) body: ReviseSkillBody,
     @CurrentUser() principal: Principal,
   ) {
-    return this.revise.revise(principal.userId, id, body.instruction);
+    return this.revise.request(principal.userId, id, body.instruction);
+  }
+
+  /** One revision's state, for the client waiting on it (D-252). */
+  @Get(':id/revisions/:revisionId')
+  @OwnedResource('skillRevision', 'revisionId')
+  revisionStatus(
+    @Param('id') id: string,
+    @Param('revisionId') revisionId: string,
+    @CurrentUser() principal: Principal,
+  ) {
+    return this.revise.status(principal.userId, id, revisionId);
   }
 
   @Post(':id/approve')

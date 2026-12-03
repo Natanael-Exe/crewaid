@@ -1018,8 +1018,28 @@ model Skill {
   sourceRecording   Recording?  @relation(fields: [sourceRecordingId], references: [id])
   createdAt         DateTime    @default(now())
   runs              SkillRun[]
+  revisions         SkillRevision[]
 
   @@unique([botId, name, version])
+}
+
+// D-252: a plain-language revision is a queued job, not a held request. The
+// row is what the route answers with and what the client polls; the job
+// settles it. `resultSkillId` is the version it wrote — a plain id, not a
+// relation, because the new row is just another version of the same skill.
+model SkillRevision {
+  id            String    @id @default(cuid())
+  skillId       String
+  skill         Skill     @relation(fields: [skillId], references: [id], onDelete: Cascade)
+  instruction   String    @db.Text
+  status        RunStatus @default(PENDING)
+  resultSkillId String?
+  error         String?   @db.Text
+  createdAt     DateTime  @default(now())
+  startedAt     DateTime?
+  endedAt       DateTime?
+
+  @@index([skillId, createdAt])
 }
 
 enum SkillStatus {

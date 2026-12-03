@@ -14,6 +14,8 @@ export const OWNED_RESOURCE_KINDS = [
   'bot',
   'skill',
   'skillRun',
+  // D-252. A revision rides its skill, like a run.
+  'skillRevision',
   'recording',
   'attachment',
   'mcpServer',

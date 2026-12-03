@@ -32,6 +32,8 @@ export class OwnershipService {
     skill: (userId, id) => this.prisma.skill.findFirst({ where: { id, bot: { userId } } }),
     skillRun: (userId, id) =>
       this.prisma.skillRun.findFirst({ where: { id, skill: { bot: { userId } } } }),
+    skillRevision: (userId, id) =>
+      this.prisma.skillRevision.findFirst({ where: { id, skill: { bot: { userId } } } }),
     recording: (userId, id) => this.prisma.recording.findFirst({ where: { id, bot: { userId } } }),
     // An unclaimed upload is owned outright; once claimed, ownership
     // rides the message it was attached to.
