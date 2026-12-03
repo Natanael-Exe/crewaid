@@ -79,6 +79,11 @@ export function claimHashOf(text: string): string {
   return createHash('sha256').update(normalizeClaim(text)).digest('hex');
 }
 
+/** Serializes extraction commits with other extracts and erasures by this owner. */
+export async function lockMemoryDistillation(tx: Prisma.TransactionClient, userId: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(5390041::int, hashtext(${userId}))`;
+}
+
 /**
  * Postgres's unique-violation code, as Prisma reports it.
  *
@@ -105,9 +110,18 @@ export interface TranscriptHit {
   readonly rank: number;
 }
 
-/** What a search returned, with the rank Postgres assigned it. */
+/** What a search returned, with the scores it was found by. */
 export interface MemorySearchHit extends SelectableMemory {
+  /** Full-text relevance (`ts_rank_cd`); 0 for a row only the fuzzy match found. */
   readonly rank: number;
+  /** Trigram `word_similarity` to the query; 0 when the fuzzy match did not run or missed. */
+  readonly similarity: number;
+  /**
+   * A DECISION's rationale, or where an OBSERVED claim came from (D-079).
+   * Read back by the tools so the reason travels with the claim, and never
+   * injected as fact.
+   */
+  readonly detail: string | null;
   /**
    * Where an OBSERVED claim came from. Carried out of the query because the
    * tool has to ATTRIBUTE such a claim rather than present it as established
@@ -123,6 +137,26 @@ export interface MemorySearchHit extends SelectableMemory {
  * bound and this only stops a pathological corpus from being loaded whole.
  */
 export const INJECTION_CANDIDATE_LIMIT = 200;
+
+/**
+ * How close a fuzzy match must be (`word_similarity`, 0–1) to count.
+ *
+ * `word_similarity` scores the query against the best-matching stretch of a
+ * memory, so a typo ("stagng" for "staging") or a word inside a compound
+ * ("migration" in "Datenbankmigration") scores well, while a query sharing a
+ * few incidental letters with a row does not. Below one half, matches stop
+ * being the same word.
+ */
+export const MEMORY_FUZZY_FLOOR = 0.5;
+
+/** Each signal's list size before fusion: room for the fused order to differ. */
+const FUSION_POOL = 24;
+
+/** Reciprocal-rank-fusion constant: the usual 60, which flattens the top of each list. */
+const RRF_K = 60;
+
+/** What two memories must share (`similarity`, 0–1) before `remember` points at the older one. */
+export const MEMORY_CONFLICT_FLOOR = 0.5;
 
 @Injectable()
 export class MemoryService {
@@ -178,6 +212,7 @@ export class MemoryService {
         status: true,
         text: true,
         confirmations: true,
+        useCount: true,
         createdAt: true,
         lastUsedAt: true,
         expiresAt: true,
@@ -186,15 +221,30 @@ export class MemoryService {
   }
 
   /**
-   * Full-text search over this user's memory, scoped to what the bot may see.
+   * Search over this user's memory, scoped to what the bot may see.
    *
-   * THE EXPRESSION MUST MATCH THE INDEX. `Memory_text_fts_idx` is built on
-   * `to_tsvector('english', "text")`, and Postgres uses an expression index
+   * Two passes, and the second runs only when the first finds nothing.
+   *
+   * 1. PRECISE: every query term present, under two text-search
+   *    configurations at once. 'english' stems ("deploying" finds "deploys");
+   *    'simple' neither stems nor drops English stopwords, so a name that is
+   *    also an English word ("Will") and text in another language match as
+   *    written (D-251). When every word is there the result is precise and
+   *    must not be diluted: the CC-37 eval's exact cases fail if anything
+   *    else comes back.
+   * 2. RELAXED: ANY term (below), fused with a trigram match that finds a
+   *    typo or a word inside a compound, which no stemmer reaches.
+   *
+   * Each pass merges its lists by reciprocal rank fusion, which needs no
+   * common scale between a `ts_rank_cd` and a `word_similarity`.
+   *
+   * THE EXPRESSIONS MUST MATCH THE INDEXES. `Memory_text_fts_idx` and
+   * `Memory_text_simple_fts_idx` are built on `to_tsvector('english', "text")`
+   * and `to_tsvector('simple', "text")`, and Postgres uses an expression index
    * only when the query repeats the exact expression. Measured at 4,001 rows:
-   * the matching spelling takes a bitmap index scan, whereas `'simple'` falls
-   * back to a sequential scan even with enable_seqscan off.
-   * mis-spelled query here is correct, silent, and linear in the number of
-   * memories.
+   * the matching spelling takes a bitmap index scan, and a mis-spelled one
+   * falls back to a sequential scan. A mis-spelled query here is correct,
+   * silent, and linear in the number of memories.
    *
    * `websearch_to_tsquery` rather than `to_tsquery`: it never throws on
    * operator-shaped input, and this text comes from a model or a user. A
@@ -218,27 +268,44 @@ export class MemoryService {
     // reason not to, in a file where the R7 audit turns on nothing reaching
     // this SQL except through a placeholder.
     const bounded = Math.max(1, Math.min(50, Math.trunc(limit)));
+    const pool = Math.max(FUSION_POOL, bounded);
     const groupScope = groupId !== undefined && groupId !== null && groupId !== '' ? groupId : null;
 
-    const strict = await this.prisma.$queryRaw<MemorySearchHit[]>`
-      SELECT id, "botId", "groupId", "authorBotId", kind, source, status, text, confirmations, "sourceRef",
-             "createdAt", "lastUsedAt", "expiresAt",
-             ts_rank_cd(to_tsvector('english', "text"),
-                        websearch_to_tsquery('english', ${trimmed})) AS rank
-      FROM "Memory"
-      WHERE "userId" = ${userId}
-        AND (
-          ("botId" IS NULL AND "groupId" IS NULL)
-          OR "botId" = ${botId}
-          OR (${groupScope}::text IS NOT NULL AND "groupId" = ${groupScope})
-        )
-        AND status IN ('ACTIVE', 'CANDIDATE')
-        AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
-        AND to_tsvector('english', "text") @@ websearch_to_tsquery('english', ${trimmed})
-      ORDER BY rank DESC, confirmations DESC, "updatedAt" DESC
-      LIMIT ${bounded}
+    const strict = await this.prisma.$queryRaw<FusionRow[]>`
+      WITH matched AS (
+        SELECT id, "botId", "groupId", "authorBotId", kind, source, status, text, detail,
+               confirmations, "sourceRef", "createdAt", "lastUsedAt", "expiresAt", "updatedAt",
+               CASE WHEN to_tsvector('english', "text") @@ english.q
+                    THEN ts_rank_cd(to_tsvector('english', "text"), english.q) END AS "englishRank",
+               CASE WHEN to_tsvector('simple', "text") @@ simple.q
+                    THEN ts_rank_cd(to_tsvector('simple', "text"), simple.q) END AS "simpleRank"
+        FROM "Memory",
+             websearch_to_tsquery('english', ${trimmed}) AS english(q),
+             websearch_to_tsquery('simple', ${trimmed}) AS simple(q)
+        WHERE "userId" = ${userId}
+          AND (
+            ("botId" IS NULL AND "groupId" IS NULL)
+            OR "botId" = ${botId}
+            OR (${groupScope}::text IS NOT NULL AND "groupId" = ${groupScope})
+          )
+          AND status IN ('ACTIVE', 'CANDIDATE')
+          AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
+          AND (to_tsvector('english', "text") @@ english.q OR to_tsvector('simple', "text") @@ simple.q)
+      )
+      (SELECT * FROM matched WHERE "englishRank" IS NOT NULL
+       ORDER BY "englishRank" DESC, confirmations DESC, "updatedAt" DESC, id COLLATE "C"
+       LIMIT ${pool})
+      UNION
+      (SELECT * FROM matched WHERE "simpleRank" IS NOT NULL
+       ORDER BY "simpleRank" DESC, confirmations DESC, "updatedAt" DESC, id COLLATE "C"
+       LIMIT ${pool})
     `;
-    if (strict.length > 0) return strict;
+    if (strict.length > 0) {
+      return fuse(
+        [rankedBy(strict, 'englishRank', pool), rankedBy(strict, 'simpleRank', pool)],
+        bounded,
+      );
+    }
 
     // The ANY fallback, and why it is a fallback
     //
@@ -265,27 +332,105 @@ export class MemoryService {
     // `precision-under-fallback`, which returned the irrelevant row first;
     // found by checking the claim in that case's own rationale rather than its
     // aggregate score, which had already improved.
-    return this.prisma.$queryRaw<MemorySearchHit[]>`
-      WITH any_terms AS (
-        SELECT string_agg(lexeme, ' | ')::tsquery AS q
-        FROM unnest(to_tsvector('english', ${trimmed})) AS t(lexeme)
-      )
-      SELECT m.id, m."botId", m."groupId", m."authorBotId", m.kind, m.source, m.status, m.text, m.confirmations,
-             m."sourceRef", m."createdAt", m."lastUsedAt", m."expiresAt",
-             ts_rank_cd(to_tsvector('english', m."text"), any_terms.q) AS rank
-      FROM "Memory" m, any_terms
-      WHERE m."userId" = ${userId}
-        AND (
-          (m."botId" IS NULL AND m."groupId" IS NULL)
-          OR m."botId" = ${botId}
-          OR (${groupScope}::text IS NOT NULL AND m."groupId" = ${groupScope})
+    //
+    // English only: under 'simple' every stopword is a term, and ANY of "a",
+    // "the" or "I" matches nearly every row. The fuzzy list beside it is what
+    // the relaxed pass adds for other languages.
+    const [anyTerm, fuzzy] = await Promise.all([
+      this.prisma.$queryRaw<FusionRow[]>`
+        WITH any_terms AS (
+          SELECT string_agg(quote_literal(lexeme), ' | ')::tsquery AS q
+          FROM unnest(to_tsvector('english', ${trimmed})) AS t(lexeme)
         )
-        AND m.status IN ('ACTIVE', 'CANDIDATE')
-        AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
-        AND to_tsvector('english', m."text") @@ any_terms.q
-      ORDER BY rank DESC, m.confirmations DESC, m."updatedAt" DESC
-      LIMIT ${bounded}
+        SELECT m.id, m."botId", m."groupId", m."authorBotId", m.kind, m.source, m.status, m.text,
+               m.detail, m.confirmations, m."sourceRef", m."createdAt", m."lastUsedAt",
+               m."expiresAt", m."updatedAt",
+               ts_rank_cd(to_tsvector('english', m."text"), any_terms.q) AS "englishRank"
+        FROM "Memory" m, any_terms
+        WHERE m."userId" = ${userId}
+          AND (
+            (m."botId" IS NULL AND m."groupId" IS NULL)
+            OR m."botId" = ${botId}
+            OR (${groupScope}::text IS NOT NULL AND m."groupId" = ${groupScope})
+          )
+          AND m.status IN ('ACTIVE', 'CANDIDATE')
+          AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
+          AND to_tsvector('english', m."text") @@ any_terms.q
+        ORDER BY "englishRank" DESC, m.confirmations DESC, m."updatedAt" DESC, m.id COLLATE "C"
+        LIMIT ${pool}
+      `,
+      // Not index-assisted, deliberately: the trigram operators take their
+      // threshold from a session setting, and a per-user scan is bounded by
+      // what one user's memory holds. `memory_word_similarity` is pg_trgm's
+      // function through a wrapper the migration made in this schema, since
+      // the extension may live in one this connection's search path misses.
+      this.prisma.$queryRaw<FusionRow[]>`
+        SELECT id, "botId", "groupId", "authorBotId", kind, source, status, text, detail,
+               confirmations, "sourceRef", "createdAt", "lastUsedAt", "expiresAt", "updatedAt",
+               memory_word_similarity(${trimmed}::text, "text") AS similarity
+        FROM "Memory"
+        WHERE "userId" = ${userId}
+          AND (
+            ("botId" IS NULL AND "groupId" IS NULL)
+            OR "botId" = ${botId}
+            OR (${groupScope}::text IS NOT NULL AND "groupId" = ${groupScope})
+          )
+          AND status IN ('ACTIVE', 'CANDIDATE')
+          AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
+          AND memory_word_similarity(${trimmed}::text, "text") >= ${MEMORY_FUZZY_FLOOR}
+        ORDER BY similarity DESC, confirmations DESC, "updatedAt" DESC, id COLLATE "C"
+        LIMIT ${pool}
+      `,
+    ]);
+    // The ANY list comes first, so it wins a tie at equal fused score: a
+    // stemmed term match is the stronger evidence of the two.
+    return fuse([anyTerm, fuzzy], bounded);
+  }
+
+  /**
+   * Marks memories as used: `useCount` and `lastUsedAt`, which ranking reads
+   * as a sign a fact still earns its place (D-251).
+   *
+   * Raw SQL so `updatedAt` stays put. Prisma's `@updatedAt` would stamp it,
+   * and the operator's memory view, newest change first, would then show a
+   * fact a bot merely looked up as one that just changed.
+   */
+  async recordUse(userId: string, ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await this.prisma.$executeRaw`
+      UPDATE "Memory" SET "useCount" = "useCount" + 1, "lastUsedAt" = NOW()
+      WHERE "userId" = ${userId} AND id = ANY(${[...ids]}::text[])
     `;
+  }
+
+  /**
+   * Live memories in the same scope that say something close to `claim`
+   * without saying it: the likely contradictions a new fact leaves behind
+   * ("deploys run on Fridays" beside a new "deploys run on Tuesdays").
+   *
+   * A hint, never a decision. The bot is shown them and decides whether one
+   * is now wrong; nothing is superseded here, because similar text is often
+   * two true facts.
+   */
+  async conflictsWith(
+    userId: string,
+    scope: { readonly botId: string | null; readonly groupId: string | null },
+    claim: string,
+  ): Promise<Array<{ id: string; text: string }>> {
+    const normalized = normalizeClaim(claim);
+    const rows = await this.prisma.$queryRaw<Array<{ id: string; text: string }>>`
+      SELECT id, text
+      FROM "Memory"
+      WHERE "userId" = ${userId}
+        AND "botId" IS NOT DISTINCT FROM ${scope.botId}::text
+        AND "groupId" IS NOT DISTINCT FROM ${scope.groupId}::text
+        AND status = 'ACTIVE'
+        AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
+        AND memory_similarity("text", ${claim}::text) >= ${MEMORY_CONFLICT_FLOOR}
+      ORDER BY memory_similarity("text", ${claim}::text) DESC, "updatedAt" DESC
+      LIMIT 4
+    `;
+    return rows.filter((row) => normalizeClaim(row.text) !== normalized).slice(0, 3);
   }
 
   /**
@@ -411,7 +556,7 @@ export class MemoryService {
     botId: string,
     statuses: readonly MemoryStatus[] = ['ACTIVE'],
     groupId?: string | null,
-  ): Promise<SelectableMemory[]> {
+  ): Promise<Array<SelectableMemory & { readonly detail: string | null }>> {
     const now = new Date();
     return this.prisma.memory.findMany({
       where: {
@@ -432,6 +577,7 @@ export class MemoryService {
         source: true,
         status: true,
         text: true,
+        detail: true,
         confirmations: true,
         createdAt: true,
         lastUsedAt: true,
@@ -654,6 +800,7 @@ export class MemoryService {
   ): Promise<void> {
     const claimHash = claimHashOf(memory.text);
     await this.prisma.$transaction(async (tx) => {
+      await lockMemoryDistillation(tx, userId);
       await tx.memory.update({
         where: { id: memory.id },
         data: { status: 'FORGOTTEN', supersededAt: new Date() },
@@ -676,6 +823,7 @@ export class MemoryService {
   /** Direct user corrections preserve scope and suppress re-extraction of the old claim. */
   async editOwned(userId: string, id: string, text: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      await lockMemoryDistillation(tx, userId);
       const old = await tx.memory.findFirst({
         where: { userId, id, status: { in: ['ACTIVE', 'CANDIDATE'] } },
       });
@@ -709,6 +857,7 @@ export class MemoryService {
 
   async forgetOwned(userId: string, id: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      await lockMemoryDistillation(tx, userId);
       const memory = await tx.memory.findFirst({ where: { id, userId } });
       if (!memory) throw new NotFoundException('Memory not found.');
       await tx.memory.update({
@@ -758,4 +907,68 @@ export class MemoryService {
     });
     return rows.length;
   }
+}
+
+/** A row as a search query returns it, before fusion. */
+type FusionRow = Omit<MemorySearchHit, 'rank' | 'similarity'> & {
+  readonly updatedAt: Date;
+  readonly englishRank?: number | null;
+  readonly simpleRank?: number | null;
+  readonly similarity?: number | null;
+};
+
+/** The rows `column` matched, best first; ties go to confirmations, then recency. */
+function rankedBy(
+  rows: readonly FusionRow[],
+  column: 'englishRank' | 'simpleRank',
+  limit: number,
+): FusionRow[] {
+  return rows
+    .filter((row) => row[column] !== null && row[column] !== undefined)
+    .sort(
+      (a, b) =>
+        (b[column] ?? 0) - (a[column] ?? 0) ||
+        b.confirmations - a.confirmations ||
+        b.updatedAt.getTime() - a.updatedAt.getTime() ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    )
+    .slice(0, limit);
+}
+
+/**
+ * Reciprocal rank fusion: each list adds `1 / (RRF_K + position)` to a row's
+ * score. A row two signals agree on outranks one only a single signal found,
+ * and the first list breaks ties, since it is the stronger evidence.
+ */
+function fuse(lists: ReadonlyArray<readonly FusionRow[]>, limit: number): MemorySearchHit[] {
+  const merged = new Map<string, { row: FusionRow; score: number; first: number }>();
+  lists.forEach((list, listIndex) => {
+    list.forEach((row, position) => {
+      const entry = merged.get(row.id);
+      const score = 1 / (RRF_K + position + 1);
+      if (entry === undefined) {
+        merged.set(row.id, { row: { ...row }, score, first: listIndex * 1_000 + position });
+        return;
+      }
+      entry.score += score;
+      // The same row from another list carries the scores that list measured.
+      entry.row = {
+        ...entry.row,
+        englishRank: entry.row.englishRank ?? row.englishRank ?? null,
+        simpleRank: entry.row.simpleRank ?? row.simpleRank ?? null,
+        similarity: entry.row.similarity ?? row.similarity ?? null,
+      };
+    });
+  });
+  return [...merged.values()]
+    .sort((a, b) => b.score - a.score || a.first - b.first)
+    .slice(0, limit)
+    .map(({ row }) => {
+      const { englishRank, simpleRank, similarity, updatedAt: _updatedAt, ...hit } = row;
+      return {
+        ...hit,
+        rank: Number(englishRank ?? simpleRank ?? 0),
+        similarity: Number(similarity ?? 0),
+      };
+    });
 }

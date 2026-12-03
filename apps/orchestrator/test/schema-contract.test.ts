@@ -612,6 +612,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'botId',
     'throughMessageId',
     'throughCreatedAt',
+    // D-251: the sequence watermark the window now follows.
+    'throughSequence',
     'lastRunAt',
     'candidatesWritten',
   ],

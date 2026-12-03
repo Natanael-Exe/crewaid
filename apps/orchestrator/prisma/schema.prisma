@@ -1397,6 +1397,10 @@ model MemoryDistillation {
   /// chronologically, so the id alone cannot answer "what is newer than this".
   throughMessageId String?
   throughCreatedAt DateTime?
+  /// D-251: the message `sequence` the bot is distilled through. The window
+  /// follows it, not `throughCreatedAt`: two messages can share a millisecond,
+  /// and a `createdAt > watermark` read skips the one left on the far side.
+  throughSequence  Int?
 
   lastRunAt         DateTime @default(now())
   /// For the evidence pack: how much a sweep is actually producing.

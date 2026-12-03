@@ -91,11 +91,14 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       // reach a provider. A resolver that throws is the assertion: if a future
       // change resolves at construction or inside the sweep, these fail loudly
       // rather than quietly opening a connection from the test suite.
-      service = new MemoryDistillService(prisma, memories, {
+      service = new MemoryDistillService(prisma, {
         resolve: () => {
           throw new Error('the sweep resolved a model when it should not have');
         },
         resolveText: () => {
+          throw new Error('the sweep resolved a model when it should not have');
+        },
+        resolveUtility: () => {
           throw new Error('the sweep resolved a model when it should not have');
         },
       } as never);
@@ -128,13 +131,14 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       await prisma.$disconnect();
     });
 
-    it('is disabled by default, and that is a policy not a precaution', () => {
+    it('is on by default since D-251, and 0 still turns it off', () => {
       // D-064 puts remember/forget on the `ask` fallthrough, so the operator was
       // promised memory writes are approved. A background worker writing them
-      // silently revokes that promise, which makes switching this on a
-      // product decision rather than a tuning one.
-      expect(DEFAULT_MEMORY_DISTILL_INTERVAL_MS).toBe(0);
-      expect(readMemoryDistillIntervalMs(undefined)).toBe(0);
+      // revokes that promise, which made switching this on a product decision
+      // rather than a tuning one; D-251 took it, on CANDIDATE-only terms.
+      expect(DEFAULT_MEMORY_DISTILL_INTERVAL_MS).toBe(5 * 60_000);
+      expect(readMemoryDistillIntervalMs(undefined)).toBe(5 * 60_000);
+      expect(readMemoryDistillIntervalMs('0')).toBe(0);
     });
 
     it('does not call the model until a bot has accumulated enough', async () => {
