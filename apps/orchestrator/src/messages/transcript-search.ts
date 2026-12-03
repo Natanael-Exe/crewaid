@@ -22,6 +22,14 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 /** How many of a scope's most recent spoken messages a search reads. */
 export const TRANSCRIPT_SEARCH_WINDOW = 2000;
 
+/**
+ * And how much text, in all (D-251). The message count alone let two thousand
+ * pasted logs become one statement of hundreds of megabytes, opened in memory
+ * and sent to Postgres on every search. Newest first, so what the bound drops
+ * is the oldest.
+ */
+export const TRANSCRIPT_SEARCH_MAX_CHARS = 2_000_000;
+
 /** The excerpt: at most two fragments, matches wrapped in `<<` and `>>`. */
 export const TRANSCRIPT_HEADLINE = 'MaxFragments=2,MaxWords=30,MinWords=8,StartSel=<<,StopSel=>>';
 
@@ -71,25 +79,51 @@ export async function searchTranscripts(
   // Apply the canonical public-speech projection before ranking and headline
   // extraction so internal reasoning or legacy runaway meltdowns never surface
   // in search hits or outrank user requests.
-  const searchable = recent.flatMap((message) => {
+  const searchable: Array<{ message: (typeof recent)[number]; content: string }> = [];
+  let chars = 0;
+  for (const message of recent) {
     const raw = message.content.replaceAll('\u0000', '');
     const clean = message.author === 'BOT' ? projectPublicSpeech(raw) : raw;
-    return clean.trim() === '' ? [] : [{ message, content: clean }];
-  });
+    if (clean.trim() === '') continue;
+    if (chars + clean.length > TRANSCRIPT_SEARCH_MAX_CHARS) break;
+    searchable.push({ message, content: clean });
+    chars += clean.length;
+  }
   if (searchable.length === 0) return [];
 
   // Newest first, so a position is also the tie-break the index's query used.
-  const ranked = await prisma.$queryRaw<{ position: bigint; excerpt: string; rank: number }[]>`
+  const contents = searchable.map((entry) => entry.content);
+  let ranked = await prisma.$queryRaw<{ position: bigint; excerpt: string; rank: number }[]>`
     SELECT t.position,
            ts_headline('english', t.content, q.query, ${TRANSCRIPT_HEADLINE}) AS excerpt,
            ts_rank_cd(to_tsvector('english', t.content), q.query) AS rank
-    FROM unnest(${searchable.map((entry) => entry.content)}::text[])
+    FROM unnest(${contents}::text[])
            WITH ORDINALITY AS t(content, position),
          websearch_to_tsquery('english', ${query}) AS q(query)
     WHERE to_tsvector('english', t.content) @@ q.query
     ORDER BY rank DESC, t.position ASC
     LIMIT ${limit}
   `;
+  // The ANY fallback, for the reason memory search has one (CC-37): an AND
+  // of every term turns one absent word into no answer at all. Only when
+  // every term found nothing, and ranked by the same OR query it filters by.
+  if (ranked.length === 0) {
+    ranked = await prisma.$queryRaw<{ position: bigint; excerpt: string; rank: number }[]>`
+      WITH any_terms AS (
+        SELECT string_agg(lexeme, ' | ')::tsquery AS query
+        FROM unnest(to_tsvector('english', ${query})) AS l(lexeme)
+      )
+      SELECT t.position,
+             ts_headline('english', t.content, q.query, ${TRANSCRIPT_HEADLINE}) AS excerpt,
+             ts_rank_cd(to_tsvector('english', t.content), q.query) AS rank
+      FROM unnest(${contents}::text[])
+             WITH ORDINALITY AS t(content, position),
+           any_terms AS q
+      WHERE to_tsvector('english', t.content) @@ q.query
+      ORDER BY rank DESC, t.position ASC
+      LIMIT ${limit}
+    `;
+  }
 
   return ranked.flatMap((hit) => {
     const entry = searchable[Number(hit.position) - 1];

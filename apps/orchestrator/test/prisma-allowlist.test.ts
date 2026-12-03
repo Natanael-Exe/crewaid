@@ -3110,9 +3110,27 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   {
     file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
     scope: 'MemoryDistillService.distillOne',
-    receiver: 'prisma',
+    receiver: 'tx',
     model: 'memory',
     operation: 'create',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
+    scope: 'MemoryDistillService.distillOne',
+    receiver: 'tx',
+    model: 'memory',
+    operation: 'findMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
+    scope: 'MemoryDistillService.distillOne',
+    receiver: 'tx',
+    model: 'memoryTombstone',
+    operation: 'findFirst',
     policy: 'scoped',
     ownershipToken: 'userId',
   },
@@ -3321,6 +3339,34 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     model: '$client',
     operation: '$queryRaw',
     occurrence: 2,
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory.service.ts',
+    scope: 'MemoryService.search',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
+    occurrence: 3,
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory.service.ts',
+    scope: 'MemoryService.recordUse',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$executeRaw',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory.service.ts',
+    scope: 'MemoryService.conflictsWith',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
     policy: 'scoped',
     ownershipToken: 'userId',
   },
@@ -6763,6 +6809,17 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
 
 const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   {
+    file: 'apps/orchestrator/src/messages/transcript-search.ts',
+    scope: 'searchTranscripts',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
+    occurrence: 2,
+    policy: 'exempt',
+    reason:
+      'D-251: the ANY-term fallback ranks the same opened texts the first statement does, passed as parameters; it reads no table, and those rows were read under the scoped message.findMany above.',
+  },
+  {
     file: 'apps/orchestrator/src/interbot/delegate-task.service.ts',
     scope: 'DelegateTaskService.sweepAbandonedRuns',
     receiver: 'prisma',
@@ -7813,21 +7870,11 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
     scope: 'MemoryDistillService.botsDue',
     receiver: 'prisma',
-    model: 'bot',
-    operation: 'findMany',
+    model: '$client',
+    operation: '$queryRaw',
     policy: 'exempt',
     reason:
-      "CC-38 distillation sweep: a SYSTEM-WIDE background policy, like the idle sweep and the attachment reaper. It has no caller and therefore no principal to scope by — it walks every bot deliberately. Every row it then touches is reached through that bot, and the one row it WRITES carries that bot's userId (scoped, above).",
-  },
-  {
-    file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
-    scope: 'MemoryDistillService.botsDue',
-    receiver: 'prisma',
-    model: 'message',
-    operation: 'count',
-    policy: 'exempt',
-    reason:
-      "CC-38: counts new messages for one bot, by the conversationId read from that bot's own row. No principal — see the bot.findMany entry.",
+      "CC-38 distillation sweep: a SYSTEM-WIDE background policy, like the idle sweep and the attachment reaper. It has no caller and therefore no principal to scope by — it walks every bot deliberately, counting each bot's new messages through that bot's own conversation in one statement (D-251). Every row it then touches is reached through that bot, and the rows it WRITES carry that bot's userId (scoped, above).",
   },
   {
     file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
@@ -7837,7 +7884,7 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     operation: '$transaction',
     policy: 'exempt',
     reason:
-      'CC-38: the transaction wrapper touches no row. It exists to hold the advisory lock across the watermark write.',
+      'CC-38: the transaction wrapper touches no row. It holds the per-owner advisory lock across the dedupe, the candidate writes and the watermark (D-251); each statement inside is listed on its own.',
   },
   {
     file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
@@ -7876,7 +7923,17 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     operation: '$executeRaw',
     policy: 'exempt',
     reason:
-      'CC-38: pg_advisory_xact_lock only. Touches no table; serialises the watermark write between orchestrator processes.',
+      "CC-38: pg_advisory_xact_lock only, keyed by the owner's hash. Touches no table; serialises one owner's distillation writes between orchestrator processes (D-251).",
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
+    scope: 'MemoryDistillService.distillOne',
+    receiver: 'tx',
+    model: 'memoryDistillation',
+    operation: 'findUnique',
+    policy: 'exempt',
+    reason:
+      'D-251: sweep bookkeeping keyed by botId, re-read inside the advisory lock so a replica that lost the race writes nothing. Not user-owned data.',
   },
   {
     file: 'apps/orchestrator/src/memory/memory-distill.service.ts',

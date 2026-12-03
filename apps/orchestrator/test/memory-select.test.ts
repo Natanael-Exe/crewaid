@@ -8,6 +8,7 @@ import {
   renderEntry,
   selectForInjection,
   type SelectableMemory,
+  memoryUtility,
 } from '../src/memory/memory-select.js';
 
 const THIS_BOT = 'bot_this';
@@ -288,5 +289,58 @@ describe('author attribution on shared facts', () => {
     expect(selected.map((m) => m.id)).toEqual(['b', 'a']);
     const sorted = [...rows].sort(compareForInjection);
     expect(renderBlock(selected, NAMES)).toBe(renderBlock(sorted, NAMES));
+  });
+});
+
+describe('D-251 use decay', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const row = (
+    id: string,
+    text: string,
+    over: Partial<SelectableMemory> = {},
+  ): SelectableMemory => ({
+    id,
+    botId: null,
+    kind: 'FACT',
+    source: 'DISTILLED',
+    status: 'ACTIVE',
+    text,
+    confirmations: 1,
+    createdAt: new Date(NOW.getTime() - 200 * DAY),
+    lastUsedAt: null,
+    expiresAt: null,
+    ...over,
+  });
+
+  it('keeps a fact used last week over one untouched for months when only one fits', () => {
+    const stale = row('stale', 'Stale fact.', { confirmations: 2 });
+    const used = row('used', 'Fresh fact.', { lastUsedAt: new Date(NOW.getTime() - 7 * DAY) });
+    const { selected } = selectForInjection([stale, used], {
+      botId: THIS_BOT,
+      budgetChars: renderEntry(used).length,
+      now: NOW,
+    });
+    expect(selected.map((m) => m.id)).toEqual(['used']);
+  });
+
+  it('never lets what the user said decay below half its weight', () => {
+    const told = row('told', 'x', { source: 'TOLD' });
+    expect(memoryUtility(told, NOW)).toBe(0.5);
+    expect(memoryUtility(row('inferred', 'x'), NOW)).toBeLessThan(0.02);
+  });
+
+  it('caps what lookups add, so looking a fact up cannot outweigh confirming it', () => {
+    const looked = row('looked', 'x', { useCount: 1_000, lastUsedAt: NOW });
+    expect(memoryUtility(looked, NOW)).toBe(1 + 20 / 4);
+  });
+
+  it('renders a block that does not move when a fact is used', () => {
+    const a = row('a', 'Fact A.', { source: 'TOLD', createdAt: new Date(NOW.getTime() - 3 * DAY) });
+    const b = row('b', 'Fact B.', { source: 'TOLD', createdAt: new Date(NOW.getTime() - 2 * DAY) });
+    const before = selectForInjection([a, b], { botId: THIS_BOT, budgetChars: 1_000, now: NOW });
+    const usedB = { ...b, useCount: 9, lastUsedAt: NOW };
+    const after = selectForInjection([a, usedB], { botId: THIS_BOT, budgetChars: 1_000, now: NOW });
+    expect(after.selected.map((m) => m.id)).toEqual(before.selected.map((m) => m.id));
+    expect(renderBlock(after.selected)).toBe(renderBlock(before.selected));
   });
 });

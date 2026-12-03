@@ -12,8 +12,19 @@ import { eligibleForInjection, renderBlock, selectForInjection } from '../memory
  */
 export const MEMORY_TRIGGER_RANK_FLOOR = 0.02;
 
+/**
+ * The same floor for a memory only the fuzzy match found (D-251), on its own
+ * scale (`word_similarity`, 0–1). Higher than search's own floor: a search
+ * the bot asked for may show a near miss, a memory nobody asked for must be
+ * the same words.
+ */
+export const MEMORY_TRIGGER_SIMILARITY_FLOOR = 0.7;
+
 /** What building the block reads. A narrow port, so this tests without Nest. */
-export type MemoryReader = Pick<MemoryService, 'candidatesForInjection' | 'search' | 'namesFor'>;
+export type MemoryReader = Pick<
+  MemoryService,
+  'candidatesForInjection' | 'search' | 'namesFor' | 'recordUse'
+>;
 
 /**
  * What this bot already knows, as one block of text.
@@ -95,7 +106,8 @@ export async function buildMemoryBlock(
     for (const hit of hits) {
       if (chosen.has(hit.id)) continue;
       if (!eligibleForInjection(hit, now)) continue;
-      if (hit.rank < MEMORY_TRIGGER_RANK_FLOOR) continue;
+      if (hit.rank < MEMORY_TRIGGER_RANK_FLOOR && hit.similarity < MEMORY_TRIGGER_SIMILARITY_FLOOR)
+        continue;
       const cost = renderBlock([hit], authorNames).length;
       if (cost > spare) continue;
       triggered.push(hit);
@@ -104,6 +116,16 @@ export async function buildMemoryBlock(
   }
 
   if (selected.length === 0 && triggered.length === 0) return undefined;
+  // A memory this turn's message pulled in was used. The standing ones are
+  // not counted: they are shown every turn, so counting them would measure
+  // turns, not use.
+  if (triggered.length > 0)
+    await memories
+      .recordUse(
+        userId,
+        triggered.map((hit) => hit.id),
+      )
+      .catch(() => undefined);
 
   return {
     // A standing block that selected nothing still says what it left out.
