@@ -201,6 +201,11 @@ model User {
   // opt-in local harness connectors.
   codingRuns      CodingRun[]
   localConnectors LocalConnector[]
+
+  // D-249: event-driven proactivity (one-shot follow-ups, process watches, webhooks).
+  followups      BotFollowup[]
+  processWatches ManagedProcessWatch[]
+  webhooks       BotWebhook[]
 }
 
 /// D-233: a person's own Telegram bot, linked to the Telegram account that confirmed it.
@@ -422,6 +427,8 @@ model Bot {
   autoReviewRules     Json             @default("[]")
   approvalMode        ApprovalMode     @default(AUTO) // D-144: Ask for approval, Approve for me, Full access
   pluginGrantRevision Int              @default(0)
+  /// D-249: opt-in Work reactivity switches (`{ onAssigned?: boolean; onUnblocked?: boolean }`).
+  workTriggers        Json             @default("{}")
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
 
@@ -464,6 +471,9 @@ model Bot {
   voiceCalls     VoiceCall[] // D-222
   voices         BotVoice[] // D-243
   codingRuns     CodingRun[] // D-241
+  followups      BotFollowup[] // D-249
+  processWatches ManagedProcessWatch[] // D-249
+  webhooks       BotWebhook[] // D-249
 
   @@index([sandboxId])
   @@index([groupId])
@@ -1166,24 +1176,28 @@ model Routine {
   botId       String
   bot         Bot           @relation(fields: [botId], references: [id], onDelete: Cascade)
   name        String
-  cron        String // 5-field cron
-  timezone    String        @default("America/Port-au-Prince")
-  endsOn      String?       @db.VarChar(10) // inclusive date in the routine's timezone
-  prompt      String?       @db.Text // exactly one of prompt or skillId
-  skillId     String?
-  skillParams Json?
-  enabled     Boolean       @default(true)
-  lastRunAt   DateTime?
-  lastStatus  RunStatus?
+  cron             String // 5-field cron
+  timezone         String        @default("UTC")
+  endsOn           String?       @db.VarChar(10) // inclusive date in the routine's timezone
+  prompt           String?       @db.Text // exactly one of prompt or skillId
+  /// D-249: optional cheap utility-model pre-check prompt evaluated before posting a turn.
+  preCheckPrompt   String?       @db.Text
+  /// D-249: when true, no-action ticks record SUCCEEDED without posting chat/Telegram messages.
+  silentOnNoAction Boolean       @default(true)
+  skillId          String?
+  skillParams      Json?
+  enabled          Boolean       @default(true)
+  lastRunAt        DateTime?
+  lastStatus       RunStatus?
   /// D-125 (M8-BE-08): who created it. A bot may schedule its own follow-ups,
   /// and the operator must be able to tell those apart from their own — the
   /// two are not equally trusted. Set once at creation; nothing updates it.
-  origin      RoutineOrigin @default(OPERATOR)
+  origin           RoutineOrigin @default(OPERATOR)
   /// D-133: the goal this routine works toward. SetNull: deleting a goal
   /// unlinks its routines and stops none of them.
-  goalId      String?
-  goal        Goal?         @relation(fields: [goalId], references: [id], onDelete: SetNull)
-  messages    Message[]
+  goalId           String?
+  goal             Goal?         @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  messages         Message[]
 
   @@index([goalId])
 }
@@ -1668,6 +1682,8 @@ model TaskSeries {
   timezone      String
   endsOn        String?    @db.VarChar(10)
   enabled       Boolean    @default(true)
+  /// D-249: when true, new occurrences assigned to a bot are started automatically.
+  autoStart     Boolean    @default(false)
   lastFiredAt   DateTime?
   origin        TaskOrigin @default(OPERATOR)
   createdAt     DateTime   @default(now())
@@ -2153,4 +2169,85 @@ model CodingRun {
   @@index([botId, startedAt])
   @@index([parentRunId])
   @@index([connectorId])
+}
+
+/// D-249: lifecycle of a bot's one-shot delayed follow-up timer.
+enum FollowupStatus {
+  PENDING
+  FIRED
+  CANCELLED
+}
+
+/// D-249: one-shot delayed follow-up scheduled by a bot (`schedule_followup`),
+/// capped per bot and auto-cleaned upon firing.
+model BotFollowup {
+  id        String         @id @default(cuid())
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  botId     String
+  bot       Bot            @relation(fields: [botId], references: [id], onDelete: Cascade)
+  runAt     DateTime
+  prompt    String         @db.Text
+  status    FollowupStatus @default(PENDING)
+  createdAt DateTime       @default(now())
+  firedAt   DateTime?
+
+  @@index([botId, status, runAt])
+  @@index([userId])
+}
+
+/// D-249: lifecycle of a durable managed background process watch.
+enum ProcessWatchStatus {
+  ACTIVE
+  EXITED
+  STOPPED
+}
+
+/// D-249: durable watch over a sandbox background process (`process_start`),
+/// surviving orchestrator restarts and waking the bot on exit when `notifyOnExit` is set.
+model ManagedProcessWatch {
+  id           String             @id @default(cuid())
+  userId       String
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  botId        String
+  bot          Bot                @relation(fields: [botId], references: [id], onDelete: Cascade)
+  sandboxId    String
+  processId    String
+  command      String             @db.Text
+  notifyOnExit Boolean            @default(false)
+  status       ProcessWatchStatus @default(ACTIVE)
+  exitCode     Int?
+  createdAt    DateTime           @default(now())
+  exitedAt     DateTime?
+
+  @@unique([botId, processId])
+  @@index([status])
+  @@index([userId])
+}
+
+/// D-249: HMAC-SHA256 authenticated inbound webhook endpoint for a bot (`POST /hooks/:botId/:hookId`).
+model BotWebhook {
+  id                  String    @id @default(cuid())
+  userId              String
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  botId               String
+  bot                 Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+  name                String
+  /// AES-256-GCM sealed HMAC signing secret bound to `{ userId, connectionId: "webhook:<id>" }`.
+  secretCiphertext    String    @db.Text
+  /// SHA-256 hex digest of the signing secret.
+  secretHash          String
+  promptTemplate      String    @db.Text
+  enabled             Boolean   @default(true)
+  rateLimitPerHour    Int       @default(30)
+  /// Start of the current hour-long rate window and deliveries counted in it.
+  /// Kept on the row so every orchestrator process enforces one limit.
+  rateWindowStartedAt DateTime?
+  rateWindowCount     Int       @default(0)
+  lastFiredAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([botId])
+  @@index([userId])
 }

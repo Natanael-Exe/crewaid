@@ -51,6 +51,10 @@ export interface RoutineScheduler {
    * suppression — and the HTTP caller is not held open for a whole turn.
    */
   readonly runNow: (routineId: string) => Promise<void>;
+  /** Schedule a one-shot delayed follow-up job on the routine queue (D-249). */
+  readonly scheduleFollowup?: (followupId: string, delayMs: number) => Promise<void>;
+  /** Remove a pending delayed follow-up job if still queued (D-249). */
+  readonly cancelFollowup?: (followupId: string) => Promise<void>;
 }
 
 /**
@@ -93,6 +97,13 @@ export interface RoutineJobData {
   readonly routineId: string;
 }
 
+/** One-shot delayed follow-up job payload (D-249). */
+export interface FollowupJobData {
+  readonly followupId: string;
+}
+
+export type RoutineQueueJobData = RoutineJobData | FollowupJobData;
+
 export const ROUTINE_SCHEDULER = 'ROUTINE_SCHEDULER';
 
 /**
@@ -102,6 +113,7 @@ export const ROUTINE_SCHEDULER = 'ROUTINE_SCHEDULER';
  * `bot.message`: the noun the job is about, then what happens to it.
  */
 export const ROUTINE_JOB = 'routine.run';
+export const FOLLOWUP_JOB = 'followup.run';
 
 /**
  * What a deployment without Redis gets.
@@ -129,6 +141,8 @@ export const UNCONFIGURED_SCHEDULER: RoutineScheduler = {
   unschedule: () => Promise.resolve(),
   scheduled: () => Promise.resolve([]),
   runNow: () => Promise.reject(new RoutineQueueUnavailableError()),
+  scheduleFollowup: () => Promise.reject(new RoutineQueueUnavailableError()),
+  cancelFollowup: () => Promise.resolve(),
 };
 
 /** The real scheduler, over the `Queue` `BullModule.registerQueue` provides. */
@@ -136,7 +150,7 @@ export const UNCONFIGURED_SCHEDULER: RoutineScheduler = {
 export class BullRoutineScheduler implements RoutineScheduler {
   // `InjectQueue` resolves by an explicit token, which is what makes it work
   // under vitest/esbuild — no design:paramtypes is emitted there.
-  constructor(@InjectQueue(ROUTINE_JOB) private readonly queue: Queue<RoutineJobData>) {}
+  constructor(@InjectQueue(ROUTINE_JOB) private readonly queue: Queue<RoutineQueueJobData>) {}
 
   schedule = async (routine: SchedulableRoutine): Promise<void> => {
     const { pattern, tz } = parseRoutineSchedule(routine.cron, routine.timezone);
@@ -172,6 +186,24 @@ export class BullRoutineScheduler implements RoutineScheduler {
       { routineId },
       { removeOnComplete: true, removeOnFail: true },
     );
+  };
+
+  scheduleFollowup = async (followupId: string, delayMs: number): Promise<void> => {
+    await this.queue.add(
+      FOLLOWUP_JOB,
+      { followupId },
+      {
+        jobId: `followup_${followupId}`,
+        delay: Math.max(0, Math.round(delayMs)),
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
+    );
+  };
+
+  cancelFollowup = async (followupId: string): Promise<void> => {
+    const job = await this.queue.getJob(`followup_${followupId}`);
+    if (job !== undefined) await job.remove();
   };
 
   scheduled = async (): Promise<ScheduledRoutine[]> => {

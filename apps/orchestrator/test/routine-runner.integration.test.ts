@@ -6,7 +6,7 @@ import {
   simulateReadableStream,
 } from './model-resolution-fake.js';
 import type { ScriptPart as LanguageModelV4StreamPart } from './model-resolution-fake.js';
-import { ServiceUnavailableException, type INestApplication } from '@nestjs/common';
+import type { INestApplication } from '@nestjs/common';
 
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import { BotsService } from '../src/bots/bots.service.js';
@@ -31,15 +31,16 @@ const USER_ID = 'usr_crewaid_singleton_v1';
  * `lastRunAt`/`lastStatus` are real.
  */
 
-function replyingModel(): MockLanguageModelV4 {
+function replyingModel(reply = 'report ready', prompts?: string[]): MockLanguageModelV4 {
   return new MockLanguageModelV4({
     provider: 'mock-provider',
     modelId: 'routine-model',
-    doStream: () => {
+    doStream: (options) => {
+      prompts?.push(JSON.stringify(options.prompt));
       const chunks: LanguageModelV4StreamPart[] = [
         { type: 'stream-start', warnings: [] },
         { type: 'text-start', id: 't' },
-        { type: 'text-delta', id: 't', delta: 'report ready' },
+        { type: 'text-delta', id: 't', delta: reply },
         { type: 'text-end', id: 't' },
         {
           type: 'finish',
@@ -147,8 +148,8 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     });
 
     /**
-     * A bot with its own provisioned computer: a firing now wakes it
-     * (M8-BE-03), and ensure-ready refuses a workspace it cannot vouch for.
+     * A bot with its own provisioned computer, so a test can tell a firing
+     * that leaves it asleep (D-249) from one that wakes it.
      */
     async function makeBot() {
       const bot = await privateComputerBot(prisma, provider, USER_ID, {
@@ -172,6 +173,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         enabled?: boolean;
         cron?: string;
         endsOn?: string;
+        preCheckPrompt?: string;
       } = {},
     ) {
       return prisma.routine.create({
@@ -183,6 +185,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           endsOn: fields.endsOn ?? null,
           prompt:
             fields.skillId === undefined ? (fields.prompt ?? 'write the morning report') : null,
+          preCheckPrompt: fields.preCheckPrompt ?? null,
           skillId: fields.skillId ?? null,
           enabled: fields.enabled ?? true,
         },
@@ -211,73 +214,67 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(after.lastRunAt?.getTime()).toBeGreaterThanOrEqual(before.getTime());
     });
 
-    describe('M8-BE-03 — the computer first, then the work', () => {
-      /** Record each wake, then let the real start run (or refuse, for capacity). */
-      function watchStarts(refuse = false) {
+    describe('D-249 — a prompt routine wakes nothing it does not use', () => {
+      /** Record each wake, then let the real start run. */
+      function watchStarts() {
         const real = sandboxes.start.bind(sandboxes);
         return vi.spyOn(sandboxes, 'start').mockImplementation(async (userId, botId) => {
           order.push(`start:${botId}`);
-          if (refuse) {
-            throw new ServiceUnavailableException({
-              code: 'SANDBOX_CAPACITY',
-              message: 'the host is at capacity',
-            });
-          }
           return real(userId, botId);
         });
       }
 
-      it('starts a stopped computer before the prompt is posted', async () => {
+      it('answers a text-only routine without starting the computer', async () => {
         const bot = await makeBot();
         const routine = await makeRoutine(bot.id, { prompt: 'check the dashboard' });
         const starts = watchStarts();
-        const before = await computerOf(bot.id);
-        expect(before?.state ?? 'STOPPED').not.toBe('RUNNING');
 
         const outcome = await runner.run(routine.id);
 
         expect(outcome).toEqual({ kind: 'ran', status: 'SUCCEEDED' });
-        expect(starts).toHaveBeenCalledWith(USER_ID, bot.id);
-        // Ordering is the claim: the wake is not a side effect of a tool. The
-        // first thing posted for this bot is the prompt, and it comes after
-        // the start (the reply's own frame follows it).
-        const forBot = order.filter((e) => e.endsWith(bot.id));
-        expect(forBot[0]).toBe(`start:${bot.id}`);
-        expect(forBot.indexOf(`message:${bot.id}`)).toBeGreaterThan(0);
+        expect(starts).not.toHaveBeenCalled();
+        expect(await prisma.message.count({ where: { conversation: { botId: bot.id } } })).toBe(2);
         const after = await computerOf(bot.id);
-        expect(after?.state).toBe('RUNNING');
+        expect(after?.state ?? 'STOPPED').not.toBe('RUNNING');
       });
 
-      it('releases the keep-running lease when the work ends', async () => {
+      it('posts nothing when its pre-check finds nothing to do', async () => {
         const bot = await makeBot();
-        const routine = await makeRoutine(bot.id);
-        watchStarts();
-        const before = new Date();
+        const routine = await makeRoutine(bot.id, {
+          prompt: 'summarise new invoices',
+          preCheckPrompt: 'Only on the first business day of the month.',
+        });
+        const prompts: string[] = [];
+        scriptModel(app, () =>
+          replyingModel('{"actionNeeded": false, "summary": "not the first"}', prompts),
+        );
+        const starts = watchStarts();
 
-        await runner.run(routine.id);
-        const ended = new Date();
+        const outcome = await runner.run(routine.id);
 
-        // Release stops renewing and records final activity, so §8's idle
-        // period runs from the end of the work. (The deadline already bought
-        // stands until it expires — release never clears it, because another
-        // owner may be relying on it; see SandboxLeaseService.)
-        const row = await computerOf(bot.id);
-        expect(row?.lastActiveAt).not.toBeNull();
-        expect(row!.lastActiveAt!.getTime()).toBeGreaterThanOrEqual(before.getTime());
-        expect(row!.lastActiveAt!.getTime()).toBeLessThanOrEqual(ended.getTime());
-      });
-
-      it('on a full host: FAILED, nothing posted, so the next slot cannot answer it twice', async () => {
-        const bot = await makeBot();
-        const routine = await makeRoutine(bot.id, { prompt: 'this must not be posted' });
-        watchStarts(true);
-
-        await expect(runner.run(routine.id)).rejects.toThrow(ServiceUnavailableException);
-
+        expect(outcome).toEqual({ kind: 'ran', status: 'SUCCEEDED', silent: true });
+        expect(starts).not.toHaveBeenCalled();
         expect(await prisma.message.count({ where: { conversation: { botId: bot.id } } })).toBe(0);
-        expect(order).toEqual([`start:${bot.id}`]);
+        expect(createdFrames).toEqual([]);
         const after = await prisma.routine.findUniqueOrThrow({ where: { id: routine.id } });
-        expect(after.lastStatus).toBe('FAILED');
+        expect(after.lastStatus).toBe('SUCCEEDED');
+        // The gate is told when it is, in the routine's own zone: a schedule
+        // rule cannot be judged without it.
+        expect(prompts.join('\n')).toMatch(/Current time: .*America\/New_York/);
+      });
+
+      it('runs the turn when its pre-check finds work', async () => {
+        const bot = await makeBot();
+        const routine = await makeRoutine(bot.id, {
+          prompt: 'summarise new invoices',
+          preCheckPrompt: 'Only when it is a weekday.',
+        });
+        scriptModel(app, () => replyingModel('{"actionNeeded": true, "summary": "weekday"}'));
+
+        const outcome = await runner.run(routine.id);
+
+        expect(outcome).toEqual({ kind: 'ran', status: 'SUCCEEDED' });
+        expect(await prisma.message.count({ where: { conversation: { botId: bot.id } } })).toBe(2);
       });
     });
 

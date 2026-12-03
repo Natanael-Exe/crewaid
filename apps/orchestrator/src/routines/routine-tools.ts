@@ -1,17 +1,30 @@
 import { tool } from '../agent/tool-contract.js';
 import { NativeToolInputs } from '@crewaid/shared';
-import type { Routine } from '@prisma/client';
+import type { BotFollowup, Routine } from '@prisma/client';
 import type { CreateRoutineBody } from '@crewaid/shared';
 
 import { CONTAINED_BUILTIN, AUTHORITY_BUILTIN } from '../agent/tool-registry.js';
 import type { RegisteredTool, ToolContext } from '../agent/tool-registry.js';
+import type { ScheduleFollowupInput } from './followups.service.js';
 import { nextFirings, parseRoutineSchedule } from './routine-schedule.js';
 
-/** What the two tools need from `RoutinesService`, and nothing else. */
+/** What the two routine tools need from `RoutinesService`, and nothing else. */
 export interface BotRoutinesPort {
   create(userId: string, input: CreateRoutineBody, origin: 'BOT'): Promise<Routine>;
   listBotScheduled(userId: string, botId: string): Promise<Routine[]>;
   remove(userId: string, id: string): Promise<void>;
+}
+
+/** What the one-shot follow-up tools need from `FollowupsService` (D-249). */
+export interface BotFollowupsPort {
+  schedule(
+    userId: string,
+    botId: string,
+    input: ScheduleFollowupInput,
+    now?: Date,
+  ): Promise<BotFollowup>;
+  cancel(userId: string, botId: string, followupId: string): Promise<boolean>;
+  listPending(userId: string, botId: string): Promise<BotFollowup[]>;
 }
 
 /**
@@ -40,26 +53,30 @@ export interface BotRoutinesPort {
  * wrote a cron that fires tonight reads the mistake in the result and can
  * cancel and reschedule in the same turn.
  */
-export function routineTools(deps: BotRoutinesPort, now: () => Date = () => new Date()) {
+export function routineTools(
+  deps: BotRoutinesPort,
+  now: () => Date = () => new Date(),
+  followups?: BotFollowupsPort,
+) {
   const schedule: RegisteredTool = {
     name: 'schedule_routine',
     behavior: AUTHORITY_BUILTIN,
     build: (context: ToolContext) =>
       tool({
         description:
-          'Schedule a routine for yourself: a note that will be posted back to you on a ' +
-          'schedule, starting a new turn each time — use it to come back to something later ' +
-          'on purpose ("check tomorrow at 9 whether the invoice was paid"). It repeats on its ' +
-          'cron until cancelled, so for a one-time follow-up pin the day and month and cancel ' +
-          'it with cancel_routine once it has done its job. The result tells you the current ' +
-          'time and when it will next run; check them. The user can see and delete every ' +
-          'routine you schedule.',
+          'Schedule a recurring routine for yourself: a note posted back to you on a cron ' +
+          'schedule, starting a new turn each time. Prefer schedule_followup for one-time ' +
+          'reminders. Optional endsOn caps the final date, and preCheckPrompt runs a cheap ' +
+          'gate so no-action ticks stay silent. The result states the current time and next runs.',
         inputSchema: NativeToolInputs.schedule_routine,
         execute: async (input: {
           name: string;
           cron: string;
           timezone?: string | undefined;
           prompt: string;
+          endsOn?: string | undefined;
+          preCheckPrompt?: string | undefined;
+          silentOnNoAction?: boolean | undefined;
         }) => {
           try {
             const routine = await deps.create(
@@ -69,6 +86,13 @@ export function routineTools(deps: BotRoutinesPort, now: () => Date = () => new 
                 name: input.name,
                 cron: input.cron,
                 ...(input.timezone !== undefined && { timezone: input.timezone }),
+                ...(input.endsOn !== undefined && { endsOn: input.endsOn }),
+                ...(input.preCheckPrompt !== undefined && {
+                  preCheckPrompt: input.preCheckPrompt,
+                }),
+                ...(input.silentOnNoAction !== undefined && {
+                  silentOnNoAction: input.silentOnNoAction,
+                }),
                 prompt: input.prompt,
               },
               'BOT',
@@ -114,7 +138,58 @@ export function routineTools(deps: BotRoutinesPort, now: () => Date = () => new 
       }),
   };
 
-  return [schedule, cancel];
+  const tools: RegisteredTool[] = [schedule, cancel];
+  if (followups !== undefined) {
+    tools.push(
+      {
+        name: 'schedule_followup',
+        behavior: CONTAINED_BUILTIN,
+        build: (context: ToolContext) =>
+          tool({
+            description:
+              'Schedule a one-time delayed follow-up turn for yourself (e.g. check a build or ' +
+              'reply in 5 minutes). Auto-cleans when it fires; up to 5 pending per bot.',
+            inputSchema: NativeToolInputs.schedule_followup,
+            execute: async (input: ScheduleFollowupInput) => {
+              try {
+                const current = now();
+                const created = await followups.schedule(
+                  context.userId,
+                  context.botId,
+                  input,
+                  current,
+                );
+                return (
+                  `Scheduled one-shot follow-up (${created.id}) for ${created.runAt.toISOString()}. ` +
+                  `It is now ${current.toISOString()}.`
+                );
+              } catch (error: unknown) {
+                const detail = error instanceof Error ? error.message : String(error);
+                return `Could not schedule follow-up: ${detail}`;
+              }
+            },
+          }),
+      },
+      {
+        name: 'cancel_followup',
+        behavior: CONTAINED_BUILTIN,
+        build: (context: ToolContext) =>
+          tool({
+            description: 'Cancel a pending one-shot follow-up scheduled with schedule_followup.',
+            inputSchema: NativeToolInputs.cancel_followup,
+            execute: async ({ followupId }: { followupId: string }) => {
+              const removed = await followups.cancel(context.userId, context.botId, followupId);
+              if (removed) return `Cancelled follow-up ${followupId}.`;
+              const pending = await followups.listPending(context.userId, context.botId);
+              return pending.length === 0
+                ? 'You have no pending follow-ups to cancel.'
+                : `No pending follow-up "${followupId}". Pending: ${pending.map((f) => `${f.id} (${f.runAt.toISOString()})`).join(', ')}.`;
+            },
+          }),
+      },
+    );
+  }
+  return tools;
 }
 
 /** The confirmation a scheduling call returns: what, when, and what time it is. */

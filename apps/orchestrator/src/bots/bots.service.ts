@@ -370,6 +370,7 @@ export class BotsService {
           }),
           ...(input.approvalMode !== undefined && { approvalMode: input.approvalMode }),
           ...(input.groupId !== undefined && { groupId: input.groupId }),
+          ...(input.workTriggers !== undefined && { workTriggers: input.workTriggers }),
         },
         include: { voices: this.voiceInclude() },
       });

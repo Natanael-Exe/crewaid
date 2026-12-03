@@ -12,6 +12,7 @@ import { VoiceModule } from '../voice/voice.module.js';
 import { ChatDeliveryController } from './chat-delivery.controller.js';
 import { ChatDeliveryService } from './chat-delivery.service.js';
 import { ChatSendService } from './chat-send.service.js';
+import { ProcessWakeupRegistrar } from './process-wakeup.registrar.js';
 import { RunEventRetentionService } from './run-event-retention.service.js';
 import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import { RunProducerService } from './run-producer.service.js';
@@ -43,6 +44,7 @@ import { RunSettlementService } from './run-settlement.service.js';
     RunSettlementService,
     RunRecoveryService,
     ChatSendService,
+    ProcessWakeupRegistrar,
     RunEventWakeupsService,
     RunEventRetentionService,
   ],
