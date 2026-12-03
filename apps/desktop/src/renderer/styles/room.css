@@ -456,14 +456,17 @@
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  text-decoration: underline dotted color-mix(in oklab, var(--muted) 75%, transparent);
+  text-decoration: underline dotted
+    color-mix(in oklab, var(--crewaid-muted-foreground) 75%, transparent);
   text-underline-offset: 2px;
   transform: none;
   transition: background-color var(--motion-fast) var(--motion-ease);
 }
 .crewaid-inline-path.button[data-path-kind='generic'] {
   font-family: var(--font-sans);
-  color: var(--muted);
+  /* Not `--muted`: the pill only renders inside Markdown, which redefines
+     `--muted` as a 6% fill tint, so as text it all but disappears. */
+  color: var(--crewaid-muted-foreground);
 }
 .crewaid-inline-path.button:is(:hover, [data-hovered='true']) {
   background: color-mix(in oklab, var(--foreground) 10%, transparent);
