@@ -851,7 +851,6 @@
   "launch.launchGate.useCode": "코드 사용",
   "launch.launchGate.crewaid": "Crewaid",
   "launch.launchGate.connecting": "연결 중…",
-  "launch.launchGate.checkingYourOrchestratorAndWho": "오케스트레이터와 로그인한 계정을 확인하고 있어요.",
   "launch.launchGate.orchestratorAddress": "오케스트레이터 주소",
   "launch.launchGate.checking": "확인 중…",
   "launch.launchGate.continue": "계속",

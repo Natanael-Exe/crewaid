@@ -364,9 +364,6 @@ function Checking() {
         <Spinner size="sm" aria-hidden />
         <span className="text-footnote font-medium">{t('launch.launchGate.connecting')}</span>
       </div>
-      <p className="mt-2 text-footnote leading-[19px] text-muted">
-        {t('launch.launchGate.checkingYourOrchestratorAndWho')}
-      </p>
       <div className="mt-6 flex flex-col items-center gap-2.5" aria-hidden>
         <Skeleton className="h-2.5 w-full rounded-full" />
         <Skeleton className="h-2.5 w-4/5 rounded-full" />

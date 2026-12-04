@@ -851,7 +851,6 @@
   "launch.launchGate.useCode": "使用代码",
   "launch.launchGate.crewaid": "Crewaid",
   "launch.launchGate.connecting": "正在连接…",
-  "launch.launchGate.checkingYourOrchestratorAndWho": "正在检查你的编排器以及当前登录的账号。",
   "launch.launchGate.orchestratorAddress": "编排器地址",
   "launch.launchGate.checking": "正在检查…",
   "launch.launchGate.continue": "继续",

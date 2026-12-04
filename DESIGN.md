@@ -92,10 +92,15 @@ Four levels of translucency, all over the wallpaper:
 
 ## Typography
 
-- **Inter** (`--font-sans`, weights 400/500/600) for all UI. Body text is 15px with a 1.45 line height.
-- **Fraunces** (`--font-display-room`) is kept for editorial moments only: welcome, the sign-in and
-  plan gate, Templates, and document titles. Operational headings (the transcript header, pane
-  titles) use Inter. Using Fraunces sparingly is what keeps it meaningful.
+- **The UI face** (`--font-sans`, weights 400/500/600) is SF Pro on macOS and the bundled Inter on
+  Windows and Linux, from one stack in `themes/crewaid.css`: `-apple-system` first, then Inter. It
+  is set in `@theme`, because Tailwind's default `--font-sans` outranks the theme selector's
+  tokens. Body text is 15px with a 1.45 line height.
+- **Fraunces** (`--font-display-room`) is kept for editorial moments only: Templates, document
+  titles, and the room's wordmark. Operational headings (the transcript header, pane titles) use
+  the UI face, and so does everything a person sees before the room opens — the launch and plan gates,
+  the connecting state, the welcome, and the first-bot screens — set at `text-title` with -0.02em
+  tracking. Using Fraunces sparingly is what keeps it meaningful.
 - Use the type scale utilities, never arbitrary pixel sizes:
 
   | Utility | Size | Utility | Size |

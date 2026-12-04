@@ -69,7 +69,6 @@ describe('V1-18 — resolveLaunchState', () => {
 
 describe('V1-18 — launchCopy', () => {
   const states: LaunchState[] = [
-    { kind: 'checking' },
     { kind: 'needs-address' },
     { kind: 'unreachable' },
     { kind: 'signed-out' },
@@ -101,6 +100,14 @@ describe('V1-18 — launchCopy', () => {
     const bodies = states.map((state) => launchCopy(state).body);
     expect(new Set(bodies).size).toBe(states.length);
     for (const body of bodies) expect(body.length).toBeGreaterThan(20);
+  });
+
+  it('does not say what it is checking while it checks', () => {
+    // The loading screen is up before anything is known, in front of whoever
+    // is at the machine, so it names neither the orchestrator nor the account.
+    const copy = launchCopy({ kind: 'checking' });
+    expect(copy.title).toBe('Connecting…');
+    expect(copy.body).toBe('');
   });
 
   it('never blames the person for a machine-level failure', () => {

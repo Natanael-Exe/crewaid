@@ -864,7 +864,6 @@
   "launch.launchGate.useCode": "Använd kod",
   "launch.launchGate.crewaid": "Crewaid",
   "launch.launchGate.connecting": "Ansluter…",
-  "launch.launchGate.checkingYourOrchestratorAndWho": "Kontrollerar din orchestrator och vem du är inloggad som.",
   "launch.launchGate.orchestratorAddress": "Orchestratorns adress",
   "launch.launchGate.checking": "Kontrollerar…",
   "launch.launchGate.continue": "Fortsätt",

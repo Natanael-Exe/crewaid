@@ -877,7 +877,6 @@
   "launch.launchGate.useCode": "Utiliser le code",
   "launch.launchGate.crewaid": "Crewaid",
   "launch.launchGate.connecting": "Connexion…",
-  "launch.launchGate.checkingYourOrchestratorAndWho": "Vérification de votre orchestrateur et du compte connecté.",
   "launch.launchGate.orchestratorAddress": "Adresse de l'orchestrateur",
   "launch.launchGate.checking": "Vérification…",
   "launch.launchGate.continue": "Continuer",

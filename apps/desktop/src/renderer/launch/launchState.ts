@@ -86,11 +86,9 @@ export type LaunchCopy = {
 export function launchCopy(state: LaunchState, edition: Edition | null = null): LaunchCopy {
   switch (state.kind) {
     case 'checking':
-      return {
-        title: t('launch.launchGate.connecting'),
-        body: t('launch.launchGate.checkingYourOrchestratorAndWho'),
-        action: null,
-      };
+      // No sentence: anyone in front of the machine sees this screen before
+      // the check has an answer, so it does not say what is being checked.
+      return { title: t('launch.launchGate.connecting'), body: '', action: null };
     case 'needs-address':
       return {
         title: t('launch.launchGate.pointThisAppAtAn'),

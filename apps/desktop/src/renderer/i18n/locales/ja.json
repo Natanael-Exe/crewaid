@@ -851,7 +851,6 @@
   "launch.launchGate.useCode": "コードを使用",
   "launch.launchGate.crewaid": "Crewaid",
   "launch.launchGate.connecting": "接続中…",
-  "launch.launchGate.checkingYourOrchestratorAndWho": "オーケストレーターとサインイン中のアカウントを確認しています。",
   "launch.launchGate.orchestratorAddress": "オーケストレーターのアドレス",
   "launch.launchGate.checking": "確認中…",
   "launch.launchGate.continue": "続ける",

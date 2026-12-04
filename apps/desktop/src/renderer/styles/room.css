@@ -376,7 +376,7 @@
   flex-wrap: wrap;
 }
 /* Operational headings use the UI face; Fraunces is kept for editorial
-   moments (welcome, gate, templates, documents) so it still means something. */
+   moments (templates, documents) so it still means something. */
 .crewaid-transcript-header {
   min-height: 56px;
   padding-block: 8px 6px;
@@ -1107,7 +1107,7 @@
   background: var(--glass);
 }
 .crewaid-welcome-card h1 {
-  font: 600 40px/44px var(--font-display-room);
+  font: 600 var(--text-title) / 34px var(--font-sans);
   letter-spacing: -0.02em;
 }
 .crewaid-welcome-card > p {
@@ -1124,7 +1124,8 @@
 }
 .crewaid-create-bot-dialog h2,
 .crewaid-empty-conversation h2 {
-  font: 600 30px/34px var(--font-display-room);
+  font: 600 var(--text-title) / 34px var(--font-sans);
+  letter-spacing: -0.02em;
 }
 [data-room-view='crew'][data-room-empty='true'] .crewaid-room-panels > main {
   padding-inline-end: 256px;
@@ -1135,10 +1136,6 @@
   }
   .crewaid-welcome-card {
     padding: 24px;
-  }
-  .crewaid-welcome-card h1 {
-    font-size: 32px;
-    line-height: 36px;
   }
 }
 
@@ -1162,18 +1159,13 @@
   animation: crewaid-panel-in var(--motion-enter) var(--motion-ease);
 }
 .crewaid-gate-card h1 {
-  font: 600 34px/38px var(--font-display-room);
+  font: 600 var(--text-title) / 34px var(--font-sans);
   letter-spacing: -0.02em;
-  font-variation-settings:
-    'SOFT' 100,
-    'opsz' 72;
+  text-wrap: balance;
 }
 .crewaid-gate-wordmark {
-  font: 600 20px/24px var(--font-display-room);
+  font: 600 var(--text-headline) / 22px var(--font-sans);
   letter-spacing: -0.01em;
-  font-variation-settings:
-    'SOFT' 100,
-    'opsz' 72;
 }
 .crewaid-gate-card .button {
   border-radius: var(--radius-pill);
@@ -1209,10 +1201,6 @@
 @media (max-width: 700px) {
   .crewaid-gate-card {
     padding: 24px;
-  }
-  .crewaid-gate-card h1 {
-    font-size: var(--text-title);
-    line-height: 32px;
   }
 }
 
@@ -1619,8 +1607,8 @@
   box-shadow: var(--glass-shadow);
 }
 .crewaid-welcome-title {
-  font: 500 34px/42px var(--font-display-room);
-  letter-spacing: -0.025em;
+  font: 600 var(--text-title) / 34px var(--font-sans);
+  letter-spacing: -0.02em;
   color: var(--room-foreground);
 }
 .crewaid-welcome-choice.button {

@@ -12,8 +12,6 @@ export const launch = {
   'launch.launchGate.useCode': 'Use code',
   'launch.launchGate.crewaid': 'Crewaid',
   'launch.launchGate.connecting': 'Connecting…',
-  'launch.launchGate.checkingYourOrchestratorAndWho':
-    'Checking your orchestrator and who you are signed in as.',
   'launch.launchGate.orchestratorAddress': 'Orchestrator address',
   'launch.launchGate.checking': 'Checking…',
   'launch.launchGate.continue': 'Continue',

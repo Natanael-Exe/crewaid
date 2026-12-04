@@ -851,7 +851,6 @@
   "launch.launchGate.useCode": "ใช้รหัส",
   "launch.launchGate.crewaid": "Crewaid",
   "launch.launchGate.connecting": "กำลังเชื่อมต่อ…",
-  "launch.launchGate.checkingYourOrchestratorAndWho": "กำลังตรวจสอบออร์เคสเตรเตอร์และบัญชีที่คุณเข้าสู่ระบบอยู่",
   "launch.launchGate.orchestratorAddress": "ที่อยู่ออร์เคสเตรเตอร์",
   "launch.launchGate.checking": "กำลังตรวจสอบ…",
   "launch.launchGate.continue": "ดำเนินการต่อ",
