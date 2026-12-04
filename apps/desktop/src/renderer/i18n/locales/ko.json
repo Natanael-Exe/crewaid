@@ -1637,7 +1637,6 @@
   "skills.skillReviewState.updatedAs": "v{version}으로 업데이트했어요.",
   "skills.skillReviewState.skillApproved": "스킬을 승인했어요.",
   "visuals.loading": "시각 자료 준비 중…",
-  "visuals.errorTitle": "시각 자료를 표시할 수 없어요",
   "visuals.viewChart": "차트",
   "visuals.viewTable": "표",
   "visuals.viewMode": "보기 방식",

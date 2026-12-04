@@ -1659,7 +1659,6 @@
   "skills.skillReviewState.updatedAs": "v{version} olarak güncellendi.",
   "skills.skillReviewState.skillApproved": "Beceri onaylandı.",
   "visuals.loading": "Görsel hazırlanıyor…",
-  "visuals.errorTitle": "Görsel gösterilemedi",
   "visuals.viewChart": "Grafik",
   "visuals.viewTable": "Tablo",
   "visuals.viewMode": "Görsel görünüm modu",

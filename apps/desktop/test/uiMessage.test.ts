@@ -223,6 +223,25 @@ describe('native AG-UI transcript projection', () => {
       ]),
     ).toMatchObject({ status: 'error', detail: 'File missing' });
   });
+  it('reads a live output-error result as a failure with its message', () => {
+    // A streamed TOOL_CALL_RESULT carries no `error` field, only TanStack's
+    // state marker and its `{"error": ...}` envelope as content.
+    expect(
+      folded([
+        call(),
+        {
+          id: 'live-failed',
+          role: 'tool',
+          toolCallId: 'call',
+          content: JSON.stringify({ error: 'Input validation failed for tool read_file: path' }),
+          metadata: { tanstack: { state: 'output-error' } },
+        } as Message,
+      ]),
+    ).toMatchObject({
+      status: 'error',
+      detail: 'Input validation failed for tool read_file: path',
+    });
+  });
   it('renders rich stored tool text and structured output metadata', () => {
     expect(
       folded([

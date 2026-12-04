@@ -1637,7 +1637,6 @@
   "skills.skillReviewState.updatedAs": "Diperbarui sebagai v{version}.",
   "skills.skillReviewState.skillApproved": "Keterampilan disetujui.",
   "visuals.loading": "Menyiapkan visual…",
-  "visuals.errorTitle": "Visual tidak dapat ditampilkan",
   "visuals.viewChart": "Grafik",
   "visuals.viewTable": "Tabel",
   "visuals.viewMode": "Mode tampilan visual",

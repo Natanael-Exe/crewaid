@@ -1637,7 +1637,6 @@
   "skills.skillReviewState.updatedAs": "已更新为 v{version}。",
   "skills.skillReviewState.skillApproved": "技能已批准。",
   "visuals.loading": "正在准备可视化…",
-  "visuals.errorTitle": "无法显示可视化",
   "visuals.viewChart": "图表",
   "visuals.viewTable": "表格",
   "visuals.viewMode": "视图模式",

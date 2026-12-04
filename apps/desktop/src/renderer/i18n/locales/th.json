@@ -1637,7 +1637,6 @@
   "skills.skillReviewState.updatedAs": "อัปเดตเป็น v{version} แล้ว",
   "skills.skillReviewState.skillApproved": "อนุมัติทักษะแล้ว",
   "visuals.loading": "กำลังเตรียมภาพ…",
-  "visuals.errorTitle": "แสดงภาพไม่ได้",
   "visuals.viewChart": "แผนภูมิ",
   "visuals.viewTable": "ตาราง",
   "visuals.viewMode": "โหมดมุมมองภาพ",

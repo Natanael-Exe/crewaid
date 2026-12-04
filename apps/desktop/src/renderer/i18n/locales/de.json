@@ -1659,7 +1659,6 @@
   "skills.skillReviewState.updatedAs": "Als v{version} aktualisiert.",
   "skills.skillReviewState.skillApproved": "Fähigkeit freigegeben.",
   "visuals.loading": "Visualisierung wird vorbereitet…",
-  "visuals.errorTitle": "Visualisierung konnte nicht angezeigt werden",
   "visuals.viewChart": "Diagramm",
   "visuals.viewTable": "Tabelle",
   "visuals.viewMode": "Ansicht der Visualisierung",

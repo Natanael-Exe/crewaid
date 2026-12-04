@@ -431,7 +431,7 @@ export function ToolCallPart({
   if (row.toolName === 'read_template' && status === 'ok')
     return <TemplateResultCard input={row.input} output={row.output} />;
   // Declarative visuals always render via their dedicated card, keyed strictly on toolName.
-  if (row.toolName === 'present_visual') {
+  if (row.toolName === 'present_visual' && isUserOutput(row, context)) {
     return (
       <VisualCard
         row={row}

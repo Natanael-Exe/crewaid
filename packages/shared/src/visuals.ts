@@ -495,7 +495,8 @@ export const PRESENT_VISUAL_JSON_SCHEMA: Readonly<Record<string, unknown>> = {
         'callout({tone:"info"|"success"|"warning"|"danger",title,body,points?}), ' +
         'handoff({outcome,revision?,readyToReview?,stillOpen?,waitingOnYou?}), ' +
         'checks({items:[{label,result?,status?}]}), ' +
-        'diff({path,diff,language?}).',
+        'diff({path,diff,language?}). ' +
+        'Limits: x labels and cols <= 80 chars; each series.y matches x and each row matches cols in length; criteria.values has one per option.',
       items: {
         type: 'object',
         required: ['kind'],

@@ -1637,7 +1637,6 @@
   "skills.skillReviewState.updatedAs": "v{version} として更新しました。",
   "skills.skillReviewState.skillApproved": "スキルを承認しました。",
   "visuals.loading": "ビジュアルを準備中…",
-  "visuals.errorTitle": "ビジュアルを表示できませんでした",
   "visuals.viewChart": "グラフ",
   "visuals.viewTable": "表",
   "visuals.viewMode": "表示モード",

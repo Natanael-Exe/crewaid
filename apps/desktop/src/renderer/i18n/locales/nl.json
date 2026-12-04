@@ -1659,7 +1659,6 @@
   "skills.skillReviewState.updatedAs": "Bijgewerkt als v{version}.",
   "skills.skillReviewState.skillApproved": "Vaardigheid goedgekeurd.",
   "visuals.loading": "Visualisatie wordt voorbereid…",
-  "visuals.errorTitle": "Kan visualisatie niet weergeven",
   "visuals.viewChart": "Grafiek",
   "visuals.viewTable": "Tabel",
   "visuals.viewMode": "Weergavemodus",

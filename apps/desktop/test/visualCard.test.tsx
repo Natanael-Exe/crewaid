@@ -180,7 +180,7 @@ describe('VisualCard & present_visual rendering', () => {
     );
   });
 
-  it('renders a loading skeleton while running and a clean error card on refusal', () => {
+  it('renders a loading skeleton while running and keeps refusals out of the reply', () => {
     const loadingHtml = renderFolded([
       {
         type: 'tool-call',
@@ -192,7 +192,7 @@ describe('VisualCard & present_visual rendering', () => {
     expect(loadingHtml).toContain('data-visual-card="loading"');
     expect(loadingHtml).toContain('Loading Chart');
 
-    const refusedHtml = renderFolded([
+    const refused: AnyPart[] = [
       {
         type: 'tool-call',
         toolCallId: 'tc-err',
@@ -204,9 +204,50 @@ describe('VisualCard & present_visual rendering', () => {
         toolCallId: 'tc-err',
         output: 'present_visual refused: missing.csv does not exist.',
       },
+    ];
+    // The bot is told why and recovers; the person sees no card and no reason.
+    const hiddenHtml = renderFolded(refused, { showWork: false });
+    expect(hiddenHtml).not.toContain('data-visual-card');
+    expect(hiddenHtml).not.toContain('missing.csv does not exist');
+    // With actions shown, it is an ordinary step in the work log.
+    expect(renderFolded(refused, { showWork: true })).not.toContain('data-visual-card');
+
+    // A live rejection arrives as a tool error, and is routine work too.
+    const rejected = renderFolded(
+      [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-invalid',
+          toolName: 'present_visual',
+          input: { blocks: [{ kind: 'chart', chartType: 'bar', x: ['a', 'b'], series: [] }] },
+        },
+        { type: 'tool-error', toolCallId: 'tc-invalid', error: 'Input validation failed' },
+      ],
+      { showWork: false },
+    );
+    expect(rejected).not.toContain('data-visual-card');
+    expect(rejected).not.toContain('Input validation failed');
+  });
+
+  it('falls back to a quiet note naming the visual when a shown one cannot be drawn', () => {
+    const html = renderFolded([
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-undrawable',
+        toolName: 'present_visual',
+        input: {
+          title: 'Hour allocation',
+          blocks: [
+            { kind: 'chart', chartType: 'bar', source: { file: 'h.csv', x: 'w', y: ['h'] } },
+          ],
+        },
+      },
+      // Accepted by the server, but no resolved snapshot the renderer can use.
+      { type: 'tool-result', toolCallId: 'tc-undrawable', output: VISUAL_INLINE_ACK },
     ]);
-    expect(refusedHtml).toContain('data-visual-card="error"');
-    expect(refusedHtml).toContain('missing.csv does not exist');
+    expect(html).toContain('data-visual-card="unavailable"');
+    expect(html).toContain('Hour allocation');
+    expect(html).not.toContain(VISUAL_INLINE_ACK);
   });
 
   it('merges file-backed resolved outputs, stays visible with showWork off, and resists spoofing', () => {

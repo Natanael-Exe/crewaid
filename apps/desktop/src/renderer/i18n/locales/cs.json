@@ -1703,7 +1703,6 @@
   "skills.skillReviewState.updatedAs": "Aktualizováno na v{version}.",
   "skills.skillReviewState.skillApproved": "Dovednost schválena.",
   "visuals.loading": "Připravuji vizuál…",
-  "visuals.errorTitle": "Vizuál se nepodařilo zobrazit",
   "visuals.viewChart": "Graf",
   "visuals.viewTable": "Tabulka",
   "visuals.viewMode": "Režim zobrazení vizuálu",

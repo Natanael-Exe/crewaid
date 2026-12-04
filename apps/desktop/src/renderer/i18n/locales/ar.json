@@ -1747,7 +1747,6 @@
   "skills.skillReviewState.updatedAs": "حُدّثت باسم v{version}.",
   "skills.skillReviewState.skillApproved": "تمت الموافقة على المهارة.",
   "visuals.loading": "جارٍ تجهيز المحتوى المرئي…",
-  "visuals.errorTitle": "تعذّر عرض المحتوى المرئي",
   "visuals.viewChart": "مخطط",
   "visuals.viewTable": "جدول",
   "visuals.viewMode": "وضع العرض المرئي",

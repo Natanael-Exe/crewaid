@@ -1703,7 +1703,6 @@
   "skills.skillReviewState.updatedAs": "Zaktualizowano jako v{version}.",
   "skills.skillReviewState.skillApproved": "Umiejętność zatwierdzona.",
   "visuals.loading": "Przygotowuję wizualizację…",
-  "visuals.errorTitle": "Nie udało się wyświetlić wizualizacji",
   "visuals.viewChart": "Wykres",
   "visuals.viewTable": "Tabela",
   "visuals.viewMode": "Tryb widoku wizualizacji",

@@ -1398,7 +1398,10 @@
 .crewaid-approval-card {
   border-radius: 14px;
 }
-.crewaid-approval-card .crewaid-tool-card.card {
+/* Only the pending and approved states paint the wrapper; a declined card has
+   no wrapper fill, so inheriting there left the card see-through over the
+   room's gradient. It keeps the ordinary tool-card paper instead. */
+.crewaid-approval-card:not([data-approval-answered='declined']) .crewaid-tool-card.card {
   background: inherit;
   color: inherit;
 }

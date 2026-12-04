@@ -1659,7 +1659,6 @@
   "skills.skillReviewState.updatedAs": "Frissítve v{version} verzióra.",
   "skills.skillReviewState.skillApproved": "Készség jóváhagyva.",
   "visuals.loading": "Vizuális előkészítése…",
-  "visuals.errorTitle": "Nem sikerült megjeleníteni a vizuálist",
   "visuals.viewChart": "Diagram",
   "visuals.viewTable": "Táblázat",
   "visuals.viewMode": "Vizuális nézetmód",
