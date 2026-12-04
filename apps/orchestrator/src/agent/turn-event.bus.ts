@@ -93,6 +93,10 @@ export type InternalBotEvent =
       readonly threadId: string;
       readonly runId: string;
       readonly outcome: RunSettledOutcome;
+      /** In-process only, for the result relay; never on the socket frame. */
+      readonly userId?: string;
+      readonly messageIds?: readonly string[];
+      readonly reply?: string | null;
     }
   | {
       readonly type: 'approval.requested';
@@ -293,14 +297,20 @@ export class TurnEventBus {
     messageIds: readonly string[];
     outcome: RunSettledOutcome;
     reply: string | null;
+    /** For in-process listeners; kept off the socket frame. */
+    userId?: string;
   }): void {
-    this.emit('run.settled', payload.botId, { ...payload, messageIds: [...payload.messageIds] });
+    const { userId, ...frame } = payload;
+    this.emit('run.settled', frame.botId, { ...frame, messageIds: [...frame.messageIds] });
     this.notifyBotListeners({
       type: 'run.settled',
-      botId: payload.botId,
-      threadId: payload.threadId,
-      runId: payload.runId,
-      outcome: payload.outcome,
+      botId: frame.botId,
+      threadId: frame.threadId,
+      runId: frame.runId,
+      outcome: frame.outcome,
+      messageIds: frame.messageIds,
+      reply: frame.reply,
+      ...(userId === undefined ? {} : { userId }),
     });
   }
 

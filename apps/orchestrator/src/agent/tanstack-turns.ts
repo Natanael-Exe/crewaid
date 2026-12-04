@@ -13,6 +13,7 @@ export type StoredTrigger = {
   readonly content: string;
   readonly chainId: string | null;
   readonly hopCount: number;
+  readonly workflowCloseout?: true;
 };
 
 /** Whatever can serve a TanStack thread. One implementation: `ChatSendService`. */

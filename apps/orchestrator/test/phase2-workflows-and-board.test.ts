@@ -86,7 +86,7 @@ describe('Phase 2 — send_message FYI, duplicate suppression, and workflow gate
     expect(first).toContain('queued for Diana');
     expect(second).toContain('Duplicate message');
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.deliveryKey).toBe(`msg_root:${SENDER}:${DIANA.id}:tc1`);
+    expect(sent[0]?.deliveryKey).toMatch(/^request:[a-f0-9]{64}$/);
   });
 
   it('carries expectReply: false for durable FYI notices', async () => {
@@ -315,7 +315,7 @@ describe('Phase 2 — BotMessageDeliveryService durable FYI, idempotency, and st
 });
 
 describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles', () => {
-  function makeWorkflowHarness(deadlineMs = 120) {
+  function makeWorkflowHarness(deadlineMs = 120, running?: readonly string[]) {
     process.env['WORKFLOW_WRAP_UP_DEADLINE_MS'] = String(deadlineMs);
     const states = new Map<
       string,
@@ -337,6 +337,12 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     >();
     const enqueued: BotMessageJobData[] = [];
     const cancelledRuns: Array<{ userId: string; botId: string; runId: string }> = [];
+    const dispatchStored = vi.fn().mockResolvedValue(undefined);
+    const createSystemEventMessage = vi.fn(async (input: { botId: string; content: string }) => ({
+      id: 'synthesis',
+      ...input,
+      attachments: [],
+    }));
     const systemMessages: Array<{ botId: string; content: string }> = [];
 
     const bots = [
@@ -355,7 +361,7 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
       { id: 'run_diana', botId: 'bot_diana', triggerMessageId: 'msg_a1', status: 'running' },
       { id: 'run_julian', botId: 'bot_julian', triggerMessageId: 'msg_a2', status: 'running' },
       { id: 'run_clara', botId: 'bot_clara', triggerMessageId: 'chain_b', status: 'running' },
-    ];
+    ].filter((run) => running === undefined || running.includes(run.botId));
 
     const prisma = {
       bot: {
@@ -387,6 +393,7 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
             where,
           }: {
             where: {
+              id?: string;
               OR?: Array<{
                 id?: string;
                 chainId?: string;
@@ -395,7 +402,8 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
               }>;
             };
           }) => {
-            // Only the chain-scope check queries with OR; the other lookups find nothing.
+            if (where.id !== undefined) return chainMessages.find((row) => row.id === where.id) ?? null;
+            // The remaining chain scope lookup searches via OR.
             if (where.OR === undefined) return null;
             const hit = chainMessages.find((m) =>
               where.OR!.some(
@@ -472,6 +480,7 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     } as unknown as PrismaService;
 
     const messages = {
+      createSystemEventMessage,
       createSystemMessage: vi.fn(async (input: { botId: string; content: string }) => {
         systemMessages.push(input);
         return { id: `sys_${systemMessages.length}`, botId: input.botId, content: input.content };
@@ -479,6 +488,7 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     } as unknown as MessagesService;
 
     const turns = {
+      dispatchStored,
       cancelRun: vi.fn((userId: string, botId: string, runId: string) => {
         cancelledRuns.push({ userId, botId, runId });
         return true;
@@ -496,7 +506,7 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
       noopLogger(),
     );
 
-    return { service, states, enqueued, cancelledRuns, systemMessages };
+    return { service, states, enqueued, cancelledRuns, systemMessages, dispatchStored };
   }
 
   it('Stop workflow cancels ONLY runs in the target chain and leaves unrelated chains running', async () => {
@@ -585,8 +595,80 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     second.service.onModuleDestroy();
   });
 
+  it('starts one budget closeout, preserves running work, and admits late results quietly', async () => {
+    const { service, states, enqueued, cancelledRuns, systemMessages, dispatchStored } =
+      makeWorkflowHarness(10_000);
+    try {
+      await Promise.all([
+        service.startBudgetWrapUp('usr_1', 'chain_a', 550_000, 500_000),
+        service.startBudgetWrapUp('usr_1', 'chain_a', 550_000, 500_000),
+      ]);
+      expect(states.get('chain_a')?.status).toBe('WRAPPING_UP');
+      expect(enqueued).toEqual([]);
+      expect(systemMessages).toHaveLength(1);
+      expect(systemMessages[0]?.content).toContain('550,000 of 500,000 tokens');
+      expect(systemMessages[0]?.content).not.toContain('CHAIN_MAX_TOKENS');
+
+      await service.recordOwnerResponse('usr_1', 'chain_a', 'bot_diana', 'bot_julian');
+      expect(states.get('chain_a')?.respondedOwners).toEqual([]);
+      await service.recordOwnerResponse('usr_1', 'chain_a', 'bot_diana', 'bot_gideon');
+      await service.finalizeWrapUp('usr_1', 'chain_a', 'deadline');
+      await service.finalizeWrapUp('usr_1', 'chain_a', 'deadline');
+
+      expect(cancelledRuns).toEqual([]);
+      // Julian was still working, so the closeout says so in one line.
+      expect(systemMessages.at(-1)?.content).toBe(
+        'Still working after the wrap-up window: Julian. Their results will appear here when they finish.',
+      );
+      expect(dispatchStored).toHaveBeenCalledTimes(1);
+      expect(dispatchStored).toHaveBeenCalledWith(
+        'usr_1',
+        'bot_gideon',
+        expect.objectContaining({ chainId: 'chain_a', workflowCloseout: true }),
+      );
+      expect(
+        await service.canDeliver('usr_1', 'chain_a', 'bot_julian', 'bot_gideon', 'result'),
+      ).toMatchObject({ allowed: true, budgetWrapUp: true });
+      expect(await service.canDeliver('usr_1', 'chain_a', 'bot_julian', 'bot_gideon')).toMatchObject(
+        { allowed: false, status: 'CLOSED' },
+      );
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+
+  it('waits only on bots still working when the budget closeout starts', async () => {
+    const { service, states, systemMessages } = makeWorkflowHarness(10_000, ['bot_diana']);
+    try {
+      await service.startBudgetWrapUp('usr_1', 'chain_a', 550_000, 500_000);
+      // Julian finished earlier: nothing to wait for, and never "still working".
+      expect(states.get('chain_a')?.expectedOwners).toEqual(['bot_diana']);
+      await service.recordOwnerResponse('usr_1', 'chain_a', 'bot_diana', 'bot_gideon');
+      expect(states.get('chain_a')?.status).toBe('CLOSED');
+      expect(systemMessages.some((row) => row.content.includes('Julian'))).toBe(false);
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+
+  it('closes a budget closeout at once when nobody else is working', async () => {
+    const { service, states, dispatchStored } = makeWorkflowHarness(10_000, []);
+    try {
+      await service.startBudgetWrapUp('usr_1', 'chain_a', 550_000, 500_000);
+      expect(states.get('chain_a')?.status).toBe('CLOSED');
+      // No result has landed yet; the first one to reach the coordinator wakes it.
+      expect(dispatchStored).not.toHaveBeenCalled();
+      await service.ensureCloseoutAnswer('usr_1', 'chain_a', 'bot_diana');
+      expect(dispatchStored).not.toHaveBeenCalled();
+      await service.ensureCloseoutAnswer('usr_1', 'chain_a', 'bot_gideon');
+      expect(dispatchStored).toHaveBeenCalledTimes(1);
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+
   it('Wrap up acknowledges immediately, prompts each owner once, and publishes closeout on deadline naming missing owners', async () => {
-    const { service, enqueued, systemMessages, states } = makeWorkflowHarness(120);
+    const { service, enqueued, systemMessages, states, dispatchStored } = makeWorkflowHarness(120);
     const res = await service.wrapUpWorkflow('usr_1', 'bot_gideon', 'chain_a');
 
     expect(res.status).toBe('WRAPPING_UP');
@@ -599,6 +681,9 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
       'wrapup:chain_a:bot_diana',
       'wrapup:chain_a:bot_julian',
     ]);
+    // The owner's final answer is relayed, so that is where the closeout goes.
+    expect(enqueued[0]?.content).toContain('In your final answer');
+    expect(enqueued[0]?.content).toContain('goes to Gideon automatically');
 
     // While wrapping up: new delegations to peers are blocked, but owner replies to Gideon are allowed.
     expect((await service.canSend('usr_1', 'chain_a', 'bot_diana', 'bot_julian')).allowed).toBe(
@@ -621,6 +706,13 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     expect(closeout).toContain('Missing responses from: Julian');
     expect(closeout).toContain('Diana:');
     expect(closeout).toContain('Julian: No response before deadline');
+    // Diana reported, so the coordinator gives the user one final answer.
+    expect(dispatchStored).toHaveBeenCalledTimes(1);
+    expect(dispatchStored).toHaveBeenCalledWith(
+      'usr_1',
+      'bot_gideon',
+      expect.objectContaining({ chainId: 'chain_a', workflowCloseout: true }),
+    );
     service.onModuleDestroy();
   });
 });

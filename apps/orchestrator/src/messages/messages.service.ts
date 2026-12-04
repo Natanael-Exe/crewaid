@@ -198,6 +198,8 @@ export class MessagesService {
     content: string;
     chainId?: string | null;
     hopCount?: number;
+    /** Makes the event idempotent: a second write with the same key fails P2002. */
+    deliveryKey?: string;
   }): Promise<Message & { attachments: Attachment[] }> {
     const conversationId = await this.findConversationId(input.botId);
     const body = input.content.startsWith('[System Event]')
@@ -209,6 +211,7 @@ export class MessagesService {
         ...triggerRowColumns(input.botId, body),
         chainId: input.chainId ?? null,
         hopCount: input.hopCount ?? 0,
+        ...(input.deliveryKey === undefined ? {} : { deliveryKey: input.deliveryKey }),
       },
       include: { attachments: true },
     });

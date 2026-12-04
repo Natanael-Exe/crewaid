@@ -91,7 +91,7 @@ export interface BotMessageJobData {
    * Set for bounded wrap-up orchestration hops so `WRAPPING_UP` chains permit
    * the single closeout prompt per owner while blocking new delegation hops.
    */
-  readonly wrapUpKind?: 'request';
+  readonly wrapUpKind?: 'request' | 'result';
 }
 
 export const BOT_MESSAGE_QUEUE = 'BOT_MESSAGE_QUEUE';

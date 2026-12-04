@@ -11,6 +11,7 @@ import { SandboxModule } from '../sandbox/sandbox.module.js';
 import { SeatControlModule } from '../screen/seat-control.service.js';
 import { redisConnection } from '../common/queue-config.js';
 import { BotMessageDeliveryService } from './bot-message.delivery.service.js';
+import { BotResultRelayService } from './bot-result-relay.service.js';
 import { ChainBudgetService } from './chain-budget.service.js';
 import { ChainNoticeService } from './chain-notice.service.js';
 import { CHAIN_LIMITS, readChainLimits } from './chain.config.js';
@@ -94,6 +95,7 @@ const { redisUrl, workerEnabled } = describeDeliveryConfig();
     { provide: CHAIN_LIMITS, useFactory: () => readChainLimits() },
     WorkflowControlService,
     BotMessageDeliveryService,
+    BotResultRelayService,
     DelegateTaskService,
     SendMessageRegistrar,
     TaskContext,

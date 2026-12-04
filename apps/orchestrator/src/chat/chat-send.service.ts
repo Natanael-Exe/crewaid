@@ -533,9 +533,11 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     if (trigger.chainId !== null) {
       const chain = await this.prisma.workflowChainState.findFirst({
         where: { chainId: trigger.chainId, userId },
-        select: { status: true },
+        select: { status: true, budgetWrapUp: true },
       });
-      if (chain?.status === 'STOPPED' || chain?.status === 'CLOSED') {
+      const cannotStart =
+        chain?.status === 'CLOSED' || (chain?.status === 'WRAPPING_UP' && chain.budgetWrapUp);
+      if (chain?.status === 'STOPPED' || (cannotStart && trigger.workflowCloseout !== true)) {
         this.logger.info('turn.chain.stopped', {
           botId,
           chainId: trigger.chainId,

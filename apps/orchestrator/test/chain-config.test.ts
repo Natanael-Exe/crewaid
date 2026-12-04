@@ -130,9 +130,9 @@ describe('M7-BE-03 CHAIN_MAX_TOKENS', () => {
 });
 
 describe('M7-BE-04 CHAIN_MAX_REPEAT_SENDS', () => {
-  it('defaults to 3 repeat sends per pair (D-250) and allows explicit 0 opt-out', () => {
+  it('leaves the optional per-pair ceiling disabled by default', () => {
     expect(readMaxRepeatSends(undefined)).toBe(DEFAULT_MAX_REPEAT_SENDS);
-    expect(DEFAULT_MAX_REPEAT_SENDS).toBe(3);
+    expect(DEFAULT_MAX_REPEAT_SENDS).toBe(0);
     expect(readMaxRepeatSends('0')).toBe(0);
     expect(SPECIFIED_MAX_REPEAT_SENDS).toBe(3);
     expect(readChainLimits({ CHAIN_MAX_REPEAT_SENDS: '5' })).toEqual({

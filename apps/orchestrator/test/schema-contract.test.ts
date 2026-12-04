@@ -860,6 +860,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'expectedOwners',
     'respondedOwners',
     'closeoutPublished',
+    'budgetWrapUp',
     'deadlineAt',
     'stoppedAt',
     'closedAt',
