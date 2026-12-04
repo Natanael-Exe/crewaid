@@ -5,10 +5,12 @@ import { resolveFocusMessageId } from '../src/renderer/components/transcript/use
 import { JumpToLatestButton, Transcript } from '../src/renderer/components/Transcript';
 import {
   distanceFromBottom,
+  followTarget,
   followsAfterScroll,
   isPinned,
   JUMP_VISIBLE_PX,
   PINNED_PX,
+  REPLY_TOP_GAP_PX,
   SCROLL_SLOP_PX,
   showsJumpButton,
 } from '../src/renderer/state/transcriptScroll';
@@ -169,4 +171,26 @@ it('resolves a folded tool result to the row rendered in the transcript', () => 
   ];
   expect(resolveFocusMessageId(rows, 'tr_result')).toBe('assistant');
   expect(resolveFocusMessageId(rows, 'missing')).toBe('missing');
+});
+
+describe('a reply taller than the view is read from its first line', () => {
+  it('pins to the bottom when nothing is anchored', () => {
+    expect(followTarget(at(0, 2000, 600), null)).toEqual({ top: 1400, holds: false });
+  });
+
+  it('pins to the bottom while the newest reply still fits', () => {
+    // Reply starts at 1500 and the bottom view begins at 1400: all of it shows.
+    expect(followTarget(at(0, 2000, 600), 1500)).toEqual({ top: 1400, holds: false });
+  });
+
+  it('holds at the reply’s first line once pinning would push it off the top', () => {
+    expect(followTarget(at(0, 3000, 600), 1500)).toEqual({
+      top: 1500 - REPLY_TOP_GAP_PX,
+      holds: true,
+    });
+  });
+
+  it('never targets above the top of the transcript', () => {
+    expect(followTarget(at(0, 3000, 600), 4)).toEqual({ top: 0, holds: true });
+  });
 });

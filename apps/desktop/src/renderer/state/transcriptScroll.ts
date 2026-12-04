@@ -64,6 +64,32 @@ export function showsJumpButton(distance: number): boolean {
  */
 export const SCROLL_SLOP_PX = 2;
 
+/** Room kept above a long reply's first line when the follow stops on it. */
+export const REPLY_TOP_GAP_PX = 16;
+
+/**
+ * Where following the tail should leave the view, and whether it stops there.
+ *
+ * Pinning to the bottom is right while the newest reply fits on screen. Once
+ * it does not, pinning puts the reader at its END: a long answer that lands
+ * in one piece shows its last paragraph first, and one that streams drags
+ * the start away line by line while somebody is still reading it. So the
+ * follow holds at the newest reply's first line instead — the reader starts
+ * where the reply starts, and the jump button offers the rest.
+ *
+ * `replyTop` is the reply's offset inside the scrolled content, or null when
+ * no reply is being anchored.
+ */
+export function followTarget(
+  metrics: ScrollMetrics,
+  replyTop: number | null,
+): { readonly top: number; readonly holds: boolean } {
+  const bottom = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
+  if (replyTop === null) return { top: bottom, holds: false };
+  const limit = Math.max(0, replyTop - REPLY_TOP_GAP_PX);
+  return bottom > limit ? { top: limit, holds: true } : { top: bottom, holds: false };
+}
+
 /** Start the network read with two screens of history still ahead of the reader. */
 export function nearOlderHistory(metrics: ScrollMetrics): boolean {
   return metrics.scrollTop < Math.max(600, metrics.clientHeight * 2);
@@ -87,7 +113,8 @@ export function nearOlderHistory(metrics: ScrollMetrics): boolean {
  * - **A downward move, or a nudge, that stops short of the band: unchanged.**
  * Halfway scrolled is a reading position, not a request to be carried
  * along — and every move this component makes itself is downward, so its
- * own writes can never un-pin the follow.
+ * own writes can never un-pin the follow. (Holding at a long reply's first
+ * line, `followTarget`, ends the follow explicitly rather than through here.)
  */
 export function followsAfterScroll(input: {
   readonly following: boolean;

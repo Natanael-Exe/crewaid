@@ -281,7 +281,16 @@ function speaks(message: Message): boolean {
  * text IS the reply, and hiding it would leave the person nothing to read.
  * While the exchange is still being produced, its steps count as narration;
  * a run that then ends without a later reply shows them again.
+ *
+ * The one exception is the exchange's opening line. Bots are asked to say in
+ * one sentence what they are about to check before their first tool call, so
+ * the person hears back within seconds instead of after the whole run; that
+ * sentence is the acknowledgement, and folding it away would bring the dead
+ * air back. Only a short first line qualifies — a long pre-tool paragraph is
+ * still working narration, which older conversations are full of.
  */
+const OPENING_LINE_MAX_CHARS = 300;
+
 function preToolNarration(
   grouped: ReadonlyArray<{ message: Message }>,
   generating: boolean,
@@ -301,7 +310,25 @@ function preToolNarration(
     }
     if (speaks(message)) saysLater = true;
   }
+  let awaitingOpener = true;
+  for (let index = 0; index < grouped.length; index += 1) {
+    const message = grouped[index]!.message;
+    if (message.role === 'user') {
+      awaitingOpener = true;
+      continue;
+    }
+    if (!awaitingOpener || !speaks(message)) continue;
+    awaitingOpener = false;
+    if (spokenLength(message) <= OPENING_LINE_MAX_CHARS) demote[index] = false;
+  }
   return demote;
+}
+
+function spokenLength(message: Message): number {
+  return content(message)
+    .map((part) => (part.type === 'text' ? projectPublicSpeech(String(part.text)).trim() : ''))
+    .join(' ')
+    .trim().length;
 }
 
 export function createTranscriptProjection(botId: string) {

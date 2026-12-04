@@ -34,6 +34,11 @@ import { t, useT } from '../i18n/i18n';
  * exactly where the reply is about to appear, in the bot's own lane. A
  * generic spinner beside it would be a second, worse answer to the same
  * question, and the sidebar is not where anybody is looking while they wait.
+ *
+ * The words sit in a bubble of the bot's own surface: it is the typing bubble
+ * of a messaging app, standing where the next reply will appear, and it rises
+ * in the same way a reply does. A separate "•••" row beside it would say the
+ * same thing twice; this one also says what is happening and for how long.
  */
 
 /** What the bot is doing, in the operator's words rather than the enum's. */
@@ -208,7 +213,7 @@ export function WorkingIndicator({
     <div
       role="status"
       data-working-indicator
-      className="flex items-center gap-2.5 px-1 py-1.5 text-caption text-muted"
+      className="crewaid-typing flex items-center gap-2.5 px-1 py-1 text-caption text-muted"
     >
       {/* `detail` forced on: this avatar is alone on its line with nothing to
           collide with, so it gets the work ring and the thought dots that a
@@ -216,9 +221,11 @@ export function WorkingIndicator({
       <span className="block size-8 shrink-0">
         <BotAvatar bot={bot} size="xs" status={status ?? 'THINKING'} detail />
       </span>
-      <TextShimmer className="tabular-nums">
-        {t('working.for', { phase: phase ?? phaseOf(status), elapsed: formatElapsed(elapsed) })}
-      </TextShimmer>
+      <span data-typing-bubble className="crewaid-typing-bubble">
+        <TextShimmer className="tabular-nums">
+          {t('working.for', { phase: phase ?? phaseOf(status), elapsed: formatElapsed(elapsed) })}
+        </TextShimmer>
+      </span>
     </div>
   );
 }

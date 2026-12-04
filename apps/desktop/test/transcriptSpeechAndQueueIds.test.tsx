@@ -97,7 +97,19 @@ describe('text beside a tool call is narration only when the run says something 
   });
 
   it('treats it as narration while the run is still working', () => {
-    const html = render(toTranscript([approvalStep], SELF, true));
+    const raw: Message[] = [
+      { id: 'u1', role: 'user', content: 'Draft the note to Alex and send it.' },
+      {
+        id: 'step-0',
+        role: 'assistant',
+        content: 'I’ll draft the note to Alex first.',
+        toolCalls: [{ id: 'c0', type: 'function', function: { name: 'fs_read', arguments: '{}' } }],
+      } as Message,
+      { id: 'r0', role: 'tool', toolCallId: 'c0', content: 'ok' } as Message,
+      approvalStep,
+    ];
+    const html = render(toTranscript(raw, SELF, true));
+    expect(html).toContain('I’ll draft the note to Alex first.');
     expect(html).not.toContain('approve it and I will send it');
   });
 
@@ -114,14 +126,57 @@ describe('text beside a tool call is narration only when the run says something 
       {
         id: 'step-2',
         role: 'assistant',
-        content: 'The board is clear; I stopped at the turn limit before the files.',
-        toolCalls: [{ id: 'c2', type: 'function', function: { name: 'fs_read', arguments: '{}' } }],
+        content: 'Board read; moving on to the files.',
+        toolCalls: [{ id: 'c2', type: 'function', function: { name: 'fs_glob', arguments: '{}' } }],
       } as Message,
       { id: 'r2', role: 'tool', toolCallId: 'c2', content: 'ok' } as Message,
+      {
+        id: 'step-3',
+        role: 'assistant',
+        content: 'The board is clear; I stopped at the turn limit before the files.',
+        toolCalls: [{ id: 'c3', type: 'function', function: { name: 'fs_read', arguments: '{}' } }],
+      } as Message,
+      { id: 'r3', role: 'tool', toolCallId: 'c3', content: 'ok' } as Message,
     ];
     const html = render(toTranscript(raw, SELF, false));
     expect(html).toContain('I stopped at the turn limit');
-    expect(html).not.toContain('Checking the board first.');
+    expect(html).not.toContain('moving on to the files');
+  });
+});
+
+describe('the opening line of an exchange is speech, not narration', () => {
+  const opener = (content: string): Message[] => [
+    { id: 'u1', role: 'user', content: 'Can I use another kit with this plan?' },
+    {
+      id: 'step-1',
+      role: 'assistant',
+      content,
+      toolCalls: [{ id: 'c1', type: 'function', function: { name: 'web_search', arguments: '{}' } }],
+    } as Message,
+    { id: 'r1', role: 'tool', toolCallId: 'c1', content: 'ok' } as Message,
+    { id: 'final', role: 'assistant', content: 'Not automatically — ask support first.' } as Message,
+  ];
+
+  it('shows a short first line as its own bubble before the answer', () => {
+    const html = render(
+      toTranscript(opener('I’ll check whether the plan can move to another kit.'), SELF, false),
+    );
+    expect(html).toContain('I’ll check whether the plan can move to another kit.');
+    expect(html).toContain('Not automatically');
+    expect(html.match(/data-message-bubble="bot"/g)).toHaveLength(2);
+  });
+
+  it('shows it while the run is still working, so the person hears back at once', () => {
+    const raw = opener('I’ll check whether the plan can move to another kit.').slice(0, 2);
+    const html = render(toTranscript(raw, SELF, true));
+    expect(html).toContain('I’ll check whether the plan can move to another kit.');
+  });
+
+  it('still folds a long pre-tool paragraph away as working narration', () => {
+    const long = `Let me start by looking at the plan. ${'I will go through every detail carefully. '.repeat(10)}`;
+    const html = render(toTranscript(opener(long), SELF, false));
+    expect(html).not.toContain('I will go through every detail carefully.');
+    expect(html.match(/data-message-bubble="bot"/g)).toHaveLength(1);
   });
 });
 

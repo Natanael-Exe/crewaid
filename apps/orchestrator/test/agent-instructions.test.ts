@@ -23,8 +23,10 @@ describe('shared conversation style', () => {
   it('keeps the bot role and adds the human-facing communication policy', () => {
     const instructions = agentInstructions({ botPrompt: 'You are a research assistant.' });
     expect(instructions).toMatch(/^You are a research assistant\./);
-    expect(instructions).toContain('Do not narrate routine actions');
-    expect(instructions).toContain('Lead with the outcome');
+    expect(instructions).toContain('open with ONE short sentence saying what you are about to check');
+    expect(instructions).toContain('do not narrate further steps');
+    expect(instructions).toContain('Lead the answer with the outcome');
+    expect(instructions).toContain('Never call them "the operator"');
     // CC-51: the two proportional rules the old "concisely" never supplied —
     // length follows the size of the request, and nothing is explained twice.
     expect(instructions).toContain('Match the length of the reply to the size of the request');
@@ -74,7 +76,7 @@ describe('shared conversation style', () => {
     );
     const text = typeof system === 'string' ? system : system?.content;
     expect(text).toContain('You are a research assistant.');
-    expect(text).toContain('Do not narrate routine actions');
+    expect(text).toContain('do not narrate further steps');
   });
 });
 describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {

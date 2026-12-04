@@ -146,6 +146,9 @@
     --radius-field: 12px;
     --motion-fast: 120ms;
     --motion-enter: 220ms;
+    /* A sent message travels from the composer to its place, a longer path
+       than an entrance in place, so it gets a little more time. */
+    --motion-send: 280ms;
     --motion-exit: 160ms;
     --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   }

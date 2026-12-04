@@ -56,15 +56,25 @@ function msg(over: Partial<TranscriptMessage>): TranscriptMessage {
 describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and send', () => {
   it('folds pre-tool assistant narration out of speech bubbles', () => {
     const raw: Message[] = [
+      { id: 'u1', role: 'user', content: 'Is the audit ready?' },
       {
         id: 'step-1',
         role: 'assistant',
-        content: 'Let me check the audit file first.',
+        content: 'I’ll check the audit file.',
         toolCalls: [
           { id: 'c1', type: 'function', function: { name: 'fs_read', arguments: '{"path":"a.md"}' } },
         ],
       } as Message,
       { id: 'res-1', role: 'tool', toolCallId: 'c1', content: 'ok' } as Message,
+      {
+        id: 'step-2',
+        role: 'assistant',
+        content: 'Let me check the second audit file too.',
+        toolCalls: [
+          { id: 'c2', type: 'function', function: { name: 'fs_read', arguments: '{"path":"b.md"}' } },
+        ],
+      } as Message,
+      { id: 'res-2', role: 'tool', toolCallId: 'c2', content: 'ok' } as Message,
       { id: 'final', role: 'assistant', content: 'The audit is ready for Gate 1.' } as Message,
     ];
     const projected = toTranscript(raw, SELF, false);
@@ -86,8 +96,9 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
       />,
     );
     expect(calm).toContain('The audit is ready for Gate 1.');
-    expect(calm).not.toContain('Let me check the audit file first.');
-    expect(calm.match(/data-message-bubble="bot"/g)).toHaveLength(1);
+    expect(calm).toContain('I’ll check the audit file.');
+    expect(calm).not.toContain('Let me check the second audit file too.');
+    expect(calm.match(/data-message-bubble="bot"/g)).toHaveLength(2);
 
     const verbose = renderToStaticMarkup(
       <Transcript
@@ -106,8 +117,8 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
       />,
     );
     expect(verbose).toContain('data-work-note');
-    expect(verbose).toContain('Let me check the audit file first.');
-    expect(verbose.match(/data-message-bubble="bot"/g)).toHaveLength(1);
+    expect(verbose).toContain('Let me check the second audit file too.');
+    expect(verbose.match(/data-message-bubble="bot"/g)).toHaveLength(2);
   });
 
   it('derives trusted live status labels from active tools rather than pre-tool prose', () => {

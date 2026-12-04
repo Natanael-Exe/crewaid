@@ -150,11 +150,17 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
 
 ## Motion
 
-- Tokens: `--motion-fast` 120ms, `--motion-enter` 220ms, `--motion-exit` 160ms, eased with
-  `--motion-ease` (`cubic-bezier(0.2, 0.8, 0.2, 1)`).
+- Tokens: `--motion-fast` 120ms, `--motion-enter` 220ms, `--motion-send` 280ms, `--motion-exit`
+  160ms, eased with `--motion-ease` (`cubic-bezier(0.2, 0.8, 0.2, 1)`).
 - Hover states change instantly (`transition: none`); an eased hover fill reads as lag.
 - A working bot shows a shimmer across muted text (`.crewaid-shimmer`, `TextShimmer`), not a
-  spinner.
+  spinner. In the transcript that text sits in a typing bubble (`.crewaid-typing-bubble`) on the
+  bot-message surface, beside the bot's mascot, where the reply will appear.
+- New transcript rows enter once, never on history load: a reply settles in from its bottom-left
+  corner (`crewaid-message-in`, fade + 8px rise); a sent message rises out of the composer from its
+  bottom-right corner (`crewaid-send-in`, `--motion-send`).
+- When a new reply is taller than the view, following stops at its first line so it is read from
+  the top; the jump button offers the rest.
 - Respect both `prefers-reduced-motion` and the app's own `data-reduce-motion="true"`: turn the
   animation off and leave a readable still frame.
 
