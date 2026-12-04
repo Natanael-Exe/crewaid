@@ -1703,7 +1703,6 @@
   "skills.skillReviewState.updatedAs": "Оновлено до v{version}.",
   "skills.skillReviewState.skillApproved": "Навичку затверджено.",
   "visuals.loading": "Готуємо візуалізацію…",
-  "visuals.errorTitle": "Не вдалося показати візуалізацію",
   "visuals.viewChart": "Діаграма",
   "visuals.viewTable": "Таблиця",
   "visuals.viewMode": "Режим візуалізації",

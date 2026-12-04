@@ -1659,7 +1659,6 @@
   "skills.skillReviewState.updatedAs": "Oppdatert som v{version}.",
   "skills.skillReviewState.skillApproved": "Ferdigheten er godkjent.",
   "visuals.loading": "Forbereder visualisering…",
-  "visuals.errorTitle": "Kunne ikke vise visualiseringen",
   "visuals.viewChart": "Diagram",
   "visuals.viewTable": "Tabell",
   "visuals.viewMode": "Visningsmodus for visualisering",

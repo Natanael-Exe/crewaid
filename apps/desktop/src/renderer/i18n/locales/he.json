@@ -1681,7 +1681,6 @@
   "skills.skillReviewState.updatedAs": "עודכן כגרסה {version}.",
   "skills.skillReviewState.skillApproved": "המיומנות אושרה.",
   "visuals.loading": "מכין המחשה…",
-  "visuals.errorTitle": "לא ניתן להציג את ההמחשה",
   "visuals.viewChart": "תרשים",
   "visuals.viewTable": "טבלה",
   "visuals.viewMode": "מצב תצוגה חזותית",

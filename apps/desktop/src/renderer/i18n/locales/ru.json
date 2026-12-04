@@ -1703,7 +1703,6 @@
   "skills.skillReviewState.updatedAs": "Обновлено до v{version}.",
   "skills.skillReviewState.skillApproved": "Навык подтверждён.",
   "visuals.loading": "Готовим визуализацию…",
-  "visuals.errorTitle": "Не удалось показать визуализацию",
   "visuals.viewChart": "График",
   "visuals.viewTable": "Таблица",
   "visuals.viewMode": "Режим отображения",

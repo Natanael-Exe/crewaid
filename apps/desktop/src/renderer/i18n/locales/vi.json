@@ -1637,7 +1637,6 @@
   "skills.skillReviewState.updatedAs": "Đã cập nhật thành v{version}.",
   "skills.skillReviewState.skillApproved": "Đã phê duyệt kỹ năng.",
   "visuals.loading": "Đang chuẩn bị nội dung trực quan…",
-  "visuals.errorTitle": "Không thể hiển thị nội dung trực quan",
   "visuals.viewChart": "Biểu đồ",
   "visuals.viewTable": "Bảng",
   "visuals.viewMode": "Chế độ xem trực quan",

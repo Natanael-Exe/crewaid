@@ -1681,7 +1681,6 @@
   "skills.skillReviewState.updatedAs": "Actualizada como v{version}.",
   "skills.skillReviewState.skillApproved": "Habilidad aprobada.",
   "visuals.loading": "Preparando visualización…",
-  "visuals.errorTitle": "No se pudo mostrar la visualización",
   "visuals.viewChart": "Gráfico",
   "visuals.viewTable": "Tabla",
   "visuals.viewMode": "Modo de visualización",

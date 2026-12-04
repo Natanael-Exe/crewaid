@@ -1,4 +1,4 @@
-import { IconAlertCircle } from '@tabler/icons-react';
+import { IconChartBar } from '@tabler/icons-react';
 import { resolveVisualForRender, type VisualBlock } from '@crewaid/shared';
 import { useT } from '../../i18n/i18n';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
@@ -19,18 +19,6 @@ function partialTitle(input: unknown): string | undefined {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
   const title = (input as Record<string, unknown>)['title'];
   return typeof title === 'string' && title.trim() !== '' ? title.trim() : undefined;
-}
-
-function errorMessage(row: FoldedToolPart): string | undefined {
-  if (typeof row.detail === 'string' && row.detail.trim() !== '') return row.detail.trim();
-  const value = resultValue(row.output);
-  if (typeof value === 'string' && value.trim() !== '') return value.trim();
-  // TanStack's failure envelope, when a refused call reached us as a result.
-  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-    const error = (value as Record<string, unknown>)['error'];
-    if (typeof error === 'string' && error.trim() !== '') return error.trim();
-  }
-  return undefined;
 }
 
 function VisualBlockView({
@@ -113,21 +101,25 @@ export function VisualCard({
   const payload =
     status === 'ok' ? resolveVisualForRender(row.input, resultValue(row.output)) : null;
 
+  // Nothing drawable: the call never finished, or what came back cannot be
+  // drawn. Refusals never reach here (they are routine work, see
+  // `isUserOutput`), so this is a quiet note naming the visual, not an error
+  // with a reason the person cannot act on.
   if (payload === null) {
-    const detail = errorMessage(row);
+    const rawTitle = partialTitle(row.input);
+    const title = rawTitle === undefined ? undefined : cleanText(rawTitle);
     return (
-      <div
-        data-visual-card="error"
-        className="my-2 flex max-w-[640px] items-start gap-2.5 rounded-card border border-danger/25 bg-surface px-4 py-3 text-caption shadow-[var(--surface-shadow)]"
+      <p
+        data-visual-card="unavailable"
+        className="my-2 flex max-w-[640px] items-center gap-2 text-caption text-muted"
       >
-        <IconAlertCircle aria-hidden className="mt-0.5 size-4 shrink-0 text-danger" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="font-medium text-foreground">{t('visuals.errorTitle')}</span>
-          {detail !== undefined ? (
-            <span className="break-words text-muted">{cleanText(detail)}</span>
-          ) : null}
-        </div>
-      </div>
+        <IconChartBar aria-hidden className="size-4 shrink-0" stroke={1.75} />
+        <span className="min-w-0 truncate">
+          {title === undefined
+            ? t('visuals.unavailable')
+            : t('visuals.unavailableTitled', { title })}
+        </span>
+      </p>
     );
   }
 

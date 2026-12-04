@@ -1659,7 +1659,6 @@
   "skills.skillReviewState.updatedAs": "Päivitetty versiona v{version}.",
   "skills.skillReviewState.skillApproved": "Taito hyväksytty.",
   "visuals.loading": "Valmistellaan visualisointia…",
-  "visuals.errorTitle": "Visualisointia ei voitu näyttää",
   "visuals.viewChart": "Kaavio",
   "visuals.viewTable": "Taulukko",
   "visuals.viewMode": "Visualisoinnin näkymätila",

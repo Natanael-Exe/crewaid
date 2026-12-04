@@ -1659,7 +1659,6 @@
   "skills.skillReviewState.updatedAs": "Uppdaterad som v{version}.",
   "skills.skillReviewState.skillApproved": "Färdigheten är godkänd.",
   "visuals.loading": "Förbereder visualisering…",
-  "visuals.errorTitle": "Kunde inte visa visualiseringen",
   "visuals.viewChart": "Diagram",
   "visuals.viewTable": "Tabell",
   "visuals.viewMode": "Visningsläge för visualisering",

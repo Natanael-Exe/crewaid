@@ -1,6 +1,7 @@
 export const visuals = {
   'visuals.loading': 'Preparing visual…',
-  'visuals.errorTitle': 'Could not display visual',
+  'visuals.unavailable': 'This visual couldn’t be shown.',
+  'visuals.unavailableTitled': '“{title}” couldn’t be shown.',
   'visuals.viewChart': 'Chart',
   'visuals.viewTable': 'Table',
   'visuals.viewMode': 'Visual view mode',

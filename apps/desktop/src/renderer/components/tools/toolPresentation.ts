@@ -402,7 +402,14 @@ export function isResourceAction(name: string): boolean {
 export function isUserOutput(row: FoldedToolPart, context?: PartRenderContext): boolean {
   if (row.toolName === 'read_template') return true;
   if (row.toolName === 'preview_email') return true;
-  if (row.toolName === 'present_visual') return true;
+  // A rejected visual is a step the bot recovers from: it is told why and
+  // retries or answers in text. The person can do nothing with the reason, so
+  // only a visual that was (or is being) shown is theirs; a refusal joins the
+  // routine work log, hidden unless they asked to see the bot's actions.
+  if (row.toolName === 'present_visual') {
+    const status = displayStatus(row, context);
+    return status !== 'error' && status !== 'denied';
+  }
   const { kind } = toolPresentation(row.toolName, context);
   return kind === 'connection' && isResourceAction(row.toolName);
 }

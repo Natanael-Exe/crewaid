@@ -1681,7 +1681,6 @@
   "skills.skillReviewState.updatedAs": "Mise à jour en v{version}.",
   "skills.skillReviewState.skillApproved": "Compétence validée.",
   "visuals.loading": "Préparation du visuel…",
-  "visuals.errorTitle": "Impossible d'afficher le visuel",
   "visuals.viewChart": "Graphique",
   "visuals.viewTable": "Tableau",
   "visuals.viewMode": "Mode d'affichage du visuel",
