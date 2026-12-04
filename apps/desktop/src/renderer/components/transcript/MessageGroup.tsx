@@ -425,6 +425,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   return (
     <div
       data-motion-message={msg.id}
+      data-message-author={msg.author}
       className={`flex flex-col gap-1.5 ${
         skippable ? '-mb-4 pb-4 [contain-intrinsic-size:auto_6rem] [content-visibility:auto]' : ''
       }`}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import type { TurnActivity } from '../../state/chatReducer';
 import {
   distanceFromBottom,
+  followTarget,
   followsAfterScroll,
   nearOlderHistory,
   showsJumpButton,
@@ -13,6 +14,9 @@ import {
   type EntranceHistory,
 } from '../../styles/messageEntrance';
 import type { PendingVoiceNote } from '../../voice/useVoiceOutbox';
+
+/** The row entrances in room.css: a sent message rises from the composer, a reply settles in. */
+const ENTRANCE_ANIMATIONS: ReadonlySet<string> = new Set(['crewaid-message-in', 'crewaid-send-in']);
 
 /** How long a jumped-to message stays highlighted before fading. */
 const FOCUS_MARK_MS = 2400;
@@ -82,6 +86,9 @@ export function useTranscriptScroll({
   const lastScrollTop = useRef(0);
   // Suppresses user-scroll detection while a smooth programmatic jump animates.
   const jumping = useRef(false);
+  // The newest bot row that arrived while following; the follow holds at its
+  // first line once it outgrows the view (see `followTarget`).
+  const readingAnchor = useRef<string | null>(null);
 
   // Highlight timers outlive the focus effect because `onFocused` clears `focusMessageId` immediately.
   const unmarkTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
@@ -113,20 +120,83 @@ export function useTranscriptScroll({
   const pinToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el === null) return;
-    el.scrollTop = el.scrollHeight;
+    const anchorId = readingAnchor.current;
+    const row =
+      anchorId === null
+        ? null
+        : (contentRef.current?.querySelector<HTMLElement>(
+            `[data-motion-message="${CSS.escape(anchorId)}"]`,
+          ) ?? null);
+    const replyTop =
+      row === null
+        ? null
+        : row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    const target = followTarget(el, replyTop);
+    el.scrollTop = target.top;
     lastScrollTop.current = el.scrollTop;
-    setDistance(0);
+    if (target.holds) {
+      following.current = false;
+      readingAnchor.current = null;
+      setDistance(distanceFromBottom(el));
+    } else {
+      setDistance(0);
+    }
   }, []);
 
   const jumpToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = scrollRef.current;
     if (el === null) return;
     following.current = true;
+    readingAnchor.current = null;
     if (behavior === 'smooth') jumping.current = true;
     el.scrollTo({ top: el.scrollHeight, behavior });
     lastScrollTop.current = el.scrollTop;
     setDistance(0);
   }, []);
+
+  // Runs before the pin below so a reply that lands in one piece is anchored
+  // in the same commit, instead of being pinned to its end and pulled back.
+  // A new message from the person always returns the view to the tail; a new
+  // bot row becomes the reading anchor while the view is following.
+  // Rows also animate in once after initial hydration unless motion is reduced.
+  const entranceHistory = useRef<EntranceHistory | null>(null);
+  useLayoutEffect(() => {
+    if (!historyLoaded) return;
+    const entering = enteringMessageIds(entranceHistory.current, botId, messages, historyLoaded);
+    entranceHistory.current = rememberMessages(botId, messages);
+    if (entering.length === 0) return;
+    const byId = new Map(messages.map((message) => [message.id, message]));
+    for (const id of entering) {
+      const author = byId.get(id)?.author;
+      if (author === 'USER') {
+        following.current = true;
+        readingAnchor.current = null;
+      } else if (author === 'BOT' && following.current) {
+        readingAnchor.current = id;
+      }
+    }
+    if (
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+      document.documentElement.dataset['reduceMotion'] === 'true'
+    )
+      return;
+    for (const id of entering) {
+      const row = contentRef.current?.querySelector<HTMLElement>(
+        `[data-motion-message="${CSS.escape(id)}"]`,
+      );
+      if (row === null || row === undefined) continue;
+      row.dataset['messageEnter'] = 'true';
+      const finish = (event: AnimationEvent) => {
+        // Ignore child animations (mascots/spinners); only the row's entrance clears the flag.
+        if (event.target !== row || !ENTRANCE_ANIMATIONS.has(event.animationName)) return;
+        delete row.dataset['messageEnter'];
+        row.removeEventListener('animationend', finish);
+        row.removeEventListener('animationcancel', finish);
+      };
+      row.addEventListener('animationend', finish);
+      row.addEventListener('animationcancel', finish);
+    }
+  }, [botId, historyLoaded, messages]);
 
   // Layout effect so streamed tokens and new tail prompts paint already pinned.
   useLayoutEffect(() => {
@@ -248,39 +318,10 @@ export function useTranscriptScroll({
     const el = scrollRef.current;
     if (el === null) return;
     following.current = true;
+    readingAnchor.current = null;
     pinToBottom();
     if (messages.length > 0) landedFor.current = botId;
   }, [botId, messages, pinToBottom]);
-
-  // Animate newly arriving rows once after initial hydration unless motion is reduced.
-  const entranceHistory = useRef<EntranceHistory | null>(null);
-  useLayoutEffect(() => {
-    if (!historyLoaded) return;
-    const entering = enteringMessageIds(entranceHistory.current, botId, messages, historyLoaded);
-    entranceHistory.current = rememberMessages(botId, messages);
-    if (
-      entering.length === 0 ||
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
-      document.documentElement.dataset['reduceMotion'] === 'true'
-    )
-      return;
-    for (const id of entering) {
-      const row = contentRef.current?.querySelector<HTMLElement>(
-        `[data-motion-message="${CSS.escape(id)}"]`,
-      );
-      if (row === null || row === undefined) continue;
-      row.dataset['messageEnter'] = 'true';
-      const finish = (event: AnimationEvent) => {
-        // Ignore child animations (mascots/spinners); only the row's entrance clears the flag.
-        if (event.target !== row || event.animationName !== 'crewaid-message-in') return;
-        delete row.dataset['messageEnter'];
-        row.removeEventListener('animationend', finish);
-        row.removeEventListener('animationcancel', finish);
-      };
-      row.addEventListener('animationend', finish);
-      row.addEventListener('animationcancel', finish);
-    }
-  }, [botId, historyLoaded, messages]);
 
   const handleScroll = (event: { currentTarget: HTMLDivElement }) => {
     const el = event.currentTarget;

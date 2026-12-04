@@ -530,8 +530,30 @@
   color: inherit;
   text-decoration: underline;
 }
+/* A reply settles into the bot's lane; a sent message rises out of the
+   composer into its place on the right. Each grows from the corner it is
+   anchored to, so the motion points at where the message came from. */
 [data-transcript-content] > [data-message-enter] {
+  transform-origin: left bottom;
   animation: crewaid-message-in var(--motion-enter) var(--motion-ease);
+}
+/* The working row is a typing bubble: the bot's own surface, in the place
+   the reply will take, entering the way a reply does. */
+.crewaid-typing {
+  transform-origin: left bottom;
+  animation: crewaid-message-in var(--motion-enter) var(--motion-ease);
+}
+.crewaid-typing-bubble {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 14px;
+  border-radius: var(--radius-message);
+  background: var(--message-bot);
+  box-shadow: 0 1px 3px oklch(21.5% 0.044 290 / 0.05);
+}
+[data-transcript-content] > [data-message-enter][data-message-author='USER'] {
+  transform-origin: right bottom;
+  animation: crewaid-send-in var(--motion-send) var(--motion-ease);
 }
 .crewaid-transcript-footer {
   --transcript-gutter: 24px;
@@ -882,7 +904,20 @@
 @keyframes crewaid-message-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes crewaid-send-in {
+  from {
+    opacity: 0.4;
+    transform: translateY(28px) scale(0.94);
+  }
+  60% {
+    opacity: 1;
   }
   to {
     opacity: 1;
