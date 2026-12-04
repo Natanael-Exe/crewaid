@@ -226,26 +226,46 @@ export class BotMessageDeliveryService {
     // cheaper fact first, and before anything is written, because the point
     // is to not start the turn that would spend the next tokens.
     const budget = effectiveTokenBudget(this.limits.maxTokens, undefined);
+    let deliveryKey = job.deliveryKey ?? null;
+    let expectReply = job.expectReply ?? true;
+    let reachedBudget: { spent: number; budget: number } | undefined;
     if (!wrapUpHop && budget > 0) {
       const spent = await this.budget.spentTokens(job.userId, job.chainId);
       if (!isWithinTokenBudget(spent, budget)) {
-        context.info('interbot.delivery.dropped', {
-          reason: 'token-budget',
-          spent,
-          budget,
-        });
-        const notice = tokenBudgetNotice(spent, budget);
-        await this.notice.post(sender.id, job.chainId, notice);
-        await this.notice.post(receiver.id, job.chainId, notice);
-        await this.notice.notifyModel?.({
-          userId: job.userId,
-          botId: sender.id,
-          chainId: job.chainId,
-          hopCount: job.hopCount,
-          content: notice,
-          wake: job.expectReply !== false,
-        });
-        return { kind: 'token-budget', spent, budget };
+        if (
+          job.returnTriggerId !== undefined &&
+          (await this.budget.isDirectReturn(
+            job.userId,
+            job.chainId,
+            job.returnTriggerId,
+            sender.id,
+            receiver.id,
+          ))
+        ) {
+          // One durable closeout per incoming request, even if separate calls
+          // or retries attempt to return different text.
+          expectReply = false;
+          deliveryKey = `closeout:${job.returnTriggerId}`;
+          reachedBudget = { spent, budget };
+        } else {
+          context.info('interbot.delivery.dropped', {
+            reason: 'token-budget',
+            spent,
+            budget,
+          });
+          const notice = tokenBudgetNotice(spent, budget);
+          await this.notice.post(sender.id, job.chainId, notice);
+          await this.notice.post(receiver.id, job.chainId, notice);
+          await this.notice.notifyModel?.({
+            userId: job.userId,
+            botId: sender.id,
+            chainId: job.chainId,
+            hopCount: job.hopCount,
+            content: notice,
+            wake: false,
+          });
+          return { kind: 'token-budget', spent, budget };
+        }
       }
     }
 
@@ -269,8 +289,8 @@ export class BotMessageDeliveryService {
         content: job.content,
         chainId: job.chainId,
         hopCount: job.hopCount,
-        expectReply: job.expectReply ?? true,
-        deliveryKey: job.deliveryKey ?? null,
+        expectReply,
+        deliveryKey,
         taskId,
         routineId,
         goalId,
@@ -307,7 +327,15 @@ export class BotMessageDeliveryService {
     // way, which is what the receipt promises.
     await this.notice.post(sender.id, job.chainId, deliveryReceiptNotice(receiver.name));
 
-    const expectReply = job.expectReply ?? true;
+    if (reachedBudget !== undefined) {
+      const total = reachedBudget.spent.toLocaleString('en-US');
+      const limit = reachedBudget.budget.toLocaleString('en-US');
+      await this.notice.post(
+        receiver.id,
+        job.chainId,
+        `${sender.name}'s closeout was delivered above. The chain reached its token budget (${total} of ${limit}, CHAIN_MAX_TOKENS), so no follow-up turn started.`,
+      );
+    }
     context.info(expectReply ? 'interbot.delivery.delivered' : 'interbot.delivery.fyi', {
       fromBotId: sender.id,
       hopCount: job.hopCount,

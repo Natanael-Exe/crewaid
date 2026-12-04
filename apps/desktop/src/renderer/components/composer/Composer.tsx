@@ -97,6 +97,7 @@ export function Composer({
   onRemovePending,
   onRetryPending,
   onModelChanged,
+  onOpenModels,
   tools,
   bots,
   catalogVersion,
@@ -137,6 +138,7 @@ export function Composer({
   onRetryPending: (localId: string) => void;
   /** The picker already wrote `Bot.modelId`; the shell re-reads the row. */
   onModelChanged?: (() => void) | undefined;
+  onOpenModels?: (() => void) | undefined;
   /**
    * The orchestrator's tool directory (GET /tools), for the `/` palette.
    * Optional so the composer degrades to a plain text box when the directory
@@ -594,6 +596,7 @@ export function Composer({
                 botModelId={botModelId}
                 catalogVersion={catalogVersion}
                 onModelChange={handleModelChange}
+                onOpenModels={onOpenModels}
               />
               <DictationButton voice={voice} capture={capture} />
               {recordingMessage ? (

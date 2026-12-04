@@ -11,6 +11,7 @@ import type { CreateRoutineBody, UpdateRoutineBody } from '@crewaid/shared';
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { USER_PREFERENCES_SELECT, userPreferences } from '../providers/user-preferences.js';
+import { runStatusOfTurn } from './routine-runner.service.js';
 import { parseRoutineSchedule, routineEndDate, RoutineScheduleError } from './routine-schedule.js';
 import {
   ROUTINE_SCHEDULER,
@@ -75,6 +76,64 @@ export class RoutinesService {
       where: { bot: { userId } },
       orderBy: [{ botId: 'asc' }, { name: 'asc' }, { id: 'asc' }],
     });
+  }
+
+  async listWithHistory(userId: string) {
+    const routines = await this.prisma.routine.findMany({
+      where: { bot: { userId } },
+      orderBy: [{ botId: 'asc' }, { name: 'asc' }, { id: 'asc' }],
+      include: {
+        recentRuns: {
+          orderBy: [{ startedAt: 'desc' }, { jobId: 'desc' }],
+          take: 5,
+          select: {
+            jobId: true,
+            source: true,
+            startedAt: true,
+            status: true,
+            messageId: true,
+            silent: true,
+          },
+        },
+      },
+    });
+    const triggerIds = routines.flatMap(({ recentRuns }) =>
+      recentRuns.flatMap(({ messageId }) => (messageId === null ? [] : [messageId])),
+    );
+    const turns =
+      triggerIds.length === 0
+        ? []
+        : await this.prisma.agentTurn.findMany({
+            where: { bot: { userId }, triggerMessageId: { in: triggerIds } },
+            orderBy: { sequence: 'desc' },
+            select: { triggerMessageId: true, status: true, inputTokens: true, outputTokens: true },
+          });
+    const byTrigger = new Map<string, typeof turns>();
+    for (const turn of turns) {
+      const group = byTrigger.get(turn.triggerMessageId) ?? [];
+      group.push(turn);
+      byTrigger.set(turn.triggerMessageId, group);
+    }
+    return routines.map(({ recentRuns, ...routine }) => ({
+      ...routine,
+      recentRuns: recentRuns.map((run) => {
+        const group = run.messageId === null ? [] : (byTrigger.get(run.messageId) ?? []);
+        const latest = group[0];
+        const status =
+          (run.status === 'RUNNING' || run.status === 'PENDING') && latest !== undefined
+            ? runStatusOfTurn(latest.status)
+            : run.status;
+        return {
+          ...run,
+          status,
+          usage: {
+            turns: group.length,
+            inputTokens: group.reduce((total, turn) => total + turn.inputTokens, 0),
+            outputTokens: group.reduce((total, turn) => total + turn.outputTokens, 0),
+          },
+        };
+      }),
+    }));
   }
 
   /**

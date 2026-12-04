@@ -95,6 +95,28 @@ export class ChainBudgetService {
     return seen > 0;
   };
 
+  /** Only the sender of the delegation that started this turn can receive its closeout. */
+  async isDirectReturn(
+    userId: string,
+    chainId: string,
+    triggerMessageId: string,
+    fromBotId: string,
+    toBotId: string,
+  ): Promise<boolean> {
+    const trigger = await this.prisma.message.findFirst({
+      where: {
+        id: triggerMessageId,
+        author: 'BOT',
+        chainId,
+        fromBotId: toBotId,
+        expectReply: true,
+        conversation: { botId: fromBotId, bot: { userId } },
+      },
+      select: { id: true },
+    });
+    return trigger !== null;
+  }
+
   spentTokens = async (userId: string, chainId: string): Promise<number> => {
     // A chain's runs are the ones its messages triggered: the message that
     // began it (whose id is the chain's), and every delivery carrying it.

@@ -438,6 +438,7 @@ ${path}
           spentTokens: () => Promise.resolve(0),
           sendsBetween: () => Promise.resolve(0),
           participatedInChain: () => Promise.resolve(false),
+          isDirectReturn: async () => false,
         },
         limits: { maxHops: 0, maxTokens: 0, maxRepeatSends: 0 },
         tasks: app.get(TaskContext),

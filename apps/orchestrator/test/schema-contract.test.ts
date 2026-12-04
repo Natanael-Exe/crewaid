@@ -652,6 +652,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     // D-133: the goal a routine works toward.
     'goalId',
   ],
+  RoutineRun: ['routineId', 'jobId', 'source', 'startedAt', 'status', 'messageId', 'silent'],
 
   // ── Work (D-133, PRD §3.1) ────────────────────────────────────────────────
   Project: [
@@ -742,6 +743,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'messageId',
     'url',
     'sourcePath',
+    'fileFingerprint',
     'taskId',
     'goalId',
     'projectId',
@@ -980,6 +982,7 @@ const EXPECTED_ENUMS: Record<string, readonly string[]> = {
   RunStatus: ['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED'],
   // D-125 — `Routine.origin`.
   RoutineOrigin: ['OPERATOR', 'BOT'],
+  RoutineRunSource: ['MANUAL', 'SCHEDULED', 'UNKNOWN'],
   McpBackend: ['DIRECT', 'COMPOSIO'],
   PluginAccessMode: ['SELECTED', 'ALL'],
   McpTransport: ['HTTP', 'SSE'],

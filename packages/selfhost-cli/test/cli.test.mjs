@@ -6,6 +6,7 @@ import {
   installConflict,
   parseArgs,
   readiness,
+  sandboxCpus,
   updateEnvironment,
 } from '../src/cli.mjs';
 import { parseEnv, renderEnv, setEnvValue } from '../src/env.mjs';
@@ -76,6 +77,52 @@ test('each way of reaching the server gets its address, bind and profile', () =>
   assert.equal(domain.COMPOSE_PROFILES, 'https');
   assert.throws(() => addressPlan({ mode: 'domain', port: 3000 }), /--domain/);
   assert.throws(() => addressPlan({ mode: 'lan', port: 3000, lan: null }), /local network address/);
+});
+
+test('upgrade uses the Docker quota only when the operator has not set one', () => {
+  const legacy = renderEnv({ CREWAID_VERSION: '0.1.13' });
+  assert.equal(parseEnv(updateEnvironment(legacy, '0.1.14', '1')).SANDBOX_CPUS, '1');
+  const configured = setEnvValue(legacy, 'SANDBOX_CPUS', '3');
+  assert.equal(parseEnv(updateEnvironment(configured, '0.1.14', '2')).SANDBOX_CPUS, '3');
+});
+
+test('LAN mode can advertise the forwarded address without changing the bind or port', () => {
+  assert.deepEqual(
+    addressPlan({
+      mode: 'lan',
+      port: 3100,
+      lan: '10.0.0.4',
+      advertised: 'http://192.0.2.10:8443/',
+    }),
+    {
+      BETTER_AUTH_URL: 'http://192.0.2.10:8443',
+      CREWAID_BIND: '0.0.0.0',
+      CREWAID_PORT: '3100',
+    },
+  );
+  for (const advertised of [
+    'crewaid.example',
+    'https://example.com',
+    'http://example.com/a',
+    'http://u:p@example.com',
+    'http://example.com?x=y',
+  ]) {
+    assert.throws(() => addressPlan({ mode: 'lan', port: 3000, advertised }), /HTTP origin/);
+  }
+  assert.throws(
+    () => addressPlan({ mode: 'local', port: 3000, advertised: 'http://192.0.2.10' }),
+    /--mode lan/,
+  );
+});
+
+test('sandbox CPU quotas fit the Docker daemon', () => {
+  assert.equal(sandboxCpus('1'), '1');
+  assert.equal(sandboxCpus('2'), '2');
+  assert.equal(sandboxCpus('8'), '2');
+  assert.equal(sandboxCpus('4', '3.5'), '3.5');
+  assert.throws(() => sandboxCpus('2', '4'), /between 1 and 2/);
+  assert.throws(() => sandboxCpus('8', '5'), /between 1 and 4/);
+  assert.throws(() => sandboxCpus(''), /determine.+CPU count/);
 });
 
 test('the computers’ network avoids every range Docker already uses', () => {

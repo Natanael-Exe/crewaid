@@ -21,6 +21,9 @@ import { UNCLAIMED_TTL_MS } from './attachments.config.js';
 import { DiskArtifactStore } from './disk-artifact-store.js';
 import { AttachmentReaperService } from './reaper.service.js';
 
+export const WORD_DOCUMENT_MIME =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
 /** TTL fence; expired uploads are reaped, and M8 may move the scheduler. */
 export { UNCLAIMED_TTL_MS };
 
@@ -87,6 +90,7 @@ export class AttachmentsService {
     'image/webp',
     'image/gif',
     'application/zip',
+    WORD_DOCUMENT_MIME,
     // Screen-recording evidence arrives through attach_file as an mp4/webm;
     // both play in the desktop's inline preview, so there is no reason to
     // force an operator to download a file to watch it.
@@ -134,6 +138,15 @@ export class AttachmentsService {
     const mimeType = baseMimeType(file.mimetype);
     if (!AttachmentsService.ALLOWED_MIME.has(mimeType)) {
       throw new BadRequestException(`Unsupported media type: ${mimeType}`);
+    }
+
+    if (
+      mimeType === WORD_DOCUMENT_MIME &&
+      (path.extname(file.originalname ?? '').toLowerCase() !== '.docx' ||
+        buffer.length < 4 ||
+        buffer.readUInt32LE(0) !== 0x04034b50)
+    ) {
+      throw new BadRequestException('Expected a .docx ZIP package');
     }
 
     // Judge capacity against live data — reap expired

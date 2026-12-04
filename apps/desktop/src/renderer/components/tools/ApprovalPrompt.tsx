@@ -184,9 +184,17 @@ export function ApprovalPrompt({
         ) : approval.binding.effect === 'unknown' ? (
           <p className="mt-1 text-caption text-muted">{t('tools.approval.unknownEffect')}</p>
         ) : null}
+        {ask.effect ? (
+          <p className="mt-1 break-words text-caption text-muted">{ask.effect}</p>
+        ) : null}
         {resource !== undefined ||
         ask.detail === null ||
-        (presentation.kind === 'connection' && fields.length > 0) ? null : (
+        (presentation.kind === 'connection' && fields.length > 0) ? null : approval.toolName ===
+          'shell' ? (
+          <pre className="crewaid-code mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words text-footnote">
+            {ask.detail}
+          </pre>
+        ) : (
           <div
             className={`mt-1 flex flex-wrap items-center gap-1.5 break-words text-footnote opacity-70 ${ask.detailIsCode ? 'crewaid-code font-mono' : ''}`}
           >

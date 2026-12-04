@@ -197,9 +197,17 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const routine = await makeRoutine(bot.id, { prompt: 'summarise overnight email' });
       const before = new Date();
 
-      const outcome = await runner.run(routine.id);
+      const outcome = await runner.run(routine.id, { jobId: 'manual-test', source: 'MANUAL' });
 
       expect(outcome).toEqual({ kind: 'ran', status: 'SUCCEEDED' });
+      expect(await prisma.routineRun.findFirst({ where: { routineId: routine.id } })).toMatchObject(
+        {
+          jobId: 'manual-test',
+          source: 'MANUAL',
+          status: 'SUCCEEDED',
+          messageId: expect.any(String),
+        },
+      );
       const rows = await prisma.message.findMany({
         where: { conversation: { botId: bot.id } },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -250,9 +258,21 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         );
         const starts = watchStarts();
 
-        const outcome = await runner.run(routine.id);
+        const outcome = await runner.run(routine.id, {
+          jobId: 'scheduled-test',
+          source: 'SCHEDULED',
+        });
 
         expect(outcome).toEqual({ kind: 'ran', status: 'SUCCEEDED', silent: true });
+        expect(
+          await prisma.routineRun.findFirst({ where: { routineId: routine.id } }),
+        ).toMatchObject({
+          jobId: 'scheduled-test',
+          source: 'SCHEDULED',
+          status: 'SUCCEEDED',
+          messageId: null,
+          silent: true,
+        });
         expect(starts).not.toHaveBeenCalled();
         expect(await prisma.message.count({ where: { conversation: { botId: bot.id } } })).toBe(0);
         expect(createdFrames).toEqual([]);

@@ -549,6 +549,24 @@ export const RoutineSchema = z
     enabled: z.boolean(),
     lastRunAt: DateTimeSchema.nullable(),
     lastStatus: RunStatusSchema.nullable(),
+    nextRunAt: DateTimeSchema.nullable().optional(),
+    recentRuns: z
+      .array(
+        z.object({
+          jobId: z.string(),
+          source: z.enum(['MANUAL', 'SCHEDULED', 'UNKNOWN']),
+          startedAt: DateTimeSchema,
+          status: RunStatusSchema,
+          messageId: CuidSchema.nullable(),
+          silent: z.boolean(),
+          usage: z.object({
+            turns: z.number().int().nonnegative(),
+            inputTokens: z.number().int().nonnegative(),
+            outputTokens: z.number().int().nonnegative(),
+          }),
+        }),
+      )
+      .optional(),
     origin: RoutineOriginSchema,
     /** The goal this routine works toward. Defaulted for older servers. */
     goalId: CuidSchema.nullable().default(null),

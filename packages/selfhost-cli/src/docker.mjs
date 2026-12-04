@@ -26,14 +26,15 @@ export function attached(command, args, options = {}) {
  * so `docker compose up -d` run by hand there does exactly what this does.
  */
 export function compose(dir, args) {
-  return attached('docker', [
-    'compose',
-    '--project-directory',
-    dir,
-    '-f',
-    `${dir}/compose.yml`,
-    ...args,
-  ]);
+  return attached('docker', composeArgs(dir, args));
+}
+
+export function captureCompose(dir, args) {
+  return capture('docker', composeArgs(dir, args));
+}
+
+function composeArgs(dir, args) {
+  return ['compose', '--project-directory', dir, '-f', `${dir}/compose.yml`, ...args];
 }
 
 /** What Docker and Compose report, or why there is nothing to talk to. */

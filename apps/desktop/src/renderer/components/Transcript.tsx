@@ -107,6 +107,7 @@ export interface TranscriptProps {
   pending: PendingAttachment[];
   onSend: (text: string, attachmentIds: string[]) => void;
   onModelChanged?: (() => void) | undefined;
+  onOpenModels?: (() => void) | undefined;
   onStop: () => void;
   onNewTopic?: (() => void) | undefined;
   error?: { message: string; explanation?: ProviderExplanation | undefined } | null;
@@ -147,6 +148,7 @@ export function Transcript({
   pending,
   onSend,
   onModelChanged,
+  onOpenModels,
   onStop,
   onNewTopic,
   error,
@@ -527,6 +529,7 @@ export function Transcript({
             pending={pending}
             onSend={onSend}
             onModelChanged={onModelChanged}
+            onOpenModels={onOpenModels}
             onStop={onStop}
             onNewTopic={onNewTopic}
             onFiles={onFiles}

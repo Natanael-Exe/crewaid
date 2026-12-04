@@ -257,6 +257,7 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
         spentTokens: async () => 0,
         sendsBetween: async () => 0,
         participatedInChain: async () => false,
+        isDirectReturn: async () => false,
       },
       limits: readChainLimits({}),
       tasks: {

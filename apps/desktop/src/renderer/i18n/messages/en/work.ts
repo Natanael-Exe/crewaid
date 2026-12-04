@@ -251,6 +251,8 @@ export const work = {
   'work.deliverables.count': { one: '{count} deliverable', other: '{count} deliverables' },
   'work.seeAllCount': 'See all {count}',
   'work.goal.routines': { one: '{count} routine', other: '{count} routines' },
+  'work.goal.usageScope':
+    'Model token counts for turns linked to this goal. Provider billing may differ.',
   'work.goal.used': '· used {usage}',
   'work.search.nothingFound': 'Nothing found for “{query}”.',
   'work.card.olderOpen': '+{count} older open',

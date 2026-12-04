@@ -577,6 +577,7 @@ model Message {
   // D-136: the routine that posted this message; rule 3 files under its goal.
   routineId      String?
   routine        Routine?      @relation(fields: [routineId], references: [id], onDelete: SetNull)
+  routineRuns    RoutineRun[]
   // D-250: the goal propagated across inter-bot delegations so routine/goal deliverables file cleanly.
   goalId         String?
   goal           Goal?         @relation(fields: [goalId], references: [id], onDelete: SetNull)
@@ -1234,8 +1235,31 @@ model Routine {
   goalId           String?
   goal             Goal?         @relation(fields: [goalId], references: [id], onDelete: SetNull)
   messages         Message[]
+  recentRuns       RoutineRun[]
 
   @@index([goalId])
+}
+
+model RoutineRun {
+  routineId  String
+  routine    Routine           @relation(fields: [routineId], references: [id], onDelete: Cascade)
+  jobId      String
+  source     RoutineRunSource
+  startedAt  DateTime
+  status     RunStatus
+  messageId  String?
+  message    Message?          @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  silent     Boolean           @default(false)
+
+  @@id([routineId, jobId])
+  @@index([routineId, startedAt])
+  @@index([messageId])
+}
+
+enum RoutineRunSource {
+  MANUAL
+  SCHEDULED
+  UNKNOWN
 }
 
 /// D-125 — the provenance of a `Routine`.
@@ -1804,6 +1828,7 @@ model Deliverable {
   message        Message?               @relation(fields: [messageId], references: [id], onDelete: SetNull)
   url            String?
   sourcePath     String? // where in the workspace the file was attached from
+  fileFingerprint String? // SHA-256 of bytes published by a bot
   taskId         String?
   task           Task?                  @relation(fields: [taskId], references: [id], onDelete: SetNull)
   goalId         String?

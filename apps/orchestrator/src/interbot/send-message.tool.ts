@@ -60,6 +60,13 @@ export interface ChainBudgetPort {
     toBotId: string,
   ): Promise<number>;
   participatedInChain(userId: string, chainId: string, botId: string): Promise<boolean>;
+  isDirectReturn(
+    userId: string,
+    chainId: string,
+    triggerMessageId: string,
+    fromBotId: string,
+    toBotId: string,
+  ): Promise<boolean>;
 }
 
 /**
@@ -288,6 +295,7 @@ export function sendMessageTool(deps: {
 
             const position = nextHop(context.trigger);
             const expectReply = input.expectReply ?? true;
+            let closeoutOnly = false;
 
             // Chain lifecycle gate: block new hops on STOPPED/CLOSED chains and
             // block new delegations while a chain is WRAPPING_UP.
@@ -402,13 +410,30 @@ export function sendMessageTool(deps: {
             if (!wrapUpHop && budget > 0) {
               const spent = await deps.budget.spentTokens(context.userId, position.chainId);
               if (!isWithinTokenBudget(spent, budget)) {
+                closeoutOnly =
+                  context.trigger.hopCount > 0 &&
+                  (await deps.budget.isDirectReturn(
+                    context.userId,
+                    position.chainId,
+                    context.trigger.id,
+                    context.botId,
+                    resolved.peer.id,
+                  )) === true;
+              }
+              if (!isWithinTokenBudget(spent, budget) && !closeoutOnly) {
                 if (!announced) {
                   announced = true;
-                  await deps.notice.post(
-                    context.botId,
-                    position.chainId,
-                    tokenBudgetNotice(spent, budget),
-                  );
+                  const notice = tokenBudgetNotice(spent, budget);
+                  await deps.notice.post(context.botId, position.chainId, notice);
+                  if (
+                    await deps.budget.participatedInChain(
+                      context.userId,
+                      position.chainId,
+                      resolved.peer.id,
+                    )
+                  ) {
+                    await deps.notice.post(resolved.peer.id, position.chainId, notice);
+                  }
                 }
                 return (
                   `This conversation between bots has spent its token budget ` +
@@ -483,7 +508,9 @@ export function sendMessageTool(deps: {
               options?.toolCallId !== undefined && options.toolCallId !== ''
                 ? options.toolCallId
                 : `call-${callSeq}`;
-            const deliveryKey = `${context.trigger.id}:${context.botId}:${resolved.peer.id}:${callToken}`;
+            const deliveryKey = closeoutOnly
+              ? `closeout:${context.trigger.id}`
+              : `${context.trigger.id}:${context.botId}:${resolved.peer.id}:${callToken}`;
 
             await deps.queue.enqueue({
               userId: context.userId,
@@ -496,7 +523,8 @@ export function sendMessageTool(deps: {
               chainId: position.chainId,
               hopCount: position.hopCount,
               deliveryKey,
-              ...(input.expectReply === false ? { expectReply: false } : {}),
+              ...(context.trigger.hopCount > 0 && { returnTriggerId: context.trigger.id }),
+              ...((closeoutOnly || !expectReply) && { expectReply: false }),
               ...(deps.tasks !== undefined && { taskId }),
               ...(routineId !== null && { routineId }),
               ...(goalId !== null && { goalId }),
@@ -510,6 +538,9 @@ export function sendMessageTool(deps: {
               expectReply,
             });
 
+            if (closeoutOnly) {
+              return `Closeout queued for ${resolved.peer.name}. It will appear in their chat without starting another turn because the chain has reached its token budget.`;
+            }
             return expectReply
               ? `Message queued for ${resolved.peer.name}. It will reply in its own time.`
               : `FYI note queued for ${resolved.peer.name} (no reply requested).`;

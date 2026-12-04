@@ -94,6 +94,7 @@ services:
       SANDBOX_SUPERVISOR_PORT: '7300'
       SANDBOX_IMAGE: ghcr.io/natanael-exe/crewaid-sandbox:${CREWAID_VERSION}
       SANDBOX_NETWORK: crewaid-sandboxes
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-2}
       # Nothing is published: the orchestrator reaches a computer's screen,
       # DevTools and bridge at the computer's own address on the sandbox
       # network, which it joins below — the one address the fence lets in.
@@ -154,6 +155,7 @@ services:
       # Must match the supervisor's: it refuses any other image or network.
       SANDBOX_IMAGE: ghcr.io/natanael-exe/crewaid-sandbox:${CREWAID_VERSION}
       SANDBOX_NETWORK: crewaid-sandboxes
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-2}
       # No Docker socket here (D-200): computers are started by the supervisor.
       SANDBOX_SUPERVISOR_URL: http://sandbox-supervisor:7300
       SANDBOX_SUPERVISOR_SECRET: ${SANDBOX_SUPERVISOR_SECRET:?Set SANDBOX_SUPERVISOR_SECRET (openssl rand -hex 32)}

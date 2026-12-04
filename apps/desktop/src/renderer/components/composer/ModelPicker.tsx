@@ -27,6 +27,7 @@ export type ModelPickerProps = {
   botId: string;
   botModelId?: string | null;
   onModelChange?: (modelId: string) => void;
+  onOpenModels?: (() => void) | undefined;
   /** Dependency injection for focused tests; production uses M1-BE-10. */
   models?: readonly ModelOptionData[];
   /** What the `default` alias resolves to for this user. */
@@ -169,6 +170,7 @@ export function ModelPicker({
   botId,
   botModelId,
   onModelChange,
+  onOpenModels,
   models,
   defaultModelId,
   loadCatalog,
@@ -416,6 +418,16 @@ export function ModelPicker({
           </Autocomplete.Filter>
         </Autocomplete.Popover>
       </Autocomplete>
+      {catalog.status === 'empty' && onOpenModels !== undefined ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={onOpenModels}
+          className="ms-1 h-7 shrink-0 rounded-md px-1.5 text-caption text-accent"
+        >
+          {t('settings.connection.addModel')}
+        </Button>
+      ) : null}
       {catalog.status === 'loading' ? (
         <Spinner size="sm" aria-label={t('composer.model.loadingLabel')} className="ms-1" />
       ) : null}

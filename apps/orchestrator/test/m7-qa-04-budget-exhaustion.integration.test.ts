@@ -57,6 +57,7 @@ function expensiveModel(names: () => string[]): MockLanguageModelV4 {
       const stop =
         text.includes('Message queued for') ||
         text.includes('spent its token budget') ||
+        text.includes('Closeout queued for') ||
         text.includes('reached its limit');
       const chunks: LanguageModelV4StreamPart[] = stop
         ? [

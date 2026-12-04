@@ -104,6 +104,7 @@ export interface RightRailProps {
   readonly profile: RightRailProfileProps;
   readonly work: RightRailWorkProps;
   readonly handoff?: RightRailHandoffProps | undefined;
+  readonly onOpenRoutineMessage?: ((botId: string, messageId: string) => void) | undefined;
 }
 
 function computerLabel(state: SandboxState, t: ReturnType<typeof useT>): string {
@@ -133,6 +134,7 @@ export function RightRail({
   profile,
   work,
   handoff,
+  onOpenRoutineMessage,
 }: RightRailProps) {
   const t = useT();
   // Keep hook order stable across collapsed/expanded toggles.
@@ -343,7 +345,11 @@ export function RightRail({
                 />
               )}
 
-              <RoutinesPanel botId={bot?.id ?? null} actions={routineActions} />
+              <RoutinesPanel
+                botId={bot?.id ?? null}
+                actions={routineActions}
+                onOpenMessage={onOpenRoutineMessage}
+              />
             </div>
           </aside>
         )}

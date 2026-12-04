@@ -33,6 +33,11 @@ export function useShellModals() {
     setSettingsOpen(true);
   }, []);
 
+  const openModels = useCallback(() => {
+    setSettingsPane('connections');
+    setSettingsOpen(true);
+  }, []);
+
   const openPlan = useCallback(() => {
     setSettingsPane('plan');
     setSettingsOpen(true);
@@ -60,6 +65,7 @@ export function useShellModals() {
     settingsPane,
     catalogVersion,
     openSettings,
+    openModels,
     openPlan,
     onSettingsOpenChange,
     pluginsOpen,

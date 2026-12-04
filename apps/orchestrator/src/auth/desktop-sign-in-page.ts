@@ -151,7 +151,12 @@ const PASSWORD_SCRIPT = `  // No link is emailed, so the sign-up copy must not p
       .then(function () {
         if (!handBack()) throw new Error('Signed in, but the server returned no code for the app.');
       })
-      .catch(function (error) { busy(false); fail(error.message); });
+      .catch(function (error) {
+        busy(false);
+        fail(error.code === 'INVALID_ORIGIN'
+          ? 'This address does not match the server’s sign-in address. Open Crewaid Lite with the URL configured in BETTER_AUTH_URL (including its scheme and port), or ask the server administrator to update it.'
+          : error.message);
+      });
   });
 `;
 
@@ -473,7 +478,11 @@ ${options.password ? PASSWORD_FORM : ''}    </div>
       body: JSON.stringify(Object.assign({ callbackURL: location.href }, body))
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok) throw new Error(data && data.message ? data.message : 'Sign-in failed.');
+        if (!res.ok) {
+          var error = new Error(data && data.message ? data.message : 'Sign-in failed.');
+          error.code = data && data.code;
+          throw error;
+        }
         return data;
       });
     });

@@ -52,9 +52,11 @@ export async function recordFileDeliverable(
     readonly filing: DeliverableFiling;
     /** A text-like file's head, for search (`extractSearchText`). */
     readonly searchText?: string | null;
+    readonly fingerprint?: string;
   },
 ): Promise<{
   deliverableId: string;
+  attachmentId: string;
   taskId: string | null;
   version: number;
   supersededDeliverableId: string | null;
@@ -91,6 +93,13 @@ export async function recordFileDeliverable(
         ? { taskId: null, goalId: place.goalId }
         : { taskId: null, goalId: null, botId: bot.id };
   const sourcePath = filing.sourcePath || undefined;
+  // Serialize publishes of the same workspace path by the same producer.
+  // The lock and lookup run in the claim transaction.
+  if (sourcePath !== undefined && input.fingerprint !== undefined) {
+    const identity = JSON.stringify([userId, bot.id, sourcePath]);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(5390042, hashtext(${identity}))`;
+  }
+
   const priorSnapshots = await tx.deliverable.findMany({
     where: {
       userId,
@@ -102,6 +111,56 @@ export async function recordFileDeliverable(
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, supersededById: true },
   });
+
+  if (sourcePath !== undefined && input.fingerprint !== undefined) {
+    const duplicate = await tx.deliverable.findFirst({
+      where: {
+        userId,
+        kind: 'FILE',
+        title: input.title,
+        botId: bot.id,
+        sourcePath,
+        fileFingerprint: input.fingerprint ?? null,
+        supersededById: null,
+        reviewState: { not: 'ARCHIVED' },
+        attachment: { ownerId: userId, messageId: { not: null } },
+        OR: [
+          sameFile,
+          ...(place.goalId === null
+            ? []
+            : place.taskId === null
+              ? [{ goalId: place.goalId }]
+              : [{ goalId: place.goalId, taskId: null }]),
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, attachmentId: true, taskId: true },
+    });
+    if (duplicate?.attachmentId) {
+      if (place.taskId !== null && duplicate.taskId === null) {
+        await tx.deliverable.update({
+          where: { id: duplicate.id, userId },
+          data: place,
+        });
+        await writeTaskEvent(
+          tx,
+          userId,
+          place.taskId,
+          { kind: 'BOT', botId: bot.id, botName: bot.name, messageId: input.replyId },
+          'DELIVERABLE_LINKED',
+          { deliverableId: duplicate.id, title: input.title },
+        );
+      }
+      return {
+        deliverableId: duplicate.id,
+        attachmentId: duplicate.attachmentId,
+        taskId: place.taskId ?? duplicate.taskId,
+        version: Math.max(1, priorSnapshots.length),
+        supersededDeliverableId: null,
+      };
+    }
+  }
+
   const activePriorIds = priorSnapshots
     .filter((row) => row.supersededById === null)
     .map((row) => row.id);
@@ -116,6 +175,7 @@ export async function recordFileDeliverable(
       botId: bot.id,
       attachmentId: input.attachmentId,
       sourcePath: filing.sourcePath ?? null,
+      fileFingerprint: input.fingerprint ?? null,
       searchText: input.searchText ?? null,
       reviewState: 'READY',
       ...place,
@@ -141,6 +201,7 @@ export async function recordFileDeliverable(
   }
   return {
     deliverableId: deliverable.id,
+    attachmentId: input.attachmentId,
     taskId: place.taskId,
     version,
     supersededDeliverableId: activePriorIds[0] ?? null,
