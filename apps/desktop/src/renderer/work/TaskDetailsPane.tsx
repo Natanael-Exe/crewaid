@@ -1,4 +1,4 @@
-import { Button, Checkbox, Input, TextArea } from '@heroui/react';
+import { Button, Checkbox, Input, Skeleton, TextArea } from '@heroui/react';
 import {
   IconArrowUpRight,
   IconExternalLink,
@@ -88,6 +88,8 @@ export function TaskDetailsPane({
   const [nonce, setNonce] = useState(0);
   const reload = useCallback(() => setNonce((value) => value + 1), []);
 
+  useEffect(() => setFailure(null), [taskId]);
+
   useEffect(() => {
     let live = true;
     getTask(client, taskId)
@@ -132,10 +134,14 @@ export function TaskDetailsPane({
     bodyClassName: 'flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-0',
   };
 
-  if (task === null) {
+  // Opening another task keeps the previous one in state until the new one
+  // arrives; showing it meanwhile would let an edit land on the wrong task.
+  if (task === null || task.id !== taskId) {
     return (
       <WorkDetailRail {...frameProps}>
-        {failure === null ? null : (
+        {failure === null ? (
+          <TaskDetailsSkeleton label={t('work.taskDetailsPane.loading')} />
+        ) : (
           <p role="alert" className="text-caption text-danger">
             {failure}
           </p>
@@ -797,5 +803,33 @@ function SeriesSection({
         ))}
       </ul>
     </Section>
+  );
+}
+
+/** The rail's shape while a task loads: title, the property rows, the brief. */
+function TaskDetailsSkeleton({ label }: { label: string }) {
+  const bar = 'rounded-full motion-reduce:animate-none';
+  return (
+    <div role="status" aria-label={label} data-task-details-loading className="flex flex-col gap-4">
+      <Skeleton animationType="pulse" className={`h-5 w-3/4 ${bar}`} />
+      <div className="grid grid-cols-[88px_1fr] items-center gap-x-3 gap-y-3.5">
+        {[0, 1, 2, 3, 4].map((row) => (
+          <div key={row} className="contents">
+            <Skeleton animationType="pulse" className={`h-3 w-14 ${bar}`} />
+            <Skeleton
+              animationType="pulse"
+              className={`h-3 ${row % 2 === 0 ? 'w-2/3' : 'w-1/2'} ${bar}`}
+            />
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-col gap-2">
+        <Skeleton animationType="pulse" className={`h-3 w-16 ${bar}`} />
+        <Skeleton
+          animationType="pulse"
+          className="h-20 w-full rounded-xl motion-reduce:animate-none"
+        />
+      </div>
+    </div>
   );
 }

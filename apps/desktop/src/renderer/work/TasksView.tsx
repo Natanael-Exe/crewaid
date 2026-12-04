@@ -589,12 +589,14 @@ export function TaskList({
           status a screen apart. */}
       <table className="mx-auto w-full max-w-[1160px] border-separate border-spacing-0 text-footnote">
         <thead>
-          <tr className="text-start text-micro font-medium text-muted">
-            <th className="pb-2 ps-2 font-medium">{t('work.deliverablePane.task')}</th>
-            <th className="pb-2 font-medium">{t('work.taskDetailsPane.status')}</th>
-            <th className="pb-2 font-medium">{t('work.newTaskDialog.assignee')}</th>
-            <th className="pb-2 font-medium">{t('work.deliverablePane.project')}</th>
-            <th className="pb-2 font-medium">{t('work.newTaskDialog.due')}</th>
+          {/* Alignment sits on each cell: a `th` is centred by the user-agent
+              stylesheet and does not inherit `text-align` from its row. */}
+          <tr className="text-micro font-medium text-muted">
+            <th className="pb-2 ps-2 text-start font-medium">{t('work.deliverablePane.task')}</th>
+            <th className="pb-2 text-start font-medium">{t('work.taskDetailsPane.status')}</th>
+            <th className="pb-2 text-start font-medium">{t('work.newTaskDialog.assignee')}</th>
+            <th className="pb-2 text-start font-medium">{t('work.deliverablePane.project')}</th>
+            <th className="pb-2 text-start font-medium">{t('work.newTaskDialog.due')}</th>
             <th className="pb-2 pe-2 text-end font-medium">{t('work.tasksView.subtasks')}</th>
           </tr>
         </thead>

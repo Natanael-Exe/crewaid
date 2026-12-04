@@ -109,6 +109,7 @@ export const work = {
   'work.taskDetailsPane.start': 'Start',
   'work.taskDetailsPane.openConversation': 'Open conversation',
   'work.taskDetailsPane.taskDetails': 'Task details',
+  'work.taskDetailsPane.loading': 'Loading task',
   'work.taskDetailsPane.closeTaskDetails': 'Close task details',
   'work.taskDetailsPane.editBrief': 'Edit brief',
   'work.taskDetailsPane.addABriefWhatNeeds':

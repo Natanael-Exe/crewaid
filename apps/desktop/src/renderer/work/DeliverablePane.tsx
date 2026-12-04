@@ -1,4 +1,4 @@
-import { Button } from '@heroui/react';
+import { Button, ScrollShadow } from '@heroui/react';
 import { IconDownload, IconExternalLink, IconMessage, IconTrash } from '@tabler/icons-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type {
@@ -367,9 +367,12 @@ function Preview({
           }
         />
       ) : null}
+      {/* `shrink-0`: the rail body is a scrolling flex column, and a clipped
+          child there would otherwise shrink to whatever height is left,
+          cutting the document off instead of letting the rail scroll. */}
       <section
         aria-label={t('work.deliverablePane.preview')}
-        className="overflow-hidden rounded-[10px] border border-border bg-surface"
+        className="shrink-0 overflow-hidden rounded-[10px] border border-border bg-surface"
       >
         {kind === 'image' && url !== null ? (
           <img src={url} alt={attachment.filename} className="w-full" />
@@ -383,13 +386,25 @@ function Preview({
           </Suspense>
         ) : null}
         {text === null ? null : kind === 'markdown' ? (
-          <StreamingMarkdown source={text} className="p-3 text-footnote leading-5" />
+          <ScrollShadow
+            hideScrollBar={false}
+            data-deliverable-preview-scroll
+            className="max-h-[520px] overflow-y-auto"
+          >
+            <StreamingMarkdown source={text} className="p-3 text-footnote leading-5" />
+          </ScrollShadow>
         ) : csv ? (
           <CsvTable text={text} />
         ) : (
-          <pre className="max-h-[520px] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-micro leading-4">
-            {text}
-          </pre>
+          <ScrollShadow
+            hideScrollBar={false}
+            data-deliverable-preview-scroll
+            className="max-h-[520px] overflow-y-auto"
+          >
+            <pre className="whitespace-pre-wrap break-words p-3 font-mono text-micro leading-4">
+              {text}
+            </pre>
+          </ScrollShadow>
         )}
       </section>
     </>
@@ -402,12 +417,21 @@ function CsvTable({ text }: { text: string }) {
   const [head, ...body] = rows;
   return (
     <div className="max-h-[520px] overflow-auto">
-      <table className="w-full border-collapse text-caption">
+      {/* `w-max min-w-full`: a `w-full` table squeezes every column into the
+          rail's width, so a long quote in one column wrapped a word per line
+          and made every row hundreds of pixels tall. Columns now take their
+          natural width up to a cap, long cells clamp to a few lines (the full
+          text is on hover and in the download), and the table scrolls
+          sideways instead. */}
+      <table className="w-max min-w-full border-collapse text-caption">
         {head === undefined ? null : (
-          <thead className="sticky top-0 bg-background-secondary">
+          <thead className="sticky top-0 z-10 bg-background-secondary">
             <tr>
               {head.map((cell, index) => (
-                <th key={index} className="border-b border-border px-2 py-1 text-start font-medium">
+                <th
+                  key={index}
+                  className="whitespace-nowrap border-b border-border px-2 py-1 text-start align-bottom font-medium"
+                >
                   {cell}
                 </th>
               ))}
@@ -418,8 +442,13 @@ function CsvTable({ text }: { text: string }) {
           {body.map((row, rowIndex) => (
             <tr key={rowIndex}>
               {row.map((cell, index) => (
-                <td key={index} className="border-b border-separator px-2 py-1 align-top">
-                  {cell}
+                <td
+                  key={index}
+                  title={cell.length > 60 ? cell : undefined}
+                  className="border-b border-separator px-2 py-1 text-start align-top"
+                >
+                  {/* The cap sits on the content: Chromium ignores max-width on a cell. */}
+                  <span className="line-clamp-3 max-w-[18rem] break-words">{cell}</span>
                 </td>
               ))}
             </tr>

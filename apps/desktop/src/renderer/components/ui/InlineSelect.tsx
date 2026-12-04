@@ -32,13 +32,16 @@ export function InlineSelectRoot<T extends object, M extends 'single' | 'multipl
 // leaves a 16px box, and the value's overflow clipping cuts off anything taller
 // (a 24px avatar, a text line's descenders). No vertical padding and centred
 // items give the value the full row height.
+// HeroUI's indicator is absolutely positioned and the trigger reserves room for
+// it with `pe-7`; a symmetric `px-2` would override that and let a long value
+// run underneath the chevron, so only the start padding is narrowed.
 export function InlineSelectTrigger({ className, ...props }: SelectTriggerProps) {
   return (
     <Select.Trigger
       data-slot="inline-select-trigger"
       className={composeTwRenderProps(
         className,
-        'h-8 min-h-8 items-center gap-1 rounded-lg border-0 bg-transparent px-2 py-0 text-footnote shadow-none data-[hovered=true]:bg-default data-[focus-visible=true]:bg-default data-[pressed=true]:bg-default',
+        'h-8 min-h-8 items-center gap-1 rounded-lg border-0 bg-transparent ps-2 pe-7 py-0 text-footnote shadow-none data-[hovered=true]:bg-default data-[focus-visible=true]:bg-default data-[pressed=true]:bg-default',
       )}
       {...props}
     />
@@ -51,7 +54,7 @@ export function InlineSelectValue({ className, ...props }: SelectValueProps) {
       data-slot="inline-select-value"
       className={composeTwRenderProps(
         className,
-        'text-foreground data-[placeholder=true]:text-muted',
+        'min-w-0 text-foreground data-[placeholder=true]:text-muted',
       )}
       {...props}
     />

@@ -25,6 +25,11 @@ function errorMessage(row: FoldedToolPart): string | undefined {
   if (typeof row.detail === 'string' && row.detail.trim() !== '') return row.detail.trim();
   const value = resultValue(row.output);
   if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  // TanStack's failure envelope, when a refused call reached us as a result.
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const error = (value as Record<string, unknown>)['error'];
+    if (typeof error === 'string' && error.trim() !== '') return error.trim();
+  }
   return undefined;
 }
 

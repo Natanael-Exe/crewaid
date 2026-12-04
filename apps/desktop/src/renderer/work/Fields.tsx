@@ -83,7 +83,9 @@ export function Picker({
       className={className ?? 'min-w-0 w-full'}
     >
       <Select.Trigger>
-        <Select.Value />
+        {/* `select__value` is `flex-1` without `min-w-0`, so a long goal or
+            task title would widen it past the chevron instead of truncating. */}
+        <Select.Value className="min-w-0 truncate" />
         <Select.Indicator />
       </Select.Trigger>
       <Select.Popover>

@@ -34,6 +34,16 @@ function content(message: Message): AnyPart[] {
     return [{ type: typeof value?.['type'] === 'string' ? value['type'] : 'unknown' }];
   });
 }
+/** The message inside TanStack's `{"error": "..."}` tool-failure envelope. */
+function errorEnvelopeText(result: unknown): string | undefined {
+  if (typeof result !== 'string') return undefined;
+  try {
+    const error = object(JSON.parse(result) as unknown)?.['error'];
+    return typeof error === 'string' && error !== '' ? error : undefined;
+  } catch {
+    return undefined;
+  }
+}
 function toolResult(message: Extract<Message, { role: 'tool' }>): AnyPart {
   const fields = object(metadata(message)?.['tanstack']);
   const outcome: unknown = fields?.['toolResultOutcome'];
@@ -49,11 +59,19 @@ function toolResult(message: Extract<Message, { role: 'tool' }>): AnyPart {
     : message.content;
   if (outcome !== undefined) return { type: 'tool-output-denied', toolCallId: message.toolCallId };
   const state = object(fields?.['toolResult']);
-  if (message.error !== undefined || state?.['state'] === 'error')
+  // A live failure carries no `error` field: TanStack marks its TOOL_CALL_RESULT
+  // with `metadata.tanstack.state = 'output-error'` and the content is its
+  // `{"error": "..."}` envelope. Missing that rendered a refused call as a
+  // success with nothing to show (a visual card failed with no reason).
+  if (
+    message.error !== undefined ||
+    state?.['state'] === 'error' ||
+    fields?.['state'] === 'output-error'
+  )
     return {
       type: 'tool-error',
       toolCallId: message.toolCallId,
-      error: message.error ?? state?.['error'] ?? result,
+      error: message.error ?? state?.['error'] ?? errorEnvelopeText(result) ?? result,
     };
   return { type: 'tool-result', toolCallId: message.toolCallId, output: result };
 }
