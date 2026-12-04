@@ -22,6 +22,7 @@ import {
   type Locale,
 } from '@crewaid/shared';
 import { WINDOW_FULLSCREEN_CHANNEL, windowBackgroundColor } from './windowPresentation.js';
+import { revealWindow, showOnFirstPaint } from './windowReveal.js';
 import { registerThemeIpc } from './windowThemeIpc.js';
 import { NEW_BOT_CHANNEL, applicationMenuTemplate } from './applicationMenu.js';
 import { menuLabels, registerLocaleIpc } from './menuLocale.js';
@@ -239,7 +240,10 @@ function registerIpc(): void {
     pickFolder: pickLocalFolder,
   });
   const storedAuth = store.get();
-  if (storedAuth.status === 'configured' && storedAuth.credentials.orchestratorToken !== undefined) {
+  if (
+    storedAuth.status === 'configured' &&
+    storedAuth.credentials.orchestratorToken !== undefined
+  ) {
     localConnectorManager.startAutoConnect();
   }
 }
@@ -340,11 +344,10 @@ function consumeDeepLink(url: unknown): void {
   void signInController.handleCallback(url);
 }
 
-function focusRendererWindow(): void {
+/** Bring the first renderer window to the front; false when there is none. */
+function focusRendererWindow(): boolean {
   const [window] = [...rendererWindows];
-  if (window === undefined || window.isDestroyed()) return;
-  if (window.isMinimized()) window.restore();
-  window.focus();
+  return revealWindow(window);
 }
 
 /**
@@ -480,7 +483,7 @@ function createMainWindow(): BrowserWindow {
   win.once('closed', () => rendererWindows.delete(win));
   keepOnRenderer(win.webContents);
 
-  win.once('ready-to-show', () => win.show());
+  showOnFirstPaint(win);
 
   void win.loadURL(RENDERER_ENTRY);
 
@@ -583,9 +586,13 @@ if (app.requestSingleInstanceLock()) {
     // callback is in this process's own arguments rather than in an event.
     consumeDeepLink(process.argv[process.argv.length - 1]);
 
-    app.on('activate', () => {
-      // macOS: re-create the window when the dock icon is clicked.
-      if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    app.on('activate', (_event, hasVisibleWindows) => {
+      // macOS: a Dock click with nothing on screen brings a window back. A
+      // window can exist and still be off screen — hidden because it never
+      // painted, or minimized — so counting windows is not enough; only when
+      // there is none at all is a new one created.
+      if (hasVisibleWindows) return;
+      if (!focusRendererWindow()) createMainWindow();
     });
   });
 } else {
