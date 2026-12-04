@@ -15,6 +15,7 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { fromNodeHeaders } from 'better-auth/node';
 import { auth } from '../auth/better-auth.js';
 import {
@@ -181,6 +182,9 @@ export class McpController {
    * nothing between here and the caller rewrites it, and `no-store` keeps the
    * URL — which holds a state and possibly a code — out of a disk cache.
    */
+  // The proxy address can be shared by every browser. Let the single-use
+  // state gate the callback independently of the proxy's request budget.
+  @SkipThrottle()
   @Public()
   @Get('oauth/callback')
   async callback(

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -93,6 +94,46 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       for (let sent = 0; sent < LIMIT + 2; sent += 1) {
         await request(app.getHttpServer()).get('/health').expect(200);
       }
+    });
+
+    it('completes a provider callback after other requests from the same address', async () => {
+      const callback = () => request(app.getHttpServer()).get('/api/v1/mcp/oauth/callback');
+      const state = randomUUID();
+      await prisma.mcpServer.create({
+        data: {
+          userId: second.userId,
+          name: 'Rate limit OAuth fixture',
+          slug: 'rate-limit-oauth',
+          url: 'https://provider.example/mcp',
+          isPrivate: true,
+          oauthFlows: {
+            create: {
+              state,
+              codeVerifier: 'fixture',
+              clientId: 'fixture',
+              redirectUri: 'http://localhost:3000/api/v1/mcp/oauth/callback',
+              tokenEndpoint: 'https://provider.example/token',
+              resource: 'https://provider.example/mcp',
+              scopes: [],
+              expiresAt: new Date(Date.now() + 60_000),
+            },
+          },
+        },
+      });
+
+      for (let sent = 0; sent < LIMIT; sent += 1) {
+        await callback().expect(200).expect('X-Crewaid-Mcp-Connect', 'failed:invalid-request');
+      }
+
+      // A provider decline still has to reach the handler and consume its state.
+      await callback()
+        .query({ state, error: 'access_denied' })
+        .expect(200)
+        .expect('X-Crewaid-Mcp-Connect', 'failed:denied');
+      await callback()
+        .query({ state, error: 'access_denied' })
+        .expect(200)
+        .expect('X-Crewaid-Mcp-Connect', 'failed:unknown-state');
     });
 
     it('still answers 401 before 429 for a caller with no session', async () => {

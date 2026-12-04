@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fromNodeHeaders } from 'better-auth/node';
 import {
@@ -12,6 +13,7 @@ import {
   Query,
   Req,
   Res,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ChatQuerySchema, WIRE_VERSION, type ChatQuery, type Principal } from '@crewaid/shared';
 import { CurrentUser } from '../auth/current-user.decorator.js';
@@ -30,38 +32,21 @@ const KEEP_ALIVE_MS = 15_000;
 /** both sides of a chat route state the contract version they speak. */
 const WIRE_VERSION_HEADER = 'x-crewaid-wire-version';
 
-/** Resolves when the socket can take more, or when the client went away. */
-function drained(res: ServerResponse, req: IncomingMessage): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      res.off('drain', done);
-      req.off('close', done);
-      resolve();
-    };
-    res.once('drain', done);
-    req.once('close', done);
-  });
-}
-
 @Controller('bots/:id')
 export class ChatDeliveryController implements BeforeApplicationShutdown {
-  /**
-   * How to end each open stream. Node's HTTP server will not finish closing
-   * while a response is open, and a stream stays open for as long as its run
-   * does, so without this a deploy during a turn waits for the turn (or for
-   * the supervisor's kill). Ending a stream ends a reader, not the run: the
-   * client rejoins from its last event id against whichever process answers.
-   */
-  private readonly openStreams = new Set<() => void>();
+  private readonly openStreams = new Set<ServerResponse>();
+  private shuttingDown = false;
 
   constructor(
     @Inject(ChatDeliveryService) private readonly delivery: ChatDeliveryService,
     @Inject(ChatSendService) private readonly send: ChatSendService,
   ) {}
 
-  /** Runs before Nest closes the HTTP server, which then has nothing to wait for. */
   beforeApplicationShutdown(): void {
-    for (const stop of this.openStreams) stop();
+    this.shuttingDown = true;
+    // A stalled client can hold the socket open even after res.end(). Close the
+    // transport so Nest can shut down, and the client can rejoin its durable log.
+    for (const response of this.openStreams) response.destroy();
   }
 
   /**
@@ -160,7 +145,11 @@ export class ChatDeliveryController implements BeforeApplicationShutdown {
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
+    if (this.shuttingDown) throw new ServiceUnavailableException();
     const log = await this.delivery.join(userId, botId, runId, offset);
+    if (res.destroyed) return;
+    // A join already in flight can resolve after the shutdown hook has run.
+    if (this.shuttingDown) throw new ServiceUnavailableException();
     const response = runEventSseResponse(log);
     res.statusCode = response.status;
     response.headers.forEach((value, name) => res.setHeader(name, value));
@@ -171,40 +160,44 @@ export class ChatDeliveryController implements BeforeApplicationShutdown {
       return;
     }
     const reader: ReadableStreamDefaultReader<Uint8Array> = body.getReader();
-    let open = true;
+    const cancellation = new AbortController();
+    const { signal } = cancellation;
     const stop = () => {
-      open = false;
+      if (signal.aborted) return;
+      cancellation.abort();
       void reader.cancel().catch(() => undefined);
     };
-    req.once('close', stop);
-    this.openStreams.add(stop);
+    this.openStreams.add(res);
+    // The response can stay open while queued writes flush after the reader ends.
+    res.once('close', () => {
+      this.openStreams.delete(res);
+      stop();
+    });
     const keepAlive = setInterval(() => {
       void auth.api
         .getSession({ headers: fromNodeHeaders(req.headers) })
         .then((session) => {
           if (session === null) stop();
-          else if (open) res.write(': keep-alive\n\n');
+          else if (!signal.aborted && !res.writableNeedDrain) res.write(': keep-alive\n\n');
         })
         // A database blip must not end every tail; the next interval retries.
         .catch(() => undefined);
     }, KEEP_ALIVE_MS);
     keepAlive.unref();
     try {
-      while (open) {
+      while (!signal.aborted) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || signal.aborted) break;
         // Each read is one whole SSE frame, so a keep-alive never splits one.
         // Bounded backpressure: a slow client stops this loop reading the log
         // rather than growing a buffer; the producer never waits on a reader.
-        if (!res.write(value)) await drained(res, req);
+        if (!res.write(value)) await once(res, 'drain', { signal });
       }
     } catch {
-      // A reader error ends this join only; the producer is not attached to it.
+      // Cancelled reads and transport errors end this join only.
     } finally {
       clearInterval(keepAlive);
-      req.off('close', stop);
-      this.openStreams.delete(stop);
-      res.end();
+      if (!res.destroyed) res.end();
     }
   }
 }

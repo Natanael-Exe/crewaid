@@ -60,8 +60,9 @@ export function rateLimitTracker(request: Record<string, unknown>): string {
  * Routes that opt out with `@SkipThrottle()`: the health probe, which a
  * supervisor polls; the Telegram webhooks, which Telegram posts for every
  * connected bot from the same few addresses, so a per-address budget would
- * drop one person's updates because of another's traffic; and the signed
- * inbound hooks, which already hold a per-hook hourly limit on their own row.
+ * drop one person's updates because of another's traffic; the signed inbound
+ * hooks, which have their own per-hook hourly limit; and the MCP callback,
+ * which uses single-use state and can see the same proxy address for every browser.
  */
 export function rateLimitOptions(env: NodeJS.ProcessEnv = process.env): ThrottlerModuleOptions {
   const limit = readRateLimitPerMinute(env['RATE_LIMIT_PER_MINUTE']);

@@ -9,12 +9,13 @@
  * bot is mid-turn.
  */
 import { randomUUID } from 'node:crypto';
+import type { Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
 import { EventType, type StreamChunk } from '@tanstack/ai';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
+import { signIn, type SignedInUser } from './auth-fixture.js';
 import { RunLeaseService } from '../src/agent/persistence/run-lease.js';
 import { createRunEventLog } from '../src/agent/persistence/run-event-log.js';
 import { RunEventWakeupsService } from '../src/chat/run-event-wakeups.service.js';
@@ -29,22 +30,27 @@ function text(delta: string): StreamChunk {
 
 describe.skipIf(!DATABASE_URL)('shutdown with an open chat stream (real app, real db)', () => {
   let app: INestApplication | undefined;
-  let prisma: PrismaService | undefined;
   let owner: SignedInUser | undefined;
-  let closed = false;
+  let closing: Promise<void> | undefined;
 
-  afterAll(async () => {
+  afterEach(async () => {
+    await (closing ?? app?.close());
     // A fresh client: the app's own is gone once close() has run.
     if (owner !== undefined) {
       const { createPrismaClient } = await import('../src/prisma/prisma-client.factory.js');
       const cleanup = createPrismaClient();
-      await cleanup.user.deleteMany({ where: { id: owner.userId } }).catch(() => undefined);
-      await cleanup.$disconnect();
+      try {
+        await cleanup.user.deleteMany({ where: { id: owner.userId } });
+      } finally {
+        await cleanup.$disconnect();
+      }
     }
-    if (!closed) await app?.close();
+    app = undefined;
+    owner = undefined;
+    closing = undefined;
   });
 
-  it(`closes within ${CLOSE_BUDGET_MS / 1000}s while a stream tails a live run`, async () => {
+  async function startTail(delta: string) {
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
     const { configureApp } = await import('../src/configure-app.js');
@@ -52,8 +58,9 @@ describe.skipIf(!DATABASE_URL)('shutdown with an open chat stream (real app, rea
     app = moduleRef.createNestApplication();
     configureApp(app);
     await app.listen(0, '127.0.0.1');
-    const { port } = app.getHttpServer().address() as AddressInfo;
-    prisma = app.get(PrismaService);
+    const server: Server = app.getHttpServer();
+    const { port } = server.address() as AddressInfo;
+    const prisma = app.get(PrismaService);
     owner = await signIn(prisma, { label: 'chatshutdown' });
 
     const bot = await prisma.bot.create({
@@ -81,24 +88,22 @@ describe.skipIf(!DATABASE_URL)('shutdown with an open chat stream (real app, rea
       { wakeups: app.get(RunEventWakeupsService), writer: claim.lease },
     );
     // One frame and no close: the run is still going when the deploy lands.
-    await log.append([text('working')]);
+    await log.append([text(delta)]);
 
-    const response = await fetch(
-      `http://127.0.0.1:${port}/api/v1/bots/${bot.id}/chat?runId=${claim.lease.runId}`,
-      { headers: owner.headers },
-    );
-    expect(response.status).toBe(200);
-    const reader = response.body!.getReader();
-    const first = await reader.read();
-    expect(new TextDecoder().decode(first.value)).toContain('working');
+    return {
+      app,
+      server,
+      url: `http://127.0.0.1:${port}/api/v1/bots/${bot.id}/chat?runId=${claim.lease.runId}`,
+      headers: owner.headers,
+    };
+  }
 
-    const started = Date.now();
+  async function closeWithinBudget(application: INestApplication): Promise<void> {
+    closing = application.close();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        app.close().then(() => {
-          closed = true;
-        }),
+        closing,
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error(`app.close() timed out after ${CLOSE_BUDGET_MS}ms`)),
@@ -108,9 +113,45 @@ describe.skipIf(!DATABASE_URL)('shutdown with an open chat stream (real app, rea
       ]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  it(`closes within ${CLOSE_BUDGET_MS / 1000}s while a stream tails a live run`, async () => {
+    const tail = await startTail('working');
+    const response = await fetch(tail.url, { headers: tail.headers });
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    try {
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toContain('working');
+      await closeWithinBudget(tail.app);
+    } finally {
       await reader.cancel().catch(() => undefined);
     }
-    expect(closed).toBe(true);
-    expect(Date.now() - started).toBeLessThan(CLOSE_BUDGET_MS);
+  }, 60_000);
+
+  it('closes while a chat stream is waiting for the socket to drain', async () => {
+    const tail = await startTail('x'.repeat(256 * 1024));
+    const backpressured = new Promise<ServerResponse>((resolve) => {
+      tail.server.prependOnceListener('request', (_req, response: ServerResponse) => {
+        // Hold the writes in the real socket buffer until shutdown so the test
+        // does not depend on how much data the client or kernel can buffer.
+        response.socket!.cork();
+        resolve(response);
+      });
+    });
+    const client = new AbortController();
+    const request = fetch(tail.url, { headers: tail.headers, signal: client.signal }).catch(
+      () => undefined,
+    );
+    try {
+      const response = await backpressured;
+      await vi.waitFor(() => expect(response.writableNeedDrain).toBe(true), { timeout: 5_000 });
+      await closeWithinBudget(tail.app);
+      expect(response.destroyed).toBe(true);
+    } finally {
+      client.abort();
+      await request;
+    }
   }, 60_000);
 });

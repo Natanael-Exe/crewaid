@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   StandardSchemaValidationPipe,
+  type PipeTransform,
   type StandardSchemaValidationPipeOptions,
 } from '@nestjs/common';
+import type { ZodType } from 'zod';
 
 type Issues = Parameters<NonNullable<StandardSchemaValidationPipeOptions['exceptionFactory']>>[0];
 
@@ -22,6 +24,22 @@ export function validationFailed(issues: Issues): BadRequestException {
     message: 'Request payload failed schema validation',
     detail: issues,
   });
+}
+
+/**
+ * Validate bodies that contain arbitrary JSON maps. Nest strips `prototype`
+ * and `constructor` recursively before validation, but these can name skill
+ * arguments and JSON Schema properties. Zod rebuilds the JSON and omits
+ * `__proto__` keys while keeping the rest of the user's data.
+ */
+export function validateJsonBody<T>(schema: ZodType<T>): PipeTransform<unknown, T> {
+  return {
+    transform(value: unknown): T {
+      const parsed = schema.safeParse(value);
+      if (!parsed.success) throw validationFailed(parsed.error.issues);
+      return parsed.data;
+    },
+  };
 }
 
 /**

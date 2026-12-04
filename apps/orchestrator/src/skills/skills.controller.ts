@@ -24,6 +24,7 @@ import {
 } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
+import { validateJsonBody } from '../common/schema-validation.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { SkillReviseService } from './skill-revise.service.js';
 import { SkillRunService } from './skill-run.service.js';
@@ -77,7 +78,7 @@ export class SkillsController {
   @OwnedResource('skill')
   update(
     @Param('id') id: string,
-    @Body({ schema: UpdateSkillBodySchema }) body: UpdateSkillBody,
+    @Body(validateJsonBody(UpdateSkillBodySchema)) body: UpdateSkillBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.skills.update(principal.userId, id, body);
@@ -142,7 +143,7 @@ export class SkillsController {
   @HttpCode(HttpStatus.CREATED)
   run(
     @Param('id') id: string,
-    @Body({ schema: RunSkillBodySchema }) body: RunSkillBody,
+    @Body(validateJsonBody(RunSkillBodySchema)) body: RunSkillBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.runs.start(principal.userId, id, body.params);

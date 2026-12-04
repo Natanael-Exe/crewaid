@@ -333,6 +333,26 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         expect(res.status).toBe(400);
       });
 
+      it('preserves JSON Schema property names when saving a skill edit', async () => {
+        const skill = await createSkill();
+        const paramsSchema = {
+          type: 'object',
+          properties: { prototype: { type: 'string' }, constructor: { type: 'string' } },
+          required: ['prototype', 'constructor'],
+          additionalProperties: false,
+        };
+
+        const updated = await request(app.getHttpServer())
+          .patch(`/api/v1/skills/${skill.id}`)
+          .set('authorization', authed())
+          .send({ paramsSchema })
+          .expect(200);
+
+        expect(updated.body.paramsSchema).toEqual(paramsSchema);
+        const read = await at(`/api/v1/skills/${updated.body.id}`).expect(200);
+        expect(read.body.paramsSchema).toEqual(paramsSchema);
+      });
+
       it('refuses an edit of a skill the caller does not own', async () => {
         const foreignBot = await prisma.bot.create({
           data: {
@@ -514,11 +534,53 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         // The bridge accepts nothing but an object (`validate_skill_request`),
         // so this boundary refuses one hop earlier — before a run row exists.
         expect(res.status).toBe(400);
+        expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED' });
         await expect(prisma.skillRun.count({ where: { skillId: skill.id } })).resolves.toBe(0);
       });
     });
 
     describe('running an APPROVED skill through the bridge (M3-BE-09)', () => {
+      it('forwards arbitrary JSON parameter keys to the bridge', async () => {
+        bridgeCalls.length = 0;
+        bridgeReply = () => ({
+          status: 200,
+          body: { ok: true, result: null, logs: [], durationMs: 12 },
+        });
+        const skill = await createSkill({
+          status: 'APPROVED',
+          paramsSchema: {
+            type: 'object',
+            properties: {
+              query: { type: 'string' },
+              prototype: { type: 'string' },
+              nested: {
+                type: 'object',
+                properties: { constructor: { type: 'string' } },
+                required: ['constructor'],
+                additionalProperties: false,
+              },
+            },
+            required: ['query', 'prototype', 'nested'],
+            additionalProperties: false,
+          },
+        });
+        const params = { query: 'labels', prototype: 'sample', nested: { constructor: 'label' } };
+
+        const started = await request(app.getHttpServer())
+          .post(`/api/v1/skills/${skill.id}/run`)
+          .set('authorization', authed())
+          .send({
+            params: { ...params, nested: { ...params.nested, ['__proto__']: { ignored: true } } },
+          })
+          .expect(201);
+
+        const run = await settledRun(skill.id, started.body.runId);
+        expect(run).toMatchObject({ status: 'SUCCEEDED' });
+        expect(run.params).toEqual(params);
+        expect(bridgeCalls).toHaveLength(1);
+        expect(bridgeCalls[0]?.params).toEqual(params);
+      });
+
       it('forwards script and params, then settles SUCCEEDED with the logs on the status route', async () => {
         bridgeCalls.length = 0;
         bridgeReply = () => ({
