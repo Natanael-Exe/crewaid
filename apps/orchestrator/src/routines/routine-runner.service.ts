@@ -100,19 +100,29 @@ export class RoutineRunnerService {
     const runKey = job === undefined ? null : { routineId, jobId: job.jobId };
     if (runKey !== null && job !== undefined) {
       await this.prisma.routineRun.upsert({
-        where: { routineId_jobId: runKey },
-        create: { ...runKey, source: job.source, startedAt, status: 'RUNNING' },
+        where: { routineId_jobId: runKey, routine: { bot: { userId } } },
+        create: {
+          routine: { connect: { id: routineId, bot: { userId } } },
+          jobId: job.jobId,
+          source: job.source,
+          startedAt,
+          status: 'RUNNING',
+        },
         update: { startedAt, status: 'RUNNING', messageId: null, silent: false },
       });
       const expired = await this.prisma.routineRun.findMany({
-        where: { routineId },
+        where: { routineId, routine: { bot: { userId } } },
         orderBy: [{ startedAt: 'desc' }, { jobId: 'desc' }],
         skip: 20,
         select: { jobId: true },
       });
       if (expired.length > 0) {
         await this.prisma.routineRun.deleteMany({
-          where: { routineId, jobId: { in: expired.map((row) => row.jobId) } },
+          where: {
+            routineId,
+            routine: { bot: { userId } },
+            jobId: { in: expired.map((row) => row.jobId) },
+          },
         });
       }
     }
@@ -136,9 +146,7 @@ export class RoutineRunnerService {
             silentOnNoAction: routine.silentOnNoAction,
           },
           async (messageId) => {
-            if (runKey !== null) {
-              await this.prisma.routineRun.updateMany({ where: runKey, data: { messageId } });
-            }
+            await this.updateHistory(runKey, userId, { messageId });
           },
         );
         status = result.status;
@@ -149,9 +157,7 @@ export class RoutineRunnerService {
       // and a failure that only reached the worker's log would leave the
       // panel saying RUNNING for a firing that is long over.
       await this.record(routineId, userId, { lastStatus: 'FAILED' });
-      if (runKey !== null) {
-        await this.prisma.routineRun.updateMany({ where: runKey, data: { status: 'FAILED' } });
-      }
+      await this.updateHistory(runKey, userId, { status: 'FAILED' });
       context.warn('routine.run.failed', {
         routineId,
         errorName: error instanceof Error ? error.name : typeof error,
@@ -160,9 +166,7 @@ export class RoutineRunnerService {
     }
 
     await this.record(routineId, userId, { lastStatus: status });
-    if (runKey !== null) {
-      await this.prisma.routineRun.updateMany({ where: runKey, data: { status, silent } });
-    }
+    await this.updateHistory(runKey, userId, { status, silent });
     context.info('routine.run.settled', { routineId, status, ...(silent ? { silent: true } : {}) });
     return silent ? { kind: 'ran', status, silent: true } : { kind: 'ran', status };
   }
@@ -241,6 +245,18 @@ export class RoutineRunnerService {
   private async runSkill(userId: string, skillId: string, params: unknown): Promise<RunStatus> {
     const { status } = await this.skillRuns.runToCompletion(userId, skillId, skillParamsOf(params));
     return status;
+  }
+
+  private async updateHistory(
+    runKey: { routineId: string; jobId: string } | null,
+    userId: string,
+    data: { status?: RunStatus; messageId?: string; silent?: boolean },
+  ): Promise<void> {
+    if (runKey === null) return;
+    await this.prisma.routineRun.updateMany({
+      where: { ...runKey, routine: { bot: { userId } } },
+      data,
+    });
   }
 
   private async record(

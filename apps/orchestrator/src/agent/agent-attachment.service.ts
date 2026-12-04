@@ -135,7 +135,7 @@ export class AgentAttachmentService {
           });
           if (recorded.attachmentId !== stored.id) {
             await tx.attachment.update({
-              where: { id: stored.id },
+              where: { id: stored.id, ownerId: input.userId, messageId: input.messageId },
               data: { messageId: null },
             });
           }
