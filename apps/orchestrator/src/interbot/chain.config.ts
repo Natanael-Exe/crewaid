@@ -1,22 +1,18 @@
 /**
  * The ceilings a chain of inter-bot messages runs under.
  *
- * Why they are on by default again (D-250, amending D-047)
+ * On by default (D-250, amending D-047): the premise of an unattended team is
+ * that nobody is watching, so a loop between bots has to stop on its own.
  *
- * D-047 shipped every ceiling off: "the product's job is to make spend and
- * runaway loops visible and bounded by the OPERATOR, not to pick the bound for
- * them." Ten hops is roughly five round trips — a PM delegating to a developer
- * and a reviewer exhausts it before lunch — so the numbers §6/M7 writes down
- * stayed written down here, as values an operator could copy.
+ * - Hops (12) bound cycles made of distinct messages.
+ * - Tokens (500,000, input plus output counted once) start a wrap-up rather
+ *   than cutting the chain, so work already running still reports back
+ *   (D-254).
+ * - The per-pair limit ships off (D-254). An identical message to the same
+ *   teammate is refused across the chain, which is the loop that limit was
+ *   built to catch; counting distinct messages only stopped real delegation.
  *
- * D-047 also recorded the argument against: "the operator can stop it"
- * assumes the operator is watching, and the premise of an unattended team is
- * that they are not. D-250 takes that side, so a loop between bots stops on
- * its own: 12 hops, above the specified 10 so ordinary delegation does not
- * reach it; 3 sends from one bot to one peer, as specified; 500,000 tokens,
- * above the specified 200,000. An operator who wants no wall sets one to 0.
- * The accounting is unchanged, every stop is logged under its `chainId`, and
- * a chain that ends still says why in both transcripts.
+ * An operator who wants no ceiling sets it to 0; unset restores the default.
  *
  * Read once at construction, and a malformed value throws there — the
  * `auth.guard.ts` pattern, for the reason `agent-loop.config.ts` gives: a
@@ -81,20 +77,9 @@ export function readMaxChainTokens(raw: string | undefined): number {
   return readChainCeiling('CHAIN_MAX_TOKENS', raw, 'tokens', DEFAULT_MAX_CHAIN_TOKENS);
 }
 
-/**
- * "A bot may not send more than 3 messages to the same bot within one
- * chain."
- *
- * D-047 turned this off for being "a PM that may speak to its developer three
- * times, ever". The COUNTER is the valuable part — a bot sending the same peer
- * the same thing in a loop is the signal this rule was built to catch — and
- * since D-250 the sender's model is told when it fires, so it can finish the
- * work itself or tell the user instead of trying again.
- */
+/** The original per-pair message ceiling remains available as an operator setting. */
 export const SPECIFIED_MAX_REPEAT_SENDS = 3;
-
-/** D-250: the shipped per-pair send ceiling within one chain; 0 removes it. */
-export const DEFAULT_MAX_REPEAT_SENDS = 3;
+export const DEFAULT_MAX_REPEAT_SENDS = 0;
 
 /** `CHAIN_MAX_REPEAT_SENDS` — messages from one bot to one peer, per chain. */
 export function readMaxRepeatSends(raw: string | undefined): number {

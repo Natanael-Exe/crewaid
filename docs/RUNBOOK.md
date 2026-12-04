@@ -169,10 +169,10 @@ Check these in order:
 2. **Redis or the delivery worker is off.** `redis` in `/health` must be `true`,
    and `BOT_MESSAGE_WORKER=true` on exactly one orchestrator. Without Redis,
    `send_message` refuses, and the bot is told why.
-3. **The chain was cut.** When a ceiling stops a chain, **both** transcripts get
-   a system message naming the ceiling (`CHAIN_MAX_HOPS`, `CHAIN_MAX_TOKENS` or
-   `CHAIN_MAX_REPEAT_SENDS`). A chain also ends silently if one of its bots was
-   deleted.
+3. **The chain reached a limit.** The token threshold pauses new delegation
+   and collects completed work. The coordinator's transcript reports progress
+   and can receive late results. Hop and optional per-pair limits refuse the
+   affected message and report which setting applied.
 4. **The log**: `grep '"chainId":"<id>"'`. Every delivery, refusal and failed
    job is logged under its chain.
 
@@ -182,14 +182,20 @@ Check these in order:
   turn. A message already queued for the other bot is still delivered.
 - To end it for good, **deny** the next send approval. If that bot's rules
   allow `send_message`, change them back to ask.
-- To make runaway chains impossible, set the ceilings. They ship off (D-047),
-  and §6/M7's values are:
+- The workflow defaults are 12 hops and 500,000 input and output tokens
+  across its participants. Cache reads and writes are included once. Identical
+  sends to a teammate are deduplicated across the chain. Set an explicit
+  per-pair limit if you also want to cap distinct messages.
 
   ```bash
-  CHAIN_MAX_HOPS=10            # deliveries in one chain
-  CHAIN_MAX_TOKENS=200000      # tokens spent by every bot in the chain
-  CHAIN_MAX_REPEAT_SENDS=3     # messages from one bot to one other bot, per chain
+  CHAIN_MAX_HOPS=12
+  CHAIN_MAX_TOKENS=500000
+  CHAIN_MAX_REPEAT_SENDS=0
   ```
+
+  Set a limit to `0` to disable it. Leaving the variable unset restores its
+  default. The token threshold starts wrap-up, so work already underway can
+  take final usage above the threshold.
 
 - To stop all bot-to-bot delivery right now, set `BOT_MESSAGE_WORKER=false`
   and restart the orchestrator. Queued deliveries wait in Redis until a worker

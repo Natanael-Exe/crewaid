@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { tool } from '../agent/tool-contract.js';
 import { NativeToolInputs } from '@crewaid/shared';
 
@@ -19,6 +20,12 @@ import type { ChainGateDecision } from './workflow-control.service.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 
 export interface WorkflowChainGatePort {
+  startBudgetWrapUp?(
+    userId: string,
+    chainId: string,
+    spent: number,
+    limit: number,
+  ): Promise<boolean>;
   canSend(
     userId: string,
     chainId: string,
@@ -53,6 +60,7 @@ export interface ChainNoticePort {
 /** What one chain has already used up, in tokens and in messages. */
 export interface ChainBudgetPort {
   spentTokens(userId: string, chainId: string): Promise<number>;
+  hasDelivered?(userId: string, chainId: string, deliveryKey: string): Promise<boolean>;
   sendsBetween(
     userId: string,
     chainId: string,
@@ -226,6 +234,11 @@ export function sendMessageTool(deps: {
   workflow?: WorkflowChainGatePort;
   /** Optional structured logger for repeat-work & duplicate-send telemetry. */
   logger?: StructuredLogger;
+  /**
+   * Told when a turn asks a teammate for a reply, so this bot's own answer is
+   * held until that reply is back. Absent in harnesses without the relay.
+   */
+  relay?: { noteRequestSent(botId: string, chainId: string, deliveryKey: string): void };
 }): RegisteredTool {
   return {
     name: 'send_message',
@@ -251,31 +264,27 @@ export function sendMessageTool(deps: {
       let announced = false;
       /** Exact duplicate sends suppressed within this single turn. */
       const sentInTurn = new Set<string>();
-      let callSeq = 0;
       return tool({
         description:
           'Send a message to another bot on this team and let it work on something ' +
           'independently. The message is delivered to that bot as if the user had sent ' +
           'it, and it answers in its own conversation. Pass expectReply: false for FYI ' +
           'notices that belong in context without starting a turn or requesting a reply. ' +
-          'This returns as soon as the message is queued — it does NOT return the other ' +
-          "bot's reply. If that bot replies to you, it arrives as a new message and you " +
-          'will be asked to respond then, so do not wait or send again. Use it to delegate, ' +
+          "This returns when queued. The teammate's final answer comes back to you automatically. " +
+          'A message back to the teammate who requested your work defaults to an FYI. ' +
+          'Put the substantive result in your final answer. Use this tool to delegate, ' +
           'not to look something up you could find yourself. When it succeeds, confirm it ' +
           'to the user in one short sentence — never explain queuing, delivery timing, or ' +
           'what the other bot will do with the message; the transcript already shows the send.',
         inputSchema: NativeToolInputs.send_message,
-        execute: async (
-          input: {
-            toBot: string;
-            content: string;
-            taskId?: string | null | undefined;
-            routineId?: string | null | undefined;
-            goalId?: string | null | undefined;
-            expectReply?: boolean | undefined;
-          },
-          options?: { readonly toolCallId?: string },
-        ) => {
+        execute: async (input: {
+          toBot: string;
+          content: string;
+          taskId?: string | null | undefined;
+          routineId?: string | null | undefined;
+          goalId?: string | null | undefined;
+          expectReply?: boolean | undefined;
+        }) => {
           try {
             const peers = await deps.directory.peers(context.userId, context.botId);
             const resolved = resolvePeer(peers, input.toBot);
@@ -294,7 +303,16 @@ export function sendMessageTool(deps: {
             }
 
             const position = nextHop(context.trigger);
-            const expectReply = input.expectReply ?? true;
+            const isDirectReply =
+              context.trigger.hopCount > 0 &&
+              (await deps.budget.isDirectReturn(
+                context.userId,
+                position.chainId,
+                context.trigger.id,
+                context.botId,
+                resolved.peer.id,
+              ));
+            const expectReply = input.expectReply ?? !isDirectReply;
             let closeoutOnly = false;
 
             // Chain lifecycle gate: block new hops on STOPPED/CLOSED chains and
@@ -403,13 +421,21 @@ export function sendMessageTool(deps: {
               }
             }
 
-            // The budget, after the hop count and before the send. Queried
-            // only when a ceiling exists: D-047 ships it off, and a chain
-            // with no budget must not pay for an aggregate per message.
+            // A disabled threshold avoids the per-message aggregate.
             const budget = effectiveTokenBudget(deps.limits.maxTokens, undefined);
             if (!wrapUpHop && budget > 0) {
               const spent = await deps.budget.spentTokens(context.userId, position.chainId);
               if (!isWithinTokenBudget(spent, budget)) {
+                if (
+                  await deps.workflow?.startBudgetWrapUp?.(
+                    context.userId,
+                    position.chainId,
+                    spent,
+                    budget,
+                  )
+                ) {
+                  return 'Not sent: this workflow used its token budget and is wrapping up, so new delegation is paused. Put your finished work, deliverables and anything still open in your final answer.';
+                }
                 closeoutOnly =
                   context.trigger.hopCount > 0 &&
                   (await deps.budget.isDirectReturn(
@@ -503,14 +529,21 @@ export function sendMessageTool(deps: {
               goalId = null;
             }
 
-            callSeq += 1;
-            const callToken =
-              options?.toolCallId !== undefined && options.toolCallId !== ''
-                ? options.toolCallId
-                : `call-${callSeq}`;
+            // Stable across turns and worker retries. The unique row key is
+            // the arbiter when parallel calls queue the same message.
+            const digest = createHash('sha256')
+              .update(JSON.stringify([position.chainId, context.botId, dupKey]))
+              .digest('hex');
             const deliveryKey = closeoutOnly
               ? `closeout:${context.trigger.id}`
-              : `${context.trigger.id}:${context.botId}:${resolved.peer.id}:${callToken}`;
+              : `${expectReply ? 'request' : 'fyi'}:${digest}`;
+
+            if (
+              !closeoutOnly &&
+              (await deps.budget.hasDelivered?.(context.userId, position.chainId, deliveryKey))
+            ) {
+              return `Duplicate message to ${resolved.peer.name} was skipped because it already reached them in this workflow. Use their result or send a distinct request.`;
+            }
 
             await deps.queue.enqueue({
               userId: context.userId,
@@ -530,6 +563,9 @@ export function sendMessageTool(deps: {
               ...(goalId !== null && { goalId }),
             });
             sentInTurn.add(dupKey);
+            if (expectReply && !closeoutOnly) {
+              deps.relay?.noteRequestSent(context.botId, position.chainId, deliveryKey);
+            }
             deps.logger?.info('interbot.send.enqueued', {
               botId: context.botId,
               toBotId: resolved.peer.id,

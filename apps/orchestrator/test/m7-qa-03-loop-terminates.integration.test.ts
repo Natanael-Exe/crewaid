@@ -22,8 +22,8 @@ const REDIS_URL = process.env['REDIS_URL'];
  *
  * ── THE STUB REALLY IS A LOOP ───────────────────────────────────────────────
  *
- * Every turn it is given, it messages the other bot. No counter, no
- * give-up: if the ceiling does not stop this, nothing does, and the case
+ * Every turn sends a distinct request and explicitly asks for a reply.
+ * If the hop ceiling does not stop it, the case
  * fails by running until the timeout rather than by asserting a number that
  * was never reached.
  *
@@ -40,8 +40,8 @@ const REDIS_URL = process.env['REDIS_URL'];
  *
  * "Two bots told to converse indefinitely" is a conversation: one message
  * each way per turn. The terminator is the tool RESULT — once "Message
- * queued for" is in the prompt this turn has sent, so it answers with text
- * and the NEXT turn, triggered by the peer's message, sends again.
+ * queued for" is in the prompt, the turn ends without a substantive answer.
+ * The next turn is triggered by the explicit peer request.
  */
 
 const CAP = 6;
@@ -54,6 +54,7 @@ function loopingModel(names: () => string[]): MockLanguageModelV4 {
     doStream: async (options: { prompt?: unknown }) => {
       const text = JSON.stringify(currentTurn(options.prompt));
       const [alpha, bravo] = names();
+      const sequence = Number(text.match(/PING (\d+)/)?.[1] ?? '0') + 1;
       // Reply to whoever is NOT named in this prompt's attribution line, so
       // the two bots bounce the chain between them forever.
       const target = text.includes(`from ${alpha ?? ''}`) ? alpha : bravo;
@@ -67,9 +68,6 @@ function loopingModel(names: () => string[]): MockLanguageModelV4 {
       const chunks: LanguageModelV4StreamPart[] = stop
         ? [
             { type: 'stream-start', warnings: [] },
-            { type: 'text-start', id: 't' },
-            { type: 'text-delta', id: 't', delta: 'sent' },
-            { type: 'text-end', id: 't' },
             { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
           ]
         : [
@@ -78,7 +76,11 @@ function loopingModel(names: () => string[]): MockLanguageModelV4 {
               type: 'tool-call',
               toolCallId: `call-${randomUUID()}`,
               toolName: 'send_message',
-              input: JSON.stringify({ toBot: target, content: 'PING' }),
+              input: JSON.stringify({
+                toBot: target,
+                content: `PING ${sequence}`,
+                expectReply: true,
+              }),
             },
             { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool_calls' }, usage },
           ];
@@ -174,7 +176,7 @@ describe.skipIf(
     // conversation's own bot; the replies each recipient composes carry the
     // same chain and are excluded by that test.
     const hops = delivered
-      .filter((row) => row.content === 'PING')
+      .filter((row) => /^PING \d+$/.test(row.content))
       .map((row) => row.hopCount)
       .sort((x, y) => x - y);
     expect(hops).toEqual(Array.from({ length: CAP }, (_, index) => index + 1));

@@ -146,7 +146,7 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
       maxRepeatSends: DEFAULT_MAX_REPEAT_SENDS,
       maxTokens: DEFAULT_MAX_CHAIN_TOKENS,
     });
-    expect(defaults).toEqual({ maxHops: 12, maxRepeatSends: 3, maxTokens: 500_000 });
+    expect(defaults).toEqual({ maxHops: 12, maxRepeatSends: 0, maxTokens: 500_000 });
 
     const systemEvents: Array<{ botId: string; content: string }> = [];
     const woken: Array<{ userId: string; botId: string; content: string }> = [];

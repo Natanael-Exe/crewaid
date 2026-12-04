@@ -10688,3 +10688,17 @@ Bots publish finished files with `attach_file` or `task_update.files`. The orche
 The desktop projects folded tool attachments onto their owning transcript row and overlays live attachments while the run stream is active. Stored message links resolve to the visible row. `conversationBotId` routes files and activity to the conversation that holds the message, including when a delegated specialist is the publisher.
 
 The right rail shows recent active deliverables. Handoffs follow the current topic, human replies resolve decisions, and a later bot turn can expire a handoff once there are no remaining decisions or openable review files.
+
+## D-254 — Workflow budget wrap-up, result relay, and chain-wide duplicate checks (2026-12-04)
+
+**Status:** accepted · **Amends:** D-250 · **Builds on:** D-047, D-248
+
+**Token accounting.** `inputTokens` is normalized to include cache reads and cache writes (`models/tanstack/usage.ts`), and the chain meter used to add both again. A cache-heavy chain read about 1.8× its real total, so `CHAIN_MAX_TOKENS` fired on chains well under it. The chain now counts input plus output once. Billing still prices the cached parts separately.
+
+**Reaching the budget starts a wrap-up instead of dropping work.** D-250 cut the chain at `CHAIN_MAX_TOKENS` and dropped the next delivery, which stranded work already paid for. Now the first send, delivery or delegation that finds the chain over budget starts one closeout for the chain's original coordinator. New delegation pauses. Turns already running are allowed to finish: their results still land, and the 2-minute window only decides how long the closeout waits for them before it closes. The closeout waits only on bots with a turn still running, then wakes the coordinator once to give the user a single final answer. The 500,000 default is unchanged and provisional until corrected usage data says otherwise.
+
+**A teammate's final answer goes back to the requester.** Before, a requester heard back only if the worker called `send_message` itself. Now the orchestrator relays the worker's final answer, with its deliverables, and wakes the requester once. A bot that hands part of the work on holds its answer until those replies are back, so the requester never receives "I asked someone" as the result. A reply to the bot that asked defaults to an FYI, because the relay already carries the answer.
+
+**Duplicates are checked across the chain.** An identical message from one bot to the same teammate is refused for the rest of the chain, not only within one turn. With that check in place, `CHAIN_MAX_REPEAT_SENDS` defaults to 0 (off): the limit of 3 stopped legitimate back-and-forth, and the loop it was meant to catch is the repeated identical ask. The hop limit (12) stays as the bound on cycles of distinct messages.
+
+**Copy.** Chat notices name the numbers, not the environment variable, because the person reading them may not be the operator. The setting is logged with the `chainId` (`workflow.budget.reached`).

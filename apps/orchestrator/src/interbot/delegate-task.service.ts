@@ -450,11 +450,18 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     if (tokenBudget > 0) {
       const spent = await this.budget.spentTokens(context.userId, position.chainId);
       if (!isWithinTokenBudget(spent, tokenBudget)) {
+        const wrapping = await this.workflow?.startBudgetWrapUp?.(
+          context.userId,
+          position.chainId,
+          spent,
+          tokenBudget,
+        );
         return {
           ok: false,
           reason:
             `This workflow has spent its token budget (${spent.toLocaleString('en-US')} of ` +
-            `${tokenBudget.toLocaleString('en-US')}), so ${resolvedPeer.peer.name} was not invoked.`,
+            `${tokenBudget.toLocaleString('en-US')}), so ${resolvedPeer.peer.name} was not invoked.` +
+            (wrapping ? ' It is wrapping up. Return your finished work and blockers.' : ''),
         };
       }
     }
