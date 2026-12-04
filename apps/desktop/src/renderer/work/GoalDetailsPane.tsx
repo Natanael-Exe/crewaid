@@ -132,7 +132,11 @@ export function GoalDetailsPane({
               </span>
             )}
             {usageText(goal.usage) === null ? null : (
-              <span data-goal-usage className="tabular-nums text-muted">
+              <span
+                data-goal-usage
+                title={t('work.goal.usageScope')}
+                className="tabular-nums text-muted"
+              >
                 {t('work.goal.used', { usage: usageText(goal.usage) ?? '' })}
               </span>
             )}

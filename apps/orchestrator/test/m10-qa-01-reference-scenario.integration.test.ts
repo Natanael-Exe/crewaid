@@ -166,6 +166,7 @@ describe.skipIf(!DATABASE_URL || !ARTIFACT_DIR)('M10-QA-01 — the reference sce
         spentTokens: () => Promise.resolve(0),
         sendsBetween: () => Promise.resolve(0),
         participatedInChain: () => Promise.resolve(false),
+        isDirectReturn: async () => false,
       },
       limits: { maxHops: 0, maxTokens: 0, maxRepeatSends: 0 },
       tasks: app.get(TaskContext),

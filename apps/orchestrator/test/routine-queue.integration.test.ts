@@ -65,13 +65,13 @@ describe.skipIf(REDIS_URL === undefined || REDIS_URL === '')(
       expect(stored?.endDate).toBe(new Date('2099-09-23T03:59:59.999Z').getTime());
     });
 
-    it('schedules exactly one next firing, carrying only the routine id', async () => {
+    it('schedules exactly one next firing, carrying the routine id and run source', async () => {
       const { queue, scheduler } = fresh();
       await scheduler.schedule(routine('r-b'));
 
       const delayed = await queue.getDelayed();
       expect(delayed).toHaveLength(1);
-      expect(delayed[0]?.data).toEqual({ routineId: 'r-b' });
+      expect(delayed[0]?.data).toEqual({ routineId: 'r-b', source: 'SCHEDULED' });
       // The firing is on a five-minute mark in real time — */5 has the same
       // marks in every whole-hour zone, so this checks the pattern landed.
       const at = (delayed[0]?.timestamp ?? 0) + (delayed[0]?.delay ?? 0);
@@ -169,7 +169,7 @@ describe.skipIf(REDIS_URL === undefined || REDIS_URL === '')(
       const after = await queue.getDelayed();
       expect(after).toHaveLength(1);
       expect(after[0]?.id).not.toBe(firstId);
-      expect(after[0]?.data).toEqual({ routineId: 'r-g' });
+      expect(after[0]?.data).toEqual({ routineId: 'r-g', source: 'SCHEDULED' });
     });
   },
 );

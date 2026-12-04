@@ -36,9 +36,15 @@ Each bot's computer is a container started from `crewaid-sandbox` on the
 - About **2 CPUs and 4 GB of memory per running computer**, on top of a few
   hundred MB for the server. `SANDBOX_MAX_RUNNING` caps how many run at once.
 - About 5 GB of disk for the images, plus your bots' files.
-- Linux only: the bridge netfilter module, which most distributions load with
-  Docker. If the `egress` service logs a `br_netfilter` error:
-  `sudo modprobe br_netfilter && echo br_netfilter | sudo tee /etc/modules-load.d/crewaid.conf`
+- Linux Docker hosts need the bridge netfilter module. Before installing,
+  load it and make it persistent with
+  `sudo modprobe br_netfilter && echo br_netfilter | sudo tee /etc/modules-load.d/crewaid.conf`.
+  If you already tried installing and `docker compose logs egress` shows a
+  `br_netfilter` error, run `docker compose restart egress` from the install folder
+  after loading it.
+- `SANDBOX_CPUS` is the CPU quota per computer. The installer sizes it to the
+  Docker daemon, up to two CPUs by default. When configuring Compose by hand,
+  set the quota at or below the vCPUs allocated to Docker.
 
 ## Install by hand
 
@@ -51,17 +57,27 @@ docker compose logs -f orchestrator       # wait for "listening"
 ```
 
 Then download **Crewaid Lite**
-([macOS](https://downloads.crewaid.io/desktop/selfhosted/mac),
-[Windows](https://downloads.crewaid.io/desktop/selfhosted/windows)), open it,
-enter the address from `BETTER_AUTH_URL`, and create your account.
+([Apple silicon](https://downloads.crewaid.io/desktop/selfhosted/mac-arm64),
+[Intel Mac](https://downloads.crewaid.io/desktop/selfhosted/mac-intel),
+[Windows](https://downloads.crewaid.io/desktop/selfhosted/windows),
+[Linux x64 .deb](https://downloads.crewaid.io/desktop/selfhosted/linux)), open it,
+enter the address from `BETTER_AUTH_URL`, and create your account. Then add
+a provider and model in **Settings → Models** and send a short test message.
 
 ## How it is reached
 
 - **This computer only** (default): `BETTER_AUTH_URL=http://localhost:3000`,
-  `CREWAID_BIND=127.0.0.1`.
+  `CREWAID_BIND=127.0.0.1`. For a VPS, you can connect from your laptop over
+  `ssh -N -L 3000:127.0.0.1:3000 ubuntu@your-server` and enter
+  `http://localhost:3000` in Crewaid Lite.
 - **A local network**: `BETTER_AUTH_URL=http://<this machine's LAN address>:3000`,
   `CREWAID_BIND=0.0.0.0`. Plain http: passwords and sessions cross the network
-  unencrypted, and the server warns about it at start. Fine on a network you trust.
+  unencrypted. Restrict access to clients you trust. When Docker is behind NAT,
+  set `BETTER_AUTH_URL` to the exact HTTP URL clients use, including the forwarded
+  port. With the installer use `--mode lan --advertise-url http://192.0.2.10:3000`
+  and replace the example address. The server’s bind and port are separate.
+  If sign-in reports an invalid origin, check the URL in the app against
+  `BETTER_AUTH_URL`, then apply changes with `docker compose up -d`.
 - **The internet**: point a domain at this machine, open ports 80 and 443, set
   `CREWAID_DOMAIN` and `BETTER_AUTH_URL=https://<domain>`, and start with
   `docker compose --profile https up -d`.

@@ -89,7 +89,15 @@ export class RoutineProcessor extends WorkerHost {
       });
       return { kind: 'skipped', heldByJobId: holder.id ?? null };
     }
-    return this.runner.run(routineId);
+    return this.runner.run(
+      routineId,
+      job.id === undefined
+        ? undefined
+        : {
+            jobId: job.id,
+            source: job.data.source ?? (job.repeatJobKey ? 'SCHEDULED' : 'UNKNOWN'),
+          },
+    );
   }
 
   @OnWorkerEvent('failed')

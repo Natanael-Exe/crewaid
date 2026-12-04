@@ -6,7 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { generateSecrets, supervisorSecret } from './secrets.mjs';
 import { parseEnv, renderEnv, setEnvValue } from './env.mjs';
 import { lanAddress, pickSandboxSubnet, portIsFree } from './network.mjs';
-import { capture, compose, dockerSubnets, existingProject, preflight } from './docker.mjs';
+import {
+  capture,
+  captureCompose,
+  compose,
+  dockerSubnets,
+  existingProject,
+  preflight,
+} from './docker.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DOWNLOADS = 'https://downloads.crewaid.io/desktop/selfhosted';
@@ -28,6 +35,8 @@ const HELP = `crewaid-selfhost — run Crewaid on your own machine or server (Do
                             local:  this computer only (http://localhost:<port>)
                             lan:    your local network (http://<lan-ip>:<port>, unencrypted)
                             domain: a domain name pointed here, HTTPS via Let's Encrypt
+    --advertise-url <url>   exact HTTP address the app uses with --mode lan
+    --sandbox-cpus <n>      CPU quota per computer (default: up to 2)
     --domain <name>         for --mode domain
     --port <n>              default 3000
     --version <x.y.z>       release to run (default: this installer's)
@@ -86,7 +95,10 @@ async function exists(file) {
  * The address the desktop app will use and how the server listens, for a mode.
  * Pure, so the three shapes are tested without a terminal or Docker.
  */
-export function addressPlan({ mode, port, domain, lan }) {
+export function addressPlan({ mode, port, domain, lan, advertised }) {
+  if (advertised !== undefined && mode !== 'lan') {
+    throw new Error('--advertise-url is used with --mode lan.');
+  }
   if (mode === 'domain') {
     if (!domain) throw new Error('--mode domain needs --domain <name>');
     return {
@@ -98,12 +110,24 @@ export function addressPlan({ mode, port, domain, lan }) {
     };
   }
   if (mode === 'lan') {
-    if (!lan)
+    if (!advertised && !lan) {
+      throw new Error('Could not detect a local network address. Supply --advertise-url.');
+    }
+    const url = parseAdvertisedUrl(advertised || `http://${lan}:${port}`);
+    if (
+      url?.protocol !== 'http:' ||
+      url.username ||
+      url.password ||
+      url.pathname !== '/' ||
+      url.search ||
+      url.hash
+    ) {
       throw new Error(
-        'Could not find this machine’s local network address; use --mode local or --mode domain.',
+        '--advertise-url needs an HTTP origin, for example http://192.168.1.20:3000.',
       );
+    }
     return {
-      BETTER_AUTH_URL: `http://${lan}:${port}`,
+      BETTER_AUTH_URL: url.origin,
       CREWAID_BIND: '0.0.0.0',
       CREWAID_PORT: String(port),
     };
@@ -113,6 +137,27 @@ export function addressPlan({ mode, port, domain, lan }) {
     CREWAID_BIND: '127.0.0.1',
     CREWAID_PORT: String(port),
   };
+}
+
+function parseAdvertisedUrl(value) {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+/** Docker's CPU quota cannot exceed the daemon's available vCPUs. */
+export function sandboxCpus(available, requested) {
+  const max = Math.min(4, Number(available));
+  if (!Number.isSafeInteger(Number(available)) || max < 1) {
+    throw new Error('Could not determine the Docker daemon’s CPU count (docker info).');
+  }
+  const cpus = requested === undefined ? Math.min(2, max) : Number(requested);
+  if (!Number.isFinite(cpus) || cpus < 1 || cpus > max) {
+    throw new Error(`--sandbox-cpus must be between 1 and ${max} on this Docker host.`);
+  }
+  return String(cpus);
 }
 
 async function ask(rl, question, fallback) {
@@ -175,12 +220,28 @@ export function readiness(health) {
 }
 
 /** Wait until the server is ready; the last answer either way. */
-async function waitForReady(dir, port, timeoutMs = 300_000) {
-  const deadline = Date.now() + timeoutMs;
+async function waitForReady(dir, port, started) {
+  const deadline = Date.now() + 300_000;
   let health = null;
+  let nextEgressCheck = Date.now();
   while (Date.now() < deadline) {
     health = await readHealth(dir, port);
     if (readiness(health).ready) return health;
+    if (Date.now() >= nextEgressCheck) {
+      nextEgressCheck = Date.now() + 8000;
+      const logs = captureCompose(dir, ['logs', '--no-color', '--since', started, 'egress']);
+      if (
+        /Sandbox egress is blocked: br_netfilter is unavailable|modprobe exited .*br_netfilter/.test(
+          logs.stdout,
+        )
+      ) {
+        throw new Error(
+          'The sandbox firewall needs br_netfilter on the Linux Docker host. ' +
+            'Run sudo modprobe br_netfilter, then docker compose restart egress from the install folder. ' +
+            'For reboot persistence, add br_netfilter to /etc/modules-load.d/crewaid.conf.',
+        );
+      }
+    }
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
   return health;
@@ -236,6 +297,12 @@ async function init(options) {
       console.log('  domain  the internet, through a domain name pointed here (HTTPS)');
       mode = await ask(rl, 'Choose', 'local');
     }
+    if (
+      ('advertise-url' in options && !options['advertise-url']) ||
+      ('sandbox-cpus' in options && !options['sandbox-cpus'])
+    ) {
+      return fail('--advertise-url and --sandbox-cpus require a value.');
+    }
     if (!['local', 'lan', 'domain'].includes(mode))
       return fail(`Unknown mode "${mode}": use local, lan or domain.`);
     const domain =
@@ -247,7 +314,18 @@ async function init(options) {
       return fail(`Port ${port} is already in use on this machine. Choose another with --port.`);
     }
     const lan = process.env.CREWAID_HOST_LAN_IP || lanAddress();
-    const plan = addressPlan({ mode, port, domain, lan });
+    const advertised =
+      options['advertise-url'] ??
+      (mode === 'lan'
+        ? await ask(
+            rl,
+            'HTTP address the app will use (use the client-facing address through NAT)',
+            lan ? `http://${lan}:${port}` : '',
+          )
+        : undefined);
+    const plan = addressPlan({ mode, port, domain, lan, advertised });
+    const cpuInfo = capture('docker', ['info', '--format', '{{.NCPU}}']);
+    const cpus = sandboxCpus(cpuInfo.stdout, options['sandbox-cpus']);
     const version = options.version ?? (await ownVersion());
     const { subnet, orchestrator } = pickSandboxSubnet(dockerSubnets());
 
@@ -261,6 +339,7 @@ async function init(options) {
         ...plan,
         CREWAID_SANDBOX_SUBNET: subnet,
         CREWAID_ORCHESTRATOR_ADDRESS: orchestrator,
+        SANDBOX_CPUS: cpus,
         SANDBOX_MAX_RUNNING: '2',
         ...generateSecrets(),
       }),
@@ -281,12 +360,13 @@ async function init(options) {
     }
 
     console.log(`\nStarting Crewaid ${version} (the first start downloads about 2 GB)…`);
+    const started = new Date().toISOString();
     const code = await compose(dir, ['up', '-d']);
     if (code !== 0)
       return fail(
         `docker compose up failed (exit ${code}). Logs: cd ${dir} && docker compose logs`,
       );
-    const health = await waitForReady(dir, port);
+    const health = await waitForReady(dir, port, started);
     const state = readiness(health);
     if (!state.ready) {
       return fail(
@@ -298,14 +378,19 @@ async function init(options) {
 Crewaid ${health.version} is running.
 
   1. Download Crewaid Lite:
-       macOS    ${DOWNLOADS}/mac
-       Windows  ${DOWNLOADS}/windows
+       Mac (Apple silicon)  ${DOWNLOADS}/mac-arm64
+       Mac (Intel)          ${DOWNLOADS}/mac-intel
+       Windows              ${DOWNLOADS}/windows
+       Linux (.deb, x64)    ${DOWNLOADS}/linux
   2. Open it and enter this address:  ${plan.BETTER_AUTH_URL}
   3. Create your account — the first one is yours; anyone who can reach the
      address can create their own.
 
-Later: \`npx crewaid-selfhost update\` for new releases, \`npx crewaid-selfhost reset-password <email>\`
-if someone forgets theirs. Everything lives in ${dir}.`);
+  4. Open Settings → Models and add a provider and model.
+
+To check health, update, or reset a password without Node.js, use:
+  curl -fsSL https://downloads.crewaid.io/install.sh | sh -s -- status --dir "${dir}"
+Replace status with update or reset-password <email> as needed.`);
     return 0;
   } finally {
     rl?.close();
@@ -320,13 +405,17 @@ async function update(options) {
   if (!(await exists(envFile)))
     return fail(`No Crewaid server in ${dir}. Install one with \`crewaid-selfhost init\`.`);
   const text = await readFile(envFile, 'utf8');
-  const current = parseEnv(text).CREWAID_VERSION;
+  const env = parseEnv(text);
+  const current = env.CREWAID_VERSION;
+  const cpus = env.SANDBOX_CPUS?.trim()
+    ? undefined
+    : sandboxCpus(capture('docker', ['info', '--format', '{{.NCPU}}']).stdout);
   const version = options.version ?? (await ownVersion());
   console.log(`Updating ${dir} from ${current} to ${version}.`);
   // The compose file belongs to the release; .env belongs to the operator and
-  // only its version line changes (and a secret a newer release needs is added).
+  // upgrade fills in missing defaults and retains operator settings.
   await writeFile(path.join(dir, 'compose.yml'), await composeTemplate());
-  await writeFile(envFile, updateEnvironment(text, version), { mode: 0o600 });
+  await writeFile(envFile, updateEnvironment(text, version, cpus), { mode: 0o600 });
   await returnOwnership(dir, ['compose.yml', '.env']);
   let code = await compose(dir, ['pull']);
   if (code !== 0) {
@@ -335,10 +424,11 @@ async function update(options) {
         '(https://github.com/natanael-exe — crewaid-orchestrator) and that this machine is online.',
     );
   }
+  const started = new Date().toISOString();
   code = await compose(dir, ['up', '-d']);
   if (code !== 0)
     return fail(`docker compose up failed (exit ${code}). Logs: cd ${dir} && docker compose logs`);
-  const health = await waitForReady(dir, Number(parseEnv(text).CREWAID_PORT ?? 3000));
+  const health = await waitForReady(dir, Number(env.CREWAID_PORT ?? 3000), started);
   const state = readiness(health);
   if (!state.ready) {
     return fail(
@@ -349,9 +439,13 @@ async function update(options) {
   return 0;
 }
 
-/** Add the supervisor key once when upgrading an older install; retain every existing key. */
-export function updateEnvironment(text, version) {
-  if (!parseEnv(text).SANDBOX_SUPERVISOR_SECRET) {
+/** Fill in missing values when upgrading an older install. */
+export function updateEnvironment(text, version, cpus) {
+  const env = parseEnv(text);
+  if (cpus !== undefined && !env.SANDBOX_CPUS?.trim()) {
+    text = setEnvValue(text, 'SANDBOX_CPUS', cpus);
+  }
+  if (!env.SANDBOX_SUPERVISOR_SECRET) {
     text = setEnvValue(text, 'SANDBOX_SUPERVISOR_SECRET', supervisorSecret());
   }
   return setEnvValue(text, 'CREWAID_VERSION', version);

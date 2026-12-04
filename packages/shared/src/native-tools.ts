@@ -418,6 +418,11 @@ export const NativeToolInputs = {
     command: z
       .string()
       .describe('A single shell command line, e.g. `ls -la ~/shared` or `git status`'),
+    effect: z
+      .string()
+      .max(400)
+      .optional()
+      .describe('Briefly describe the command’s purpose and any files it will change or delete.'),
   }),
   fs_read: z.object({
     path: z.string().describe('An absolute path, or one relative to your own area'),

@@ -18,8 +18,11 @@ import {
   type UpdateRoutineBody,
 } from '@crewaid/shared';
 
+import type { Routine } from '@prisma/client';
+
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
+import { nextFirings, routineEndDate } from './routine-schedule.js';
 import { RoutinesService } from './routines.service.js';
 
 /**
@@ -34,8 +37,10 @@ export class RoutinesController {
   constructor(@Inject(RoutinesService) private readonly routines: RoutinesService) {}
 
   @Get()
-  list(@CurrentUser() principal: Principal) {
-    return this.routines.list(principal.userId);
+  async list(@CurrentUser() principal: Principal) {
+    const routines = await this.routines.listWithHistory(principal.userId);
+    const now = new Date();
+    return routines.map((routine) => ({ ...routine, nextRunAt: nextRunAt(routine, now) }));
   }
 
   @Post()
@@ -73,5 +78,21 @@ export class RoutinesController {
   @HttpCode(HttpStatus.ACCEPTED)
   runNow(@Param('id') id: string, @CurrentUser() principal: Principal) {
     return this.routines.runNow(principal.userId, id);
+  }
+}
+
+/** An estimate from the same timezone-aware cron parser used by the queue. */
+function nextRunAt(routine: Routine, now: Date): Date | null {
+  if (!routine.enabled) return null;
+  try {
+    const [next] = nextFirings({ pattern: routine.cron, tz: routine.timezone }, now, 1);
+    if (next === undefined) return null;
+    if (routine.endsOn !== null && next > routineEndDate(routine.endsOn, routine.timezone)) {
+      return null;
+    }
+    return next;
+  } catch {
+    // Old schedules can outlive the runtime's timezone or cron support.
+    return null;
   }
 }

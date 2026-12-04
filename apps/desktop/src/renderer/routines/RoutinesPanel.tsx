@@ -20,6 +20,7 @@ import {
 import { EmptyState, IconButtonTooltip } from '../components/ui';
 import { listGoals } from '../api/work';
 import { Picker } from '../work/Fields';
+import { usageText } from '../work/workState';
 import { EndsField, ScheduleField, TimezonePicker } from './RoutineScheduleFields';
 import { formatDay } from './scheduleChoices';
 import {
@@ -37,7 +38,7 @@ import {
   type RunTone,
 } from './routinesState';
 import { defaultTimezone } from '../settings/accountSettings';
-import { useT } from '../i18n/i18n';
+import { currentLocale, useT } from '../i18n/i18n';
 
 /**
  * The right rail's routine panel: create, edit, enable/disable,
@@ -94,6 +95,7 @@ type Editing = { readonly kind: 'new' } | { readonly kind: 'edit'; readonly rout
 export type RoutinesPanelProps = {
   readonly botId: string | null;
   readonly actions: RoutineActions;
+  readonly onOpenMessage?: ((botId: string, messageId: string) => void) | undefined;
   /** Rows to render before the first read lands — the render tests' seam. */
   readonly initial?: readonly Routine[];
   /** Seeded read failure for render tests; live mounts always start clear. */
@@ -104,6 +106,7 @@ export type RoutinesPanelProps = {
 export function RoutinesPanel({
   botId,
   actions,
+  onOpenMessage,
   initial,
   initialReadProblem = null,
   now = () => new Date(),
@@ -328,6 +331,7 @@ export function RoutinesPanel({
             <RoutineRow
               key={routine.id}
               routine={routine}
+              onOpenMessage={onOpenMessage}
               goal={goals.find((goal) => goal.id === routine.goalId)?.title ?? null}
               now={now()}
               busy={busy === routine.id}
@@ -411,6 +415,7 @@ export function RoutinesPanel({
 
 function RoutineRow({
   routine,
+  onOpenMessage,
   goal,
   now,
   busy,
@@ -423,6 +428,7 @@ function RoutineRow({
   onDelete,
 }: {
   readonly routine: Routine;
+  readonly onOpenMessage?: ((botId: string, messageId: string) => void) | undefined;
   /** The title of the goal it works toward, when it has one. */
   readonly goal: string | null;
   readonly now: Date;
@@ -475,6 +481,17 @@ function RoutineRow({
           <p className="mt-0.5 text-caption leading-4 text-muted" title={routine.cron}>
             {scheduleText(routine.cron)} · {routine.timezone.replaceAll('_', ' ')}
           </p>
+          {routine.enabled && !ended && routine.nextRunAt ? (
+            <p className="mt-0.5 text-caption text-muted">
+              {t('routines.routinesPanel.nextRun', {
+                time: new Intl.DateTimeFormat(currentLocale(), {
+                  dateStyle: 'medium',
+                  timeStyle: 'short',
+                  timeZone: routine.timezone,
+                }).format(new Date(routine.nextRunAt)),
+              })}
+            </p>
+          ) : null}
           {routine.endsOn !== null ? (
             <p className={`mt-0.5 text-micro ${ended ? 'text-danger' : 'text-muted'}`}>
               {ended ? t('routines.routinesPanel.ended') : t('routines.routinesPanel.until')}{' '}
@@ -554,6 +571,50 @@ function RoutineRow({
           </>
         )}
       </div>
+      {routine.recentRuns?.length ? (
+        <details className="border-t border-separator pt-1.5 text-caption">
+          <summary className="cursor-pointer text-muted">
+            {t('routines.routinesPanel.recentRuns')}
+          </summary>
+          <ul className="mt-1.5 flex flex-col gap-2">
+            {routine.recentRuns.map((run) => {
+              const messageId = run.messageId;
+              const usage = usageText(run.usage);
+              const outcome = lastRunView(
+                { lastRunAt: run.startedAt, lastStatus: run.status },
+                now,
+              );
+              const source =
+                run.source === 'MANUAL'
+                  ? t('routines.routinesPanel.manualRun')
+                  : run.source === 'SCHEDULED'
+                    ? t('routines.routinesPanel.scheduledRun')
+                    : t('routines.routinesPanel.earlierRun');
+              return (
+                <li className="flex flex-col" key={run.jobId}>
+                  <span>
+                    {source} · {outcome.label}
+                  </span>
+                  {run.silent ? (
+                    <span className="text-muted">{t('routines.routinesPanel.noAction')}</span>
+                  ) : null}
+                  {usage === null ? null : <span className="text-muted">{usage}</span>}
+                  {messageId === null || onOpenMessage === undefined ? null : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 w-fit px-1 text-caption"
+                      onPress={() => onOpenMessage(routine.botId, messageId)}
+                    >
+                      {t('routines.routinesPanel.openChat')}
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      ) : null}
     </li>
   );
 }

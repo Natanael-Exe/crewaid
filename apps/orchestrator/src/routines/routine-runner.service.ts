@@ -1,5 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import type { RunStatus, TurnStatus } from '@prisma/client';
+import type { RoutineRunSource, RunStatus, TurnStatus } from '@prisma/client';
 import { RunSkillBodySchema, type RunSkillBody } from '@crewaid/shared';
 
 import { TanStackTurns } from '../agent/tanstack-turns.js';
@@ -64,7 +64,10 @@ export class RoutineRunnerService {
     @Optional() @Inject(ModelResolutionService) private readonly models?: ModelResolutionService,
   ) {}
 
-  async run(routineId: string): Promise<RoutineRunOutcome> {
+  async run(
+    routineId: string,
+    job?: { readonly jobId: string; readonly source: RoutineRunSource },
+  ): Promise<RoutineRunOutcome> {
     const routine = await this.prisma.routine.findUnique({
       where: { id: routineId },
       include: { bot: { select: { userId: true } } },
@@ -92,7 +95,27 @@ export class RoutineRunnerService {
     }
 
     const userId = routine.bot.userId;
-    await this.record(routineId, userId, { lastRunAt: new Date(), lastStatus: 'RUNNING' });
+    const startedAt = new Date();
+    await this.record(routineId, userId, { lastRunAt: startedAt, lastStatus: 'RUNNING' });
+    const runKey = job === undefined ? null : { routineId, jobId: job.jobId };
+    if (runKey !== null && job !== undefined) {
+      await this.prisma.routineRun.upsert({
+        where: { routineId_jobId: runKey },
+        create: { ...runKey, source: job.source, startedAt, status: 'RUNNING' },
+        update: { startedAt, status: 'RUNNING', messageId: null, silent: false },
+      });
+      const expired = await this.prisma.routineRun.findMany({
+        where: { routineId },
+        orderBy: [{ startedAt: 'desc' }, { jobId: 'desc' }],
+        skip: 20,
+        select: { jobId: true },
+      });
+      if (expired.length > 0) {
+        await this.prisma.routineRun.deleteMany({
+          where: { routineId, jobId: { in: expired.map((row) => row.jobId) } },
+        });
+      }
+    }
     context.info('routine.run.started', { routineId });
 
     let status: RunStatus;
@@ -101,13 +124,23 @@ export class RoutineRunnerService {
       if (routine.skillId !== null) {
         status = await this.runSkill(userId, routine.skillId, routine.skillParams);
       } else {
-        const result = await this.runPrompt(userId, routine.botId, triggerText(routine), {
-          id: routine.id,
-          name: routine.name,
-          timezone: routine.timezone,
-          preCheckPrompt: routine.preCheckPrompt,
-          silentOnNoAction: routine.silentOnNoAction,
-        });
+        const result = await this.runPrompt(
+          userId,
+          routine.botId,
+          triggerText(routine),
+          {
+            id: routine.id,
+            name: routine.name,
+            timezone: routine.timezone,
+            preCheckPrompt: routine.preCheckPrompt,
+            silentOnNoAction: routine.silentOnNoAction,
+          },
+          async (messageId) => {
+            if (runKey !== null) {
+              await this.prisma.routineRun.updateMany({ where: runKey, data: { messageId } });
+            }
+          },
+        );
         status = result.status;
         silent = result.silent;
       }
@@ -116,6 +149,9 @@ export class RoutineRunnerService {
       // and a failure that only reached the worker's log would leave the
       // panel saying RUNNING for a firing that is long over.
       await this.record(routineId, userId, { lastStatus: 'FAILED' });
+      if (runKey !== null) {
+        await this.prisma.routineRun.updateMany({ where: runKey, data: { status: 'FAILED' } });
+      }
       context.warn('routine.run.failed', {
         routineId,
         errorName: error instanceof Error ? error.name : typeof error,
@@ -124,6 +160,9 @@ export class RoutineRunnerService {
     }
 
     await this.record(routineId, userId, { lastStatus: status });
+    if (runKey !== null) {
+      await this.prisma.routineRun.updateMany({ where: runKey, data: { status, silent } });
+    }
     context.info('routine.run.settled', { routineId, status, ...(silent ? { silent: true } : {}) });
     return silent ? { kind: 'ran', status, silent: true } : { kind: 'ran', status };
   }
@@ -150,6 +189,7 @@ export class RoutineRunnerService {
       readonly preCheckPrompt: string | null;
       readonly silentOnNoAction: boolean;
     },
+    onMessage: (id: string) => Promise<void>,
   ): Promise<{ readonly status: RunStatus; readonly silent: boolean }> {
     const preCheck = routine.preCheckPrompt?.trim() ?? '';
     if (preCheck !== '' && this.models !== undefined) {
@@ -182,6 +222,7 @@ export class RoutineRunnerService {
     // caller, so an open client learns of the message the way it learns of
     // any other it did not send.
     this.events.emitCreated(botId, created);
+    await onMessage(created.id);
     await this.turns.startStored(userId, botId, {
       id: created.id,
       content: created.content,

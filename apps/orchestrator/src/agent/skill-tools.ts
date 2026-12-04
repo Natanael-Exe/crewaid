@@ -81,6 +81,7 @@ export interface AttachmentPort {
     deliverableId?: string | null;
     version?: number;
     supersededDeliverableId?: string | null;
+    reused?: boolean;
   }>;
 }
 
@@ -165,7 +166,7 @@ export function skillTools(deps: {
         tool({
           description:
             'Publish a file from the computer to chat as a preview card and file it in Deliverables. ' +
-            'Use for every user-facing output; the user cannot see sandbox folders.',
+            'Refer to the native card or use its deliverableId in a handoff. Workspace paths and sandbox links are not user-facing.',
           inputSchema: NativeToolInputs.attach_file,
           execute: async (
             input: {
@@ -241,6 +242,9 @@ export function skillTools(deps: {
                   ? [`supersedes=${stored.supersededDeliverableId}`]
                   : []),
               ];
+              if (stored.reused) {
+                return `Already published ${stored.filename} (${metaParts.join(', ')}). Use its deliverableId in the handoff to link the existing file.`;
+              }
               return `attached ${stored.filename} (${stored.sizeBytes} bytes, ${metaParts.join(', ')})${
                 note === undefined ? '' : ` — ${note}`
               }`;

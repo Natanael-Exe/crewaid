@@ -80,6 +80,8 @@ export interface BotMessageJobData {
    * starting a turn or triggering deferred-message recovery. Defaults to true.
    */
   readonly expectReply?: boolean;
+  /** Stored trigger used to verify a one-way direct return if the chain runs out of tokens. */
+  readonly returnTriggerId?: string;
   /**
    * Deterministic delivery idempotency key so BullMQ retries never create
    * duplicate messages or double-trigger a turn.

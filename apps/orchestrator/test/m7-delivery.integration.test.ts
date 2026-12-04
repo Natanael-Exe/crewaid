@@ -523,6 +523,58 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       ).toBe(true);
     });
 
+    it('delivers one direct closeout at the token ceiling without a model turn', async () => {
+      const coordinator = await makeBot('m7-closeout-coordinator');
+      const specialist = await makeBot('m7-closeout-specialist');
+      const outsider = await makeBot('m7-closeout-outsider');
+      const first = await delivery.deliver(
+        {
+          userId: USER_ID,
+          fromBotId: coordinator.id,
+          toBotId: specialist.id,
+          toBotName: specialist.name,
+          content: 'please research this',
+          chainId: 'chain_closeout',
+          hopCount: 1,
+        },
+        { awaitTurn: true },
+      );
+      if (first.kind !== 'delivered') throw new Error('Delegation did not reach the specialist');
+      limits.maxTokens = 1;
+      const closeout = {
+        userId: USER_ID,
+        fromBotId: specialist.id,
+        toBotId: coordinator.id,
+        toBotName: coordinator.name,
+        content: 'Research is ready',
+        chainId: 'chain_closeout',
+        hopCount: 2,
+        returnTriggerId: first.messageId,
+      };
+      const ranBeforeReturn = prompts.length;
+      const result = await delivery.deliver(closeout, { awaitTurn: true });
+      expect(result.kind).toBe('delivered');
+      await expect(
+        delivery.deliver({ ...closeout, content: 'second note' }),
+      ).resolves.toMatchObject({
+        kind: 'delivered',
+        deduplicated: true,
+      });
+      await expect(
+        delivery.deliver({
+          ...closeout,
+          toBotId: outsider.id,
+          toBotName: outsider.name,
+        }),
+      ).resolves.toMatchObject({ kind: 'token-budget' });
+      expect(prompts).toHaveLength(ranBeforeReturn);
+      const rows = await prisma.message.findMany({
+        where: { conversation: { botId: coordinator.id }, fromBotId: specialist.id, author: 'BOT' },
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ content: 'Research is ready', expectReply: false });
+    });
+
     it('counts one bots messages to one peer, per chain, from the delivered rows', async () => {
       const sender = await makeBot('m7be04-count-from');
       const receiver = await makeBot('m7be04-count-to');

@@ -28,6 +28,7 @@ export interface ToolAsk {
   readonly detail: string | null;
   /** True when `detail` is a command or code, so it renders monospaced. */
   readonly detailIsCode: boolean;
+  readonly effect?: string | undefined;
 }
 
 function argOf(args: unknown, key: string): string | undefined {
@@ -75,6 +76,7 @@ export function describeToolAsk(toolName: string, args: unknown): ToolAsk {
       return {
         question: t('tools.ask.shell'),
         detail: command ?? null,
+        effect: argOf(args, 'effect'),
         // The command is the decision. Everything else about `shell` is
         // detail; this is not.
         detailIsCode: true,

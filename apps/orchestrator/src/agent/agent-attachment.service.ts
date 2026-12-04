@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 
-import { AttachmentsService } from '../attachments/attachments.service.js';
+import { AttachmentsService, WORD_DOCUMENT_MIME } from '../attachments/attachments.service.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { recordFileDeliverable, type DeliverableFiling } from '../work/file-deliverable.js';
@@ -38,6 +39,7 @@ export const MIME_BY_EXTENSION: ReadonlyMap<string, string> = new Map<string, st
   ['.webp', 'image/webp'],
   ['.gif', 'image/gif'],
   ['.zip', 'application/zip'],
+  ['.docx', WORD_DOCUMENT_MIME],
   ['.mp4', 'video/mp4'],
   ['.webm', 'video/webm'],
 ]);
@@ -77,6 +79,7 @@ export class AgentAttachmentService {
     deliverableId: string | null;
     version: number;
     supersededDeliverableId: string | null;
+    reused: boolean;
   }> {
     const extension = extname(input.filename).toLowerCase();
     const mimetype = MIME_BY_EXTENSION.get(extension);
@@ -103,6 +106,7 @@ export class AgentAttachmentService {
     // tool reports the failure and the sandbox file is still there to retry.
     let recorded: {
       deliverableId: string;
+      attachmentId: string;
       taskId: string | null;
       version: number;
       supersededDeliverableId: string | null;
@@ -120,14 +124,22 @@ export class AgentAttachmentService {
           if (claimed.count !== 1) {
             throw new NotFoundException('Unknown, foreign, or already-attached attachment id');
           }
-          return recordFileDeliverable(tx, {
+          const recorded = await recordFileDeliverable(tx, {
             userId: input.userId,
             attachmentId: stored.id,
             replyId: input.messageId,
             title: stored.filename,
             filing,
             searchText: extractSearchText(stored.filename, input.bytes),
+            fingerprint: createHash('sha256').update(input.bytes).digest('hex'),
           });
+          if (recorded.attachmentId !== stored.id) {
+            await tx.attachment.update({
+              where: { id: stored.id },
+              data: { messageId: null },
+            });
+          }
+          return recorded;
         });
       } catch (error) {
         // The unclaimed reservation goes now; the reaper is the fallback if
@@ -139,6 +151,13 @@ export class AgentAttachmentService {
       }
     }
 
+    const attachmentId = recorded?.attachmentId ?? stored.id;
+    if (attachmentId !== stored.id) {
+      await this.attachments
+        .removeUnclaimed(input.userId, stored.id, RESERVATION_CLEANUP_MS)
+        .catch(() => undefined);
+    }
+
     // The claim is announced the moment it lands, not at the next history
     // fetch. A bot says "I've attached the recording" while it is still
     // writing the sentence, and the card has to be there when the sentence is
@@ -147,17 +166,20 @@ export class AgentAttachmentService {
     // Observational: an announcement that cannot be built must never fail the
     // tool call that produced the file.
     try {
-      const claimed = await this.prisma.attachment.findUnique({
-        where: { id: stored.id },
-        select: {
-          id: true,
-          messageId: true,
-          filename: true,
-          mimeType: true,
-          sizeBytes: true,
-          storageKey: true,
-        },
-      });
+      const claimed =
+        attachmentId === stored.id
+          ? await this.prisma.attachment.findUnique({
+              where: { id: stored.id },
+              select: {
+                id: true,
+                messageId: true,
+                filename: true,
+                mimeType: true,
+                sizeBytes: true,
+                storageKey: true,
+              },
+            })
+          : null;
       const owner = await this.prisma.message.findUnique({
         where: { id: input.messageId },
         select: { conversation: { select: { botId: true } } },
@@ -194,12 +216,13 @@ export class AgentAttachmentService {
     }
 
     return {
-      id: stored.id,
+      id: attachmentId,
       filename: stored.filename,
       sizeBytes: stored.sizeBytes,
       deliverableId: recorded?.deliverableId ?? null,
       version: recorded?.version ?? 1,
       supersededDeliverableId: recorded?.supersededDeliverableId ?? null,
+      reused: attachmentId !== stored.id,
     };
   }
 }

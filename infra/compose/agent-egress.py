@@ -100,7 +100,14 @@ def install(bridge, control=None, trusted=()):
         raise ValueError(f'{bridge} is not a Linux bridge on this host')
     # Bridge packets must traverse netfilter, including same-subnet peer traffic.
     if not os.path.exists('/proc/sys/net/bridge/bridge-nf-call-iptables'):
-        run('modprobe', 'br_netfilter')
+        try:
+            run('modprobe', 'br_netfilter')
+        except RuntimeError as error:
+            raise RuntimeError(
+                'Sandbox egress is blocked: br_netfilter is unavailable. '
+                'On the Linux Docker host run sudo modprobe br_netfilter, '
+                'then restart the egress service.'
+            ) from error
     for family in ('iptables', 'ip6tables'):
         run('sysctl', '-w', f'net.bridge.bridge-nf-call-{family}=1')
     # Scope chains to the bridge; never flush Docker's or another deployment's rules.

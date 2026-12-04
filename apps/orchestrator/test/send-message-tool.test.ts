@@ -31,6 +31,7 @@ function harness(options: {
   alreadySent?: number;
   /** Whether the addressed peer has already taken part in this chain. */
   peerParticipated?: boolean;
+  directReturn?: boolean;
 }) {
   const sent: BotMessageJobData[] = [];
   const notices: Array<{ botId: string; chainId: string; content: string }> = [];
@@ -55,6 +56,7 @@ function harness(options: {
       },
       sendsBetween: async () => options.alreadySent ?? 0,
       participatedInChain: async () => options.peerParticipated ?? false,
+      isDirectReturn: async () => options.directReturn ?? false,
     },
     limits: {
       maxHops: options.maxHops ?? 0,
@@ -193,6 +195,23 @@ describe('M7-BE-01 sending', () => {
       },
     ]);
     expect(result).toContain('queued for Quill');
+  });
+
+  it('queues a verified direct return as a one-way closeout at the token ceiling', async () => {
+    const { call, sent } = harness({
+      maxTokens: 500,
+      spentTokens: 750,
+      directReturn: true,
+      trigger: { id: 'msg_inbound', chainId: 'chain_7', hopCount: 1 },
+    });
+    await expect(call({ toBot: 'Quill', content: 'The report is ready' })).resolves.toContain(
+      'Closeout queued for Quill',
+    );
+    expect(sent[0]).toMatchObject({
+      expectReply: false,
+      deliveryKey: 'closeout:msg_inbound',
+      returnTriggerId: 'msg_inbound',
+    });
   });
 
   it('carries the chain it is already part of rather than starting a new one', async () => {
@@ -336,6 +355,7 @@ describe('M7-BE-01 sending', () => {
         spentTokens: async () => 0,
         sendsBetween: async () => 0,
         participatedInChain: async () => false,
+        isDirectReturn: async () => false,
       },
       limits: { maxHops: 0, maxTokens: 0, maxRepeatSends: 0 },
     });

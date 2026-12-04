@@ -215,6 +215,20 @@ describe.skipIf(!DATABASE_URL || !ARTIFACT_DIR)('M10-BE-07 — deliverables', ()
     });
   });
 
+  it('reuses identical bytes across a goal and its task, keeping the task filing', async () => {
+    const { goal, task } = await work();
+    const maker = await bot();
+    const { triggerId, replyId } = await turn(maker);
+    const filename = 'launch-experiments.md';
+    const goalPublish = await file(replyId, triggerId, { goalId: goal.id, filename });
+    const taskPublish = await file(replyId, triggerId, { taskId: task.id, filename });
+    const retry = await file(replyId, triggerId, { goalId: goal.id, filename });
+    expect(taskPublish).toMatchObject({ id: goalPublish.id, reused: true });
+    expect(retry).toMatchObject({ id: goalPublish.id, reused: true });
+    expect(await deliverableOf(goalPublish.id)).toMatchObject({ goalId: goal.id, taskId: task.id });
+    expect(await prisma.attachment.count({ where: { messageId: replyId } })).toBe(1);
+  });
+
   it('claims nothing and keeps nothing when filing fails, and a retry records one of each', async () => {
     const maker = await bot();
     const { triggerId, replyId } = await turn(maker);

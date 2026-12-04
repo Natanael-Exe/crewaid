@@ -59,6 +59,7 @@ describe('Phase 2 — send_message FYI, duplicate suppression, and workflow gate
         spentTokens: async () => overrides?.spentTokens ?? 0,
         sendsBetween: async () => 0,
         participatedInChain: async () => false,
+        isDirectReturn: async () => false,
       },
       limits: { maxHops: 0, maxTokens: overrides?.maxTokens ?? 0, maxRepeatSends: 0 },
       ...(overrides?.canSend !== undefined ? { workflow: { canSend: overrides.canSend } } : {}),

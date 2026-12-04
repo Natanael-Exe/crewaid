@@ -1,3 +1,4 @@
+import type { RoutineRunSource } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
@@ -95,6 +96,7 @@ export interface ScheduledRoutine {
  */
 export interface RoutineJobData {
   readonly routineId: string;
+  readonly source?: RoutineRunSource;
 }
 
 /** One-shot delayed follow-up job payload (D-249). */
@@ -164,10 +166,8 @@ export class BullRoutineScheduler implements RoutineScheduler {
       { pattern, tz, ...(endDate !== null && { endDate }) },
       {
         name: ROUTINE_JOB,
-        data: { routineId: routine.id },
-        // BullMQ keeps a finished job's hash by default and nothing evicts
-        // it; a routine every five minutes would add 288 a day, forever. The
-        // row's `lastRunAt`/`lastStatus` is the record, not the job.
+        data: { routineId: routine.id, source: 'SCHEDULED' },
+        // History is kept in Postgres. Redis does not keep completed jobs.
         opts: { removeOnComplete: true, removeOnFail: true },
       },
     );
@@ -183,7 +183,7 @@ export class BullRoutineScheduler implements RoutineScheduler {
     // about it with a log line. Kept out of Redis once finished, as above.
     await this.queue.add(
       ROUTINE_JOB,
-      { routineId },
+      { routineId, source: 'MANUAL' },
       { removeOnComplete: true, removeOnFail: true },
     );
   };

@@ -787,6 +787,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     tools={tools}
                     onViewComputer={nav.viewComputer}
                     catalogVersion={modals.catalogVersion}
+                    onOpenModels={modals.openModels}
                     onSend={(text, attachmentIds) => {
                       if (selected.kind === 'MAIN' && welcoming) {
                         void experience
@@ -861,6 +862,7 @@ function AppShell({ session }: { session: LaunchSession }) {
             onResize={resizeRail}
             onToggle={nav.toggleRail}
             onShowComputer={nav.openRail}
+            onOpenRoutineMessage={nav.openConversation}
             screen={{
               expanded: nav.screenExpanded,
               onExpandedChange: nav.setScreenExpanded,

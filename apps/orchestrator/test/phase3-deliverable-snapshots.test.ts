@@ -183,6 +183,7 @@ describe('Phase 3 — Deliverable immutable snapshots & exact lookup', () => {
 
     expect(first).toEqual({
       deliverableId: 'deliv_v1',
+      attachmentId: 'att_1',
       taskId: null,
       version: 1,
       supersededDeliverableId: null,
@@ -198,6 +199,7 @@ describe('Phase 3 — Deliverable immutable snapshots & exact lookup', () => {
 
     expect(second).toEqual({
       deliverableId: 'deliv_v2',
+      attachmentId: 'att_2',
       taskId: null,
       version: 2,
       supersededDeliverableId: 'deliv_v1',
