@@ -23,11 +23,11 @@ import { BRAND_MARK_DATA_URI } from './brand-mark.js';
  * Why it is a better auth endpoint and not a nest controller
  *
  * Signing in cannot require being signed in, so this page must be reachable
- * unauthenticated. A Nest route would need a third exemption in `AuthGuard` —
- * and that guard's exemption list is the one place in the codebase where a
- * mistake fails OPEN. Mounting the page inside `basePath` instead puts it
- * under the exemption that already exists for the auth tree, so the set of
- * unauthenticated paths does not grow at all.
+ * unauthenticated. A Nest route would need another `@Public()` handler — and
+ * the public routes are the one set in the codebase where a mistake fails
+ * OPEN. Mounting the page inside `basePath` instead puts it in the tree
+ * `BetterAuthMiddleware` answers before any guard runs, so the set of
+ * unauthenticated routes does not grow at all.
  *
  * What this page is trusted with
  *

@@ -52,7 +52,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     async function bootWith(voiceConfig: VoiceConfig): Promise<INestApplication> {
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(VOICE_CONFIG)
         .useValue(voiceConfig)
@@ -62,8 +62,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         .useValue(new FakeProvider())
         .compile();
       const app = moduleRef.createNestApplication();
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-      app.setGlobalPrefix('api/v1');
+      configureApp(app);
       await app.init();
       apps.push(app);
       return app;

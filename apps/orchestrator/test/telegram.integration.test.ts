@@ -97,7 +97,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       vi.stubEnv('CREDENTIAL_KEY', 'c4'.repeat(32));
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const adapter = new ScriptedAdapter();
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(TELEGRAM_CONFIG)
@@ -133,8 +133,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         })
         .compile();
       app = module.createNestApplication();
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-      app.setGlobalPrefix('api/v1');
+      configureApp(app);
       await app.listen(0, '127.0.0.1');
       prisma = app.get(PrismaService);
       accounts = app.get(TelegramAccountsService);
@@ -226,7 +225,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       const link = await accounts.link(actor.userId);
       const telegramBotId = await created(id);
       await handle(update(link.code, id), telegramBotId);
-      expect((await confirm(actor)).status).toBe(201);
+      expect((await confirm(actor)).status).toBe(200);
       bot = telegramBotId;
       return prisma.telegramConnection.findUniqueOrThrow({ where: { userId: actor.userId } });
     }
@@ -391,7 +390,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       });
       expect(api.text.mock.calls.at(-1)?.[1]).toContain('Confirm the connection in Crewaid');
 
-      expect((await confirm()).status).toBe(201);
+      expect((await confirm()).status).toBe(200);
       const connection = await prisma.telegramConnection.findUniqueOrThrow({
         where: { userId: owner.userId },
       });
@@ -453,7 +452,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       await handle(update(`/start ${strangerCode}`), '7301');
       expect((await accounts.status(owner.userId)).pending?.telegramName).toBeNull();
       await handle(update(`/start ${code}`), '7301');
-      expect((await confirm()).status).toBe(201);
+      expect((await confirm()).status).toBe(200);
       expect(
         await prisma.telegramConnection.findUniqueOrThrow({ where: { userId: owner.userId } }),
       ).toMatchObject({ telegramBotId: '7301', managed: false, botUsername: 'mine_crew_bot' });

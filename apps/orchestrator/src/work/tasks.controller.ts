@@ -23,7 +23,6 @@ import {
   type UpdateTaskBody,
 } from '@crewaid/shared';
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { USER_ACTOR } from './task-events.js';
 import { TasksService } from './tasks.service.js';
@@ -39,7 +38,7 @@ export class TasksController {
 
   @Get()
   list(
-    @Query(new ZodValidationPipe(ListTasksQuerySchema)) query: ListTasksQuery,
+    @Query({ schema: ListTasksQuerySchema }) query: ListTasksQuery,
     @CurrentUser() principal: Principal,
   ) {
     return this.tasks.list(principal.userId, query);
@@ -48,7 +47,7 @@ export class TasksController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Body(new ZodValidationPipe(CreateTaskBodySchema)) body: CreateTaskBody,
+    @Body({ schema: CreateTaskBodySchema }) body: CreateTaskBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.tasks.create(principal.userId, USER_ACTOR, body);
@@ -64,7 +63,7 @@ export class TasksController {
   @OwnedResource('task')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateTaskBodySchema)) body: UpdateTaskBody,
+    @Body({ schema: UpdateTaskBodySchema }) body: UpdateTaskBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.tasks.update(principal.userId, USER_ACTOR, id, body);
@@ -82,7 +81,7 @@ export class TasksController {
   @HttpCode(HttpStatus.CREATED)
   addNote(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(AddTaskNoteBodySchema)) body: AddTaskNoteBody,
+    @Body({ schema: AddTaskNoteBodySchema }) body: AddTaskNoteBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.tasks.addNote(principal.userId, USER_ACTOR, id, body.text);

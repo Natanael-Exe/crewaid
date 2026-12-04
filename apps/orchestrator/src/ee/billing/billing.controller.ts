@@ -7,7 +7,6 @@ import {
   type Principal,
 } from '@crewaid/shared';
 import { CurrentUser } from '../../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../../common/zod-validation.pipe.js';
 import { BillingService } from './billing.service.js';
 
 /**
@@ -26,7 +25,7 @@ export class BillingController {
   @Post('checkout')
   @HttpCode(200)
   checkout(
-    @Body(new ZodValidationPipe(BillingCheckoutBodySchema)) body: BillingCheckoutBody,
+    @Body({ schema: BillingCheckoutBodySchema }) body: BillingCheckoutBody,
     @CurrentUser() principal: Principal,
   ): Promise<BillingRedirectResponse> {
     return this.billing.checkout(principal.userId, body.plan);

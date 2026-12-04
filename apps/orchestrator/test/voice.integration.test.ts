@@ -65,14 +65,13 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-221 voice'
     process.env['CREWAID_CREDENTIAL_KEYRING'] = JSON.stringify({ 1: 'ab'.repeat(32) });
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(VOICE_ENGINE_FACTORY)
       .useValue(fakeFactory)
       .compile();
     app = moduleRef.createNestApplication();
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-    app.setGlobalPrefix('api/v1');
+    configureApp(app);
     await app.init();
     prisma = app.get(PrismaService);
     ({ token, userId } = await signIn(prisma, { label: 'voice' }));
@@ -373,7 +372,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       process.env['CREWAID_CREDENTIAL_KEYRING'] = JSON.stringify({ 1: 'ab'.repeat(32) });
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(VOICE_CONFIG)
         .useValue({ speech: 'fish', calls: 'elevenlabs' })
@@ -381,8 +380,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         .useValue(fakeFactory)
         .compile();
       app = moduleRef.createNestApplication();
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-      app.setGlobalPrefix('api/v1');
+      configureApp(app);
       await app.init();
       prisma = app.get(PrismaService);
       ({ token, userId } = await signIn(prisma, { label: 'voice-fish' }));

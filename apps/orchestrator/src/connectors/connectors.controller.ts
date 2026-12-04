@@ -19,7 +19,6 @@ import {
 } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { ConnectorsService } from './connectors.service.js';
 
@@ -41,7 +40,7 @@ export class ConnectorsController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Body(new ZodValidationPipe(CreateConnectorBodySchema)) body: CreateConnectorBody,
+    @Body({ schema: CreateConnectorBodySchema }) body: CreateConnectorBody,
     @CurrentUser() principal: Principal,
   ): Promise<CreateConnectorResponse> {
     return this.connectors.create(principal.userId, body);

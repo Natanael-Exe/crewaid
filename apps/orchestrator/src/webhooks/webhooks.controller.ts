@@ -22,9 +22,10 @@ import {
 } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { WebhooksService } from './webhooks.service.js';
+import { SkipThrottle } from '@nestjs/throttler';
+import { Public } from '../auth/public.decorator.js';
 
 type RawBodyRequest = IncomingMessage & { readonly rawBody?: Buffer };
 
@@ -44,7 +45,7 @@ export class BotWebhooksController {
   @HttpCode(HttpStatus.CREATED)
   create(
     @Param('id') botId: string,
-    @Body(new ZodValidationPipe(CreateBotWebhookBodySchema)) body: CreateBotWebhookBody,
+    @Body({ schema: CreateBotWebhookBodySchema }) body: CreateBotWebhookBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.webhooks.create(principal.userId, botId, body);
@@ -55,7 +56,7 @@ export class BotWebhooksController {
   update(
     @Param('id') botId: string,
     @Param('hookId') hookId: string,
-    @Body(new ZodValidationPipe(UpdateBotWebhookBodySchema)) body: UpdateBotWebhookBody,
+    @Body({ schema: UpdateBotWebhookBodySchema }) body: UpdateBotWebhookBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.webhooks.update(principal.userId, botId, hookId, body);
@@ -82,6 +83,8 @@ export class BotWebhooksController {
 export class HooksIngressController {
   constructor(@Inject(WebhooksService) private readonly webhooks: WebhooksService) {}
 
+  @SkipThrottle()
+  @Public()
   @Post(':botId/:hookId')
   @HttpCode(HttpStatus.ACCEPTED)
   trigger(

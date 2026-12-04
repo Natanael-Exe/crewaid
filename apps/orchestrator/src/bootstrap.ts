@@ -1,6 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { Logger, type Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { ConfigService } from '@nestjs/config';
 import { NEST_APP_OPTIONS } from './nest-app-options.js';
 import { TaskStartService } from './work/task-start.service.js';
 import { RecordingsService } from './recordings/recordings.service.js';
@@ -8,7 +9,8 @@ import { SkillRunService } from './skills/skill-run.service.js';
 import { ChatSendService } from './chat/chat-send.service.js';
 import { MachineProcessService } from './sandbox/machine-process.service.js';
 import { describeQueueConfig } from './skills/skill-compile.queue.js';
-import { CrewaidWsAdapter } from './ws/crewaid-ws.adapter.js';
+import { configureApp } from './configure-app.js';
+import type { Environment } from './config/environment.js';
 import { StructuredLogger } from './logging/structured-logger.js';
 import { messageKeyring } from './credentials/message-cipher.js';
 import { sealStoredMessages } from './messages/seal-stored-messages.js';
@@ -20,7 +22,7 @@ import { createPrismaClient } from './prisma/prisma-client.factory.js';
  * recovery sweeps below cannot drift between the editions.
  *
  * Global prefix: REST mounts everything under /api/v1. `/health` is registered
- * without the prefix (liveness probes target the bare path) and is guard-exempt.
+ * without the prefix (liveness probes target the bare path) and is `@Public()`.
  *
  * WS: WebSocket single endpoint at /ws with ?token= — CrewaidWsAdapter's ws
  * verifyClient hook rejects bad/missing credentials with HTTP 401 during the
@@ -36,10 +38,17 @@ import { createPrismaClient } from './prisma/prisma-client.factory.js';
  * every route). Build with tsc, run `node dist/main.js`.
  */
 export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
-  const app = await NestFactory.create<NestExpressApplication>(rootModule, NEST_APP_OPTIONS);
+  // `bufferLogs` holds what is logged while providers are built (a factory
+  // that reports where artifacts are stored, say) until `useLogger` below, so
+  // it goes out as structured, redacted JSON rather than through Nest's
+  // plain-text default. Not in NEST_APP_OPTIONS: test bootstraps share those
+  // options and never call `useLogger`, so their logs would stay buffered.
+  const app = await NestFactory.create<NestExpressApplication>(rootModule, {
+    ...NEST_APP_OPTIONS,
+    bufferLogs: true,
+  });
   app.useLogger(app.get(StructuredLogger));
-  app.setGlobalPrefix('api/v1', { exclude: ['health'] });
-  app.useWebSocketAdapter(new CrewaidWsAdapter(app, app.get(StructuredLogger)));
+  configureApp(app, app.get(StructuredLogger));
   app.enableShutdownHooks();
   // A Start brief committed just before the last process died has no
   // turn yet.
@@ -136,7 +145,9 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
       .finally(() => void stored.$disconnect());
   }
 
-  const port = Number(process.env['PORT'] ?? 3000);
+  // Validated with the rest of the environment before the app was created.
+  const config = app.get<ConfigService<Environment, true>>(ConfigService);
+  const port = Number(config.get('PORT', { infer: true }) || 3000);
   await app.listen(port);
   bootLogger.log(`Orchestrator listening on :${port}`);
 }

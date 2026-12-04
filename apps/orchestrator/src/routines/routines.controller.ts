@@ -19,7 +19,6 @@ import {
 } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { RoutinesService } from './routines.service.js';
 
@@ -42,7 +41,7 @@ export class RoutinesController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Body(new ZodValidationPipe(CreateRoutineBodySchema)) body: CreateRoutineBody,
+    @Body({ schema: CreateRoutineBodySchema }) body: CreateRoutineBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.routines.create(principal.userId, body);
@@ -52,7 +51,7 @@ export class RoutinesController {
   @OwnedResource('routine')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateRoutineBodySchema)) body: UpdateRoutineBody,
+    @Body({ schema: UpdateRoutineBodySchema }) body: UpdateRoutineBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.routines.update(principal.userId, id, body);

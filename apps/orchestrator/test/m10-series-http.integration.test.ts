@@ -40,11 +40,10 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('M10-BE-05 — recurring tasks', ()
   beforeAll(async () => {
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-    app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+    configureApp(app);
     await app.init();
 
     prisma = app.get(PrismaService);

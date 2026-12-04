@@ -236,7 +236,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
 
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
         // Creating a bot provisions its computer's workspace. A plugin tool
         // never needs that machine (R10), so a real daemon and image would
@@ -246,11 +246,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         .compile();
 
       app = moduleRef.createNestApplication();
-      app.setGlobalPrefix('api/v1', { exclude: ['health'] });
       // The app declares a §4.2 gateway, and Nest calls `process.exit` looking
       // for a socket.io driver when none is set — even on a suite that opens
       // no socket.
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
+      configureApp(app);
       // Listening once, rather than letting supertest listen and close per
       // request: `runTurn` starts the next chat while the last one's stream is
       // still finishing, and that request's close tears down the keep-alive

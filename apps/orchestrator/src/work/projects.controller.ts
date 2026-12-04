@@ -21,7 +21,6 @@ import {
   type UpdateProjectBody,
 } from '@crewaid/shared';
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { ProjectsService } from './projects.service.js';
 
@@ -32,7 +31,7 @@ export class ProjectsController {
 
   @Get()
   list(
-    @Query(new ZodValidationPipe(ListProjectsQuerySchema)) query: ListProjectsQuery,
+    @Query({ schema: ListProjectsQuerySchema }) query: ListProjectsQuery,
     @CurrentUser() principal: Principal,
   ) {
     return this.projects.list(principal.userId, query);
@@ -41,7 +40,7 @@ export class ProjectsController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Body(new ZodValidationPipe(CreateProjectBodySchema)) body: CreateProjectBody,
+    @Body({ schema: CreateProjectBodySchema }) body: CreateProjectBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.projects.create(principal.userId, body);
@@ -51,7 +50,7 @@ export class ProjectsController {
   @OwnedResource('project')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateProjectBodySchema)) body: UpdateProjectBody,
+    @Body({ schema: UpdateProjectBodySchema }) body: UpdateProjectBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.projects.update(principal.userId, id, body);

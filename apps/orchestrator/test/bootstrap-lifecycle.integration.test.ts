@@ -117,13 +117,12 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       // and a top-level import would fail the duplicate-route suite above
       // instead of letting this one skip.
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const moduleRef = await Test.createTestingModule({
         imports: [AppModule],
       }).compile();
       app = moduleRef.createNestApplication(NEST_APP_OPTIONS);
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-      app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+      configureApp(app);
       await app.init();
     });
 

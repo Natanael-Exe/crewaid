@@ -5,12 +5,14 @@ import type { HealthResponse } from '@crewaid/shared';
 
 import { auth } from '../auth/better-auth.js';
 import { HealthService } from './health.service.js';
+import { SkipThrottle } from '@nestjs/throttler';
+import { Public } from '../auth/public.decorator.js';
 
 /**
  * GET /health — liveness and readiness in one response.
  *
  * Liveness semantics are deliberately preserved. The route is unauthenticated
- * (the AuthGuard exempts it), and it answers **HTTP 200 whenever the process
+ * (`@Public()`), and it answers **HTTP 200 whenever the process
  * can answer at all** — a downstream dependency being down is reported in the
  * body, never as a failed probe. A supervisor that read a database outage as
  * "the process is dead" would restart the wrong thing and hide the real
@@ -33,6 +35,8 @@ import { HealthService } from './health.service.js';
 export class HealthController {
   constructor(@Inject(HealthService) private readonly health: HealthService) {}
 
+  @SkipThrottle()
+  @Public()
   @Get()
   async check(@Req() request: IncomingMessage): Promise<HealthResponse> {
     return this.health.read(await callerOf(request));

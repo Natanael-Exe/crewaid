@@ -70,11 +70,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       process.env['CREDENTIAL_KEY'] = '55'.repeat(32);
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
       app = moduleRef.createNestApplication();
-      app.setGlobalPrefix('api/v1', { exclude: ['health'] });
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
+      configureApp(app);
       await app.init();
 
       prisma = app.get(PrismaService);

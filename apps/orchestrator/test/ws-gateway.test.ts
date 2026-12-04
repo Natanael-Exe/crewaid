@@ -79,7 +79,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     beforeAll(async () => {
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
       app = moduleRef.createNestApplication();
       // Same WS wiring shape as main.ts — the adapter must be set before init
@@ -91,7 +91,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           warnings.push({ event, fields });
         },
       };
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app, capturingLogger as never));
+      configureApp(app, capturingLogger as never);
       port = await listen(app);
 
       // V1-09: the handshake resolves a session, so the socket needs a real

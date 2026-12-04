@@ -24,7 +24,7 @@ import {
 } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { validateJsonBody } from '../common/schema-validation.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { SkillReviseService } from './skill-revise.service.js';
 import { SkillRunService } from './skill-run.service.js';
@@ -62,7 +62,7 @@ export class SkillsController {
 
   @Get()
   list(
-    @Query(new ZodValidationPipe(ListSkillsQuerySchema)) query: ListSkillsQuery,
+    @Query({ schema: ListSkillsQuerySchema }) query: ListSkillsQuery,
     @CurrentUser() principal: Principal,
   ) {
     return this.skills.list(principal.userId, query);
@@ -78,7 +78,7 @@ export class SkillsController {
   @OwnedResource('skill')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateSkillBodySchema)) body: UpdateSkillBody,
+    @Body(validateJsonBody(UpdateSkillBodySchema)) body: UpdateSkillBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.skills.update(principal.userId, id, body);
@@ -114,7 +114,7 @@ export class SkillsController {
   @HttpCode(HttpStatus.ACCEPTED)
   reviseSkill(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(ReviseSkillBodySchema)) body: ReviseSkillBody,
+    @Body({ schema: ReviseSkillBodySchema }) body: ReviseSkillBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.revise.request(principal.userId, id, body.instruction);
@@ -143,7 +143,7 @@ export class SkillsController {
   @HttpCode(HttpStatus.CREATED)
   run(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(RunSkillBodySchema)) body: RunSkillBody,
+    @Body(validateJsonBody(RunSkillBodySchema)) body: RunSkillBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.runs.start(principal.userId, id, body.params);

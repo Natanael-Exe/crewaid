@@ -70,7 +70,7 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
   beforeAll(async () => {
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SANDBOX_PROVIDER)
       .useValue(new FakeProvider())
@@ -93,8 +93,7 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
       .useValue({ record: (event: AiTelemetryEvent) => void recorded.push(event) })
       .compile();
     app = moduleRef.createNestApplication();
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-    app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+    configureApp(app);
     await app.listen(0, '127.0.0.1');
     const address = app.getHttpServer().address() as AddressInfo;
     base = `http://127.0.0.1:${address.port}/api/v1`;

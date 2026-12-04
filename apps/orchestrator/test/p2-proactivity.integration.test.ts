@@ -51,7 +51,7 @@ describe.skipIf(!DATABASE_URL)('D-249 proactivity (real app, real db)', () => {
     process.env['CREDENTIAL_KEY'] = '5a'.repeat(32);
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const { NEST_APP_OPTIONS } = await import('../src/nest-app-options.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SANDBOX_PROVIDER)
@@ -78,8 +78,7 @@ describe.skipIf(!DATABASE_URL)('D-249 proactivity (real app, real db)', () => {
       .compile();
     // The production options: the signature is checked over the bytes sent.
     app = moduleRef.createNestApplication(NEST_APP_OPTIONS);
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-    app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+    configureApp(app);
     await app.listen(0, '127.0.0.1');
     const address = app.getHttpServer().address() as AddressInfo;
     base = `http://127.0.0.1:${address.port}/api/v1`;

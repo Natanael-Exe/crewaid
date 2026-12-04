@@ -5,7 +5,6 @@ import {
   type UpdateUserSettingsBody,
   type UserSettingsResponse,
 } from '@crewaid/shared';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { ProviderConnectionsService } from './provider-connections.service.js';
 
@@ -33,7 +32,7 @@ export class SettingsController {
 
   @Patch()
   async update(
-    @Body(new ZodValidationPipe(UpdateUserSettingsBodySchema)) body: UpdateUserSettingsBody,
+    @Body({ schema: UpdateUserSettingsBodySchema }) body: UpdateUserSettingsBody,
     @CurrentUser() principal: Principal,
   ): Promise<UserSettingsResponse> {
     return { settings: await this.providers.updateSettings(principal.userId, body) };

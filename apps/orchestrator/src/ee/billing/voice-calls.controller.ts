@@ -8,7 +8,6 @@ import {
   type VoiceCallResponse,
 } from '@crewaid/shared';
 import { CurrentUser } from '../../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../../common/zod-validation.pipe.js';
 import { OwnedResource } from '../../ownership/owned-resource.decorator.js';
 import { VoiceCallsService } from './voice-calls.service.js';
 
@@ -33,7 +32,7 @@ export class VoiceCallsController {
   @OwnedResource('voiceCall', 'callId')
   async update(
     @Param('callId') callId: string,
-    @Body(new ZodValidationPipe(UpdateCallBodySchema)) body: UpdateCallBody,
+    @Body({ schema: UpdateCallBodySchema }) body: UpdateCallBody,
     @CurrentUser() principal: Principal,
   ): Promise<VoiceCallResponse> {
     return { call: await this.calls.update(principal.userId, callId, body) };

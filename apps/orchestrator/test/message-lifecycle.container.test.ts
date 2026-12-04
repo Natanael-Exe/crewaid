@@ -227,7 +227,7 @@ describe.skipIf(!runtime.available)('M1-QA-03 full message lifecycle (own Postgr
 
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const model = lifecycleModel();
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SANDBOX_PROVIDER)
@@ -235,8 +235,7 @@ describe.skipIf(!runtime.available)('M1-QA-03 full message lifecycle (own Postgr
       .compile();
 
     app = moduleRef.createNestApplication();
-    app.setGlobalPrefix('api/v1', { exclude: ['health'] });
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
+    configureApp(app);
     await app.listen(0);
     port = (app.getHttpServer().address() as { port: number }).port;
     scriptModel(app, () => model);

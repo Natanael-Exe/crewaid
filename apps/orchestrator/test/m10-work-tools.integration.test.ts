@@ -69,13 +69,13 @@ describe.skipIf(!DATABASE_URL)('M10-BE-06 — task tools', () => {
   beforeAll(async () => {
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SANDBOX_PROVIDER)
       .useValue(new FakeProvider())
       .compile();
     app = moduleRef.createNestApplication();
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
+    configureApp(app);
     await app.init();
     scriptModel(app, () => replyModel());
     prisma = app.get(PrismaService);

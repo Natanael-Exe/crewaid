@@ -42,12 +42,11 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('M10-BE-03 â€
   beforeAll(async () => {
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-    app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+    configureApp(app);
     await app.init();
 
     prisma = app.get(PrismaService);
@@ -479,7 +478,19 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('M10-BE-03 â€
   });
 
   it('refuses a malformed body', async () => {
-    await http().post(api('/tasks')).set(ACTOR.headers).send({ title: '' }).expect(400);
+    const refused = await http()
+      .post(api('/tasks'))
+      .set(ACTOR.headers)
+      .send({ title: '' })
+      .expect(400);
+    // The body every schema-validated parameter answers with, through the
+    // global pipe: the issues stay structured, field by field.
+    expect(refused.body).toMatchObject({
+      statusCode: 400,
+      code: 'VALIDATION_FAILED',
+      message: 'Request payload failed schema validation',
+      detail: expect.arrayContaining([expect.objectContaining({ path: ['title'] })]) as unknown,
+    });
     await http()
       .patch(api(`/tasks/${(await create({ title: 'x' })).id}`))
       .set(ACTOR.headers)

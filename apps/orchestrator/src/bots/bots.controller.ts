@@ -19,7 +19,6 @@ import {
   type UpdateBotBody,
   type Principal,
 } from '@crewaid/shared';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { BotsService } from './bots.service.js';
 
@@ -30,7 +29,7 @@ import { BotsService } from './bots.service.js';
  * `@CurrentUser` and passes `principal.userId` into the service. The service
  * so the scoping discipline is testable without HTTP.
  *
- * Inbound bodies parse against the shared Zod schemas (ZodValidationPipe) —
+ * Inbound bodies parse against the shared Zod schemas (the global schema validation pipe) —
  * `@crewaid/shared` stays the single contract source. Outbound rows are returned
  * as Prisma emits them; the integration suite parses every response through
  * the same shared schemas, which is where contract conformance is proven.
@@ -47,7 +46,7 @@ export class BotsController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Body(new ZodValidationPipe(CreateBotBodySchema)) body: CreateBotBody,
+    @Body({ schema: CreateBotBodySchema }) body: CreateBotBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.bots.create(principal.userId, body);
@@ -56,7 +55,7 @@ export class BotsController {
   @Patch(':id')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateBotBodySchema)) body: UpdateBotBody,
+    @Body({ schema: UpdateBotBodySchema }) body: UpdateBotBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.bots.update(principal.userId, id, body);
@@ -79,7 +78,7 @@ export class BotsController {
   @HttpCode(HttpStatus.OK)
   markRead(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(MarkBotReadBodySchema)) body: MarkBotReadBody,
+    @Body({ schema: MarkBotReadBodySchema }) body: MarkBotReadBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.bots.markRead(principal.userId, id, body.unread === true);

@@ -81,10 +81,8 @@ const { redisUrl, workerEnabled } = describeQueueConfig();
     SandboxModule,
     // The compiler resolves its model per recording OWNER now.
     ModelsModule,
-    // Explicit even though AttachmentsModule is @Global: a global provider
-    // only exists once its module is LOADED, and a suite that imports this
-    // module alone would otherwise fail to resolve AgentAttachmentService at
-    // boot. Depending on another module's loading order is not a dependency.
+    // The compiler reads recording screenshots from the artifact store, and
+    // the skill tools attach what a run produces.
     AttachmentsModule,
     ...(redisUrl === null
       ? []

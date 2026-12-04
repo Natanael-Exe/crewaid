@@ -27,7 +27,6 @@ import {
   type UpdateProviderConnectionBody,
   type UpdateProviderModelBody,
 } from '@crewaid/shared';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { ProviderConnectionsService } from './provider-connections.service.js';
@@ -58,7 +57,7 @@ export class ProviderConnectionsController {
   @Post('connections')
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Body(new ZodValidationPipe(CreateProviderConnectionBodySchema))
+    @Body({ schema: CreateProviderConnectionBodySchema })
     body: CreateProviderConnectionBody,
     @CurrentUser() principal: Principal,
   ): Promise<ProviderConnection> {
@@ -69,7 +68,7 @@ export class ProviderConnectionsController {
   @OwnedResource('providerConnection')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateProviderConnectionBodySchema))
+    @Body({ schema: UpdateProviderConnectionBodySchema })
     body: UpdateProviderConnectionBody,
     @CurrentUser() principal: Principal,
   ): Promise<ProviderConnection> {
@@ -93,7 +92,7 @@ export class ProviderConnectionsController {
   @HttpCode(HttpStatus.NO_CONTENT)
   async setCredential(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(SetProviderCredentialBodySchema)) body: SetProviderCredentialBody,
+    @Body({ schema: SetProviderCredentialBodySchema }) body: SetProviderCredentialBody,
     @CurrentUser() principal: Principal,
   ): Promise<void> {
     await this.providers.setCredential(principal.userId, id, body.apiKey);
@@ -114,7 +113,7 @@ export class ProviderConnectionsController {
   @HttpCode(HttpStatus.CREATED)
   createModel(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(CreateProviderModelBodySchema)) body: CreateProviderModelBody,
+    @Body({ schema: CreateProviderModelBodySchema }) body: CreateProviderModelBody,
     @CurrentUser() principal: Principal,
   ): Promise<ProviderModel> {
     return this.providers.createModel(principal.userId, id, body);
@@ -124,7 +123,7 @@ export class ProviderConnectionsController {
   @OwnedResource('providerModel', 'modelId')
   updateModel(
     @Param('modelId') modelId: string,
-    @Body(new ZodValidationPipe(UpdateProviderModelBodySchema)) body: UpdateProviderModelBody,
+    @Body({ schema: UpdateProviderModelBodySchema }) body: UpdateProviderModelBody,
     @CurrentUser() principal: Principal,
   ): Promise<ProviderModel> {
     return this.providers.updateModel(principal.userId, modelId, body);

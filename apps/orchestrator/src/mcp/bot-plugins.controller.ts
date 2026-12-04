@@ -7,7 +7,6 @@ import {
 } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { BotPluginsService } from './bot-plugins.service.js';
 
 /**
@@ -51,7 +50,7 @@ export class BotPluginsController {
   @Put(':id/plugins')
   replace(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(SetBotPluginsBodySchema)) body: SetBotPluginsBody,
+    @Body({ schema: SetBotPluginsBodySchema }) body: SetBotPluginsBody,
     @CurrentUser() principal: Principal,
   ): Promise<BotPlugin[]> {
     return this.plugins.replace(principal.userId, id, body.serverIds);

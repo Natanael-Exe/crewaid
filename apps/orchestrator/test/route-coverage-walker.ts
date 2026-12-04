@@ -4,6 +4,7 @@ import {
   OWNED_RESOURCE,
   type OwnedResourceSpec,
 } from '../src/ownership/owned-resource.decorator.js';
+import { PUBLIC_ROUTE } from '../src/auth/public.decorator.js';
 
 /**
  * D-010's fence, shared by the core suite (`ownership-route-coverage.test.ts`)
@@ -23,6 +24,8 @@ export interface DiscoveredRoute {
   readonly method: string;
   readonly path: string;
   readonly spec: OwnedResourceSpec | undefined;
+  /** `@Public()` on the handler or its controller: AuthGuard lets it through without a session. */
+  readonly isPublic: boolean;
 }
 
 export interface Exemption {
@@ -89,6 +92,7 @@ export function routesOf(controllers: readonly unknown[]): DiscoveredRoute[] {
     const basePath: unknown = Reflect.getMetadata(PATH_METADATA, controller);
     const classSpec = Reflect.getMetadata(OWNED_RESOURCE, controller) as
       OwnedResourceSpec | undefined;
+    const classPublic = Reflect.getMetadata(PUBLIC_ROUTE, controller) === true;
     const prototype: object = controller.prototype as object;
 
     for (const name of Object.getOwnPropertyNames(prototype)) {
@@ -109,6 +113,7 @@ export function routesOf(controllers: readonly unknown[]): DiscoveredRoute[] {
         method: RequestMethod[verb] ?? String(verb),
         path: joinPath(basePath, Reflect.getMetadata(PATH_METADATA, handler)),
         spec: handlerSpec ?? classSpec,
+        isPublic: classPublic || Reflect.getMetadata(PUBLIC_ROUTE, handler) === true,
       });
     }
   }

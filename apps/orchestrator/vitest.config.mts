@@ -51,6 +51,10 @@ export default defineConfig({
       ARTIFACT_REAP_ON_BOOT: 'false',
       ARTIFACT_MAX_TOTAL_MB: '1000000',
       ARTIFACT_MIN_FREE_MB: '0',
+      // Request budgets are per process and per route: a suite that drives one
+      // route hard would meet a 429 that says nothing about the code under
+      // test. Off here; the rate-limit suite sets its own limit before it boots.
+      RATE_LIMIT_PER_MINUTE: '0',
       // M3-BE-06: a `@Processor` starts a real worker in EVERY Nest context
       // that has it, and thirteen suites boot the whole application against
       // one shared Redis. Left on, every suite would consume every other

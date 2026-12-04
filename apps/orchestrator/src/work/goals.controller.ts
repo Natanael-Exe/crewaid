@@ -21,7 +21,6 @@ import {
   type UpdateGoalBody,
 } from '@crewaid/shared';
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { GoalsService } from './goals.service.js';
 
@@ -32,7 +31,7 @@ export class GoalsController {
 
   @Get()
   list(
-    @Query(new ZodValidationPipe(ListGoalsQuerySchema)) query: ListGoalsQuery,
+    @Query({ schema: ListGoalsQuerySchema }) query: ListGoalsQuery,
     @CurrentUser() principal: Principal,
   ) {
     return this.goals.list(principal.userId, query);
@@ -41,7 +40,7 @@ export class GoalsController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Body(new ZodValidationPipe(CreateGoalBodySchema)) body: CreateGoalBody,
+    @Body({ schema: CreateGoalBodySchema }) body: CreateGoalBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.goals.create(principal.userId, body);
@@ -57,7 +56,7 @@ export class GoalsController {
   @OwnedResource('goal')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateGoalBodySchema)) body: UpdateGoalBody,
+    @Body({ schema: UpdateGoalBodySchema }) body: UpdateGoalBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.goals.update(principal.userId, id, body);

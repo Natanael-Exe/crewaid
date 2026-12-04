@@ -369,12 +369,11 @@ describe.skipIf(SKIP)('M5-QA-10 two bots on one computer', () => {
     script = scriptedModels();
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
     app = moduleRef.createNestApplication();
-    app.setGlobalPrefix('api/v1', { exclude: ['health'] });
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
+    configureApp(app);
     await app.listen(0);
     port = (app.getHttpServer().address() as { port: number }).port;
     scriptModel(app, () => script.resolve());

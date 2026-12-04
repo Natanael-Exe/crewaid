@@ -1,0 +1,150 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  ENVIRONMENT_VARIABLES,
+  environmentProblems,
+  environmentSchema,
+} from '../src/config/environment.js';
+
+const SRC = join(import.meta.dirname, '..', 'src');
+const ENV_EXAMPLE = join(import.meta.dirname, '..', '..', '..', 'infra', 'compose', '.env.example');
+
+/** The core's sources: not its tests, not the Enterprise edition, not the CLI scripts. */
+function coreSources(dir: string = SRC): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    const rel = relative(SRC, path);
+    if (rel === 'ee' || rel === 'cli') return [];
+    if (statSync(path).isDirectory()) return coreSources(path);
+    return path.endsWith('.ts') && !path.endsWith('.test.ts') ? [path] : [];
+  });
+}
+
+/**
+ * The ways this codebase names an environment variable: an index or property
+ * on `process.env` or an `env` parameter, a `requireEnv('X')`, a `*_VAR`
+ * constant, a worker switch, a bounded-integer reader, an OAuth client pair,
+ * and the R2 key list.
+ */
+const PATTERNS: readonly RegExp[] = [
+  /(?:process\.env|\benv)\[['"]([A-Z][A-Z0-9_]+)['"]\]/g,
+  /(?:process\.env|\benv)\.([A-Z][A-Z0-9_]+)\b/g,
+  /\brequireEnv\(['"]([A-Z][A-Z0-9_]+)['"]\)/g,
+  /\bconst [A-Z_]*VAR = ['"]([A-Z][A-Z0-9_]+)['"]/g,
+  /\breadWorkerEnabled\(\s*['"]([A-Z][A-Z0-9_]+)['"]/g,
+  /\breadBoundedInteger\(\s*['"]([A-Z][A-Z0-9_]+)['"]/g,
+  /\bsocialProvider\(\s*['"]([A-Z][A-Z0-9_]+)['"],\s*['"]([A-Z][A-Z0-9_]+)['"]/g,
+  /\bclientEnv: \{ id: ['"]([A-Z][A-Z0-9_]+)['"], secret: ['"]([A-Z][A-Z0-9_]+)['"] \}/g,
+  /\breadSwitch\(env, ['"]([A-Z][A-Z0-9_]+)['"]\)/g,
+];
+
+function variablesReadBy(files: readonly string[]): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    const names = PATTERNS.flatMap((pattern) =>
+      [...source.matchAll(pattern)].flatMap((match) => match.slice(1).filter(Boolean)),
+    );
+    const r2 = /\bR2_KEYS = \[([^\]]+)\]/.exec(source)?.[1];
+    if (r2 !== undefined)
+      names.push(...[...r2.matchAll(/'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1] ?? ''));
+    for (const name of names) if (!found.has(name)) found.set(name, relative(SRC, file));
+  }
+  return found;
+}
+
+describe('the environment schema lists every variable the core reads', () => {
+  const listed = new Set<string>(ENVIRONMENT_VARIABLES);
+
+  it('finds reads to check (the scan itself works)', () => {
+    const read = variablesReadBy(coreSources());
+    expect(read.size).toBeGreaterThan(50);
+    expect(read.get('DATABASE_URL')).toBe('prisma/prisma-client.factory.ts');
+    expect(read.has('ARTIFACT_R2_BUCKET')).toBe(true);
+    expect(read.has('GITHUB_CLIENT_SECRET')).toBe(true);
+  });
+
+  it('has an entry for every variable read anywhere in src/', () => {
+    const unlisted = [...variablesReadBy(coreSources())]
+      .filter(([name]) => !listed.has(name))
+      .map(([name, file]) => `${name} (read in ${file})`);
+    expect(unlisted).toEqual([]);
+  });
+
+  it('lists nothing twice', () => {
+    expect(listed.size).toBe(ENVIRONMENT_VARIABLES.length);
+  });
+
+  it('documents every listed variable in infra/compose/.env.example', () => {
+    const example = readFileSync(ENV_EXAMPLE, 'utf8');
+    const documented = new Set(
+      [...example.matchAll(/^#?\s?([A-Z][A-Z0-9_]+)=/gm)].map((m) => m[1]),
+    );
+    expect(ENVIRONMENT_VARIABLES.filter((name) => !documented.has(name))).toEqual([]);
+  });
+});
+
+describe('the environment schema checks with the readers', () => {
+  const minimal = {
+    CREWAID_EDITION: 'selfhosted',
+    DATABASE_URL: 'postgresql://crewaid:crewaid@localhost:5432/crewaid',
+    BETTER_AUTH_SECRET: 'a-test-secret-that-is-long-enough-000000',
+    BETTER_AUTH_URL: 'http://localhost:3000',
+  };
+
+  it('accepts the smallest environment a self-hosted server boots with', () => {
+    expect(environmentProblems(minimal)).toEqual([]);
+  });
+
+  it('reports every problem at once, not only the first', () => {
+    const problems = environmentProblems({
+      ...minimal,
+      CREWAID_EDITION: '',
+      BETTER_AUTH_URL: 'crewaid.local',
+      PORT: 'http',
+      LOG_LEVEL: 'loud',
+      RATE_LIMIT_PER_MINUTE: '-1',
+      SANDBOX_MAX_RUNNING: 'lots',
+      CREWAID_SPEECH_PROVIDER: 'parrot',
+    });
+    for (const variable of [
+      'CREWAID_EDITION',
+      'BETTER_AUTH_URL',
+      'PORT',
+      'LOG_LEVEL',
+      'RATE_LIMIT_PER_MINUTE',
+      'SANDBOX_MAX_RUNNING',
+      'CREWAID_SPEECH_PROVIDER',
+    ]) {
+      expect(problems.join('\n')).toContain(variable);
+    }
+    // An invalid edition is one problem, not one per reader that needs it.
+    expect(problems.filter((problem) => problem.includes('CREWAID_EDITION'))).toHaveLength(1);
+  });
+
+  it('requires what a boot cannot do without', () => {
+    const problems = environmentProblems({ CREWAID_EDITION: 'selfhosted' });
+    expect(problems).toEqual(
+      expect.arrayContaining([
+        'DATABASE_URL is required',
+        'BETTER_AUTH_SECRET is required',
+        'BETTER_AUTH_URL is required',
+      ]),
+    );
+  });
+
+  it('leaves the credential vaults optional, and never repeats key material back', () => {
+    expect(environmentProblems({ ...minimal, CREWAID_CREDENTIAL_KEYRING: '' })).toEqual([]);
+    const secret = 'not-json-but-could-be-a-key-0123456789abcdef';
+    const problems = environmentProblems({ ...minimal, CREWAID_CREDENTIAL_KEYRING: secret });
+    expect(problems.join('\n')).toContain('CREWAID_CREDENTIAL_KEYRING');
+    expect(problems.join('\n')).not.toContain(secret);
+  });
+
+  it('hands every value back as the string it was, listed or not', () => {
+    const parsed = environmentSchema.parse({ ...minimal, PORT: '8080', SOMETHING_ELSE: 'kept' });
+    expect(parsed.PORT).toBe('8080');
+    expect(parsed['SOMETHING_ELSE']).toBe('kept');
+  });
+});

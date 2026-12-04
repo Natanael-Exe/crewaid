@@ -7,6 +7,7 @@ import { workTools } from './work-tools.js';
 import { WorkToolsService } from './work-tools.service.js';
 import { WorkspaceFileCaptureService } from './workspace-file-capture.service.js';
 import { WorkModule } from './work.module.js';
+import { AttachmentsModule } from '../attachments/attachments.module.js';
 
 /**
  * The task tools join the registry from here — the rule, a tool group
@@ -30,7 +31,8 @@ export class WorkToolsRegistrar implements OnModuleInit {
 }
 
 @Module({
-  imports: [PrismaModule, BotsModule, WorkModule],
+  // AttachmentsModule: the task tools capture the files a task wrote.
+  imports: [PrismaModule, AttachmentsModule, BotsModule, WorkModule],
   providers: [WorkToolsService, WorkToolsRegistrar],
   exports: [WorkToolsService],
 })

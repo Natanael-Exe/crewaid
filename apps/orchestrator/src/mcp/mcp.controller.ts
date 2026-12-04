@@ -15,6 +15,7 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { fromNodeHeaders } from 'better-auth/node';
 import { auth } from '../auth/better-auth.js';
 import {
@@ -30,7 +31,6 @@ import {
   type Principal,
   type SetMcpCredentialBody,
 } from '@crewaid/shared';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import {
@@ -40,6 +40,7 @@ import {
 } from './mcp-oauth-callback-page.js';
 import { BotPluginsService } from './bot-plugins.service.js';
 import { McpServersService } from './mcp-servers.service.js';
+import { Public } from '../auth/public.decorator.js';
 
 /**
  * The REST MCP surface that installs, connects, and inspects servers.
@@ -61,10 +62,10 @@ import { McpServersService } from './mcp-servers.service.js';
  *
  * `GET /mcp/oauth/callback` is the redirect target, so the caller is a browser
  * that was never signed in and carries no session — its entire authority is
- * the `state` value minted by `connect` and consumed exactly once. It is
- * exempted by exact pathname in `AuthGuard`, next to the health and sign-in
- * exemptions, and for the same reason: a guard that cannot be satisfied on a
- * path that must be reachable. This is the ONLY route in the codebase whose
+ * the `state` value minted by `connect` and consumed exactly once. Its handler
+ * is marked `@Public()`, like the health probe and the webhooks, and for the
+ * same reason: a guard that cannot be satisfied on a route that must be
+ * reachable. This is the ONLY route in the codebase whose
  * authorization is a single-use row rather than a Principal, which is why its
  * handler reads nothing from `@CurrentUser`.
  */
@@ -89,7 +90,7 @@ export class McpController {
   @Post('servers')
   @HttpCode(HttpStatus.CREATED)
   install(
-    @Body(new ZodValidationPipe(InstallMcpServerBodySchema)) body: InstallMcpServerBody,
+    @Body({ schema: InstallMcpServerBodySchema }) body: InstallMcpServerBody,
     @CurrentUser() principal: Principal,
   ): Promise<McpServerSummary> {
     return this.servers.install(principal.userId, body);
@@ -108,7 +109,7 @@ export class McpController {
   @HttpCode(HttpStatus.OK)
   setCredential(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(SetMcpCredentialBodySchema)) body: SetMcpCredentialBody,
+    @Body({ schema: SetMcpCredentialBodySchema }) body: SetMcpCredentialBody,
     @CurrentUser() principal: Principal,
   ): Promise<McpServerSummary> {
     return this.servers.setCredential(principal.userId, id, body.bearerToken);
@@ -118,7 +119,7 @@ export class McpController {
   @OwnedResource('mcpServer')
   setAccess(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(PluginAccessSchema)) access: PluginAccess,
+    @Body({ schema: PluginAccessSchema }) access: PluginAccess,
     @CurrentUser() principal: Principal,
   ): Promise<PluginAccess> {
     return this.plugins.setAccess(principal.userId, id, access);
@@ -181,6 +182,10 @@ export class McpController {
    * nothing between here and the caller rewrites it, and `no-store` keeps the
    * URL — which holds a state and possibly a code — out of a disk cache.
    */
+  // The proxy address can be shared by every browser. Let the single-use
+  // state gate the callback independently of the proxy's request budget.
+  @SkipThrottle()
+  @Public()
   @Get('oauth/callback')
   async callback(
     @Query() query: Record<string, unknown>,

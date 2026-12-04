@@ -2,6 +2,8 @@
 // to ee/main.ts, and should say so rather than fail on a missing variable.
 import './assert-oss-edition.js';
 import 'reflect-metadata';
+// Then every other variable, all at once, before a module reads its own.
+import './config/check-environment.js';
 import { AppModule } from './app.module.js';
 import { bootstrap } from './bootstrap.js';
 

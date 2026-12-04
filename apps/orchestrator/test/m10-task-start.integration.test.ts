@@ -8,7 +8,11 @@ import {
   simulateReadableStream,
 } from './model-resolution-fake.js';
 import type { ScriptPart as LanguageModelV4StreamPart } from './model-resolution-fake.js';
-import { CreateTaskResponseSchema, StartTaskResponseSchema, startBriefClosing } from '@crewaid/shared';
+import {
+  CreateTaskResponseSchema,
+  StartTaskResponseSchema,
+  startBriefClosing,
+} from '@crewaid/shared';
 
 import { triggerRowColumns } from '../src/agent/persistence/transcript.js';
 import { TanStackTurns } from '../src/agent/tanstack-turns.js';
@@ -63,14 +67,13 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('M10-BE-04 â€
   beforeAll(async () => {
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SANDBOX_PROVIDER)
       .useValue(new FakeProvider())
       .compile();
     app = moduleRef.createNestApplication();
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-    app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+    configureApp(app);
     await app.init();
 
     prisma = app.get(PrismaService);
