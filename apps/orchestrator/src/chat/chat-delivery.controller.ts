@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fromNodeHeaders } from 'better-auth/node';
 import {
+  type BeforeApplicationShutdown,
   Body,
   Controller,
   Get,
@@ -43,11 +44,25 @@ function drained(res: ServerResponse, req: IncomingMessage): Promise<void> {
 }
 
 @Controller('bots/:id')
-export class ChatDeliveryController {
+export class ChatDeliveryController implements BeforeApplicationShutdown {
+  /**
+   * How to end each open stream. Node's HTTP server will not finish closing
+   * while a response is open, and a stream stays open for as long as its run
+   * does, so without this a deploy during a turn waits for the turn (or for
+   * the supervisor's kill). Ending a stream ends a reader, not the run: the
+   * client rejoins from its last event id against whichever process answers.
+   */
+  private readonly openStreams = new Set<() => void>();
+
   constructor(
     @Inject(ChatDeliveryService) private readonly delivery: ChatDeliveryService,
     @Inject(ChatSendService) private readonly send: ChatSendService,
   ) {}
+
+  /** Runs before Nest closes the HTTP server, which then has nothing to wait for. */
+  beforeApplicationShutdown(): void {
+    for (const stop of this.openStreams) stop();
+  }
 
   /**
    * `POST /bots/:id/chat`: admit a user turn or an approval answer,
@@ -162,6 +177,7 @@ export class ChatDeliveryController {
       void reader.cancel().catch(() => undefined);
     };
     req.once('close', stop);
+    this.openStreams.add(stop);
     const keepAlive = setInterval(() => {
       void auth.api
         .getSession({ headers: fromNodeHeaders(req.headers) })
@@ -187,6 +203,7 @@ export class ChatDeliveryController {
     } finally {
       clearInterval(keepAlive);
       req.off('close', stop);
+      this.openStreams.delete(stop);
       res.end();
     }
   }
