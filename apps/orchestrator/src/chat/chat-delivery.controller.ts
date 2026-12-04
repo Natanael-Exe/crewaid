@@ -13,7 +13,6 @@ import {
   Res,
 } from '@nestjs/common';
 import { ChatQuerySchema, WIRE_VERSION, type ChatQuery, type Principal } from '@crewaid/shared';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { auth } from '../auth/better-auth.js';
@@ -97,7 +96,7 @@ export class ChatDeliveryController {
   @OwnedResource('bot')
   async read(
     @Param('id') botId: string,
-    @Query(new ZodValidationPipe(ChatQuerySchema)) query: ChatQuery,
+    @Query({ schema: ChatQuerySchema }) query: ChatQuery,
     @CurrentUser() principal: Principal,
     @Req() req: IncomingMessage,
     @Res() res: ServerResponse,

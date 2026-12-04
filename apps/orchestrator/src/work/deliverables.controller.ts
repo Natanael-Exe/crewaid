@@ -21,7 +21,6 @@ import {
   type UpdateDeliverableBody,
 } from '@crewaid/shared';
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { DeliverablesService } from './deliverables.service.js';
 
@@ -32,7 +31,7 @@ export class DeliverablesController {
 
   @Get()
   list(
-    @Query(new ZodValidationPipe(ListDeliverablesQuerySchema)) query: ListDeliverablesQuery,
+    @Query({ schema: ListDeliverablesQuerySchema }) query: ListDeliverablesQuery,
     @CurrentUser() principal: Principal,
   ) {
     return this.deliverables.list(principal.userId, query);
@@ -46,7 +45,7 @@ export class DeliverablesController {
 
   @Post()
   create(
-    @Body(new ZodValidationPipe(CreateDeliverableBodySchema)) body: CreateDeliverableBody,
+    @Body({ schema: CreateDeliverableBodySchema }) body: CreateDeliverableBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.deliverables.create(principal.userId, body);
@@ -56,7 +55,7 @@ export class DeliverablesController {
   @OwnedResource('deliverable')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateDeliverableBodySchema)) body: UpdateDeliverableBody,
+    @Body({ schema: UpdateDeliverableBodySchema }) body: UpdateDeliverableBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.deliverables.update(principal.userId, id, body);

@@ -25,13 +25,12 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-022 multip
   beforeAll(async () => {
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
     // Required whenever AppModule boots: WsGateway needs the §4.2 adapter
     // before init, or SocketModule falls back to socket.io and hard-exits.
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-    app.setGlobalPrefix('api/v1');
+    configureApp(app);
     await app.init();
 
     // V1-08: the uploads below are owned by whoever the session resolves to,

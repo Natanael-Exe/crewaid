@@ -66,7 +66,7 @@ describe.skipIf(!DATABASE_URL)('D-250 multi-agent (real app, real db)', () => {
   beforeAll(async () => {
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SANDBOX_PROVIDER)
       .useValue(new FakeProvider())
@@ -89,7 +89,7 @@ describe.skipIf(!DATABASE_URL)('D-250 multi-agent (real app, real db)', () => {
       .useValue({ record: () => undefined })
       .compile();
     app = moduleRef.createNestApplication();
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
+    configureApp(app);
     await app.init();
     prisma = app.get(PrismaService);
     owner = await signIn(prisma, { label: 'multiagent' });

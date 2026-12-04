@@ -2,7 +2,6 @@ import { Body, Controller, Get, HttpCode, HttpStatus, Inject, Param, Post } from
 import { StartRecordingBodySchema, type Principal, type StartRecordingBody } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { RecordingsService } from './recordings.service.js';
 
@@ -27,7 +26,7 @@ export class BotRecordingsController {
   @HttpCode(HttpStatus.CREATED)
   start(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(StartRecordingBodySchema)) body: StartRecordingBody,
+    @Body({ schema: StartRecordingBodySchema }) body: StartRecordingBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.recordings.start(principal.userId, id, body);

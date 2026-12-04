@@ -97,7 +97,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       vi.stubEnv('CREDENTIAL_KEY', 'c4'.repeat(32));
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const adapter = new ScriptedAdapter();
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(TELEGRAM_CONFIG)
@@ -133,8 +133,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         })
         .compile();
       app = module.createNestApplication();
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-      app.setGlobalPrefix('api/v1');
+      configureApp(app);
       await app.listen(0, '127.0.0.1');
       prisma = app.get(PrismaService);
       accounts = app.get(TelegramAccountsService);

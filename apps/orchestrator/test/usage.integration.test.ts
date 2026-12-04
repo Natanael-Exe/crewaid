@@ -86,7 +86,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     beforeAll(async () => {
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
 
       const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(SANDBOX_PROVIDER)
@@ -95,8 +95,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       app = moduleRef.createNestApplication();
       // AppModule carries WsGateway; without the §4.2 adapter the socket
       // module hard-exits during init (same boot as the other HTTP suites).
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-      app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+      configureApp(app);
       await app.init();
 
       prisma = app.get(PrismaService);

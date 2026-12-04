@@ -389,7 +389,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     beforeAll(async () => {
       const { Test } = await import('@nestjs/testing');
       const { CloudAppModule } = await import('../../src/ee/cloud-app.module.js');
-      const { CrewaidWsAdapter } = await import('../../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../../src/configure-app.js');
       const { NEST_APP_OPTIONS } = await import('../../src/nest-app-options.js');
 
       const moduleRef = await Test.createTestingModule({ imports: [CloudAppModule] })
@@ -403,8 +403,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       // As `bootstrap.ts` boots it: rawBody preserves Stripe signatures and
       // routeConflictPolicy checks CloudAppModule + BillingModule routes.
       app = moduleRef.createNestApplication(NEST_APP_OPTIONS);
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-      app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+      configureApp(app);
       await app.init();
       prisma = app.get(PrismaService);
     });

@@ -1,5 +1,7 @@
 import { MiddlewareConsumer, Module, RequestMethod, type NestModule } from '@nestjs/common';
-import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
+import { ConfigModule } from '@nestjs/config';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { API_PREFIX, AUTH_BASE_PATH } from '@crewaid/shared';
 import { AttachmentsModule } from './attachments/attachments.module.js';
 import { ExperienceModule } from './experience/experience.module.js';
@@ -21,6 +23,9 @@ import { LoggingModule } from './logging/logging.module.js';
 import { ResourceOwnershipGuard } from './ownership/resource-ownership.guard.js';
 import { MulterErrorFilter } from './attachments/multer-error.filter.js';
 import { KeyringConfigFilter } from './credentials/keyring-config.filter.js';
+import { createValidationPipe } from './common/schema-validation.js';
+import { rateLimitOptions } from './rate-limit/rate-limit.config.js';
+import { environmentSchema } from './config/environment.js';
 import { NoStoreMiddleware } from './common/no-store.middleware.js';
 import { HttpHardeningMiddleware } from './common/http-hardening.middleware.js';
 import { RequestLoggingMiddleware } from './logging/request-logging.middleware.js';
@@ -66,17 +71,31 @@ if (!AUTH_BASE_PATH.startsWith(`${API_PREFIX}/`)) {
  * production behave identically: Multer limit violations answer 413.
  * KeyringConfigFilter is one for the same reason, and answers 503 rather than
  * letting a misconfigured credential vault reach an operator as a bare 500.
+ * The schema validation pipe is an APP_PIPE for the same reason again: a
+ * parameter declared `@Body({ schema })` is validated in every bootstrap that
+ * loads this module, not only the ones that remember `useGlobalPipes`.
  *
  * WsGateway is registered as a provider so SocketModule discovers
  * it in every bootstrap. The transport adapter (CrewaidWsAdapter) must be set
- * on the NestApplication with `app.useWebSocketAdapter(new CrewaidWsAdapter(app))`
- * BEFORE init/listen — main.ts does this, and so must any test harness that
- * boots AppModule and opens the HTTP listener, because without it SocketModule
- * falls back to socket.io (not installed) and hard-exits the process. This
- * coupling is load-bearing: see ws/crewaid-ws.adapter.ts for the WebSocket rationale.
+ * on the NestApplication BEFORE init/listen — `configureApp()` does this, for
+ * bootstrap.ts and for every test harness that boots AppModule, because
+ * without it SocketModule falls back to socket.io (not installed) and
+ * hard-exits the process. This coupling is load-bearing: see
+ * ws/crewaid-ws.adapter.ts for the WebSocket rationale.
  */
 @Module({
   imports: [
+    // The environment, validated against the one schema that lists it
+    // (`config/environment.ts`). Values are read from the process as before:
+    // no .env file is loaded, and nothing is transformed.
+    ConfigModule.forRoot({
+      isGlobal: true,
+      ignoreEnvFile: true,
+      validationSchema: environmentSchema,
+    }),
+    // Per-user request budgets. Options are built when the app is created,
+    // not on import, so a suite can set RATE_LIMIT_PER_MINUTE before it boots.
+    ThrottlerModule.forRootAsync({ useFactory: () => rateLimitOptions() }),
     BotsModule,
     ExperienceModule,
     GroupsModule,
@@ -132,9 +151,18 @@ if (!AUTH_BASE_PATH.startsWith(`${API_PREFIX}/`)) {
     // same lifetime, and DI is what makes a test able to supply its own clock.
     WsPrincipals,
     { provide: APP_GUARD, useClass: AuthGuard },
+    // Global guards run in the order they are registered. The throttler comes
+    // after AuthGuard, so `request.principal` is set and each user is counted
+    // on their own, and before the ownership lookup, so a caller over budget
+    // costs no query. Registered as its own provider and pointed at with
+    // `useExisting` so a test can `overrideProvider(ThrottlerGuard)`; an
+    // APP_GUARD built with `useClass` cannot be replaced.
+    ThrottlerGuard,
+    { provide: APP_GUARD, useExisting: ThrottlerGuard },
     { provide: APP_GUARD, useClass: ResourceOwnershipGuard },
     { provide: APP_FILTER, useClass: MulterErrorFilter },
     { provide: APP_FILTER, useClass: KeyringConfigFilter },
+    { provide: APP_PIPE, useFactory: createValidationPipe },
   ],
 })
 export class AppModule implements NestModule {

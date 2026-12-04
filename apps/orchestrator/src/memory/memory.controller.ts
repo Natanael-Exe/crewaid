@@ -18,7 +18,6 @@ import {
   type Principal,
 } from '@crewaid/shared';
 
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { MemoryService } from './memory.service.js';
 
@@ -52,7 +51,7 @@ export class MemoryController {
   async correct(
     @CurrentUser() principal: Principal,
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateMemoryBodySchema)) body: UpdateMemoryBody,
+    @Body({ schema: UpdateMemoryBodySchema }) body: UpdateMemoryBody,
   ): Promise<void> {
     await this.memories.editOwned(principal.userId, id, body.text);
   }
@@ -65,7 +64,7 @@ export class MemoryController {
 
   @Get()
   async list(
-    @Query(new ZodValidationPipe(MemoryQuerySchema)) query: MemoryQuery,
+    @Query({ schema: MemoryQuerySchema }) query: MemoryQuery,
     @CurrentUser() principal: Principal,
   ): Promise<MemoryResponse> {
     return { rows: await this.memories.listFor(principal.userId, query) };

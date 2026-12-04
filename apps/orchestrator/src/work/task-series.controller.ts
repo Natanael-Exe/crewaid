@@ -15,7 +15,6 @@ import {
   type UpdateTaskSeriesBody,
 } from '@crewaid/shared';
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { TaskSeriesService } from './task-series.service.js';
 
@@ -34,7 +33,7 @@ export class TaskSeriesController {
   @OwnedResource('taskSeries')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateTaskSeriesBodySchema)) body: UpdateTaskSeriesBody,
+    @Body({ schema: UpdateTaskSeriesBodySchema }) body: UpdateTaskSeriesBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.series.update(principal.userId, id, body);

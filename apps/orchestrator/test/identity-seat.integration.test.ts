@@ -378,7 +378,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       model = scriptedModel([{ kind: 'text', text: 'unused' }], calls);
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(PLAYWRIGHT_CONNECT)
         .useValue(chrome.connect)
@@ -387,8 +387,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         .compile();
 
       app = moduleRef.createNestApplication();
-      app.setGlobalPrefix('api/v1', { exclude: ['health'] });
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
+      configureApp(app);
       await app.listen(0);
       port = (app.getHttpServer().address() as { port: number }).port;
       scriptModel(app, () => model);

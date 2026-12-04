@@ -2,6 +2,8 @@
 // imported, and the cloud plugins must be registered by then.
 import './auth/register-cloud-auth.js';
 import 'reflect-metadata';
+// Then the core's environment, all at once, before a module reads its own.
+import '../config/check-environment.js';
 import { Logger } from '@nestjs/common';
 import { bootstrap } from '../bootstrap.js';
 import { CloudAppModule } from './cloud-app.module.js';

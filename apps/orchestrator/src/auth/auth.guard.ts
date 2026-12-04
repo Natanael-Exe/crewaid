@@ -3,28 +3,14 @@ import {
   ExecutionContext,
   HttpException,
   HttpStatus,
+  Inject,
   Injectable,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { fromNodeHeaders } from 'better-auth/node';
-import {
-  API_PREFIX,
-  MCP_OAUTH_CALLBACK_PATH,
-  TELEGRAM_MANAGER_WEBHOOK_PATH,
-  matchBotWebhookHookPath,
-  telegramBotWebhookId,
-  type Principal,
-} from '@crewaid/shared';
+import type { Principal } from '@crewaid/shared';
 import { auth } from './better-auth.js';
-
-/**
- * Read off the instance rather than repeated as a literal.
- *
- * This prefix decides which requests skip authentication, so a copy of it that
- * drifts from `betterAuth({ basePath })` is an exemption pointing at the wrong
- * tree — the one mistake in this file that fails OPEN. Better Auth exposes the
- * resolved options, so there is nothing to keep in step.
- */
-const AUTH_BASE_PATH = auth.options.basePath;
+import { PUBLIC_ROUTE } from './public.decorator.js';
 
 /** This server's own origin: the one a cookie-authenticated write must come from. */
 const OWN_ORIGIN = new URL(auth.options.baseURL ?? 'http://invalid.invalid').origin;
@@ -55,6 +41,17 @@ function hasBearer(header: string | string[] | undefined): boolean {
  * A session belongs to exactly one `User` row, can be revoked individually,
  * and expires.
  *
+ * Which routes skip it
+ *
+ * A handler marked `@Public()`, and nothing else. The guard used to keep its
+ * own list of exempt paths, spelled twice (with and without the global prefix,
+ * because the path depends on how the app was bootstrapped) and fenced by hand
+ * against prefixes, other methods and descendants. A marker on the handler
+ * has none of those edges: Nest has already matched exactly one method on one
+ * route before a guard runs. Better Auth's sign-in tree needs no marker at
+ * all — `BetterAuthMiddleware` answers it, and a path nothing handles is a 404
+ * that never reaches a guard.
+ *
  * Why there is no constructor check any more
  *
  * The old guard threw on an unset `ORCH_API_TOKEN` so misconfiguration failed
@@ -66,6 +63,8 @@ function hasBearer(header: string | string[] | undefined): boolean {
  */
 @Injectable()
 export class AuthGuard implements CanActivate {
+  constructor(@Inject(Reflector) private readonly reflector: Reflector) {}
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
     // NestJS 12 invokes global APP_GUARDs on WebSocket @SubscribeMessage
     // handlers (SocketModule now passes applicationConfig to GuardsContextCreator).
@@ -81,83 +80,23 @@ export class AuthGuard implements CanActivate {
       throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
     }
 
+    // Handler first, then controller, as ResourceOwnershipGuard reads its
+    // marker. A public route attaches no Principal: its handler authenticates
+    // the caller itself, and a handler that ran "as somebody" here would be
+    // worse than the 401 this replaces.
+    const isPublic = this.reflector.getAllAndOverride<boolean | undefined>(PUBLIC_ROUTE, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic === true) {
+      return true;
+    }
+
     const request = context.switchToHttp().getRequest<{
       method?: string;
-      path?: string;
-      url?: string;
       headers: Record<string, string | string[] | undefined>;
       principal?: Principal;
     }>();
-
-    const rawPath = request.path ?? request.url ?? '';
-    const pathname = rawPath.split('?')[0] ?? '';
-
-    // Only the liveness controller's GET route is exempt. The
-    // `/api/v1/health` form exists only in prefix-enabled test bootstraps;
-    // production excludes `health` from the global prefix and serves `/health`.
-    const isHealthLivenessRoute =
-      request.method === 'GET' && (pathname === '/health' || pathname === '/api/v1/health');
-    if (isHealthLivenessRoute) {
-      return true;
-    }
-
-    // Signing in cannot require being signed in. `BetterAuthMiddleware` answers
-    // this tree and never calls `next`, so in practice a request that reaches
-    // the guard here is one the middleware declined — and Nest has no
-    // controller on these paths, so it 404s rather than falling through to
-    // anything. The exemption exists so that a path the middleware does not
-    // claim reports "no such route" instead of "unauthorized", which is the
-    // difference between finding a misconfigured base URL in a minute and
-    // hunting a credential bug for an afternoon.
-    if (pathname === AUTH_BASE_PATH || pathname.startsWith(`${AUTH_BASE_PATH}/`)) {
-      return true;
-    }
-
-    // The third exemption, and the only one that is not a tree
-    //
-    // The `GET /mcp/oauth/callback` — the MCP authorization redirect
-    //. The caller is a browser this orchestrator just sent to a
-    // third party, so there is no session cookie to send and nothing to
-    // authenticate WITH: the authority is the single-use `state` in the query,
-    // which names one `McpOAuthFlow` row that only a signed-in user's
-    // `connect` could have created and that the callback deletes as it reads
-    // it.
-    //
-    // EQUALITY, NOT A PREFIX, AND THAT IS THE WHOLE FENCE. The sign-in tree
-    // above is exempted as a PREFIX because Better Auth owns everything under
-    // it; this route owns one pathname and nothing beneath it. A
-    // `startsWith` here would hand every future `/mcp/oauth/callback/...`
-    // route to an unauthenticated caller the day somebody added one, and an
-    // exemption that grows itself is the failure this file exists to avoid.
-    //
-    // Both spellings, because the path a request arrives at depends on how the
-    // app was bootstrapped: production and the integration harnesses apply
-    // `setGlobalPrefix('api/v1')`, while a bare `Test.createTestingModule(...)`
-    // bootstrap like the ones over this guard does not. Both are exact
-    // comparisons against the constant that also builds the `redirect_uri`, so
-    // the two readers of that string cannot drift apart.
-    const isMcpOAuthCallback =
-      request.method === 'GET' &&
-      (pathname === MCP_OAUTH_CALLBACK_PATH ||
-        pathname === `${API_PREFIX}${MCP_OAUTH_CALLBACK_PATH}`);
-    if (isMcpOAuthCallback) {
-      return true;
-    }
-
-    // Telegram's two webhooks and signed per-bot inbound hooks check their own
-    // secret/HMAC header before reading anything. POST only, exact path shapes:
-    // every other route still needs an authenticated session.
-    if (request.method === 'POST') {
-      const route = pathname.startsWith(`${API_PREFIX}/`)
-        ? pathname.slice(API_PREFIX.length)
-        : pathname;
-      if (
-        route === TELEGRAM_MANAGER_WEBHOOK_PATH ||
-        telegramBotWebhookId(route) !== null ||
-        matchBotWebhookHookPath(route) !== null
-      )
-        return true;
-    }
 
     // Reads the session cookie OR the `Authorization: Bearer <session token>`
     // the bearer plugin accepts. One call covers both, so there is no second

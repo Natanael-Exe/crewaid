@@ -152,14 +152,13 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       });
       const { Test } = await import('@nestjs/testing');
       const { AppModule } = await import('../src/app.module.js');
-      const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const { PrismaService: PrismaServiceClass } = await import('../src/prisma/prisma.service.js');
       const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
       app = moduleRef.createNestApplication();
       // Required whenever AppModule boots: WsGateway needs the §4.2 adapter
       // before init, or SocketModule falls back to socket.io and hard-exits.
-      app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-      app.setGlobalPrefix('api/v1');
+      configureApp(app);
       await app.init();
       prisma = app.get(PrismaServiceClass);
       actor = await signIn(prisma, { label: 'health' });
@@ -187,7 +186,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     });
 
     it('answers 200 with no token and a body that IS the §4.1 schema', async () => {
-      const res = await request(app.getHttpServer()).get('/api/v1/health');
+      const res = await request(app.getHttpServer()).get('/health');
       expect(res.status).toBe(200);
       const parsed = HealthResponseSchema.safeParse(res.body);
       if (!parsed.success) {
@@ -210,7 +209,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
 
     it('stays reachable with a WRONG token — the exempt path never consults credentials', async () => {
       const res = await request(app.getHttpServer())
-        .get('/api/v1/health')
+        .get('/health')
         .set('authorization', 'Bearer definitely-wrong-token');
       expect(res.status).toBe(200);
       expect(HealthResponseSchema.safeParse(res.body).success).toBe(true);
@@ -218,14 +217,14 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
 
     it('stays reachable with a garbage header', async () => {
       const res = await request(app.getHttpServer())
-        .get('/api/v1/health')
+        .get('/health')
         .set('authorization', 'garbage-not-a-scheme');
       expect(res.status).toBe(200);
     });
 
     it('reports every sandbox row with its state — a stopped one is not a sick one', async () => {
       const bot = await createBot();
-      const res = await request(app.getHttpServer()).get('/api/v1/health').set(actor.headers);
+      const res = await request(app.getHttpServer()).get('/health').set(actor.headers);
       expect(res.status).toBe(200);
       expect(entryFor(res.body, bot.id)).toMatchObject({
         botId: bot.id,
@@ -236,18 +235,16 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
 
     it('lists a sandbox to its owner only — never to an anonymous caller or another user', async () => {
       const bot = await createBot();
-      const own = await request(app.getHttpServer()).get('/api/v1/health').set(actor.headers);
+      const own = await request(app.getHttpServer()).get('/health').set(actor.headers);
       expect(entryFor(own.body, bot.id)).toBeDefined();
 
-      const anonymous = await request(app.getHttpServer()).get('/api/v1/health');
+      const anonymous = await request(app.getHttpServer()).get('/health');
       expect(anonymous.status).toBe(200);
       expect((anonymous.body as { sandboxes: unknown[] }).sandboxes).toEqual([]);
 
       const stranger = await signIn(prisma, { label: 'health-stranger' });
       try {
-        const other = await request(app.getHttpServer())
-          .get('/api/v1/health')
-          .set(stranger.headers);
+        const other = await request(app.getHttpServer()).get('/health').set(stranger.headers);
         expect(other.status).toBe(200);
         expect(entryFor(other.body, bot.id)).toBeUndefined();
       } finally {
@@ -261,7 +258,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         where: { id: await computerId(prisma, bot.id) },
         data: { state: 'RUNNING', sessionId: `missing-${bot.id}` },
       });
-      const res = await request(app.getHttpServer()).get('/api/v1/health').set(actor.headers);
+      const res = await request(app.getHttpServer()).get('/health').set(actor.headers);
       expect(res.status).toBe(200);
       // No container carries that session id, so the live probe must say so —
       // and a daemon that cannot answer is likewise not a healthy sandbox.
@@ -284,6 +281,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const { Test } = await import('@nestjs/testing');
       const { SandboxModule } = await import('../src/sandbox/sandbox.module.js');
       const { HealthModule } = await import('../src/health/health.module.js');
+      const { configureApp } = await import('../src/configure-app.js');
       const { SANDBOX_PROVIDER } = await import('../src/sandbox/sandbox.provider.js');
       const { PrismaService: PrismaServiceClass } = await import('../src/prisma/prisma.service.js');
       provider = new FakeProvider();
@@ -294,7 +292,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         .useValue(provider)
         .compile();
       app = moduleRef.createNestApplication();
-      app.setGlobalPrefix('api/v1');
+      configureApp(app);
       await app.init();
       prisma = app.get(PrismaServiceClass);
       actor = await signIn(prisma, { label: 'health' });
@@ -344,16 +342,16 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       });
 
       provider.healthBySession.set('cc02-bridge', { ok: true });
-      let res = await request(app.getHttpServer()).get('/api/v1/health').set(actor.headers);
+      let res = await request(app.getHttpServer()).get('/health').set(actor.headers);
       expect(entryFor(res.body, botId)).toMatchObject({ state: 'RUNNING', healthy: true });
 
       provider.healthBySession.set('cc02-bridge', { ok: false, reason: 'bridge 503' });
-      res = await request(app.getHttpServer()).get('/api/v1/health').set(actor.headers);
+      res = await request(app.getHttpServer()).get('/health').set(actor.headers);
       expect(entryFor(res.body, botId)).toMatchObject({ state: 'RUNNING', healthy: false });
     });
 
     it('does not probe a stopped sandbox, and never calls it healthy', async () => {
-      const res = await request(app.getHttpServer()).get('/api/v1/health').set(actor.headers);
+      const res = await request(app.getHttpServer()).get('/health').set(actor.headers);
       expect(entryFor(res.body, botId)).toMatchObject({ state: 'STOPPED', healthy: false });
       expect(provider.healthCallsFor(botId)).toBe(0);
     });
@@ -364,7 +362,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         data: { state: 'RUNNING', sessionId: 'cc02-daemon-down' },
       });
       provider.failHealthFor.add('cc02-daemon-down');
-      const res = await request(app.getHttpServer()).get('/api/v1/health').set(actor.headers);
+      const res = await request(app.getHttpServer()).get('/health').set(actor.headers);
       expect(res.status).toBe(200);
       expect(entryFor(res.body, botId)).toMatchObject({ state: 'RUNNING', healthy: false });
     });

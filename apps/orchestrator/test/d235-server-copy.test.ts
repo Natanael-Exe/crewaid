@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { OnboardingBootstrapBodySchema } from '@crewaid/shared';
-import { ZodValidationPipe } from '../src/common/zod-validation.pipe.js';
+import { createValidationPipe } from '../src/common/schema-validation.js';
 import { writingLanguage } from '../src/providers/user-preferences.js';
 import { TEMPLATE_WORDS_EN, templateCatalog } from '../src/experience/template-catalog.js';
 import { FAILURE_COPY_EN, failureCopy, setupSentence } from '../src/models/failure-copy.js';
@@ -29,11 +29,15 @@ describe('D-235 — the language the server writes in', () => {
     expect(writingLanguage(row({ language: 'klingon' }))).toBeNull();
   });
 
-  it('takes a bootstrap with no body, and refuses a language Crewaid does not offer', () => {
-    const pipe = new ZodValidationPipe(OnboardingBootstrapBodySchema.optional());
-    expect(pipe.transform(undefined, { type: 'body' })).toBeUndefined();
-    expect(pipe.transform({ language: 'fr' }, { type: 'body' })).toEqual({ language: 'fr' });
-    expect(() => pipe.transform({ language: 'klingon' }, { type: 'body' })).toThrow();
+  it('takes a bootstrap with no body, and refuses a language Crewaid does not offer', async () => {
+    const pipe = createValidationPipe();
+    const body = { type: 'body', schema: OnboardingBootstrapBodySchema.optional() } as const;
+    await expect(pipe.transform(undefined, body)).resolves.toBeUndefined();
+    await expect(pipe.transform({ language: 'fr' }, body)).resolves.toEqual({ language: 'fr' });
+    await expect(pipe.transform({ language: 'klingon' }, body)).rejects.toMatchObject({
+      status: 400,
+      response: { code: 'VALIDATION_FAILED' },
+    });
   });
 });
 

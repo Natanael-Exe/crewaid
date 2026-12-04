@@ -26,11 +26,10 @@ describe.skipIf(skip)('bot deletion and workspace retention (HTTP + real Docker)
     vi.stubEnv('ORCH_API_TOKEN', token);
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
-    app.setGlobalPrefix('api/v1');
+    configureApp(app);
     await app.init();
     prisma = app.get(PrismaService);
     await prisma.user.upsert({

@@ -11,7 +11,11 @@ import {
   Post,
   UnauthorizedException,
 } from '@nestjs/common';
-import { TelegramBotTokenRequestSchema, type Principal } from '@crewaid/shared';
+import {
+  TelegramBotTokenRequestSchema,
+  type Principal,
+  type TelegramBotTokenRequest,
+} from '@crewaid/shared';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { TelegramAccountsService } from './telegram-accounts.service.js';
@@ -25,6 +29,8 @@ import {
 } from './telegram.config.js';
 import { TELEGRAM_MANAGER, TelegramUpdateSchema } from './telegram.protocol.js';
 import { TelegramQueueService } from './telegram-queue.service.js';
+import { SkipThrottle } from '@nestjs/throttler';
+import { Public } from '../auth/public.decorator.js';
 
 @Controller('channels/telegram')
 export class TelegramController {
@@ -48,10 +54,11 @@ export class TelegramController {
   }
 
   @Post('bot')
-  registerBot(@CurrentUser() principal: Principal, @Body() body: unknown) {
-    const parsed = TelegramBotTokenRequestSchema.safeParse(body);
-    if (!parsed.success) throw new BadRequestException('Paste the token @BotFather gave you.');
-    return this.accounts.registerBot(principal.userId, parsed.data.token);
+  registerBot(
+    @CurrentUser() principal: Principal,
+    @Body({ schema: TelegramBotTokenRequestSchema }) body: TelegramBotTokenRequest,
+  ) {
+    return this.accounts.registerBot(principal.userId, body.token);
   }
 
   @Post('confirm')
@@ -71,6 +78,8 @@ export class TelegramController {
   }
 
   /** The manager bot: bots created through it, and the odd hello from someone who found it. */
+  @SkipThrottle()
+  @Public()
   @Post('manager/webhook')
   @HttpCode(200)
   async managerWebhook(
@@ -91,6 +100,8 @@ export class TelegramController {
   }
 
   /** One person's bot. Its own secret, kept only as a digest, authenticates the post. */
+  @SkipThrottle()
+  @Public()
   @Post('bots/:telegramBotId/webhook')
   @HttpCode(200)
   async botWebhook(

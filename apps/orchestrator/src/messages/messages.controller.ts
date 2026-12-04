@@ -13,7 +13,6 @@ import {
   type DeleteMessagesQuery,
   type Principal,
 } from '@crewaid/shared';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { MessagesService } from './messages.service.js';
 
@@ -31,7 +30,7 @@ export class MessagesController {
   @HttpCode(HttpStatus.OK)
   clear(
     @Param('id') botId: string,
-    @Query(new ZodValidationPipe(DeleteMessagesQuerySchema)) query: DeleteMessagesQuery,
+    @Query({ schema: DeleteMessagesQuerySchema }) query: DeleteMessagesQuery,
     @CurrentUser() principal: Principal,
   ) {
     return this.messages.deleteMessages(principal.userId, botId, { forget: query.forget });
@@ -43,7 +42,7 @@ export class MessagesController {
   remove(
     @Param('id') botId: string,
     @Param('messageId') messageId: string,
-    @Query(new ZodValidationPipe(DeleteMessagesQuerySchema)) query: DeleteMessagesQuery,
+    @Query({ schema: DeleteMessagesQuerySchema }) query: DeleteMessagesQuery,
     @CurrentUser() principal: Principal,
   ) {
     return this.messages.deleteMessages(principal.userId, botId, {

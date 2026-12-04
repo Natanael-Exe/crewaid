@@ -19,7 +19,6 @@ import {
 } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { GroupsService } from './groups.service.js';
 
@@ -36,7 +35,7 @@ export class GroupsController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Body(new ZodValidationPipe(CreateBotGroupBodySchema)) body: CreateBotGroupBody,
+    @Body({ schema: CreateBotGroupBodySchema }) body: CreateBotGroupBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.groups.create(principal.userId, body);
@@ -46,7 +45,7 @@ export class GroupsController {
   @OwnedResource('botGroup')
   update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateBotGroupBodySchema)) body: UpdateBotGroupBody,
+    @Body({ schema: UpdateBotGroupBodySchema }) body: UpdateBotGroupBody,
     @CurrentUser() principal: Principal,
   ) {
     return this.groups.update(principal.userId, id, body);

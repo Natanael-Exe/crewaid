@@ -338,7 +338,7 @@ describe.skipIf(SKIP)('M3-QA-06 golden path — real sandbox, real model, run tw
 
     const { Test } = await import('@nestjs/testing');
     const { AppModule } = await import('../src/app.module.js');
-    const { CrewaidWsAdapter } = await import('../src/ws/crewaid-ws.adapter.js');
+    const { configureApp } = await import('../src/configure-app.js');
     const { BotsService } = await import('../src/bots/bots.service.js');
     const { PrismaService } = await import('../src/prisma/prisma.service.js');
     const { SINGLETON_USER_ID } = await import('../src/auth/singleton-user.js');
@@ -347,8 +347,7 @@ describe.skipIf(SKIP)('M3-QA-06 golden path — real sandbox, real model, run tw
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
     app = moduleRef.createNestApplication();
-    app.setGlobalPrefix('api/v1', { exclude: ['health'] });
-    app.useWebSocketAdapter(new CrewaidWsAdapter(app));
+    configureApp(app);
     await app.listen(0);
     port = (app.getHttpServer().address() as { port: number }).port;
 

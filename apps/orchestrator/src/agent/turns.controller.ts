@@ -2,7 +2,6 @@ import { Controller, Get, Inject, Param, Query } from '@nestjs/common';
 import { ListTurnsQuerySchema, type ListTurnsQuery, type Principal } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
-import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { TurnHistoryService } from './turn-history.service.js';
 
 /**
@@ -21,7 +20,7 @@ export class TurnsController {
   @Get(':id/turns')
   list(
     @Param('id') id: string,
-    @Query(new ZodValidationPipe(ListTurnsQuerySchema)) query: ListTurnsQuery,
+    @Query({ schema: ListTurnsQuerySchema }) query: ListTurnsQuery,
     @CurrentUser() principal: Principal,
   ) {
     return this.history.list(principal.userId, id, query);
