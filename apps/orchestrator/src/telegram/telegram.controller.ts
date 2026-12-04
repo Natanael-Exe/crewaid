@@ -61,7 +61,9 @@ export class TelegramController {
     return this.accounts.registerBot(principal.userId, body.token);
   }
 
+  // Confirming links what `link` and the bot already made; nothing is created.
   @Post('confirm')
+  @HttpCode(200)
   async confirm(@CurrentUser() principal: Principal) {
     const connection = await this.accounts.confirm(principal.userId);
     // The link is made; a hello that Telegram refuses or delays doesn't undo it.
