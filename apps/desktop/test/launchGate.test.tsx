@@ -59,6 +59,8 @@ describe('V1-18 — the launch gate', () => {
     expect(html).toContain('Connecting');
     // Announced, because a spinner alone says nothing to a screen reader.
     expect(html).toContain('aria-live="polite"');
+    // It does not say what it is checking, or for whom.
+    expect(html).not.toMatch(/orchestrator|signed in/i);
     // And no action, because there is nothing to do but wait.
     expect(html).not.toContain('Sign in with browser');
     expect(html).not.toContain('Try again');

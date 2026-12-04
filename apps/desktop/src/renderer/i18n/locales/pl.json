@@ -890,7 +890,6 @@
   "launch.launchGate.useCode": "Użyj kodu",
   "launch.launchGate.crewaid": "Crewaid",
   "launch.launchGate.connecting": "Łączenie…",
-  "launch.launchGate.checkingYourOrchestratorAndWho": "Sprawdzam orchestrator i to, na jakim koncie jesteś zalogowany.",
   "launch.launchGate.orchestratorAddress": "Adres orchestratora",
   "launch.launchGate.checking": "Sprawdzanie…",
   "launch.launchGate.continue": "Kontynuuj",

@@ -864,7 +864,6 @@
   "launch.launchGate.useCode": "कोड इस्तेमाल करें",
   "launch.launchGate.crewaid": "Crewaid",
   "launch.launchGate.connecting": "कनेक्ट हो रहा है…",
-  "launch.launchGate.checkingYourOrchestratorAndWho": "आपका ऑर्केस्ट्रेटर और आप किस खाते से साइन इन हैं, यह जाँचा जा रहा है।",
   "launch.launchGate.orchestratorAddress": "ऑर्केस्ट्रेटर का पता",
   "launch.launchGate.checking": "जाँच हो रही है…",
   "launch.launchGate.continue": "जारी रखें",
