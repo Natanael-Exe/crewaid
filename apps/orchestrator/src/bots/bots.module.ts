@@ -74,9 +74,7 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
     SandboxModule,
     // The machine-level built-ins auto-attach their evidence (a screen
     // recording claims the reply like attach_file does), so the registration
-    // needs `AgentAttachmentService`. Explicit even though the module is
-    // @Global — depending on another module's loading order is not a
-    // dependency (SkillsModule reached the same conclusion first).
+    // needs `AgentAttachmentService`.
     AttachmentsModule,
     // The chat producer assembles from this module and resolves its model
     // through ModelsModule, so the import stays with the services it serves.

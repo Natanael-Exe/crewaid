@@ -29,6 +29,7 @@ import {
   WORKFLOW_DEADLINE_QUEUE,
   describeDeliveryConfig,
 } from './bot-message.queue.js';
+import { AttachmentsModule } from '../attachments/attachments.module.js';
 
 /**
  * Bot-to-bot messaging.
@@ -66,6 +67,9 @@ const { redisUrl, workerEnabled } = describeDeliveryConfig();
   imports: [
     PrismaModule,
     LoggingModule,
+    // Deleting messages removes their stored files, and a delegated task
+    // captures the files its worker wrote.
+    AttachmentsModule,
     BotsModule,
     ModelsModule,
     MemoryModule,

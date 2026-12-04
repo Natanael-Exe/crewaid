@@ -1,4 +1,4 @@
-import { Global, Logger, Module } from '@nestjs/common';
+import { Logger, Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { redisConnection } from '../common/queue-config.js';
@@ -52,8 +52,11 @@ function artifactStoreFactory() {
  * The `forRoot` repeated here is deliberate for the reason `InterbotModule`
  * gives: this module must boot on its own, not only when another feature
  * that happens to open the shared connection is loaded.
+ *
+ * Not global: every module that injects the store or one of these services
+ * imports this module, so the dependency is written where it is taken and a
+ * module boots in a test without relying on this one being loaded elsewhere.
  */
-@Global()
 @Module({
   imports: [
     PrismaModule,

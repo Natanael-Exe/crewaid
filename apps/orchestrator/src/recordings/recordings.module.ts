@@ -12,6 +12,7 @@ import { ClickScreenshotService } from './click-screenshot.service.js';
 import { CdpAttachService } from './cdp-attach.service.js';
 import { CdpCaptureService } from './cdp-capture.service.js';
 import { ClickCorrelatorService } from './click-correlator.service.js';
+import { AttachmentsModule } from '../attachments/attachments.module.js';
 
 /**
  * Recording capture and lifecycle.
@@ -54,7 +55,15 @@ import { ClickCorrelatorService } from './click-correlator.service.js';
  * NOT exported, and for the same reason.
  */
 @Module({
-  imports: [PrismaModule, BotsModule, SandboxModule, SkillsModule, SeatControlModule],
+  // AttachmentsModule: click screenshots are stored in its artifact store.
+  imports: [
+    PrismaModule,
+    AttachmentsModule,
+    BotsModule,
+    SandboxModule,
+    SkillsModule,
+    SeatControlModule,
+  ],
   controllers: [BotRecordingsController, RecordingsController],
   providers: [
     RecordingsService,
