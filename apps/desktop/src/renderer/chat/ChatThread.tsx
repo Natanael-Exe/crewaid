@@ -140,6 +140,9 @@ export type ChatThreadProps = {
 /** How far back a jump-to-message will page before it gives up. */
 const MAX_FOCUS_PAGES = 20;
 
+// Empty interrupt snapshots still arrive during streaming. Keep the row context stable.
+const NO_PENDING_APPROVALS: readonly PendingApproval[] = [];
+
 /**
  * One of this thread's pending interrupts, if it is the tool approval.
  *
@@ -336,7 +339,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
       for (const approval of Object.values(submitted))
         if (!rows.some((row) => row.toolCallId === approval.toolCallId)) rows.push(approval);
     }
-    return rows;
+    return rows.length === 0 ? NO_PENDING_APPROVALS : rows;
   }, [chat.interrupts, chat.resuming, answered, submitted]);
   asking.current = approvals.some((approval) => approval.answered === undefined);
 
