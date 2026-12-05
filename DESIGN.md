@@ -153,6 +153,8 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
 - Tokens: `--motion-fast` 120ms, `--motion-enter` 220ms, `--motion-send` 280ms, `--motion-exit`
   160ms, eased with `--motion-ease` (`cubic-bezier(0.2, 0.8, 0.2, 1)`).
 - Hover states change instantly (`transition: none`); an eased hover fill reads as lag.
+- Idle desktop mascots stay still so the room can stop repainting. The welcome waves once, and
+  working mascots show motion for thinking or acting.
 - A working bot shows a shimmer across muted text (`.crewaid-shimmer`, `TextShimmer`), not a
   spinner. In the transcript that text sits in a typing bubble (`.crewaid-typing-bubble`) on the
   bot-message surface, beside the bot's mascot, where the reply will appear.

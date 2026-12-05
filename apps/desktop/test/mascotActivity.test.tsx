@@ -67,12 +67,9 @@ describe('the mascot at work', () => {
     expect(avatar('THINKING')).toContain('data-activity="thinking"');
   });
 
-  it('leaves a bot that is not working unmarked, so the CSS cannot animate it', () => {
-    // The attribute is ABSENT rather than `idle`: the selectors key on it, and
-    // an idle bot that still matched would breathe with a work animation.
+  it('keeps the idle artwork without a work activity marker', () => {
     const idle = avatar('IDLE');
     expect(idle).not.toContain('data-activity');
-    // It still blinks and breathes — those are on the class, not the state.
     expect(idle).toContain('crewaid-mascot-blink');
     expect(idle).toContain('crewaid-mascot-body');
   });

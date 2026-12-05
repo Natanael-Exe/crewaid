@@ -117,7 +117,17 @@ async function verifyWelcomeCompletion(finish: 'reply' | 'message') {
 
     const replies = page.getByRole('group', { name: 'Replies' });
     const transcript = page.getByRole('region', { name: 'Transcript' });
-    await expect(transcript.locator('[data-welcome-opening]')).toContainText('Welcome');
+    const welcome = transcript.locator('[data-welcome-opening]');
+    await expect(welcome).toContainText('Welcome');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect(welcome.locator('.crewaid-mascot-body')).toHaveCSS(
+      'animation-name',
+      'none, crewaid-mascot-wave',
+    );
+    await expect(welcome.locator('.crewaid-mascot-blink')).toHaveCSS(
+      'animation-name',
+      'none, crewaid-mascot-greet-blink',
+    );
     await expect(transcript.getByText('Hi E2E, I’m Crewaid.', { exact: true })).toBeVisible();
     await expect(replies.getByRole('button')).toHaveText([
       WELCOME_COPY.replies.TASK,

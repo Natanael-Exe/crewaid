@@ -100,7 +100,11 @@ test('renders a 2000-bot sidebar without putting 2000 rows in the DOM', async ()
     // state's placeholder, so "an option is visible" is true of a list that
     // loaded nothing — which is exactly how the first version of this test
     // passed against a fixture the contract rejected.
-    await expect(list.getByRole('option', { name: /bot-0000/ })).toBeVisible();
+    const firstBot = list.getByRole('option', { name: /bot-0000/ });
+    await expect(firstBot).toBeVisible();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect(firstBot.locator('.crewaid-mascot-body')).toHaveCSS('animation-name', 'none');
+    await expect(firstBot.locator('.crewaid-mascot-blink')).toHaveCSS('animation-name', 'none');
 
     const rendered = await list.getByRole('option').count();
     expect(rendered).toBeGreaterThan(0);
