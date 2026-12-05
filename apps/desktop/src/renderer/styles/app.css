@@ -20,6 +20,12 @@
    which Tailwind only generates when it reads them. */
 @source '../../../node_modules/streamdown/dist/*.js';
 
+:root {
+  /* Continuous SVG transforms repaint the room even when every bot is idle. */
+  --crewaid-mascot-breathe-name: none;
+  --crewaid-mascot-blink-name: none;
+}
+
 @layer base {
   html,
   body,

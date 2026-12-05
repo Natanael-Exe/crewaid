@@ -33,6 +33,13 @@ declare global {
 
 export {};
 
+export const windowVisibility = {
+  getSnapshot: (): boolean => window.crewaid?.windowVisibility?.getSnapshot() ?? true,
+  subscribe: (listener: () => void): (() => void) =>
+    window.crewaid?.windowVisibility?.subscribe(listener) ?? (() => undefined),
+  getServerSnapshot: (): boolean => true,
+};
+
 const IPC_ERROR: TokenStoreReadResult = { status: 'error', code: 'IPC_ERROR' };
 const IPC_WRITE_ERROR: TokenStoreWriteResult = { status: 'error', code: 'IPC_ERROR' };
 

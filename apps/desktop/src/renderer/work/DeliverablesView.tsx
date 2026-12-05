@@ -1,4 +1,4 @@
-import { Button, Chip } from '@heroui/react';
+import { Button, Chip, Skeleton } from '@heroui/react';
 import { IconChecklist, IconFile, IconLink, IconMessage, IconTarget } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
 import type {
@@ -16,12 +16,14 @@ import { BotAvatar } from '../components/BotAvatar';
 import { byteSize } from './deliverablesState';
 import { FilterMenu, projectFilterField, type FilterField, type ProjectFilter } from './FilterMenu';
 import { ViewSearch } from './ViewSearch';
-import { WorkEmptyState, WorkNoMatch } from './WorkPane';
+import { WorkEmptyState, WorkLoading, WorkNoMatch } from './WorkPane';
 import { workFailureText } from './workErrors';
 import { scopeFromKey, scopeKey } from './workState';
 import { useT, currentLocale } from '../i18n/i18n';
 
 const PAGE = 50;
+const DELIVERABLES_GRID =
+  'mx-auto grid w-full max-w-[1160px] grid-cols-1 gap-3 px-4 py-3 md:grid-cols-2 xl:grid-cols-3';
 
 /** How long typing settles before the search goes to the server. */
 const SEARCH_DEBOUNCE_MS = 250;
@@ -201,7 +203,23 @@ export function DeliverablesView({
     [projects],
   );
   if (items === null) {
-    return failure === null ? null : (
+    return failure === null ? (
+      <WorkLoading view="deliverables" className={DELIVERABLES_GRID}>
+        <div aria-hidden className="col-span-full px-2 pb-1">
+          <Skeleton animationType="none" className="h-3 w-20 rounded-full" />
+        </div>
+        {[0, 1, 2, 3, 4, 5].map((row) => (
+          <div key={row} aria-hidden className="flex items-start gap-3 rounded-[10px] px-2 py-2">
+            <Skeleton animationType="none" className="size-9 shrink-0 rounded-lg" />
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              <Skeleton animationType="none" className="h-2.5 w-12 rounded-full" />
+              <Skeleton animationType="none" className="h-3.5 w-4/5 rounded-full" />
+              <Skeleton animationType="none" className="h-2.5 w-2/5 rounded-full" />
+            </div>
+          </div>
+        ))}
+      </WorkLoading>
+    ) : (
       <p role="alert" className="p-6 text-footnote text-danger">
         {failure}
       </p>
@@ -219,7 +237,7 @@ export function DeliverablesView({
   }
 
   return (
-    <div className="mx-auto grid w-full max-w-[1160px] grid-cols-1 gap-3 px-4 py-3 md:grid-cols-2 xl:grid-cols-3">
+    <div className={DELIVERABLES_GRID}>
       <span className="col-span-full px-2 pb-1 text-micro tabular-nums text-muted">
         {t('work.deliverables.count', { count: total })}
       </span>

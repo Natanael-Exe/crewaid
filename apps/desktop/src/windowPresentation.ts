@@ -1,5 +1,6 @@
 /** Main-to-preload notification for native window chrome. */
 export const WINDOW_FULLSCREEN_CHANNEL = 'crewaid:window:fullscreen';
+export const WINDOW_VISIBILITY_CHANNEL = 'crewaid:window:visibility';
 
 /** Renderer-to-main appearance sync so OS menus and window chrome match Crewaid's theme. */
 export const WINDOW_THEME_CHANNEL = 'crewaid:window:theme';

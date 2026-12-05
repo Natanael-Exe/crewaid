@@ -61,6 +61,7 @@ import { useBotActions } from './state/useBotActions';
 import { useChat } from './state/useChat';
 import { useShellModals } from './state/useShellModals';
 import { useShellNavigation } from './state/useShellNavigation';
+import type { TranscriptMessage } from './state/viewTypes';
 import { useBotAccent } from './styles/botAccent';
 import { useAppTheme } from './styles/themePreference';
 import { useBotCall } from './voice/useBotCall';
@@ -292,6 +293,22 @@ function AppShell({ session }: { session: LaunchSession }) {
     nav.selectedId === null ? null : (chat.bots.find((b) => b.id === nav.selectedId) ?? null);
   const wake = nav.selectedId === null ? undefined : chat.wakeByBot[nav.selectedId];
   const selectedComputer = selected === null ? undefined : (selected.sandbox?.state ?? null);
+  // A stable handler lets settled transcript rows skip renders as the reply streams.
+  const openPeerExchange = useCallback(
+    (peerBotId: string, message: TranscriptMessage) => {
+      if (selected === null) return;
+      nav.openPeerExchange(
+        {
+          botId: peerBotId,
+          chainId: message.chainId ?? null,
+          timestamp: message.createdAt,
+          excerpt: message.parts.map(textOfPart).join(' ').slice(0, 120),
+        },
+        { botId: selected.id, botName: selected.name, messageId: message.id },
+      );
+    },
+    [nav.openPeerExchange, selected],
+  );
   const { settleRail } = nav;
   useEffect(() => {
     settleRail(nav.selectedId, selectedComputer);
@@ -739,21 +756,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     }
                     peers={chat.bots}
                     onBotMention={nav.selectBot}
-                    onOpenPeerExchange={(peerBotId, msg) =>
-                      nav.openPeerExchange(
-                        {
-                          botId: peerBotId,
-                          chainId: msg.chainId ?? null,
-                          timestamp: msg.createdAt,
-                          excerpt: msg.parts.map(textOfPart).join(' ').slice(0, 120),
-                        },
-                        {
-                          botId: selected.id,
-                          botName: selected.name,
-                          messageId: msg.id,
-                        },
-                      )
-                    }
+                    onOpenPeerExchange={openPeerExchange}
                     returnTo={
                       nav.returnBack !== null && nav.returnBack.botId !== selected.id
                         ? {

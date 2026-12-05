@@ -1,4 +1,4 @@
-import { Button, Input, Tooltip } from '@heroui/react';
+import { Button, Input, Skeleton, Tooltip } from '@heroui/react';
 import { IconLayoutKanban, IconList, IconPlus } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react';
 import {
@@ -31,7 +31,7 @@ import { FilterMenu, projectFilterField, type FilterField, type ProjectFilter } 
 import { NewTaskDialog } from './NewTaskDialog';
 import { TaskCardView } from './TaskCardView';
 import { ViewSearch } from './ViewSearch';
-import { WorkEmptyState, WorkNoMatch } from './WorkPane';
+import { WorkEmptyState, WorkLoading, WorkNoMatch } from './WorkPane';
 import { workFailureText } from './workErrors';
 import { matchesQuery, scopeFromKey, scopeKey, scopeTaskFilter } from './workState';
 import { useT } from '../i18n/i18n';
@@ -318,10 +318,17 @@ export function TasksView({
   );
 
   if (cards === null) {
-    return failure === null ? null : (
-      <p role="alert" className="p-6 text-footnote text-danger">
-        {failure}
-      </p>
+    return (
+      <>
+        {failure === null ? (
+          <TasksLoading layout={layout} />
+        ) : (
+          <p role="alert" className="p-6 text-footnote text-danger">
+            {failure}
+          </p>
+        )}
+        {dialog}
+      </>
     );
   }
   const filtered =
@@ -395,6 +402,44 @@ export function TasksView({
       )}
       {dialog}
     </div>
+  );
+}
+
+function TasksLoading({ layout }: { layout: Layout }) {
+  if (layout === 'list') {
+    return (
+      <WorkLoading view="tasks" className="mx-auto w-full max-w-[1160px] px-4 py-3">
+        <div aria-hidden className="flex flex-col gap-2">
+          <Skeleton animationType="none" className="mb-1 h-3 w-16 rounded-full" />
+          {[0, 1, 2, 3, 4].map((row) => (
+            <div key={row} className="flex items-center gap-5 rounded-lg bg-surface px-2 py-2.5">
+              <Skeleton animationType="none" className="h-3 w-2/5 rounded-full" />
+              <Skeleton animationType="none" className="h-4 w-16 rounded-full" />
+              <Skeleton animationType="none" className="h-3 w-1/6 rounded-full" />
+            </div>
+          ))}
+        </div>
+      </WorkLoading>
+    );
+  }
+  return (
+    <WorkLoading view="tasks" className="overflow-x-auto p-4">
+      <Kanban.Root aria-hidden>
+        {BOARD_COLUMNS.map((status) => (
+          <Kanban.Column
+            key={status}
+            className="max-w-[320px] min-w-[196px] flex-1 basis-0 gap-2 rounded-card bg-background-secondary/60 p-2"
+          >
+            <Kanban.ColumnHeader className="px-1">
+              <Skeleton animationType="none" className="h-3 w-20 rounded-full" />
+              <Skeleton animationType="none" className="size-3 rounded-full" />
+            </Kanban.ColumnHeader>
+            <Skeleton animationType="none" className="h-16 rounded-card" />
+            <Skeleton animationType="none" className="h-16 rounded-card" />
+          </Kanban.Column>
+        ))}
+      </Kanban.Root>
+    </WorkLoading>
   );
 }
 

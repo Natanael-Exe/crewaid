@@ -1,4 +1,13 @@
-import { Button, Chip, Input, Modal, ProgressBar, TextArea, useOverlayState } from '@heroui/react';
+import {
+  Button,
+  Chip,
+  Input,
+  Modal,
+  ProgressBar,
+  Skeleton,
+  TextArea,
+  useOverlayState,
+} from '@heroui/react';
 import { IconPlus, IconRepeat, IconClock } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { GoalStatus, GoalWithProgress, ProjectWithCounts } from '@crewaid/shared';
@@ -10,10 +19,12 @@ import { FIELD_LABEL, Picker } from './Fields';
 import { FilterMenu, projectFilterField, type FilterField, type ProjectFilter } from './FilterMenu';
 import { orderGoals, percent, progressText, rateText, readyToClose } from './goalsState';
 import { ViewSearch } from './ViewSearch';
-import { WorkEmptyState, WorkNoMatch } from './WorkPane';
+import { WorkEmptyState, WorkLoading, WorkNoMatch } from './WorkPane';
 import { workFailureText } from './workErrors';
 import { matchesQuery, scopeFromKey, scopeKey } from './workState';
 import { useT } from '../i18n/i18n';
+
+const GOALS_GRID = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,420px),1fr))] gap-3 p-4';
 
 /**
  * The Goals view: one card per goal with its target date,
@@ -138,10 +149,29 @@ export function GoalsView({
   );
 
   if (goals === null) {
-    return failure === null ? null : (
-      <p role="alert" className="p-6 text-footnote text-danger">
-        {failure}
-      </p>
+    return (
+      <>
+        {failure === null ? (
+          <WorkLoading view="goals" className={GOALS_GRID}>
+            {[0, 1, 2].map((card) => (
+              <div
+                key={card}
+                aria-hidden
+                className="flex flex-col gap-3 rounded-card border border-border bg-surface p-4"
+              >
+                <Skeleton animationType="none" className="h-4 w-2/3 rounded-full" />
+                <Skeleton animationType="none" className="h-3 w-1/3 rounded-full" />
+                <Skeleton animationType="none" className="mt-1 h-2 w-full rounded-full" />
+              </div>
+            ))}
+          </WorkLoading>
+        ) : (
+          <p role="alert" className="p-6 text-footnote text-danger">
+            {failure}
+          </p>
+        )}
+        {dialog}
+      </>
     );
   }
   // "No goals yet" only when there are none at all; a filter or a search
@@ -181,7 +211,7 @@ export function GoalsView({
   }
 
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,420px),1fr))] gap-3 p-4">
+    <div className={GOALS_GRID}>
       {orderGoals(shown).map((goal) => (
         <GoalCard
           key={goal.id}

@@ -7,7 +7,7 @@
   transform-origin: center;
 }
 
-/* The body: alive at rest, working when working. */
+/* Ambient motion can be switched off without losing the activity poses. */
 @keyframes crewaid-mascot-breathe {
   0%,
   100% {
@@ -187,7 +187,7 @@
 }
 
 .crewaid-mascot-body {
-  animation: crewaid-mascot-breathe 5.5s ease-in-out infinite;
+  animation: var(--crewaid-mascot-breathe-name, crewaid-mascot-breathe) 5.5s ease-in-out infinite;
   animation-delay: var(--crewaid-mascot-phase, 0s);
 }
 
@@ -199,22 +199,22 @@
   animation: crewaid-mascot-lean 4.2s ease-in-out infinite;
 }
 
-/* The wave is listed last so it wins while it plays; after it, breathing. */
+/* The wave is listed last so it wins while it plays. */
 .crewaid-mascot-body[data-activity='greeting'] {
   transform-origin: 50% 100%;
   animation:
-    crewaid-mascot-breathe 5.5s ease-in-out 2.4s infinite,
+    var(--crewaid-mascot-breathe-name, crewaid-mascot-breathe) 5.5s ease-in-out 2.4s infinite,
     crewaid-mascot-wave 2s cubic-bezier(0.4, 0, 0.3, 1) 0.3s 1 backwards;
 }
 
 .crewaid-mascot-eyes[data-activity='greeting'] .crewaid-mascot-blink {
   animation:
-    crewaid-mascot-blink 6s ease-in-out 2.4s infinite,
+    var(--crewaid-mascot-blink-name, crewaid-mascot-blink) 6s ease-in-out 2.4s infinite,
     crewaid-mascot-greet-blink 2s ease-in-out 0.3s 1;
 }
 
 .crewaid-mascot-blink {
-  animation: crewaid-mascot-blink 6s ease-in-out infinite;
+  animation: var(--crewaid-mascot-blink-name, crewaid-mascot-blink) 6s ease-in-out infinite;
   animation-delay: var(--crewaid-mascot-phase, 0s);
 }
 

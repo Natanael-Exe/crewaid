@@ -18,6 +18,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import {
   WINDOW_FULLSCREEN_CHANNEL,
   WINDOW_THEME_CHANNEL,
+  WINDOW_VISIBILITY_CHANNEL,
   type WindowThemeSource,
 } from './windowPresentation.js';
 import { LOCALE_CHANNEL, NEW_BOT_CHANNEL } from './applicationMenu.js';
@@ -88,6 +89,14 @@ if (typeof document !== 'undefined') {
   document.addEventListener('DOMContentLoaded', applyWindowPresentation, { once: true });
 }
 
+let nativeVisible = false;
+const visibilityListeners = new Set<() => void>();
+ipcRenderer.on(WINDOW_VISIBILITY_CHANNEL, (_event: unknown, visible: unknown) => {
+  if (typeof visible !== 'boolean' || visible === nativeVisible) return;
+  nativeVisible = visible;
+  for (const listener of visibilityListeners) listener();
+});
+
 // Keep a menu request until the signed-in app mounts its listener.
 let pendingNewBot = false;
 const newBotListeners = new Set<() => void>();
@@ -97,6 +106,13 @@ ipcRenderer.on(NEW_BOT_CHANNEL, () => {
 });
 
 const api = {
+  windowVisibility: {
+    getSnapshot: (): boolean => nativeVisible,
+    subscribe: (listener: () => void): (() => void) => {
+      visibilityListeners.add(listener);
+      return () => visibilityListeners.delete(listener);
+    },
+  },
   app: {
     /** Which build this is: the renderer hides what its edition does not have. */
     info: (): Promise<AppInfoResult> => ipcRenderer.invoke('crewaid:app:info'),
