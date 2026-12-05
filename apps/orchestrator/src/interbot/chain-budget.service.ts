@@ -20,9 +20,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
  * (whose own id is the chain's), and every delivery carrying the chain id.
  * The sum is one aggregate rather than a join written by hand.
  *
- * The four counters are summed the way `costOfTurn` sums them, deliberately:
- * the number that stops a chain and the number an operator reads in `/usage`
- * have to be the same number, or the wall arrives at a total nobody can find.
+ * Input already includes cache reads and writes. The chain meter adds total
+ * input and output once. Billing prices the input subsets separately.
  *
  * What the count includes that it did not before
  *
@@ -117,6 +116,15 @@ export class ChainBudgetService {
     return trigger !== null;
   }
 
+  async hasDelivered(userId: string, chainId: string, deliveryKey: string): Promise<boolean> {
+    return (
+      (await this.prisma.message.findFirst({
+        where: { chainId, deliveryKey, conversation: { bot: { userId } } },
+        select: { id: true },
+      })) !== null
+    );
+  }
+
   spentTokens = async (userId: string, chainId: string): Promise<number> => {
     // A chain's runs are the ones its messages triggered: the message that
     // began it (whose id is the chain's), and every delivery carrying it.
@@ -129,16 +137,9 @@ export class ChainBudgetService {
       _sum: {
         inputTokens: true,
         outputTokens: true,
-        cachedInputTokens: true,
-        cacheCreationTokens: true,
       },
     });
     const sum = totals._sum;
-    return (
-      (sum.inputTokens ?? 0) +
-      (sum.outputTokens ?? 0) +
-      (sum.cachedInputTokens ?? 0) +
-      (sum.cacheCreationTokens ?? 0)
-    );
+    return (sum.inputTokens ?? 0) + (sum.outputTokens ?? 0);
   };
 }

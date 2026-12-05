@@ -89,6 +89,13 @@ export function useTranscriptScroll({
   // The newest bot row that arrived while following; the follow holds at its
   // first line once it outgrows the view (see `followTarget`).
   const readingAnchor = useRef<string | null>(null);
+  const setFollowing = useCallback((value: boolean) => {
+    following.current = value;
+    // While following, the layout effects and ResizeObserver own the scroll.
+    // A browser anchor can move it upward as lazy rows change height, which
+    // the scroll handler would otherwise interpret as the reader scrolling up.
+    scrollRef.current?.toggleAttribute('data-following-tail', value);
+  }, []);
 
   // Highlight timers outlive the focus effect because `onFocused` clears `focusMessageId` immediately.
   const unmarkTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
@@ -106,7 +113,7 @@ export function useTranscriptScroll({
       `[data-message="${CSS.escape(resolvedId)}"]`,
     );
     if (el === null || el === undefined) return;
-    following.current = false;
+    setFollowing(false);
     el.scrollIntoView({ block: 'center' });
     el.dataset['focused'] = 'true';
     const timer = setTimeout(() => {
@@ -115,7 +122,7 @@ export function useTranscriptScroll({
     }, FOCUS_MARK_MS);
     unmarkTimers.current.add(timer);
     onFocused?.();
-  }, [focusMessageId, messages, onFocused]);
+  }, [focusMessageId, messages, onFocused, setFollowing]);
 
   const pinToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -127,32 +134,35 @@ export function useTranscriptScroll({
         : (contentRef.current?.querySelector<HTMLElement>(
             `[data-motion-message="${CSS.escape(anchorId)}"]`,
           ) ?? null);
-    const replyTop =
+    const reply =
       row === null
         ? null
-        : row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
-    const target = followTarget(el, replyTop);
+        : {
+            top: row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop,
+            height: row.offsetHeight,
+          };
+    const target = followTarget(el, reply);
     el.scrollTop = target.top;
     lastScrollTop.current = el.scrollTop;
     if (target.holds) {
-      following.current = false;
+      setFollowing(false);
       readingAnchor.current = null;
       setDistance(distanceFromBottom(el));
     } else {
       setDistance(0);
     }
-  }, []);
+  }, [setFollowing]);
 
   const jumpToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = scrollRef.current;
     if (el === null) return;
-    following.current = true;
+    setFollowing(true);
     readingAnchor.current = null;
     if (behavior === 'smooth') jumping.current = true;
     el.scrollTo({ top: el.scrollHeight, behavior });
     lastScrollTop.current = el.scrollTop;
     setDistance(0);
-  }, []);
+  }, [setFollowing]);
 
   // Runs before the pin below so a reply that lands in one piece is anchored
   // in the same commit, instead of being pinned to its end and pulled back.
@@ -169,7 +179,7 @@ export function useTranscriptScroll({
     for (const id of entering) {
       const author = byId.get(id)?.author;
       if (author === 'USER') {
-        following.current = true;
+        setFollowing(true);
         readingAnchor.current = null;
       } else if (author === 'BOT' && following.current) {
         readingAnchor.current = id;
@@ -196,7 +206,7 @@ export function useTranscriptScroll({
       row.addEventListener('animationend', finish);
       row.addEventListener('animationcancel', finish);
     }
-  }, [botId, historyLoaded, messages]);
+  }, [botId, historyLoaded, messages, setFollowing]);
 
   // Layout effect so streamed tokens and new tail prompts paint already pinned.
   useLayoutEffect(() => {
@@ -317,11 +327,11 @@ export function useTranscriptScroll({
     if (landedFor.current === botId) return;
     const el = scrollRef.current;
     if (el === null) return;
-    following.current = true;
+    setFollowing(true);
     readingAnchor.current = null;
     pinToBottom();
     if (messages.length > 0) landedFor.current = botId;
-  }, [botId, messages, pinToBottom]);
+  }, [botId, messages, pinToBottom, setFollowing]);
 
   const handleScroll = (event: { currentTarget: HTMLDivElement }) => {
     const el = event.currentTarget;
@@ -333,12 +343,14 @@ export function useTranscriptScroll({
     setDistance((previous) =>
       showsJumpButton(previous) === showsJumpButton(next) ? previous : next,
     );
-    following.current = followsAfterScroll({
-      following: following.current,
-      distance: next,
-      scrollTop: el.scrollTop,
-      lastScrollTop: lastScrollTop.current,
-    });
+    setFollowing(
+      followsAfterScroll({
+        following: following.current,
+        distance: next,
+        scrollTop: el.scrollTop,
+        lastScrollTop: lastScrollTop.current,
+      }),
+    );
     lastScrollTop.current = el.scrollTop;
     // Update the anchor while loading because trackpad momentum continues mid-request.
     if (loadingOlder) rememberOlderAnchor();

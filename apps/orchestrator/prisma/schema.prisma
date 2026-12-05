@@ -2116,6 +2116,7 @@ model WorkflowChainState {
   expectedOwners    String[]            @default([])
   respondedOwners   String[]            @default([])
   closeoutPublished Boolean             @default(false)
+  budgetWrapUp      Boolean             @default(false)
   deadlineAt        DateTime?
   stoppedAt         DateTime?
   closedAt          DateTime?

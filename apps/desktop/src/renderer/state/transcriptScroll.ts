@@ -77,16 +77,16 @@ export const REPLY_TOP_GAP_PX = 16;
  * follow holds at the newest reply's first line instead — the reader starts
  * where the reply starts, and the jump button offers the rest.
  *
- * `replyTop` is the reply's offset inside the scrolled content, or null when
- * no reply is being anchored.
+ * The reply's own height determines whether it needs an anchor. The working
+ * indicator and other rows below it can still grow while it fits on screen.
  */
 export function followTarget(
   metrics: ScrollMetrics,
-  replyTop: number | null,
+  reply: { readonly top: number; readonly height: number } | null,
 ): { readonly top: number; readonly holds: boolean } {
   const bottom = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
-  if (replyTop === null) return { top: bottom, holds: false };
-  const limit = Math.max(0, replyTop - REPLY_TOP_GAP_PX);
+  if (reply === null || reply.height <= metrics.clientHeight) return { top: bottom, holds: false };
+  const limit = Math.max(0, reply.top - REPLY_TOP_GAP_PX);
   return bottom > limit ? { top: limit, holds: true } : { top: bottom, holds: false };
 }
 

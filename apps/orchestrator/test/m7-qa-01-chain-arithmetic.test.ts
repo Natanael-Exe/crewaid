@@ -108,7 +108,7 @@ describe('M7-QA-01 hop accounting', () => {
 });
 
 describe('M7-QA-01 token accounting', () => {
-  /** What a chain has spent, summed the way `/usage` sums a turn. */
+  /** Total input already includes the cache subsets. */
   function spend(
     turns: ReadonlyArray<{
       inputTokens: number;
@@ -117,15 +117,7 @@ describe('M7-QA-01 token accounting', () => {
       cacheCreationTokens: number;
     }>,
   ): number {
-    return turns.reduce(
-      (total, turn) =>
-        total +
-        turn.inputTokens +
-        turn.outputTokens +
-        turn.cachedInputTokens +
-        turn.cacheCreationTokens,
-      0,
-    );
+    return turns.reduce((total, turn) => total + turn.inputTokens + turn.outputTokens, 0);
   }
 
   const TURNS = [
@@ -134,11 +126,8 @@ describe('M7-QA-01 token accounting', () => {
     { inputTokens: 9_000, outputTokens: 1_500, cachedInputTokens: 2_000, cacheCreationTokens: 0 },
   ];
 
-  it('spends every counter D-009(3) records, not only fresh input', () => {
-    // 1,200 + 5,550 + 12,500. Cached reads and cache writes are real tokens
-    // an operator is billed for, so a budget that ignored them would let a
-    // cache-heavy chain run indefinitely under a ceiling that looks enforced.
-    expect(spend(TURNS)).toBe(19_250);
+  it('counts already-normalized cache reads and writes once', () => {
+    expect(spend(TURNS)).toBe(16_500);
   });
 
   it('stops the chain on the turn that crosses the line, not the one after', () => {
@@ -154,7 +143,7 @@ describe('M7-QA-01 token accounting', () => {
       running += spend([turn]);
     }
 
-    // 1,200 then 6,750 — the third turn is the first one refused.
+    // The first two turns reach 6,000 exactly, so the third is refused.
     expect(refusedAfter).toEqual([2]);
   });
 

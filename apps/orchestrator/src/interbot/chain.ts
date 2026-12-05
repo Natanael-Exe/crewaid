@@ -91,7 +91,7 @@ export function isWithinHopLimit(position: ChainPosition, maxHops: number): bool
 export function hopLimitNotice(maxHops: number): string {
   return (
     `This conversation between bots stopped after ${maxHops} messages, the limit set by ` +
-    `CHAIN_MAX_HOPS. Nothing further was delivered. Raise or unset that limit to allow ` +
+    `CHAIN_MAX_HOPS. Nothing further was delivered. Raise that limit or set it to 0 to remove it and allow ` +
     'longer exchanges.'
   );
 }
@@ -141,7 +141,19 @@ export function tokenBudgetNotice(spent: number, budget: number): string {
   return (
     `This conversation between bots stopped after spending ${spent.toLocaleString('en-US')} ` +
     `tokens, against the ${budget.toLocaleString('en-US')} allowed by CHAIN_MAX_TOKENS. ` +
-    'Nothing further was delivered. Raise or unset that limit to allow more work per chain.'
+    'Nothing further was delivered. Raise that limit or set it to 0 to remove it and allow more work per chain.'
+  );
+}
+
+/**
+ * What a sender's model is told when its queued message arrived after the
+ * chain's budget closeout began. Only the sender: the receiver never saw it.
+ */
+export function budgetPausedNotice(peerName: string): string {
+  return (
+    `Your message to ${peerName} was not delivered: this workflow used its token budget and is ` +
+    'wrapping up, so new delegation is paused. Put your finished work and anything still open in ' +
+    'your final answer.'
   );
 }
 
@@ -167,7 +179,7 @@ export function repeatCapNotice(peerName: string, cap: number): string {
   return (
     `This bot has already sent ${cap} message${cap === 1 ? '' : 's'} to ${peerName} in this ` +
     'chain, the limit set by CHAIN_MAX_REPEAT_SENDS, so nothing further was delivered to them. ' +
-    'Raise or unset that limit to allow a longer back-and-forth with one bot.'
+    'Raise that limit or set it to 0 to remove it and allow a longer back-and-forth with one bot.'
   );
 }
 

@@ -355,7 +355,7 @@ export function Transcript({
           data-transcript-scroll
           size={18}
           offset={8}
-          className="min-h-0 flex-1"
+          className="min-h-0 flex-1 data-following-tail:[overflow-anchor:none]"
           onScroll={handleScroll}
           onScrollEnd={handleScrollEnd}
         >

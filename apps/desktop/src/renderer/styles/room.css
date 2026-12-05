@@ -1098,6 +1098,12 @@
   padding: 12px;
   background: var(--crew-selected);
 }
+/* Each list row is its own item on the quiet fill of the pane's own
+   controls (the board/list switch's track), not a second panel inside the
+   pane. Hover and selection below replace it. */
+.crewaid-task-row {
+  background: var(--default);
+}
 .crewaid-task-card:hover,
 .crewaid-task-row:hover {
   background: var(--crew-hover);
@@ -1108,6 +1114,16 @@
 }
 .crewaid-task-card[aria-pressed='true'] {
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--room-foreground) 18%, transparent);
+}
+/* In dark, `--default` (8.5% white) already sits above `--crew-hover` and
+   close to `--crew-selected`, so a list row steps up from its fill instead:
+   hover to `--crew-selected`, selection to the accent tint the deliverable
+   rows use. */
+[data-theme='crewaid-dark'] .crewaid-task-row:hover {
+  background: var(--crew-selected);
+}
+[data-theme='crewaid-dark'] .crewaid-task-row[aria-selected='true'] {
+  background: var(--accent-soft);
 }
 .crewaid-deliverable-row {
   background: var(--surface);

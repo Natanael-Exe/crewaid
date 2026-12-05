@@ -292,7 +292,10 @@ export class RunSettlementService {
         where: {
           userId: lease.userId,
           chainId: { in: candidateChainIds },
-          status: { in: ['STOPPED', 'CLOSED'] },
+          OR: [
+            { status: { in: ['STOPPED', 'CLOSED'] } },
+            { status: 'WRAPPING_UP', budgetWrapUp: true },
+          ],
         },
         select: { chainId: true },
       });
@@ -406,6 +409,7 @@ export class RunSettlementService {
       });
       const projectedReply =
         reply?.content === undefined ? null : projectPublicSpeech(reply.content) || null;
+      // Not awaited: listeners (the result relay) must never hold a settlement open.
       this.events.emitRunSettled({
         botId,
         threadId,
@@ -413,6 +417,7 @@ export class RunSettlementService {
         messageIds: settledMessageIds,
         outcome,
         reply: projectedReply,
+        userId,
       });
       return settledMessageIds;
     } catch (error) {
@@ -523,7 +528,14 @@ export class RunSettlementService {
   private async isChainHalted(userId: string, chainId: string | null): Promise<boolean> {
     if (chainId === null) return false;
     const state = await this.prisma.workflowChainState.findFirst({
-      where: { chainId, userId, status: { in: ['STOPPED', 'CLOSED'] } },
+      where: {
+        chainId,
+        userId,
+        OR: [
+          { status: { in: ['STOPPED', 'CLOSED'] } },
+          { status: 'WRAPPING_UP', budgetWrapUp: true },
+        ],
+      },
       select: { chainId: true },
     });
     return state !== null;

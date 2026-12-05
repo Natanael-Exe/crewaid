@@ -631,8 +631,9 @@ export function TaskList({
   return (
     <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
       {/* Capped so a wide monitor does not stretch a row's title and its
-          status a screen apart. */}
-      <table className="mx-auto w-full max-w-[1160px] border-separate border-spacing-0 text-footnote">
+          status a screen apart. The vertical spacing separates the rows,
+          each of which carries its own fill. */}
+      <table className="mx-auto w-full max-w-[1160px] border-separate border-spacing-x-0 border-spacing-y-1 text-footnote">
         <thead>
           {/* Alignment sits on each cell: a `th` is centred by the user-agent
               stylesheet and does not inherit `text-align` from its row. */}

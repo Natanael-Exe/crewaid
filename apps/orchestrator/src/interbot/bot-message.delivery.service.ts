@@ -10,6 +10,7 @@ import { ChainNoticeService } from './chain-notice.service.js';
 import { WorkflowControlService } from './workflow-control.service.js';
 import {
   botGoneNotice,
+  budgetPausedNotice,
   deliveryReceiptNotice,
   effectiveTokenBudget,
   hopLimitNotice,
@@ -87,7 +88,9 @@ export class BotMessageDeliveryService {
     // Durable chain-lifecycle gate: enforce STOPPED / CLOSED / WRAPPING_UP
     // before writing any row or starting any turn, including across BullMQ
     // retries and worker restarts.
+    const isResult = job.wrapUpKind === 'result';
     let wrapUpHop = false;
+    let budgetCloseout = false;
     if (this.workflow !== undefined) {
       const gate = await this.workflow.canDeliver(
         job.userId,
@@ -111,6 +114,7 @@ export class BotMessageDeliveryService {
       // replies a wrap-up waits for, since a chain is often wrapped up
       // because it ran into one of them.
       wrapUpHop = gate.wrapUp === true;
+      budgetCloseout = gate.budgetWrapUp === true;
     }
 
     // One query for both bots, scoped to the principal the job names.
@@ -159,6 +163,7 @@ export class BotMessageDeliveryService {
     const { maxHops } = this.limits;
     if (
       !wrapUpHop &&
+      !isResult &&
       !isWithinHopLimit({ chainId: job.chainId, hopCount: job.hopCount }, maxHops)
     ) {
       // Checked again here, not only at send: the two are separated by a
@@ -193,7 +198,7 @@ export class BotMessageDeliveryService {
     // every ceiling is: a queue separates the two, and two messages enqueued
     // while the pair was one under the cap must not both land.
     const { maxRepeatSends } = this.limits;
-    if (!wrapUpHop && maxRepeatSends > 0) {
+    if (!wrapUpHop && !isResult && maxRepeatSends > 0) {
       const alreadySent = await this.budget.sendsBetween(
         job.userId,
         job.chainId,
@@ -227,12 +232,48 @@ export class BotMessageDeliveryService {
     // is to not start the turn that would spend the next tokens.
     const budget = effectiveTokenBudget(this.limits.maxTokens, undefined);
     let deliveryKey = job.deliveryKey ?? null;
-    let expectReply = job.expectReply ?? true;
+    let expectReply = !budgetCloseout && !(wrapUpHop && isResult) && (job.expectReply ?? true);
     let reachedBudget: { spent: number; budget: number } | undefined;
+    // A result is the work a closeout collects, so it lands before the wrap-up
+    // starts: the coordinator's final answer can then read it.
+    let wrapUpAfterDelivery: { spent: number; budget: number } | undefined;
     if (!wrapUpHop && budget > 0) {
       const spent = await this.budget.spentTokens(job.userId, job.chainId);
       if (!isWithinTokenBudget(spent, budget)) {
-        if (
+        const workflow = this.workflow;
+        const wrapping =
+          isResult || workflow?.startBudgetWrapUp === undefined
+            ? false
+            : await workflow.startBudgetWrapUp(job.userId, job.chainId, spent, budget);
+        if (isResult && workflow?.startBudgetWrapUp !== undefined) {
+          expectReply = false;
+          wrapUpAfterDelivery = { spent, budget };
+        } else if (wrapping && workflow !== undefined) {
+          // The wrap-up just started, so ask its gate again: a reply from a bot
+          // still working to the coordinator is part of the closeout.
+          const gate = await workflow.canDeliver(
+            job.userId,
+            job.chainId,
+            sender.id,
+            receiver.id,
+            job.wrapUpKind,
+          );
+          if (!gate.allowed) {
+            context.info('interbot.delivery.dropped', { reason: 'token-budget-wrap-up', spent });
+            await this.notice.notifyModel?.({
+              userId: job.userId,
+              botId: sender.id,
+              chainId: job.chainId,
+              hopCount: job.hopCount,
+              content: budgetPausedNotice(receiver.name),
+              wake: false,
+            });
+            return { kind: 'chain-wrapping-up' };
+          }
+          expectReply = false;
+          wrapUpHop = gate.wrapUp === true;
+          budgetCloseout = gate.budgetWrapUp === true;
+        } else if (
           job.returnTriggerId !== undefined &&
           (await this.budget.isDirectReturn(
             job.userId,
@@ -325,7 +366,8 @@ export class BotMessageDeliveryService {
     // moment the row and the frame are. A delivery that later fails inside
     // startTurn is still a delivery: the message is in the transcript either
     // way, which is what the receipt promises.
-    await this.notice.post(sender.id, job.chainId, deliveryReceiptNotice(receiver.name));
+    if (!isResult)
+      await this.notice.post(sender.id, job.chainId, deliveryReceiptNotice(receiver.name));
 
     if (reachedBudget !== undefined) {
       const total = reachedBudget.spent.toLocaleString('en-US');
@@ -344,15 +386,40 @@ export class BotMessageDeliveryService {
     });
 
     // If a wrap-up owner just reported back to the coordinator, record it so
-    // closeout publishes as soon as every expected owner has replied.
-    if (this.workflow !== undefined && job.wrapUpKind !== 'request') {
+    // closeout publishes as soon as every expected owner has replied. In a
+    // budget closeout only a result counts: a progress note from a bot still
+    // working would close the wrap-up before its answer arrives.
+    if (
+      this.workflow !== undefined &&
+      wrapUpHop &&
+      job.wrapUpKind !== 'request' &&
+      (isResult || !budgetCloseout)
+    ) {
       await this.workflow
-        .recordOwnerResponse(job.userId, job.chainId, sender.id)
+        .recordOwnerResponse(job.userId, job.chainId, sender.id, receiver.id)
         .catch((error: unknown) => {
           context.warn('workflow.wrapup.record_response_failed', {
             detail: error instanceof Error ? error.message : String(error),
           });
         });
+    }
+    if (this.workflow !== undefined && isResult) {
+      const workflow = this.workflow;
+      await (async () => {
+        if (wrapUpAfterDelivery !== undefined) {
+          await workflow.startBudgetWrapUp?.(
+            job.userId,
+            job.chainId,
+            wrapUpAfterDelivery.spent,
+            wrapUpAfterDelivery.budget,
+          );
+        }
+        await workflow.ensureCloseoutAnswer?.(job.userId, job.chainId, receiver.id);
+      })().catch((error: unknown) => {
+        context.warn('workflow.budget.closeout_failed', {
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      });
     }
 
     // Durable FYI notices (`expectReply: false`) belong in context without

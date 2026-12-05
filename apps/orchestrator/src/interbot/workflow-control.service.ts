@@ -42,6 +42,7 @@ export type ChainGateDecision =
        * because it ran into one.
        */
       readonly wrapUp?: true;
+      readonly budgetWrapUp?: true;
     }
   | { readonly allowed: false; readonly status: WorkflowChainStatus; readonly reason: string };
 
@@ -162,6 +163,41 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Start the closeout once a chain has spent its token budget.
+   *
+   * The coordinator is the bot whose conversation holds the message that
+   * started the chain. Every path that notices the budget calls this, and they
+   * all converge on one wrap-up: losing the ACTIVE -> WRAPPING_UP claim is the
+   * expected outcome for all but the first.
+   */
+  async startBudgetWrapUp(
+    userId: string,
+    chainId: string,
+    spent: number,
+    limit: number,
+  ): Promise<boolean> {
+    const root = await this.prisma.message.findFirst({
+      where: { id: chainId, conversation: { bot: { userId } } },
+      select: { conversation: { select: { botId: true } } },
+    });
+    if (root === null) return false;
+    try {
+      await this.wrapUpWorkflow(userId, root.conversation.botId, chainId, { spent, limit });
+      this.logger.info('workflow.budget.reached', {
+        userId,
+        chainId,
+        spent,
+        limit,
+        setting: 'CHAIN_MAX_TOKENS',
+      });
+    } catch (error) {
+      if (!(error instanceof ConflictException)) throw error;
+      // Concurrent senders and workers all converge on the same closeout.
+    }
+    return true;
+  }
+
+  /**
    * Graceful closeout for one chain: acknowledges the user immediately, pauses
    * new delegation hops, sends exactly one closeout prompt per active owner,
    * and publishes one consolidated closeout when all owners respond or after
@@ -171,13 +207,20 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     botId: string,
     requestedChainId?: string,
+    budget?: { readonly spent: number; readonly limit: number },
   ): Promise<WrapUpWorkflowResponse> {
     const bot = await this.findOwnedBot(userId, botId);
     const chainId = await this.resolveTargetChainId(userId, bot, requestedChainId, false);
 
-    // Find every participating peer bot in this chain (excluding the coordinator itself).
+    // A user wrap-up asks every other participant for a closeout. A budget
+    // closeout starts no new turns, so it waits only on bots still working:
+    // an idle participant has nothing left to hand in.
     const participants = await this.chainParticipants(userId, chainId);
-    const ownerBots = participants.filter((participant) => participant.id !== bot.id);
+    const working = budget === undefined ? null : await this.workingBots(userId, chainId);
+    const ownerBots = participants.filter(
+      (participant) =>
+        participant.id !== bot.id && (working === null || working.has(participant.id)),
+    );
     const expectedOwners = ownerBots.map((owner) => owner.id);
     const deadline = expectedOwners.length === 0 ? null : new Date(Date.now() + this.deadlineMs);
 
@@ -192,6 +235,7 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
       expectedOwners,
       respondedOwners: [],
       closeoutPublished: false,
+      budgetWrapUp: budget !== undefined,
       deadlineAt: deadline,
       closedAt: expectedOwners.length === 0 ? new Date() : null,
     };
@@ -213,9 +257,11 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     }
 
     const ackText =
-      expectedOwners.length === 0
-        ? 'Wrapping up this workflow now. No other teammates are active on it — publishing closeout.'
-        : `Wrapping up this workflow now. New delegation is paused; waiting on final deliverables and blockers from ${ownerBots.map((owner) => owner.name).join(', ')} (up to ${Math.max(1, Math.round(this.deadlineMs / 60_000))} min).`;
+      budget !== undefined
+        ? `This workflow used its token budget (${budget.spent.toLocaleString('en-US')} of ${budget.limit.toLocaleString('en-US')} tokens), so new delegation is paused. Work already in progress can still finish and report back.`
+        : expectedOwners.length === 0
+          ? 'Wrapping up this workflow now. No other teammates are active on it — publishing closeout.'
+          : `Wrapping up this workflow now. New delegation is paused; waiting on final deliverables and blockers from ${ownerBots.map((owner) => owner.name).join(', ')} (up to ${Math.max(1, Math.round(this.deadlineMs / 60_000))} min).`;
 
     const ackRow = await this.messages.createSystemMessage({
       botId: bot.id,
@@ -234,10 +280,40 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    // Send exactly ONE bounded closeout prompt to each active owner.
+    // A budget closeout collects the results of turns already running rather
+    // than starting another turn for each teammate.
+    if (budget === undefined) await this.requestOwnerCloseouts({ userId, chainId, bot, ownerBots });
+    this.scheduleDeadline(userId, chainId, this.deadlineMs);
+    this.logger.info('workflow.wrapup.started', {
+      userId,
+      botId: bot.id,
+      chainId,
+      expectedOwners,
+      deadlineAt: deadline?.toISOString() ?? null,
+    });
+
+    return {
+      chainId,
+      status: 'WRAPPING_UP',
+      expectedOwners,
+      deadlineAt: deadline?.toISOString() ?? null,
+      acknowledgedMessageId: ackRow.id,
+    };
+  }
+
+  private async requestOwnerCloseouts(input: {
+    readonly userId: string;
+    readonly chainId: string;
+    readonly bot: { readonly id: string; readonly name: string };
+    readonly ownerBots: ReadonlyArray<{ id: string; name: string }>;
+  }): Promise<void> {
+    const { userId, chainId, bot, ownerBots } = input;
+    // Send exactly ONE bounded closeout prompt to each active owner. The
+    // owner's final answer is relayed to the coordinator, so the prompt asks
+    // for the closeout there rather than in a message of its own.
     const prompt =
-      `Workflow wrap-up requested by the user. New delegation is paused — do not message other teammates. ` +
-      `Reply once to ${bot.name} with: (1) finished deliverables and artifact names/IDs, (2) any open blockers or unfinished items.`;
+      'The user asked to wrap up this workflow. New delegation is paused, so do not message other teammates. ' +
+      `In your final answer, list (1) finished deliverables with their names or IDs and (2) anything still open or blocked. Your final answer goes to ${bot.name} automatically.`;
     for (const owner of ownerBots) {
       try {
         await this.queue.enqueue({
@@ -260,23 +336,6 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
         });
       }
     }
-
-    this.scheduleDeadline(userId, chainId, this.deadlineMs);
-    this.logger.info('workflow.wrapup.started', {
-      userId,
-      botId: bot.id,
-      chainId,
-      expectedOwners,
-      deadlineAt: deadline?.toISOString() ?? null,
-    });
-
-    return {
-      chainId,
-      status: 'WRAPPING_UP',
-      expectedOwners,
-      deadlineAt: deadline?.toISOString() ?? null,
-      acknowledgedMessageId: ackRow.id,
-    };
   }
 
   /**
@@ -292,7 +351,7 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
   ): Promise<ChainGateDecision> {
     const state = await this.prisma.workflowChainState.findFirst({
       where: { chainId, userId },
-      select: { status: true, rootBotId: true, expectedOwners: true },
+      select: { status: true, rootBotId: true, expectedOwners: true, budgetWrapUp: true },
     });
     if (state === null || state.status === 'ACTIVE') return { allowed: true };
     if (state.status === 'STOPPED') {
@@ -312,7 +371,7 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     }
     // WRAPPING_UP: only expected owners replying back to rootBotId are allowed.
     if (toBotId === state.rootBotId && state.expectedOwners.includes(fromBotId)) {
-      return { allowed: true, wrapUp: true };
+      return { allowed: true, wrapUp: true, ...(state.budgetWrapUp && { budgetWrapUp: true }) };
     }
     return {
       allowed: false,
@@ -331,13 +390,20 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     chainId: string,
     fromBotId: string,
     toBotId: string,
-    wrapUpKind?: 'request',
+    wrapUpKind?: 'request' | 'result',
   ): Promise<ChainGateDecision> {
     const state = await this.prisma.workflowChainState.findFirst({
       where: { chainId, userId },
-      select: { status: true, rootBotId: true, expectedOwners: true },
+      select: { status: true, rootBotId: true, expectedOwners: true, budgetWrapUp: true },
     });
     if (state === null || state.status === 'ACTIVE') return { allowed: true };
+    if (
+      wrapUpKind === 'result' &&
+      state.status !== 'STOPPED' &&
+      (state.status === 'WRAPPING_UP' || state.budgetWrapUp)
+    ) {
+      return { allowed: true, wrapUp: true, ...(state.budgetWrapUp && { budgetWrapUp: true }) };
+    }
     if (state.status === 'STOPPED' || state.status === 'CLOSED') {
       return {
         allowed: false,
@@ -354,7 +420,7 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
       return { allowed: true, wrapUp: true };
     }
     if (toBotId === state.rootBotId && state.expectedOwners.includes(fromBotId)) {
-      return { allowed: true, wrapUp: true };
+      return { allowed: true, wrapUp: true, ...(state.budgetWrapUp && { budgetWrapUp: true }) };
     }
     return {
       allowed: false,
@@ -372,6 +438,7 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     chainId: string,
     ownerBotId: string,
+    receiverBotId?: string,
   ): Promise<void> {
     const appendInTx = async (
       tx: Pick<PrismaService, 'workflowChainState'> & Partial<Pick<PrismaService, '$queryRaw'>>,
@@ -388,13 +455,18 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
         where: { chainId, userId: ownerUserId, status: 'WRAPPING_UP' },
         select: {
           chainId: true,
+          rootBotId: true,
           expectedOwners: true,
           respondedOwners: true,
           closeoutPublished: true,
+          budgetWrapUp: true,
         },
       });
       if (state === null || state.closeoutPublished) return false;
-      if (!state.expectedOwners.includes(ownerBotId)) return false;
+      if (receiverBotId !== undefined && receiverBotId !== state.rootBotId) return false;
+      // A budget closeout waits only on bots still working, but any result the
+      // coordinator receives meanwhile belongs in its final answer.
+      if (!state.expectedOwners.includes(ownerBotId) && !state.budgetWrapUp) return false;
 
       const nextResponded = state.respondedOwners.includes(ownerBotId)
         ? state.respondedOwners
@@ -450,16 +522,18 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
         rootBotId: true,
         expectedOwners: true,
         respondedOwners: true,
+        budgetWrapUp: true,
       },
     });
     if (state === null) return false;
 
-    // Cancel any lingering runs still spinning in this chain after deadline.
-    if (reason === 'deadline') {
+    // A user wrap-up halts what is still running at the deadline. A budget
+    // closeout lets it finish: its result still lands, quietly, after closing.
+    if (reason === 'deadline' && !state.budgetWrapUp) {
       await this.cancelChainRuns(userId, chainId);
     }
 
-    const ownerIds = state.expectedOwners;
+    const ownerIds = [...new Set([...state.expectedOwners, ...state.respondedOwners])];
     const ownerRows =
       ownerIds.length === 0
         ? []
@@ -469,59 +543,75 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
           });
     const nameById = new Map(ownerRows.map((row) => [row.id, row.name]));
     const respondedSet = new Set(state.respondedOwners);
-    const missingIds = ownerIds.filter((id) => !respondedSet.has(id));
+    const missingIds = state.expectedOwners.filter((id) => !respondedSet.has(id));
+    const missingNames = missingIds.map((id) => nameById.get(id) ?? id).join(', ');
 
-    // Fetch latest closeout replies sent to rootBotId during this chain.
-    const replies =
-      state.respondedOwners.length === 0
-        ? []
-        : await this.prisma.message.findMany({
-            where: {
-              chainId,
-              author: 'BOT',
-              fromBotId: { in: state.respondedOwners },
-              conversation: { botId: state.rootBotId, bot: { userId } },
-            },
-            orderBy: { sequence: 'desc' },
-            select: { fromBotId: true, content: true },
-          });
-    const latestReplyByOwner = new Map<string, string>();
-    for (const row of replies) {
-      if (row.fromBotId !== null && !latestReplyByOwner.has(row.fromBotId)) {
-        const clean = projectPublicSpeech(row.content).replace(/\s+/g, ' ').trim();
-        latestReplyByOwner.set(row.fromBotId, clean.slice(0, 260));
+    if (state.budgetWrapUp) {
+      // The coordinator's final answer is the closeout; the system line only
+      // says who is still working, since their results arrive after it.
+      if (missingIds.length > 0) {
+        const row = await this.messages.createSystemMessage({
+          botId: state.rootBotId,
+          content: `Still working after the wrap-up window: ${missingNames}. Their results will appear here when they finish.`,
+        });
+        this.events.emitCreated(state.rootBotId, { ...row, attachments: [] });
       }
-    }
-
-    const lines: string[] = [];
-    if (ownerIds.length === 0) {
-      lines.push('Workflow closed. No other teammates had active work on this chain.');
-    } else if (missingIds.length === 0) {
-      lines.push(
-        `Workflow closed — all ${ownerIds.length} teammates reported in.`,
-      );
     } else {
-      const missingNames = missingIds.map((id) => nameById.get(id) ?? id).join(', ');
-      lines.push(
-        `Workflow closed after the wrap-up deadline. Missing responses from: ${missingNames}. Any remaining work from those teammates is unfinished and was halted.`,
-      );
+      const replies =
+        state.respondedOwners.length === 0
+          ? []
+          : await this.prisma.message.findMany({
+              where: {
+                chainId,
+                author: 'BOT',
+                fromBotId: { in: state.respondedOwners },
+                conversation: { botId: state.rootBotId, bot: { userId } },
+              },
+              orderBy: { sequence: 'desc' },
+              select: { fromBotId: true, content: true },
+            });
+      const latestReplyByOwner = new Map<string, string>();
+      for (const row of replies) {
+        if (row.fromBotId !== null && !latestReplyByOwner.has(row.fromBotId)) {
+          const clean = projectPublicSpeech(row.content).replace(/\s+/g, ' ').trim();
+          latestReplyByOwner.set(row.fromBotId, clean.slice(0, 260));
+        }
+      }
+
+      const lines: string[] = [];
+      if (state.expectedOwners.length === 0) {
+        lines.push('Workflow closed. No other teammates had active work on this chain.');
+      } else if (missingIds.length === 0) {
+        lines.push(`Workflow closed — all ${state.expectedOwners.length} teammates reported in.`);
+      } else {
+        lines.push(
+          `Workflow closed after the wrap-up deadline. Missing responses from: ${missingNames}. Any remaining work from those teammates is unfinished and was halted.`,
+        );
+      }
+      for (const ownerId of state.respondedOwners) {
+        const name = nameById.get(ownerId) ?? ownerId;
+        const summary = latestReplyByOwner.get(ownerId);
+        lines.push(`- ${name}: ${summary && summary !== '' ? summary : 'Reported complete.'}`);
+      }
+      for (const ownerId of missingIds) {
+        const name = nameById.get(ownerId) ?? ownerId;
+        lines.push(`- ${name}: No response before deadline (unfinished / halted).`);
+      }
+      const row = await this.messages.createSystemMessage({
+        botId: state.rootBotId,
+        content: lines.join('\n'),
+      });
+      this.events.emitCreated(state.rootBotId, { ...row, attachments: [] });
     }
 
-    for (const ownerId of state.respondedOwners) {
-      const name = nameById.get(ownerId) ?? ownerId;
-      const summary = latestReplyByOwner.get(ownerId);
-      lines.push(`- ${name}: ${summary && summary !== '' ? summary : 'Reported complete.'}`);
-    }
-    for (const ownerId of missingIds) {
-      const name = nameById.get(ownerId) ?? ownerId;
-      lines.push(`- ${name}: No response before deadline (unfinished / halted).`);
+    if (state.respondedOwners.length > 0) {
+      await this.dispatchCloseoutAnswer(userId, chainId, {
+        rootBotId: state.rootBotId,
+        budgetWrapUp: state.budgetWrapUp,
+        reportedBy: state.respondedOwners.map((id) => nameById.get(id) ?? id),
+      });
     }
 
-    const row = await this.messages.createSystemMessage({
-      botId: state.rootBotId,
-      content: lines.join('\n'),
-    });
-    this.events.emitCreated(state.rootBotId, { ...row, attachments: [] });
     this.logger.info('workflow.wrapup.closed', {
       userId,
       chainId,
@@ -530,6 +620,71 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
       missing: missingIds.length,
     });
     return true;
+  }
+
+  /**
+   * After a budget closeout, the first result to reach the coordinator wakes
+   * it for the final answer. Covers a closeout that finished before any result
+   * had landed, which is the common case when nothing else was still working.
+   */
+  async ensureCloseoutAnswer(userId: string, chainId: string, receiverBotId: string): Promise<void> {
+    const state = await this.prisma.workflowChainState.findFirst({
+      where: { chainId, userId, status: 'CLOSED', budgetWrapUp: true },
+      select: { rootBotId: true },
+    });
+    if (state === null || state.rootBotId !== receiverBotId) return;
+    await this.dispatchCloseoutAnswer(userId, chainId, {
+      rootBotId: state.rootBotId,
+      budgetWrapUp: true,
+      reportedBy: [],
+    });
+  }
+
+  /**
+   * Wake the coordinator once to give the user its final answer.
+   *
+   * The teammates' results are already in its transcript, so the prompt
+   * names them rather than repeating them: the prompt row is shown in the
+   * chat too. The row's unique delivery key is what keeps it to one per chain.
+   */
+  private async dispatchCloseoutAnswer(
+    userId: string,
+    chainId: string,
+    input: {
+      readonly rootBotId: string;
+      readonly budgetWrapUp: boolean;
+      readonly reportedBy: readonly string[];
+    },
+  ): Promise<void> {
+    const why = input.budgetWrapUp
+      ? 'It used its token budget, so new work has stopped.'
+      : 'The user asked to wrap it up.';
+    const from =
+      input.reportedBy.length === 0 ? '' : ` Results came from ${input.reportedBy.join(', ')}.`;
+    try {
+      const prompt = await this.messages.createSystemEventMessage({
+        botId: input.rootBotId,
+        chainId,
+        deliveryKey: `closeout-answer:${chainId}`,
+        content:
+          `Give the user one final handoff for this workflow. ${why}${from} ` +
+          "Use your teammates' results above: say what is done, show any deliverables in a handoff visual with their IDs, and say what is still pending. Do not start new work.",
+      });
+      this.events.emitCreated(input.rootBotId, prompt);
+      await this.turns.dispatchStored(userId, input.rootBotId, {
+        id: prompt.id,
+        content: prompt.content,
+        chainId,
+        hopCount: 0,
+        workflowCloseout: true,
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return;
+      this.logger.warn('workflow.closeout_answer.failed', {
+        chainId,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private scheduleDeadline(userId: string, chainId: string, delayMs: number): void {
@@ -586,6 +741,27 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
       const remaining = row.deadlineAt === null ? 0 : row.deadlineAt.getTime() - now;
       this.scheduleDeadline(row.userId, row.chainId, remaining);
     }
+  }
+
+  /** Bots with a turn still running (or paused on an approval) in this chain. */
+  private async workingBots(userId: string, chainId: string): Promise<Set<string>> {
+    const messages = await this.prisma.message.findMany({
+      where: {
+        OR: [{ id: chainId }, { chainId }],
+        conversation: { bot: { userId } },
+      },
+      select: { id: true },
+    });
+    if (messages.length === 0) return new Set();
+    const runs = await this.prisma.agentTurn.findMany({
+      where: {
+        bot: { userId },
+        triggerMessageId: { in: messages.map((row) => row.id) },
+        status: { in: ['running', 'interrupted'] },
+      },
+      select: { botId: true },
+    });
+    return new Set(runs.map((run) => run.botId));
   }
 
   private async cancelChainRuns(

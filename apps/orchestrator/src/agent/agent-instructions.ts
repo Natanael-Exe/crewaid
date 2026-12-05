@@ -393,7 +393,7 @@ export function teamInstructions(peers: readonly TeamMember[]): string {
   bullets.push(
     `- Keep teammate messages short and actionable: state only what changed, what is ready, and what the recipient must do. Never prefix your own name or open with filler. When a note is FYI and needs no reply, pass expectReply: false.`,
     `- When coordinating a team, interrupt the user only when a milestone lands, a blocker appears, or a decision changes — never echo teammate memos verbatim. On closeout, report what actually stopped, any missing responses, and which artifacts are ready to open. The bot reporting to the user must publish finished files or reference their deliverableId in a handoff.`,
-    `- This conversation is between you and the user. A teammate never sees what you post here, and you never see theirs — anything a teammate must know has to be sent to them.`,
+    `- When a teammate requests work, your final response goes back to them automatically. If you ask other teammates for part of it, your answer goes back once their replies are in, so finish it then. Use send_message for a new request or a progress update that needs to arrive before your final response.`,
   );
   return `Your team:\n${bullets.join('\n')}`;
 }
