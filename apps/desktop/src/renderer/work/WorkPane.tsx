@@ -12,6 +12,11 @@ import {
 import { useT } from '../i18n/i18n';
 
 const VIEW_ICONS = { tasks: IconChecklist, goals: IconTarget, deliverables: IconFileStack };
+const LOADING_LABELS = {
+  tasks: 'work.workPane.loadingTasks',
+  goals: 'work.workPane.loadingGoals',
+  deliverables: 'work.workPane.loadingDeliverables',
+} as const;
 
 /**
  * The centre pane when a Work row is selected: the view's name, the
@@ -70,6 +75,28 @@ export function WorkEmptyState({ view, action }: { view: WorkView; action?: Reac
       </EmptyState.Header>
       {action === undefined ? null : <EmptyState.Content>{action}</EmptyState.Content>}
     </EmptyState>
+  );
+}
+
+export function WorkLoading({
+  view,
+  className,
+  children,
+}: {
+  view: WorkView;
+  className: string;
+  children: ReactNode;
+}) {
+  const t = useT();
+  return (
+    <div
+      role="status"
+      aria-label={t(LOADING_LABELS[view])}
+      data-work-loading={view}
+      className={className}
+    >
+      {children}
+    </div>
   );
 }
 
