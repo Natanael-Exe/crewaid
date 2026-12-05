@@ -127,11 +127,14 @@ export function useTranscriptScroll({
         : (contentRef.current?.querySelector<HTMLElement>(
             `[data-motion-message="${CSS.escape(anchorId)}"]`,
           ) ?? null);
-    const replyTop =
+    const reply =
       row === null
         ? null
-        : row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
-    const target = followTarget(el, replyTop);
+        : {
+            top: row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop,
+            height: row.offsetHeight,
+          };
+    const target = followTarget(el, reply);
     el.scrollTop = target.top;
     lastScrollTop.current = el.scrollTop;
     if (target.holds) {
