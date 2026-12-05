@@ -14,13 +14,12 @@ export function enteringMessageIds(
   loaded: boolean,
 ): readonly string[] {
   if (!loaded || previous === null || previous.botId !== botId) return [];
+  // A prepended page can share a timestamp with the live tail. Use the last
+  // retained row as the boundary so those older rows cannot look like new sends.
+  const lastRetained = messages.findLastIndex((message) => previous.ids.has(message.id));
   return messages
-    .filter(
-      (message) =>
-        !previous.ids.has(message.id) &&
-        message.createdAt >= previous.newest &&
-        message.author !== 'SYSTEM',
-    )
+    .slice(lastRetained + 1)
+    .filter((message) => message.createdAt >= previous.newest && message.author !== 'SYSTEM')
     .map((message) => message.id);
 }
 

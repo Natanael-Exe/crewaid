@@ -35,7 +35,7 @@ describe('selected bot palette', () => {
 });
 
 describe('live bubble entrances', () => {
-  const existing = [message('old', 10), message('tail', 20)];
+  const existing = [message('old', 20), message('tail', 20)];
   const previous = rememberMessages('quill', existing);
   it('does not animate hydration, bot switches or older history pages', () => {
     expect(enteringMessageIds(null, 'quill', existing, true)).toEqual([]);
@@ -46,6 +46,18 @@ describe('live bubble entrances', () => {
     expect(enteringMessageIds(previous, 'quill', [...existing, message('new', 30)], false)).toEqual(
       [],
     );
+  });
+  it('distinguishes prepended history from live messages with the same timestamp', () => {
+    const messages = [
+      message('earlier-user', 20, 'USER'),
+      ...existing,
+      message('live-user', 20, 'USER'),
+      message('live-bot', 20),
+    ];
+    expect(enteringMessageIds(previous, 'quill', messages, true)).toEqual([
+      'live-user',
+      'live-bot',
+    ]);
   });
   it('enters each new live message once and ignores stream updates and system notices', () => {
     const messages = [

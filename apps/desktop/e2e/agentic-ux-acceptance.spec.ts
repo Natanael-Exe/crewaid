@@ -308,6 +308,8 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     'Competitor research is locked to draft and verified across all four homepages in /home/bot/groups/cmww0x3x/00-research/competitor-claims.md. ' +
     'No competitor demonstrates a completed multi-agent handoff with verifiable artifacts or cost-per-task telemetry. ' +
     'All homepage screenshots and innerText captures are stored in evidence and cross-checked against Julian and Kira findings so Gate 1 positioning stands without unverified claims.';
+  const openingLine = 'Let me check the folder and inspect the files before summarizing.';
+  const workNarration = 'I’ll read the packet and compare it with the team’s notes.';
 
   const gideonHistory: Record<string, unknown>[] = [
     chatMessage({
@@ -316,9 +318,8 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
       createdAt: '2026-11-25T11:32:00.000Z',
       crewaid: { author: 'USER' },
     }),
-    // Pre-tool narration alongside a routine shell call — hidden when showBotWork is false.
     ...toolMessages(
-      'msg_pretool',
+      'msg_opener',
       '2026-11-25T11:33:00.000Z',
       [
         {
@@ -327,7 +328,19 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
           output: 'GATE-1-PACKET.md',
         },
       ],
-      'Let me check the folder and inspect the files before summarizing.',
+      openingLine,
+    ),
+    ...toolMessages(
+      'msg_pretool',
+      '2026-11-25T11:34:00.000Z',
+      [
+        {
+          name: 'shell',
+          input: { command: 'cat /home/bot/groups/cmww0x3x/GATE-1-PACKET.md' },
+          output: 'Gate 1 closeout packet',
+        },
+      ],
+      workNarration,
     ),
     // Long incoming peer handoff from Diana — collapses to 2-line preview with jump-back link.
     chatMessage({
@@ -519,8 +532,9 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     await expect(page.locator('[data-pane="sidebar"]')).not.toContainText('Produce. Write.');
     // Legitimate fenced code snippet containing <think> IS preserved.
     await expect(transcript).toContainText('const sampleTag = "<think>";');
-    // Pre-tool narration is hidden while showBotWork is off.
-    await expect(transcript).not.toContainText('Let me check the folder and inspect the files');
+    // The opening acknowledgement stays visible with bot work turned off.
+    await expect(transcript.getByText(openingLine, { exact: true })).toBeVisible();
+    await expect(transcript).not.toContainText(workNarration);
     // Delivery receipts are folded into one activity toggle while failure stays visible.
     await expect(transcript.getByRole('button', { name: 'Delivered to 2 teammates' })).toBeVisible();
     await expect(transcript).toContainText('Could not deliver message to Oscar');
