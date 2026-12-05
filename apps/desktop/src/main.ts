@@ -21,7 +21,11 @@ import {
   matchSupportedLocale,
   type Locale,
 } from '@crewaid/shared';
-import { WINDOW_FULLSCREEN_CHANNEL, windowBackgroundColor } from './windowPresentation.js';
+import {
+  WINDOW_FULLSCREEN_CHANNEL,
+  WINDOW_VISIBILITY_CHANNEL,
+  windowBackgroundColor,
+} from './windowPresentation.js';
 import { revealWindow, showOnFirstPaint } from './windowReveal.js';
 import { registerThemeIpc } from './windowThemeIpc.js';
 import { NEW_BOT_CHANNEL, applicationMenuTemplate } from './applicationMenu.js';
@@ -479,6 +483,14 @@ function createMainWindow(): BrowserWindow {
   win.on('enter-full-screen', publishFullscreen);
   win.on('leave-full-screen', publishFullscreen);
   win.webContents.on('did-finish-load', publishFullscreen);
+  const publishVisibility = () => {
+    win.webContents.send(WINDOW_VISIBILITY_CHANNEL, win.isVisible() && !win.isMinimized());
+  };
+  win.on('show', publishVisibility);
+  win.on('hide', publishVisibility);
+  win.on('minimize', publishVisibility);
+  win.on('restore', publishVisibility);
+  win.webContents.on('did-finish-load', publishVisibility);
   rendererWindows.add(win);
   win.once('closed', () => rendererWindows.delete(win));
   keepOnRenderer(win.webContents);

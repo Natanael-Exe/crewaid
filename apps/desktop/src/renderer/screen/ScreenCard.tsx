@@ -1,9 +1,10 @@
 import { Button, Spinner } from '@heroui/react';
 import { IconArrowsDiagonal, IconX } from '@tabler/icons-react';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react';
 import { FocusScope } from 'react-aria';
 import type { BotWithSandbox, ScreenControlStatePayload } from '@crewaid/shared';
 import RFB from '@novnc/novnc';
+import { windowVisibility } from '../bridge';
 import { IconButtonTooltip } from '../components/ui';
 import type { RecordingView, WakeStatus } from '../state/chatReducer';
 import type { BotMutation, OpenScreenStream, SeatControlRequest } from '../state/useChat';
@@ -119,10 +120,16 @@ export function ScreenCard({
   const botId = bot?.id ?? null;
   const control = seatControlView(seatControl);
   const controlKnown = seatControl !== undefined;
+  // Chromium can still report the page as visible when macOS minimizes its window.
+  const windowVisible = useSyncExternalStore(
+    windowVisibility.subscribe,
+    windowVisibility.getSnapshot,
+    windowVisibility.getServerSnapshot,
+  );
   // The full-screen view takes input only while this window holds the
   // seat. Watching is never permission to drive.
   const driving = interactive && control.kind === 'driving';
-  useSeatLease(expanded && botId !== null ? botId : null, control, controlScreen);
+  useSeatLease(windowVisible && expanded ? botId : null, control, controlScreen);
   const expandRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [controlNotice, setControlNotice] = useState<{
@@ -278,7 +285,7 @@ export function ScreenCard({
               action={botId === null ? null : action}
               onAct={botId === null ? undefined : () => onWake(botId)}
             />
-          ) : (
+          ) : windowVisible ? (
             <ScreenViewer
               // A restart is a new desktop even for the same bot; the geometry is
               // in the key because the ServerInit already went out with the old
@@ -294,7 +301,7 @@ export function ScreenCard({
               sendScreenInput={sendScreenInput}
               openScreenStream={openScreenStream}
             />
-          )}
+          ) : null}
           {!expanded && canExpand ? (
             /*
              * A plain button, and deliberately not HeroUI's. The shared button

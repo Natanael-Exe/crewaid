@@ -804,7 +804,7 @@ test('expanded viewer requests the lease, waits, cancels and hands control back'
     picture.writeInt32BE(7, 12);
     picture[16] = 0x80;
     picture.set([90, 150, 210], 17);
-    await routeScreenStream(page, picture);
+    const stream = await routeScreenStream(page, picture);
     await page.evaluate(async (baseUrl) => {
       await (window as unknown as { crewaid: CrewaidBridge }).crewaid.token.set({
         orchestratorBaseUrl: baseUrl,
@@ -935,6 +935,29 @@ test('expanded viewer requests the lease, waits, cancels and hands control back'
     await expect(page.locator('[data-seat-control="taken"]')).toBeVisible();
     await expect(takeover).toHaveCount(0);
     expect(requests.filter((request) => request.action === 'take')).toHaveLength(2);
+
+    sendControl?.('agent');
+    await takeover.click();
+    await expect(page.locator('[data-seat-control="taking"]')).toBeVisible();
+    sendControl?.('human');
+    await expect(page.locator('[data-seat-control="driving"]')).toBeVisible();
+    await expect.poll(stream.opened).toBe(1);
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]!;
+      if (process.platform === 'darwin') window.minimize();
+      else window.hide();
+    });
+    await expect.poll(stream.closed).toBe(1);
+    await expect(canvas).toHaveCount(0);
+    await expect.poll(() => requests.at(-1)?.action).toBe('release');
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]!;
+      if (window.isMinimized()) window.restore();
+      else window.show();
+    });
+    await expect(canvas).toBeVisible();
+    await expect.poll(stream.opened).toBe(2);
+    await expect(page.locator('[data-seat-control="available"]')).toBeVisible();
   } finally {
     await app?.close();
     await rm(profile, { recursive: true, force: true });

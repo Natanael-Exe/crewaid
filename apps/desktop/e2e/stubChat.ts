@@ -208,8 +208,9 @@ export async function routeSocket(page: Page): Promise<StubSocket> {
 export async function routeScreenStream(
   page: Page,
   picture: Uint8Array | null,
-): Promise<{ readonly opened: () => number }> {
+): Promise<{ readonly opened: () => number; readonly closed: () => number }> {
   let opened = 0;
+  let closed = 0;
   await page.route('**/api/v1/bots/*/screen/grant', (route) =>
     route.fulfill({
       json: {
@@ -221,7 +222,10 @@ export async function routeScreenStream(
   );
   await page.routeWebSocket('**/ws/screen?*', (ws) => {
     opened += 1;
+    ws.onClose(() => {
+      closed += 1;
+    });
     if (picture !== null) ws.send(Buffer.from(picture));
   });
-  return { opened: () => opened };
+  return { opened: () => opened, closed: () => closed };
 }
