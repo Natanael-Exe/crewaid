@@ -92,7 +92,7 @@ HTTPS with Caddy, firewall details, and backups are in
 ### Option 2: One-click PaaS deploy (Orchestrator + Instabox sandboxes)
 
 <p>
-  <a href="https://railway.com/deploy/crewaid?referralCode=S2uJ1l&amp;utm_medium=integration&amp;utm_source=template&amp;utm_campaign=generic"><img src="https://railway.com/button.svg" alt="Deploy on Railway"></a>
+  <a href="https://railway.com/deploy/crewaid?referralCode=S2uJ1l&amp;utm_medium=integration&amp;utm_source=template&amp;utm_campaign=generic"><img src="https://img.shields.io/badge/Deploy_on-Railway-0B0D0E?style=for-the-badge&logo=railway&logoColor=white" alt="Deploy on Railway"></a>
   <a href="https://render.com/deploy?repo=https://github.com/Natanael-Exe/crewaid"><img src="https://img.shields.io/badge/Deploy_to-Render-46E3B7?style=for-the-badge&logo=render&logoColor=black" alt="Deploy to Render"></a>
   <a href="https://fly.io/launch"><img src="https://img.shields.io/badge/Deploy_on-Fly.io-7B3FE4?style=for-the-badge&logo=flydotio&logoColor=white" alt="Deploy on Fly.io"></a>
   <a href="https://cloud.digitalocean.com/apps/new?repo=https://github.com/Natanael-Exe/crewaid/tree/main"><img src="https://img.shields.io/badge/Deploy_to-DigitalOcean-0080FF?style=for-the-badge&logo=digitalocean&logoColor=white" alt="Deploy to DigitalOcean"></a>
