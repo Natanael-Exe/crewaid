@@ -101,16 +101,37 @@ export const SPOKEN_NOTE =
   'conversationally and keep code, tables and links to what they asked for.)';
 
 function fileContent(attachment: ModelAttachment): ContentPart {
+  const name = JSON.stringify(attachment.filename);
   if (attachment.unavailable === true) {
     return {
       type: 'text',
-      content: `Attachment ${JSON.stringify(attachment.filename)} (${attachment.mimeType}) is no longer available in storage.`,
+      content: `Attachment ${name} (${attachment.mimeType}) is no longer available in storage.`,
     };
   }
   if (attachment.omitted === true) {
     return {
       type: 'text',
-      content: `Earlier image attachment ${JSON.stringify(attachment.filename)} was omitted to save context.`,
+      content: attachment.mimeType.startsWith('image/')
+        ? `Earlier image attachment ${name} was omitted to save context.`
+        : `Earlier attachment ${name} (${attachment.mimeType}) was omitted to save context.`,
+    };
+  }
+  if (attachment.textExtractionFailed === true) {
+    return { type: 'text', content: `Could not extract text from attachment ${name}.` };
+  }
+  if (attachment.text !== undefined) {
+    const { text, truncated, pagesWithoutText } = attachment.text;
+    const status = [
+      truncated ? 'Only the beginning fits in the attachment context.' : '',
+      pagesWithoutText ? `${pagesWithoutText} inspected PDF page(s) had no extractable text.` : '',
+    ].filter(Boolean);
+    const label = `Attachment ${name} (${attachment.mimeType}).`;
+    return {
+      type: 'text',
+      content:
+        text.trim() === ''
+          ? [label, 'No readable text was extracted.', ...status].join(' ')
+          : `${[label, ...status].join(' ')}\n\n${text}`,
     };
   }
   return attachment.data !== undefined && attachment.mimeType.startsWith('image/')
@@ -125,8 +146,8 @@ function fileContent(attachment: ModelAttachment): ContentPart {
     : {
         type: 'text',
         content: attachment.mimeType.startsWith('image/')
-          ? `Image attachment ${JSON.stringify(attachment.filename)} was uploaded, but Vision is disabled for the selected model in Settings → Models, so the image was not sent.`
-          : `Attachment ${JSON.stringify(attachment.filename)} (${attachment.mimeType}) was uploaded, but its contents are unavailable to this model.`,
+          ? `Image attachment ${name} was uploaded, but Vision is disabled for the selected model in Settings → Models, so the image was not sent.`
+          : `Attachment ${name} (${attachment.mimeType}) was uploaded, but its contents are unavailable to this model.`,
       };
 }
 

@@ -14,6 +14,7 @@ export * from './enums.js';
 export * from './models.js';
 export * from './ws.js';
 export * from './rest.js';
+export * from './attachment-types.js';
 export * from './auth.js';
 export * from './agent.js';
 export * from './providers.js';

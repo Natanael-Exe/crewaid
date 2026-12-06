@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MIME_TYPES } from '@crewaid/shared';
 import {
   botSwitched,
   canSend,
@@ -8,12 +9,11 @@ import {
   type ComposerState,
 } from '../src/renderer/components/composer/composerState';
 import {
-  ALLOWED_MIME,
-  MAX_UPLOAD_BYTES,
   attachmentErrorTone,
   claimableIds,
   hasInFlight,
   normalizeAttachmentError,
+  pastedTextAttachment,
   pendingAdded,
   pendingRemoved,
   pendingStatus,
@@ -30,25 +30,45 @@ import {
 
 describe('validateFile (client pre-flight mirrors server guards)', () => {
   it('accepts every MIME on the server allowlist', () => {
-    for (const type of ALLOWED_MIME) {
-      expect(validateFile({ size: 10, type })).toBeNull();
+    for (const type of ATTACHMENT_MIME_TYPES) {
+      expect(validateFile({ name: 'test', size: 10, type })).toBeNull();
     }
   });
 
   it('rejects empty files before the network', () => {
-    expect(validateFile({ size: 0, type: 'text/plain' })?.code).toBe('INVALID_FILE');
+    expect(validateFile({ name: 'empty.txt', size: 0, type: 'text/plain' })?.code).toBe(
+      'INVALID_FILE',
+    );
   });
 
   it('rejects files over 25 MB before the network', () => {
-    expect(validateFile({ size: MAX_UPLOAD_BYTES + 1, type: 'image/png' })?.code).toBe('TOO_LARGE');
+    const image = { name: 'image.png', type: 'image/png' };
+    expect(validateFile({ ...image, size: ATTACHMENT_MAX_BYTES })).toBeNull();
+    expect(validateFile({ ...image, size: ATTACHMENT_MAX_BYTES + 1 })?.code).toBe('TOO_LARGE');
   });
 
   it('rejects non-allowlisted MIME types', () => {
-    expect(validateFile({ size: 10, type: 'application/x-msdownload' })?.code).toBe('INVALID_FILE');
+    expect(
+      validateFile({ name: 'test.exe', size: 10, type: 'application/x-msdownload' })?.code,
+    ).toBe('UNSUPPORTED_MEDIA_TYPE');
   });
 
-  it('lets the server decide unknown browser MIME (empty string)', () => {
-    expect(validateFile({ size: 10, type: '' })).toBeNull();
+  it('checks the extension when the browser has no MIME mapping', () => {
+    expect(validateFile({ name: 'notes.MD', size: 10, type: '' })).toBeNull();
+    expect(validateFile({ name: 'test.exe', size: 10, type: '' })?.code).toBe(
+      'UNSUPPORTED_MEDIA_TYPE',
+    );
+  });
+});
+
+describe('pasted text attachments', () => {
+  it('keeps a short paste inline and preserves the full long paste as UTF-8 text', async () => {
+    expect(pastedTextAttachment('a'.repeat(3_000))).toBeNull();
+    const paste = `  ${'é'.repeat(3_001)}\n`;
+    const file = pastedTextAttachment(paste);
+    expect(file?.name).toBe('Pasted text.txt');
+    expect(file?.type).toBe('text/plain');
+    expect(await file?.text()).toBe(paste);
   });
 });
 
@@ -62,6 +82,10 @@ describe('normalizeAttachmentError (status → normalized copy)', () => {
 
   it('413 → TOO_LARGE', () => {
     expect(normalizeAttachmentError(413).code).toBe('TOO_LARGE');
+  });
+
+  it('415 → UNSUPPORTED_MEDIA_TYPE with actionable copy', () => {
+    expect(normalizeAttachmentError(415).message).toBe('This file type is not supported.');
   });
 
   it('404 → NOT_FOUND (non-leaking: unknown ≡ foreign)', () => {

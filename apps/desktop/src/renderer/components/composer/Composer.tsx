@@ -3,9 +3,14 @@ import { IconArrowUp, IconSquareFilled } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ToolInfo } from '@crewaid/shared';
 import { AttachButton, ComposerDropZone } from '../attachments/AttachmentDropZone';
-import { claimableIds, type PendingAttachment } from '../attachments/attachmentState';
+import {
+  claimableIds,
+  hasInFlight,
+  pastedTextAttachment,
+  type PendingAttachment,
+} from '../attachments/attachmentState';
 import { PendingAttachmentRow } from '../attachments/PendingAttachmentChip';
-import { clipboardImageFiles, IconButtonTooltip } from '../ui';
+import { clipboardFiles, IconButtonTooltip } from '../ui';
 import { shouldSubmitOnEnter, useAutoGrow } from './autoGrow';
 import { useComposerLayout } from './composerLayout';
 import {
@@ -360,7 +365,9 @@ export function Composer({
   // The send gate accepts text OR ≥1 ready attachment; the shared
   // schema's refine enforces the same rule server-side. The empty-nothing
   // case never reaches the network.
-  const readyIds = claimableIds(Object.fromEntries(pending.map((p) => [p.localId, p])));
+  const pendingById = Object.fromEntries(pending.map((p) => [p.localId, p]));
+  const readyIds = claimableIds(pendingById);
+  const uploadsPending = hasInFlight(pendingById);
 
   /**
    * While the bot is working, a draft is QUEUED rather than sent.
@@ -386,6 +393,7 @@ export function Composer({
   const queueing = onQueue !== undefined && (state.mode === 'active' || (queued?.length ?? 0) > 0);
 
   const submit = () => {
+    if (uploadsPending) return;
     const text = state.draft.trim();
     // Before the queue: `/new` typed during a turn is an instruction to the
     // app, not a message to hold until the bot is free.
@@ -518,7 +526,11 @@ export function Composer({
               rows={1}
               value={state.draft}
               onPaste={(event) => {
-                const pasted = clipboardImageFiles(event);
+                const pasted = clipboardFiles(event);
+                if (pasted.length === 0) {
+                  const textFile = pastedTextAttachment(event.clipboardData.getData('text/plain'));
+                  if (textFile !== null) pasted.push(textFile);
+                }
                 if (pasted.length === 0) return;
                 event.preventDefault();
                 onFiles(pasted);
@@ -613,13 +625,14 @@ export function Composer({
                 >
                   <IconSquareFilled className="size-4" />
                 </IconButtonTooltip>
-              ) : canSend(state, readyIds.length > 0) ? (
+              ) : uploadsPending || canSend(state, readyIds.length > 0) ? (
                 <IconButtonTooltip
                   variant="primary"
                   size="sm"
                   label={t('composer.send')}
                   tooltip={t('composer.send.hint')}
                   placement="top"
+                  isDisabled={uploadsPending}
                   onPress={submit}
                   className="crewaid-compose-action me-0.5 size-8 min-w-8 shrink-0 rounded-full"
                 >

@@ -170,26 +170,27 @@ export const ChatAttachment = Object.assign(ChatAttachmentRoot, {
 });
 
 /**
- * The images in a paste, each with a filename: a screenshot pasted from the
- * clipboard arrives as an unnamed file, and an upload needs a name.
+ * Clipboard file items take priority over their alternate text representation.
+ * Screenshots often arrive unnamed, so give them a filename for upload.
  */
-export function clipboardImageFiles(event: ClipboardEvent): File[] {
+export function clipboardFiles(event: ClipboardEvent): File[] {
   const data = event.clipboardData;
-  const images: File[] = [];
+  const files: File[] = [];
   for (const item of Array.from(data.items ?? [])) {
-    if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+    if (item.kind !== 'file') continue;
     const file = item.getAsFile();
-    if (file !== null) images.push(file);
+    if (file !== null) files.push(file);
   }
-  if (images.length === 0) {
-    for (const file of Array.from(data.files ?? [])) {
-      if (file.type.startsWith('image/')) images.push(file);
-    }
+  if (files.length === 0) {
+    files.push(...Array.from(data.files ?? []));
   }
-  return images.map((file, index) => {
+  return files.map((file, index) => {
     if (file.name !== '') return file;
-    const extension = file.type.split('/')[1]?.replace(/\+.*$/, '') || 'png';
-    return new File([file], `pasted-image-${index + 1}.${extension}`, {
+    const [family, subtype] = file.type.split('/');
+    const extension = subtype?.replace(/\+.*$/, '');
+    const base = family === 'image' ? 'pasted-image' : 'pasted-file';
+    const name = `${base}-${index + 1}${extension ? `.${extension}` : ''}`;
+    return new File([file], name, {
       lastModified: file.lastModified || Date.now(),
       type: file.type,
     });

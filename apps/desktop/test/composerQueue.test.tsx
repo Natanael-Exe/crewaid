@@ -96,6 +96,12 @@ describe('the queue above the composer', () => {
     expect(html).toContain('draggable="true"');
   });
 
+  it('labels a queued attachment-only draft', () => {
+    const html = composer({ queued: [{ localId: 'q1', text: '', attachmentIds: ['att-1'] }] });
+    expect(html).toContain('title="1 attachment"');
+    expect(html).toContain('aria-label="Edit &quot;1 attachment&quot;"');
+  });
+
   it('counts what is waiting, and says when a single one will go', () => {
     const one = render(
       <QueuedMessageList
