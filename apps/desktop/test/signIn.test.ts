@@ -288,6 +288,26 @@ describe('V1-11 — the sign-in controller', () => {
     expect(writes).toEqual([{ orchestratorBaseUrl: BASE }]);
   });
 
+  it('skips the server sign-out request when localOnly is set', async () => {
+    const { store, writes } = storeWith({ baseUrl: BASE, token: 'sess_old' });
+    const fetched: string[] = [];
+    const controller = createSignInController({
+      edition: 'cloud',
+      store,
+      exchange: exchangeThat(),
+      fetch: ((url: string) => {
+        fetched.push(url);
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      }) as typeof fetch,
+    });
+
+    await expect(controller.signOut({ localOnly: true })).resolves.toEqual({
+      status: 'signed-out',
+    });
+    expect(fetched).toEqual([]);
+    expect(writes).toEqual([{ orchestratorBaseUrl: BASE }]);
+  });
+
   it('asks the orchestrator who the stored token belongs to', async () => {
     const { store } = storeWith({ baseUrl: BASE, token: 'sess_old' });
     const controller = createSignInController({

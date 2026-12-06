@@ -55,6 +55,11 @@ import { ApprovalRequestedPayloadSchema } from './ws.js';
 
 export const API_PREFIX = '/api/v1' as const;
 
+export const ConfirmAccountActionBodySchema = z.strictObject({
+  email: z.string().trim().min(1).max(320),
+});
+export type ConfirmAccountActionBody = z.infer<typeof ConfirmAccountActionBodySchema>;
+
 /**
  * Where an authorization server sends the user's browser back to.
  *
@@ -1785,6 +1790,10 @@ export const API_ROUTES = {
     removeModel: 'DELETE /providers/models/:modelId',
   },
   /** Where the per-user `default` alias is chosen. */
+  account: {
+    reset: 'POST /account/reset',
+    remove: 'DELETE /account',
+  },
   settings: {
     get: 'GET /settings',
     update: 'PATCH /settings',

@@ -70,6 +70,9 @@ export class SubscriptionSyncService implements OnModuleInit, OnModuleDestroy {
       typeof subscription.customer === 'string' ? subscription.customer : subscription.customer.id;
     const userId = await this.ownerOf(subscription, customer);
     if (userId === null) {
+      // The cancellation webhook can arrive after account erasure.
+      if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired')
+        return;
       // Thrown, not ignored: the checkout that made this subscription wrote
       // the customer to its user first, so a miss is a race with that write or
       // a real fault, and either way a later delivery should try again.
@@ -93,10 +96,17 @@ export class SubscriptionSyncService implements OnModuleInit, OnModuleDestroy {
     };
     // Keyed by Stripe's id, which is unique in the table, so two deliveries
     // racing for a new subscription make one row.
-    await this.prisma.subscription.upsert({
-      where: { stripeSubscriptionId: subscription.id },
-      create: { id: subscription.id, stripeSubscriptionId: subscription.id, ...fields },
-      update: fields,
+    await this.prisma.$transaction(async (tx) => {
+      const owners = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "User" WHERE "id" = ${userId} AND "stripeCustomerId" = ${customer}
+        FOR KEY SHARE
+      `;
+      if (owners.length === 0) return;
+      await tx.subscription.upsert({
+        where: { stripeSubscriptionId: subscription.id },
+        create: { id: subscription.id, stripeSubscriptionId: subscription.id, ...fields },
+        update: fields,
+      });
     });
   }
 

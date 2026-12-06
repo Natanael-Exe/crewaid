@@ -183,7 +183,8 @@ const api = {
     /** The paste-the-code path, for when the OS will not hand back a custom scheme. */
     complete: (code: string): Promise<AuthStatus> =>
       ipcRenderer.invoke('crewaid:auth:complete', code),
-    signOut: (): Promise<AuthStatus> => ipcRenderer.invoke('crewaid:auth:signOut'),
+    signOut: (options?: { readonly localOnly?: boolean }): Promise<AuthStatus> =>
+      ipcRenderer.invoke('crewaid:auth:signOut', options),
     /**
      * Sign-in finishes in the main process, long after the click that started
      * it — the browser round trip happens outside this app entirely — so the

@@ -598,6 +598,24 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     this.cancelRun(userId, botId, targetRunId);
   }
 
+  /**
+   * Synchronously aborts all in-process runs owned by `userId` and broadcasts
+   * cross-worker cancel signals without issuing DB writes (used after account
+   * reset/deletion has already removed the bot rows).
+   */
+  abortUserRuns(userId: string, botIds: readonly string[] = []): number {
+    const cancelled = new Set<string>();
+    for (const [botId, live] of this.producing.entries()) {
+      if (live.userId !== userId) continue;
+      live.controller.abort();
+      cancelled.add(botId);
+    }
+    for (const botId of new Set([...cancelled, ...botIds])) {
+      this.wakeups?.publishCancel({ userId, botId });
+    }
+    return cancelled.size;
+  }
+
   async startRecovery(): Promise<void> {
     await this.recovery.startRecovery(this.recoveryHooks());
   }

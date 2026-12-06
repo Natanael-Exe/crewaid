@@ -1337,6 +1337,12 @@ const pairs: Record<string, Pair> = {
     validEach: [{ connections: [] }],
     invalid: { connections: providerConnectionFixture },
   },
+  ConfirmAccountActionBodySchema: {
+    schema: shared.ConfirmAccountActionBodySchema,
+    valid: { email: 'person@example.com' },
+    invalid: { email: 'person@example.com', userId: CUID_2 },
+    invalidEach: [{ email: ' ' }, {}],
+  },
   UserSettingsResponseSchema: {
     schema: shared.UserSettingsResponseSchema,
     valid: { settings: userSettingsFixture },

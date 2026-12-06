@@ -211,7 +211,7 @@ export type AuthPort = {
   readonly status: () => Promise<AuthStatus>;
   readonly start: () => Promise<SignInResult>;
   readonly complete: (code: string) => Promise<AuthStatus>;
-  readonly signOut: () => Promise<AuthStatus>;
+  readonly signOut: (options?: { readonly localOnly?: boolean }) => Promise<AuthStatus>;
   readonly onChanged: (listener: (status: AuthStatus) => void) => () => void;
 };
 
@@ -247,10 +247,10 @@ export const authBridge = {
       return AUTH_IPC_ERROR;
     }
   },
-  signOut: async (): Promise<AuthStatus> => {
+  signOut: async (options?: { readonly localOnly?: boolean }): Promise<AuthStatus> => {
     if (!hasBridge()) return AUTH_ABSENT;
     try {
-      return await window.crewaid.auth.signOut();
+      return await window.crewaid.auth.signOut(options);
     } catch {
       return AUTH_IPC_ERROR;
     }

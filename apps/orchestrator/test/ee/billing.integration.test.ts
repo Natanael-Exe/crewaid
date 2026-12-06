@@ -26,6 +26,7 @@ import { COMPUTE_POLICY, type ComputePolicy } from '../../src/sandbox/compute-po
 import { SandboxActivityService } from '../../src/sandbox/sandbox-activity.service.js';
 import { SandboxIdleService } from '../../src/sandbox/sandbox-idle.service.js';
 import { SandboxMeterService } from '../../src/ee/billing/sandbox-meter.service.js';
+import { StripeCustomerDeletionService } from '../../src/ee/billing/stripe-customer-deletion.service.js';
 import { SandboxService } from '../../src/sandbox/sandbox.service.js';
 import { SANDBOX_PROVIDER } from '../../src/sandbox/sandbox.provider.js';
 import { EventType, type StreamChunk, type TextOptions } from '@tanstack/ai';
@@ -77,6 +78,7 @@ type CheckoutParams = Stripe.Checkout.SessionCreateParams;
 /** What the billing service asked Stripe for. */
 const stripeCalls = {
   customers: [] as { params: Stripe.CustomerCreateParams; idempotencyKey?: string }[],
+  deletedCustomers: [] as string[],
   checkouts: [] as CheckoutParams[],
   expired: [] as string[],
   portals: [] as Stripe.BillingPortal.SessionCreateParams[],
@@ -89,6 +91,7 @@ const stripeCalls = {
 const stripeState = {
   subscriptions: new Map<string, FakeSubscription>(),
   openSessions: [] as { id: string; customer: string; created: number }[],
+  deletionFailures: new Set<string>(),
 };
 
 type FakeSubscription = {
@@ -150,6 +153,15 @@ const fakeStripe = {
         ...(options?.idempotencyKey !== undefined && { idempotencyKey: options.idempotencyKey }),
       });
       return Promise.resolve({ id: `cus_${randomUUID().slice(0, 12)}` });
+    },
+    del: async (id: string) => {
+      if (stripeState.deletionFailures.delete(id))
+        throw new Error('Stripe temporarily unavailable');
+      stripeCalls.deletedCustomers.push(id);
+      for (const subscription of stripeState.subscriptions.values()) {
+        if (subscription.customer === id) subscription.status = 'canceled';
+      }
+      return { id, deleted: true };
     },
   },
   prices: {
@@ -437,6 +449,124 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           listen: { usedSeconds: 0, limitSeconds: 0 },
           speak: { usedSeconds: 0, limitSeconds: 0 },
         },
+      });
+    });
+
+    it('retries hosted billing cleanup and ignores the resulting cancellation webhook', async () => {
+      const user = await newUser('erasure');
+      await checkout(user, 'pro').expect(200);
+      const customer = await customerOf(user);
+      const subscription = stripeSubscription({
+        customer,
+        userId: user.userId,
+        price: ENV.STRIPE_PRICE_PRO,
+        status: 'active',
+      });
+      await postEvent(signedEvent('customer.subscription.created', { id: subscription.id })).expect(
+        200,
+      );
+
+      stripeState.deletionFailures.add(customer);
+      await request(app.getHttpServer())
+        .delete('/api/v1/account')
+        .set(user.headers)
+        .send({ email: `${user.userId}@test.invalid` })
+        .expect(204);
+
+      await expect
+        .poll(async () => {
+          const queued = await prisma.stripeCustomerDeletion.findUnique({
+            where: { customerId: customer },
+          });
+          return queued !== null && queued.retryAt.getTime() > Date.now();
+        })
+        .toBe(true);
+      await prisma.stripeCustomerDeletion.update({
+        where: { customerId: customer },
+        data: { retryAt: new Date(0) },
+      });
+      await app.get(StripeCustomerDeletionService).sweep();
+      await expect.poll(() => stripeCalls.deletedCustomers).toContain(customer);
+      await postEvent(signedEvent('customer.subscription.deleted', { id: subscription.id })).expect(
+        200,
+      );
+      expect(await prisma.subscription.count({ where: { referenceId: user.userId } })).toBe(0);
+      await expect
+        .poll(() => prisma.stripeCustomerDeletion.findUnique({ where: { customerId: customer } }))
+        .toBeNull();
+    });
+
+    it('preserves subscription, usage, settled calls, and holds unsettled active calls at reservedSeconds on reset', async () => {
+      const user = await newUser('reset-billing');
+      await checkout(user, 'pro').expect(200);
+      const customer = await customerOf(user);
+      const subscription = stripeSubscription({
+        customer,
+        userId: user.userId,
+        price: ENV.STRIPE_PRICE_PRO,
+        status: 'active',
+      });
+      await postEvent(signedEvent('customer.subscription.created', { id: subscription.id })).expect(
+        200,
+      );
+      const periodStart = new Date('2026-12-01');
+      const periodEnd = new Date('2027-01-01');
+      const bot = await prisma.bot.create({
+        data: {
+          userId: user.userId,
+          kind: 'MAIN',
+          name: 'Caller',
+          role: 'Helper',
+          avatarColor: '#000000',
+          systemPrompt: '',
+        },
+      });
+      const usage = await prisma.usageLedger.create({
+        data: { userId: user.userId, periodStart, periodEnd, computeSeconds: 90 },
+      });
+      const settledCall = await prisma.voiceCall.create({
+        data: {
+          userId: user.userId,
+          botId: bot.id,
+          periodStart,
+          reservedSeconds: 100,
+          durationSeconds: 25,
+          endedAt: new Date(),
+          settledAt: new Date(),
+          conversationId: randomUUID(),
+        },
+      });
+      const activeCall = await prisma.voiceCall.create({
+        data: {
+          userId: user.userId,
+          botId: bot.id,
+          periodStart,
+          reservedSeconds: 1800,
+          conversationId: randomUUID(),
+        },
+      });
+
+      await request(app.getHttpServer())
+        .post('/api/v1/account/reset')
+        .set(user.headers)
+        .send({ email: `${user.userId}@test.invalid` })
+        .expect(204);
+
+      expect(await prisma.subscription.findUnique({ where: { stripeSubscriptionId: subscription.id } })).toMatchObject({
+        status: 'active',
+      });
+      expect(await prisma.usageLedger.findUnique({ where: { id: usage.id } })).toMatchObject({
+        computeSeconds: 90,
+      });
+      expect(await prisma.voiceCall.findUnique({ where: { id: settledCall.id } })).toMatchObject({
+        botId: null,
+        conversationId: null,
+        durationSeconds: 25,
+      });
+      expect(await prisma.voiceCall.findUnique({ where: { id: activeCall.id } })).toMatchObject({
+        botId: null,
+        conversationId: null,
+        durationSeconds: 1800,
       });
     });
 

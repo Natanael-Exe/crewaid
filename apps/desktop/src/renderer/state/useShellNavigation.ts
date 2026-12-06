@@ -55,6 +55,18 @@ function readRailPreference(key: string): boolean | null {
  * Navigation, active bot/work selection, and right-rail state for the desktop shell.
  * Kept out of App.tsx so routing transitions stay cohesive and testable.
  */
+const selectedBotKey = (userId: string) => `crewaid.selected-bot.${userId}`;
+const railPreferenceKey = (userId: string) => `crewaid.rail-collapsed.${userId}`;
+
+export function clearSavedShellNavigation(userId: string): void {
+  try {
+    localStorage.removeItem(selectedBotKey(userId));
+    localStorage.removeItem(railPreferenceKey(userId));
+  } catch {
+    /* The account operation succeeds even if this window cannot use storage. */
+  }
+}
+
 export function useShellNavigation({
   userId,
   client,
@@ -67,7 +79,7 @@ export function useShellNavigation({
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     try {
-      return localStorage.getItem(`crewaid.selected-bot.${userId}`);
+      return localStorage.getItem(selectedBotKey(userId));
     } catch {
       return null;
     }
@@ -75,7 +87,7 @@ export function useShellNavigation({
   useEffect(() => {
     if (!selectedId) return;
     try {
-      localStorage.setItem(`crewaid.selected-bot.${userId}`, selectedId);
+      localStorage.setItem(selectedBotKey(userId), selectedId);
     } catch {
       /* Session selection remains usable without storage. */
     }
@@ -88,7 +100,7 @@ export function useShellNavigation({
   //  3. `quiet` — `railStartsCollapsed` for the selected bot, decided once per
   //     bot. A computer that starts mid-conversation does not re-decide it:
   //     the panel jumping open under the pointer is worse than a status dot.
-  const railKey = `crewaid.rail-collapsed.${userId}`;
+  const railKey = railPreferenceKey(userId);
   const [preference, setPreference] = useState<boolean | null>(() => readRailPreference(railKey));
   const [opened, setOpened] = useState(false);
   const [quiet, setQuiet] = useState(welcoming);

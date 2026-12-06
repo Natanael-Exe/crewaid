@@ -11,6 +11,7 @@ import {
 import type { Prisma } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service.js';
+import { OutboxSweeper } from '../common/outbox-sweeper.js';
 import { ARTIFACT_REAP_ON_QUEUE } from './artifact-reap.queue.js';
 import { ARTIFACT_STORE, type ArtifactStore } from './artifact-store.js';
 import {
@@ -66,6 +67,13 @@ export class AttachmentReaperService implements OnApplicationBootstrap, OnModule
 
   private timer: NodeJS.Timeout | null = null;
   private sweepInFlight: Promise<SweepResult> | null = null;
+  private readonly deletionSweeper = new OutboxSweeper(async () => {
+    try {
+      await this.retryObjectDeletions();
+    } catch (error: unknown) {
+      this.logger.warn(`Queued artifact deletion pass failed: ${messageOf(error)}`);
+    }
+  });
   private lastSuccessfulSweepAt = 0;
 
   constructor(
@@ -230,6 +238,11 @@ export class AttachmentReaperService implements OnApplicationBootstrap, OnModule
       this.logger.log(`artifact reaper completed: ${deleted} deleted, ${failed} failed`);
     }
     return { deleted, failed };
+  }
+
+  /** Drain queued `ArtifactDeletion` rows (populated by DB delete triggers) without scanning unclaimed uploads. */
+  drainQueuedDeletions(): Promise<void> {
+    return this.deletionSweeper.trigger();
   }
 
   /** Rows are enqueued by PostgreSQL even when a bot or message deletion cascades. */

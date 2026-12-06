@@ -622,6 +622,25 @@ model ArtifactDeletion {
   @@index([retryAt])
 }
 
+/// Explicit account erasure bypasses the usual grace period for orphaned workspaces.
+model SandboxDeletion {
+  sandboxId String   @id
+  provider  String?
+  retryAt   DateTime @default(now())
+  attempts  Int      @default(0)
+
+  @@index([retryAt])
+}
+
+/// The billing worker removes the customer even if Stripe is unavailable during erasure.
+model StripeCustomerDeletion {
+  customerId String   @id
+  retryAt    DateTime @default(now())
+  attempts   Int      @default(0)
+
+  @@index([retryAt])
+}
+
 model Attachment {
   telegramDeliveries TelegramAttachmentDelivery[]
   id                 String                       @id @default(cuid())
@@ -1948,8 +1967,9 @@ model VoiceCall {
   id              String       @id @default(cuid())
   userId          String
   user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  botId           String
-  bot             Bot          @relation(fields: [botId], references: [id], onDelete: Cascade)
+  // A reset strips the call's bot and conversation identifiers while keeping its charge.
+  botId           String?
+  bot             Bot?         @relation(fields: [botId], references: [id], onDelete: Cascade)
   provider        ProviderKind @default(ELEVENLABS)
   /// The vendor's conversation id.
   conversationId  String?      @unique
@@ -1984,6 +2004,22 @@ model ComposioConnection {
   removing         Boolean   @default(false)
   cleanupAccounts  String[]  @default([])
   cleanupSessions  String[]  @default([])
+}
+
+enum ComposioDeletionKind {
+  ACCOUNT
+  SESSION
+}
+
+/// Remote references needed to finish revocation once the local connection is gone.
+model ComposioDeletion {
+  kind     ComposioDeletionKind
+  remoteId String
+  retryAt  DateTime             @default(now())
+  attempts Int                  @default(0)
+
+  @@id([kind, remoteId])
+  @@index([retryAt])
 }
 
 enum PluginAccessMode {

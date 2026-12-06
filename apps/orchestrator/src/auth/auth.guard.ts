@@ -10,6 +10,7 @@ import { Reflector } from '@nestjs/core';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { Principal } from '@crewaid/shared';
 import { auth } from './better-auth.js';
+import { FRESH_SESSION } from './fresh-session.decorator.js';
 import { PUBLIC_ROUTE } from './public.decorator.js';
 
 /** This server's own origin: the one a cookie-authenticated write must come from. */
@@ -101,7 +102,15 @@ export class AuthGuard implements CanActivate {
     // Reads the session cookie OR the `Authorization: Bearer <session token>`
     // the bearer plugin accepts. One call covers both, so there is no second
     // code path here that could diverge on what counts as authenticated.
-    const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+    const requiresFreshSession = this.reflector.getAllAndOverride<boolean | undefined>(
+      FRESH_SESSION,
+      [context.getHandler(), context.getClass()],
+    );
+    const headers = fromNodeHeaders(request.headers);
+    const session = await auth.api.getSession({
+      headers,
+      ...(requiresFreshSession ? { query: { disableCookieCache: true } } : {}),
+    });
 
     if (session === null) {
       throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
@@ -117,6 +126,15 @@ export class AuthGuard implements CanActivate {
       request.headers['origin'] !== OWN_ORIGIN
     ) {
       throw new HttpException('Forbidden', HttpStatus.FORBIDDEN);
+    }
+
+    if (requiresFreshSession) {
+      // Match Better Auth's sensitive operations: renewal does not replace createdAt.
+      const { freshAge } = (await auth.$context).sessionConfig;
+      const age = Date.now() - new Date(session.session.createdAt).getTime();
+      if (freshAge !== 0 && age >= freshAge * 1_000) {
+        throw new HttpException('Sign in again to continue.', HttpStatus.FORBIDDEN);
+      }
     }
 
     // R7: every request resolves to a Principal before reaching a handler.

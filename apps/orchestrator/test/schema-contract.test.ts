@@ -248,6 +248,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
   // ownerId (ownership from creation) and createdAt (TTL fence / reaper input)
   // extend Attachment.
   ArtifactDeletion: ['storageKey', 'retryAt'],
+  SandboxDeletion: ['sandboxId', 'provider', 'retryAt', 'attempts'],
+  StripeCustomerDeletion: ['customerId', 'retryAt', 'attempts'],
   Attachment: [
     'id',
     'messageId',
@@ -454,6 +456,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'lastError',
     'createdAt',
   ],
+  ComposioDeletion: ['kind', 'remoteId', 'retryAt', 'attempts'],
   ComposioConnection: [
     'serverId',
     'toolkit',
@@ -967,6 +970,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
 
 /** PRD §3 enums, name → exact members in declaration order. */
 const EXPECTED_ENUMS: Record<string, readonly string[]> = {
+  ComposioDeletionKind: ['ACCOUNT', 'SESSION'],
   BotStatus: ['IDLE', 'THINKING', 'ACTING', 'AWAITING_APPROVAL', 'ERROR'],
   MessageAuthor: ['USER', 'BOT', 'SYSTEM', 'TOOL'],
   // D-159 §3.5, D-165: the library's RunStatus.

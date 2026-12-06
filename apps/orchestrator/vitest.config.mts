@@ -49,6 +49,7 @@ export default defineConfig({
       // reaper suite sets its own explicit values per case.
       ARTIFACT_REAP_INTERVAL_MS: '0',
       ARTIFACT_REAP_ON_BOOT: 'false',
+      ACCOUNT_CLEANUP_INTERVAL_MS: '0',
       ARTIFACT_MAX_TOTAL_MB: '1000000',
       ARTIFACT_MIN_FREE_MB: '0',
       // Request budgets are per process and per route: a suite that drives one
