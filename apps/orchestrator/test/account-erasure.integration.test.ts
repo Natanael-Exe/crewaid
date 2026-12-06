@@ -276,36 +276,58 @@ describe.skipIf(!process.env['DATABASE_URL'])('Account erasure', () => {
       await prisma.userSettings.deleteMany({ where: { userId: other.userId } });
     }
 
-    composioPort.deleteSession.mockImplementationOnce(async () => {
+    let sessionVerified = false;
+    let failAccountAttempts = 1;
+    composioPort.deleteSession.mockImplementation(async (id) => {
+      if (id !== linked.sessionId) return;
       expect(await prisma.user.count({ where: { id: owner.userId } })).toBe(0);
       expect(await prisma.composioConnection.count({ where: { serverId: linked.serverId } })).toBe(
         0,
       );
+      sessionVerified = true;
     });
-    composioPort.deleteAccount.mockRejectedValueOnce(new Error('Provider unavailable'));
-    const response = await erase().expect(204);
-    expect(response.headers['set-cookie']).toEqual(
-      expect.arrayContaining([expect.stringMatching(/session_token=.*Max-Age=0/i)]),
-    );
-    await expect
-      .poll(async () => {
-        const row = await prisma.composioDeletion.findUnique({
-          where: { kind_remoteId: { kind: 'ACCOUNT', remoteId: linked.accountId } },
-        });
-        return row !== null && row.attempts === 1 && row.retryAt.getTime() > Date.now();
-      })
-      .toBe(true);
-    expect(await prisma.composioDeletion.count({ where: { remoteId: linked.sessionId } })).toBe(0);
+    composioPort.deleteAccount.mockImplementation(async (id) => {
+      if (id === linked.accountId && failAccountAttempts > 0) {
+        failAccountAttempts -= 1;
+        throw new Error('Provider unavailable');
+      }
+      composioPort.accounts.delete(id);
+    });
+    try {
+      const response = await erase().expect(204);
+      expect(response.headers['set-cookie']).toEqual(
+        expect.arrayContaining([expect.stringMatching(/session_token=.*Max-Age=0/i)]),
+      );
+      await expect
+        .poll(async () => {
+          const row = await prisma.composioDeletion.findUnique({
+            where: { kind_remoteId: { kind: 'ACCOUNT', remoteId: linked.accountId } },
+          });
+          return row !== null && row.attempts === 1 && row.retryAt.getTime() > Date.now();
+        })
+        .toBe(true);
+      expect(sessionVerified).toBe(true);
+      expect(await prisma.composioDeletion.count({ where: { remoteId: linked.sessionId } })).toBe(
+        0,
+      );
 
-    // Exhausting attempts drops the stuck row instead of looping forever.
-    await prisma.composioDeletion.updateMany({
-      where: { remoteId: linked.accountId },
-      data: { retryAt: new Date(0), attempts: OUTBOX_MAX_ATTEMPTS - 1 },
-    });
-    composioPort.deleteAccount.mockRejectedValueOnce(new Error('Still failing'));
-    await composio.sweepAccountCleanup();
-    expect(await prisma.composioDeletion.count({ where: { remoteId: linked.accountId } })).toBe(0);
-    expect(composioPort.deleteAccount).toHaveBeenCalledWith(linked.accountId, expect.anything());
+      // Exhausting attempts drops the stuck row instead of looping forever.
+      await prisma.composioDeletion.updateMany({
+        where: { remoteId: linked.accountId },
+        data: { retryAt: new Date(0), attempts: OUTBOX_MAX_ATTEMPTS - 1 },
+      });
+      failAccountAttempts = 1;
+      await composio.sweepAccountCleanup();
+      expect(await prisma.composioDeletion.count({ where: { remoteId: linked.accountId } })).toBe(
+        0,
+      );
+      expect(composioPort.deleteAccount).toHaveBeenCalledWith(linked.accountId, expect.anything());
+    } finally {
+      composioPort.deleteSession.mockImplementation(async () => undefined);
+      composioPort.deleteAccount.mockImplementation(async (id) => {
+        composioPort.accounts.delete(id);
+      });
+    }
   });
 
   it.each(['reset', 'delete'] as const)(
