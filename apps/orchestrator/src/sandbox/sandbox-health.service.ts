@@ -133,52 +133,6 @@ export class SandboxHealthService implements OnApplicationBootstrap, OnModuleDes
     }
   }
 
-  /**
-   * Read-only snapshot for `GET /health`.
-   *
-   * The sweep WRITES state; this does not. It answers the same question the
-   * poll asks — "is this sandbox serving right now" — without touching the
-   * lock discipline described above: no state writes, no frames, no lease
-   * traffic. `healthy` means "declared RUNNING and its bridge answers this
-   * instant"; every other state answers false WITHOUT a probe, because a
-   * stopped sandbox is not sick — it is stopped, and the state next to it is
-   * what says so.
-   */
-  async snapshot(
-    userId: string,
-  ): Promise<{ botId: string; state: SandboxState; healthy: boolean }[]> {
-    // One machine can carry several bots, and the caller's report is
-    // read per bot. Fanning the machine's answer out across its tenants keeps
-    // the same probe result appearing more than once — true, and less
-    // misleading than reporting a machine under one arbitrary tenant.
-    const rows = await this.prisma.sandbox.findMany({
-      where: { userId },
-      orderBy: { id: 'asc' },
-      include: { bots: { select: { id: true }, orderBy: { id: 'asc' } } },
-    });
-    const probed = await Promise.all(
-      rows.map(async (row) => {
-        if (row.state !== 'RUNNING') return { row, healthy: false };
-        try {
-          const health = await this.provider.checkHealth({
-            sessionId: row.sessionId ?? row.id,
-          });
-          return { row, healthy: health.ok };
-        } catch {
-          // `checkHealth` throws only when the daemon itself is unreachable.
-          // There is no sandbox state to protect on this path, so the honest
-          // answer to "is it serving" is no.
-          return { row, healthy: false };
-        }
-      }),
-    );
-    return probed
-      .flatMap(({ row, healthy }) =>
-        row.bots.map((bot) => ({ botId: bot.id, state: row.state, healthy })),
-      )
-      .sort((a, b) => a.botId.localeCompare(b.botId));
-  }
-
   private async reconcile(row: SandboxWithTenants): Promise<void> {
     // Falls back to the machine's id for the same reason `bringUp` does: a
     // container created before its session id was persisted still answers to

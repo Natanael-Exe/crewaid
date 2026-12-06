@@ -85,7 +85,7 @@ It refuses to boot without `CREWAID_EDITION`, `BETTER_AUTH_SECRET` and
 `BETTER_AUTH_URL`, so misconfiguration fails here rather than at the first
 request. The Docker provider also requires `SANDBOX_SUPERVISOR_URL` and
 `SANDBOX_SUPERVISOR_SECRET`; the example URL is `http://127.0.0.1:7300`.
-`curl localhost:3000/health` reports Postgres, Redis, Docker and every sandbox.
+`curl localhost:3000/health` reports Postgres, Redis and Docker.
 
 ### 5. Open the desktop app, sign in, create a bot
 

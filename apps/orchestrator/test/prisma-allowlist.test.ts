@@ -4618,15 +4618,6 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'userId',
   },
   {
-    file: 'apps/orchestrator/src/sandbox/sandbox-health.service.ts',
-    scope: 'SandboxHealthService.snapshot',
-    receiver: 'prisma',
-    model: 'sandbox',
-    operation: 'findMany',
-    policy: 'scoped',
-    ownershipToken: 'userId',
-  },
-  {
     file: 'apps/orchestrator/src/sandbox/sandbox-lease.service.ts',
     scope: 'SandboxLeaseService.extend',
     receiver: 'prisma',

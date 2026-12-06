@@ -23,7 +23,7 @@ import { collectControllers, routeKey, routesOf } from './route-coverage-walker.
  */
 const PUBLIC_ROUTES: Readonly<Record<string, string>> = {
   'GET /health':
-    'Liveness and readiness for probes. Lists sandboxes only for a session the request happens to carry; anonymous, the list is empty.',
+    'Public liveness and dependency readiness for probes. Never consults credentials and never lists user or sandbox data.',
   'GET /mcp/oauth/callback':
     'The provider redirects a browser here. The single-use `state` names one McpOAuthFlow row that only a signed-in connect created, and the callback deletes it as it reads it.',
   'POST /channels/telegram/manager/webhook':

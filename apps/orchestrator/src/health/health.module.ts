@@ -5,11 +5,10 @@ import { HealthController } from './health.controller.js';
 import { HealthService } from './health.service.js';
 
 /**
- * The REST/§4.4 health surface.
+ * The REST health surface.
  *
- * SandboxModule supplies both the provider token and SandboxHealthService —
- * the same instances the lifecycle runs on, not a second Docker client that
- * could disagree with them about which container a session id names.
+ * SandboxModule supplies the provider token — the same instance the lifecycle
+ * runs on, not a second Docker client that could disagree with it.
  * PrismaService is global (PrismaModule).
  */
 @Module({
