@@ -41,6 +41,7 @@ import { WebhooksModule } from './webhooks/webhooks.module.js';
 import { VoiceConfigModule } from './voice/voice-config.module.js';
 import { VoiceModule } from './voice/voice.module.js';
 import { TelegramModule } from './telegram/telegram.module.js';
+import { AccountModule } from './account/account.module.js';
 
 /**
  * Where the auth tree mounts, RELATIVE to the global prefix Nest adds back.
@@ -101,6 +102,7 @@ if (!AUTH_BASE_PATH.startsWith(`${API_PREFIX}/`)) {
     GroupsModule,
     ChatDeliveryModule,
     TelegramModule,
+    AccountModule,
     WorkModule,
     TaskStartModule,
     WorkToolsModule,

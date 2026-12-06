@@ -36,5 +36,6 @@ import { TelegramController } from './telegram.controller.js';
     TelegramMessagingService,
     TelegramQueueService,
   ],
+  exports: [TelegramAccountsService],
 })
 export class TelegramModule {}

@@ -300,25 +300,41 @@ export class TelegramAccountsService {
   async disconnect(userId: string, connectionId?: string): Promise<void> {
     const removed = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
-      const connection = await tx.telegramConnection.findFirst({
-        where: { userId, ...(connectionId === undefined ? {} : { id: connectionId }) },
-      });
-      if (connection)
-        await tx.telegramConnection.deleteMany({ where: { id: connection.id, userId } });
-      let pending: TelegramPendingBot | null = null;
-      // A delayed /unlink from a former connection cannot cancel what came after it.
-      if (connectionId === undefined || connection) {
-        pending = await tx.telegramPendingBot.findUnique({ where: { userId } });
-        if (pending)
-          await tx.telegramPendingBot.deleteMany({
-            where: { telegramBotId: pending.telegramBotId, userId },
-          });
-        await tx.telegramLinkTicket.deleteMany({ where: { userId } });
-      }
-      return { connection, pending };
+      return this.removeAccountLinks(tx, userId, connectionId);
     });
-    if (removed.connection) await this.bots.retire(this.bots.connectionTarget(removed.connection));
-    if (removed.pending) await this.bots.retire(this.bots.pendingTarget(removed.pending));
+    await this.retireAccountLinks(removed);
+  }
+
+  /** The caller holds the account row lock while detaching its Telegram resources. */
+  async removeAccountLinks(tx: Prisma.TransactionClient, userId: string, connectionId?: string) {
+    const connection = await tx.telegramConnection.findFirst({
+      where: { userId, ...(connectionId === undefined ? {} : { id: connectionId }) },
+    });
+    if (connection) {
+      await tx.telegramConnection.deleteMany({ where: { id: connection.id, userId } });
+    }
+    let pending: TelegramPendingBot | null = null;
+    // A delayed /unlink from a former connection cannot cancel what came after it.
+    if (connectionId === undefined || connection) {
+      pending = await tx.telegramPendingBot.findUnique({ where: { userId } });
+      if (pending)
+        await tx.telegramPendingBot.deleteMany({
+          where: { telegramBotId: pending.telegramBotId, userId },
+        });
+      await tx.telegramLinkTicket.deleteMany({ where: { userId } });
+    }
+    return { connection, pending };
+  }
+
+  async retireAccountLinks({
+    connection,
+    pending,
+  }: {
+    connection: TelegramConnection | null;
+    pending: TelegramPendingBot | null;
+  }): Promise<void> {
+    if (connection) await this.bots.retire(this.bots.connectionTarget(connection));
+    if (pending) await this.bots.retire(this.bots.pendingTarget(pending));
   }
 
   /** The webhook verified the bot's secret before this identity lookup. */

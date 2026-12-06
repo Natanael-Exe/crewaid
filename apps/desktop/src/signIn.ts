@@ -192,11 +192,16 @@ export type SignInControllerOptions = {
   readonly onChanged?: (status: AuthStatus) => void;
 };
 
+export type SignOutOptions = {
+  /** Skip the server `/sign-out` request when the session was already deleted (e.g. account erasure). */
+  readonly localOnly?: boolean;
+};
+
 export type SignInController = {
   readonly start: () => Promise<SignInResult>;
   readonly complete: (token: unknown) => Promise<AuthStatus>;
   readonly handleCallback: (url: unknown) => Promise<AuthStatus | null>;
-  readonly signOut: () => Promise<AuthStatus>;
+  readonly signOut: (options?: SignOutOptions) => Promise<AuthStatus>;
   readonly status: () => Promise<AuthStatus>;
 };
 
@@ -308,10 +313,10 @@ export function createSignInController(options: SignInControllerOptions): SignIn
      * regardless and the unreachable server keeps a row that expires on its
      * own.
      */
-    signOut: async () => {
+    signOut: async (signOutOptions?: SignOutOptions) => {
       const baseUrl = configuredBaseUrl(options.store);
       const token = storedToken(options.store);
-      if (baseUrl !== null && token !== null) {
+      if (signOutOptions?.localOnly !== true && baseUrl !== null && token !== null) {
         try {
           await doFetch(`${baseUrl}${AUTH_BASE_PATH}/sign-out`, {
             method: 'POST',
@@ -429,7 +434,18 @@ export function registerAuthIpc(options: RegisterAuthIpcOptions): void {
   const status = { unauthorized: IPC_UNAUTHORIZED, failed: IPC_FAILURE };
 
   register('crewaid:auth:status', () => options.controller.status(), status);
-  register('crewaid:auth:signOut', () => options.controller.signOut(), status);
+  register(
+    'crewaid:auth:signOut',
+    (value) =>
+      options.controller.signOut(
+        typeof value === 'object' &&
+          value !== null &&
+          (value as { localOnly?: unknown }).localOnly === true
+          ? { localOnly: true }
+          : undefined,
+      ),
+    status,
+  );
   register('crewaid:auth:complete', (value) => options.controller.complete(value), status);
   register('crewaid:auth:start', () => options.controller.start(), {
     unauthorized: START_UNAUTHORIZED,

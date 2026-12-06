@@ -3,11 +3,15 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  type OnModuleDestroy,
+  type OnModuleInit,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { JsonSchemaObjectSchema, type McpDirectoryEntry } from '@crewaid/shared';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { nextOutboxRetryAt, OutboxSweeper } from '../../common/outbox-sweeper.js';
 import { TurnEventBus } from '../../agent/turn-event.bus.js';
 import { pluginArgumentValidator } from '../../agent/policy/validate-arguments.js';
 import type { CallToolResult } from '../../mcp/mcp-connection.js';
@@ -41,9 +45,11 @@ const STRIKING_FAILURES: ReadonlySet<ComposioFailure['kind']> = new Set([
 ]);
 
 @Injectable()
-export class ComposioService {
+export class ComposioService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ComposioService.name);
   private readonly config = composioConfiguration();
   private port: ComposioPort | undefined;
+  private readonly cleanupSweeper = new OutboxSweeper(() => this.drainDeletions());
   private readonly polls = new Map<string, Promise<void>>();
   /** The vendor catalog, served stale when a listing fails. */
   private catalog: { entries: CatalogToolkit[]; fetchedAt: number } | null = null;
@@ -57,6 +63,62 @@ export class ComposioService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(TurnEventBus) private readonly events: TurnEventBus,
   ) {}
+
+  onModuleInit(): void {
+    if (this.config.apiKey) {
+      this.cleanupSweeper.start();
+    }
+  }
+
+  onModuleDestroy(): void {
+    this.cleanupSweeper.stop();
+  }
+
+  sweepAccountCleanup(): Promise<void> {
+    if (!this.config.apiKey && this.port === undefined) return Promise.resolve();
+    return this.cleanupSweeper.trigger();
+  }
+
+  private async drainDeletions(): Promise<void> {
+    if (!this.config.apiKey && this.port === undefined) return;
+    try {
+      const due = await this.prisma.composioDeletion.findMany({
+        where: { retryAt: { lte: new Date() } },
+        orderBy: [{ kind: 'desc' }, { retryAt: 'asc' }],
+        take: 100,
+      });
+      for (const { kind, remoteId, attempts } of due) {
+        try {
+          const sdk = this.sdk();
+          const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+          await this.deleteRemote(() =>
+            kind === 'SESSION'
+              ? sdk.deleteSession(remoteId, signal)
+              : sdk.deleteAccount(remoteId, signal),
+          );
+          await this.prisma.composioDeletion.deleteMany({ where: { kind, remoteId } });
+        } catch (error: unknown) {
+          const status = composioHttpStatus(error);
+          const permanent = status === 400 || status === 404 || status === 410;
+          const nextRetry = permanent ? null : nextOutboxRetryAt(attempts);
+          if (nextRetry === null) {
+            this.logger.error(
+              `Abandoning Composio cleanup for ${kind}:${remoteId} after ${attempts + 1} attempts: ${String(error)}`,
+            );
+            await this.prisma.composioDeletion.deleteMany({ where: { kind, remoteId } });
+          } else {
+            this.logger.warn(`Composio account cleanup will retry: ${String(error)}`);
+            await this.prisma.composioDeletion.updateMany({
+              where: { kind, remoteId },
+              data: { retryAt: nextRetry, attempts: { increment: 1 } },
+            });
+          }
+        }
+      }
+    } catch (error: unknown) {
+      this.logger.warn(`Composio account cleanup failed: ${String(error)}`);
+    }
+  }
 
   setPortForTests(port: ComposioPort): void {
     this.port = port;

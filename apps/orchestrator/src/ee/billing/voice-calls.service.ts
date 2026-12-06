@@ -97,7 +97,7 @@ export function relayPrompt(
 
 type CallRow = {
   readonly id: string;
-  readonly botId: string;
+  readonly botId: string | null;
   readonly provider: DbProviderKind;
   readonly conversationId: string | null;
   readonly reservedSeconds: number;
@@ -295,7 +295,7 @@ export class VoiceCallsService {
     now: Date = new Date(),
   ): Promise<VoiceCall> {
     const [call] = await this.rows(userId, { id: callId });
-    if (call === undefined) throw new NotFoundException();
+    if (call?.botId == null) throw new NotFoundException();
     if (
       body.conversationId !== undefined &&
       call.conversationId !== null &&
@@ -305,7 +305,7 @@ export class VoiceCallsService {
     }
 
     await this.prisma.voiceCall.updateMany({
-      where: { id: callId, userId },
+      where: { id: callId, userId, botId: call.botId },
       data: {
         ...(body.conversationId !== undefined &&
           call.conversationId === null && { conversationId: body.conversationId }),
@@ -313,9 +313,9 @@ export class VoiceCallsService {
       },
     });
     const [updated] = await this.rows(userId, { id: callId });
-    if (updated === undefined) throw new NotFoundException();
+    if (updated?.botId == null) throw new NotFoundException();
     const settled = updated.endedAt !== null ? await this.settle(userId, updated, now) : updated;
-    return toWire(settled);
+    return toWire(settled, updated.botId);
   }
 
   /** Settled seconds, plus unsettled calls at their elapsed time, for one period. */
@@ -412,10 +412,10 @@ export class VoiceCallsService {
   }
 }
 
-function toWire(row: CallRow): VoiceCall {
+function toWire(row: CallRow, botId: string): VoiceCall {
   return {
     id: row.id,
-    botId: row.botId,
+    botId,
     conversationId: row.conversationId,
     startedAt: row.startedAt.toISOString(),
     endedAt: row.endedAt?.toISOString() ?? null,

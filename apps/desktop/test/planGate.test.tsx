@@ -128,6 +128,8 @@ describe('D-156 — the gate, as it renders', () => {
     for (const html of [choose, problem]) {
       expect(html).toContain('window-drag');
       expect(html).toContain('Sign out');
+      expect(html).toContain('Delete account');
+      expect(html).not.toContain('Reset account');
       expect(html).toContain('ada@example.com');
     }
     expect(problem).toContain('Try again');

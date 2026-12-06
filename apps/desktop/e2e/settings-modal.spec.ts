@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { launchDesktop } from './launchDesktop';
-import { startStubAuthServer, type StubAuthServer } from './stubAuthServer';
+import { startStubAuthServer, STUB_USER, type StubAuthServer } from './stubAuthServer';
 
 /**
  * CC-14 — the account avatar opens Settings, and every pane renders.
@@ -30,6 +30,81 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await stubAuth?.close();
+});
+
+test('account actions require confirmation, reset the window, and sign out after deletion', async () => {
+  const profileDir = await mkdtemp(path.join(tmpdir(), 'crewaid-account-actions-'));
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop(profileDir);
+    const page = await app.firstWindow();
+    const saved = await page.evaluate<TokenStoreWriteResult, string>(
+      (baseUrl) =>
+        (window as unknown as { crewaid: CrewaidBridge }).crewaid.token.set({
+          orchestratorBaseUrl: baseUrl,
+          orchestratorToken: 'account-actions-token',
+        }),
+      stubAuth.baseUrl,
+    );
+    expect(saved.status).toBe('saved');
+    await page.reload();
+
+    const actions: Array<{ method: string; path: string; body: unknown }> = [];
+    let stale = true;
+    await page.route('**/api/v1/account**', async (route) => {
+      actions.push({
+        method: route.request().method(),
+        path: new URL(route.request().url()).pathname,
+        body: route.request().postDataJSON(),
+      });
+      await route.fulfill({ status: stale ? 403 : 204 });
+    });
+    const avatar = page.getByRole('button', { name: /account and settings/i });
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    const openGeneral = async () => {
+      await avatar.click();
+      await settings.getByRole('button', { name: 'General', exact: true }).click();
+    };
+
+    await openGeneral();
+    await settings.getByRole('button', { name: 'Reset account' }).click();
+    const reset = page.getByRole('dialog', { name: 'Reset account' });
+    const confirmReset = reset.getByRole('button', { name: 'Reset account' });
+    const confirmation = reset.getByLabel(/enter .* to confirm/i);
+    await expect(confirmReset).toBeDisabled();
+    await confirmation.fill('someone-else@example.com');
+    await expect(confirmReset).toBeDisabled();
+    await reset.getByRole('button', { name: 'Cancel' }).click();
+    await expect(reset).toBeHidden();
+    expect(actions).toEqual([]);
+    await settings.getByRole('button', { name: 'Reset account' }).click();
+    await expect(confirmation).toHaveValue('');
+    await confirmation.fill(STUB_USER.email);
+    await confirmReset.click();
+    await expect(reset.getByRole('alert')).toContainText('Sign in again');
+    await expect(reset.getByRole('button', { name: 'Sign in again' })).toBeEnabled();
+    await reset.getByRole('button', { name: 'Cancel' }).click();
+    stale = false;
+    await settings.getByRole('button', { name: 'Reset account' }).click();
+    await confirmation.fill(STUB_USER.email);
+    await Promise.all([page.waitForEvent('domcontentloaded'), confirmReset.click()]);
+    await expect(avatar).toBeVisible();
+
+    await openGeneral();
+    await settings.getByRole('button', { name: 'Delete account' }).click();
+    const deletion = page.getByRole('dialog', { name: 'Delete account' });
+    await deletion.getByLabel(/enter .* to confirm/i).fill(STUB_USER.email);
+    await deletion.getByRole('button', { name: 'Delete account' }).click();
+    await expect(avatar).toBeHidden();
+    expect(actions).toEqual([
+      { method: 'POST', path: '/api/v1/account/reset', body: { email: STUB_USER.email } },
+      { method: 'POST', path: '/api/v1/account/reset', body: { email: STUB_USER.email } },
+      { method: 'DELETE', path: '/api/v1/account', body: { email: STUB_USER.email } },
+    ]);
+  } finally {
+    await app?.close();
+    await rm(profileDir, { recursive: true, force: true });
+  }
 });
 
 test('the account avatar opens Settings, and each pane renders its own body', async () => {

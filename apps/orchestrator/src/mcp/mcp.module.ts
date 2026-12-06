@@ -57,6 +57,6 @@ import { McpTurnPluginsRegistrar } from './mcp-turn-plugins.registrar.js';
     BotPluginsService,
     McpTurnPluginsRegistrar,
   ],
-  exports: [McpServersService, BotPluginsService],
+  exports: [McpServersService, BotPluginsService, ComposioService],
 })
 export class McpModule {}

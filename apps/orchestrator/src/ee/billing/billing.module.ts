@@ -20,6 +20,8 @@ import { VoiceCallsService } from './voice-calls.service.js';
 import { BILLING_CONFIG, STRIPE_CLIENT } from './billing.tokens.js';
 import { createStripeClient } from './stripe-client.js';
 import { SandboxMeterService } from './sandbox-meter.service.js';
+import { BILLING_ACCOUNT_CLEANUP } from '../../account/account-cleanup.port.js';
+import { StripeCustomerDeletionService } from './stripe-customer-deletion.service.js';
 import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
 
 /**
@@ -62,6 +64,8 @@ export class BillingModule {
         { provide: VOICE_CONFIG, useValue: voice },
         { provide: STRIPE_CLIENT, useValue: createStripeClient(config) },
         BillingService,
+        StripeCustomerDeletionService,
+        { provide: BILLING_ACCOUNT_CLEANUP, useExisting: StripeCustomerDeletionService },
         SubscriptionSyncService,
         BillingComputePolicy,
         { provide: COMPUTE_POLICY, useExisting: BillingComputePolicy },
@@ -93,6 +97,7 @@ export class BillingModule {
       ],
       exports: [
         BillingService,
+        BILLING_ACCOUNT_CLEANUP,
         COMPUTE_POLICY,
         ...(config.openrouterKey === null ? [] : [INCLUDED_MODELS]),
         ...(speechOn ? [HOSTED_VOICE] : []),

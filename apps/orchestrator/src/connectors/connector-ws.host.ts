@@ -221,6 +221,21 @@ export class ConnectorWsHost implements OnModuleDestroy {
     return this.connections.size;
   }
 
+  /** Immediately disconnect every live local connector owned by `userId`. */
+  kickUser(userId: string, code = 4001, reason = 'Account erased'): number {
+    const connectorIds = new Set<string>();
+    for (const conn of this.connections.values()) {
+      if (conn.userId === userId) connectorIds.add(conn.connectorId);
+    }
+    for (const task of this.activeTasks.values()) {
+      if (task.userId === userId) connectorIds.add(task.connectorId);
+    }
+    for (const connectorId of connectorIds) {
+      this.kick(connectorId, code, reason);
+    }
+    return connectorIds.size;
+  }
+
   /** Immediately disconnect a connector (e.g. token rotation or revocation). */
   kick(connectorId: string, code = 4001, reason = 'Disconnected'): void {
     const conn = this.connections.get(connectorId);

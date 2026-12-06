@@ -9,6 +9,7 @@ import { systemBrowser } from '../bridge';
 import { WelcomeCrew } from '../bots/FirstBotWelcome';
 import { billingProblem, planActions, planOffers, planSummary } from '../settings/billingState';
 import { PlanOfferCard } from '../settings/PlanOfferCard';
+import { AccountActionButton } from '../settings/AccountActionButton';
 import { useAppEdition } from '../state/useAppEdition';
 import { GateFrame } from './GateFrame';
 import type { LaunchSession } from './LaunchGate';
@@ -153,7 +154,12 @@ function HostedPlanGate({
             >
               {t('launch.planGate.tryAgain')}
             </Button>
-            <SignedInAs email={session.user.email} onSignOut={session.signOut} className="mt-6" />
+            <SignedInAs
+              email={session.user.email}
+              userId={session.user.id}
+              onSignOut={session.signOut}
+              className="mt-6"
+            />
           </div>
         </GateFrame>
       );
@@ -162,6 +168,7 @@ function HostedPlanGate({
         <PlanGateView
           billing={state.billing}
           email={session.user.email}
+          userId={session.user.id}
           busy={busy}
           sentToStripe={sentToStripe}
           problem={problem}
@@ -177,6 +184,7 @@ function HostedPlanGate({
 export type PlanGateViewProps = {
   readonly billing: BillingResponse;
   readonly email: string;
+  readonly userId?: string;
   readonly busy: boolean;
   /** Stripe's page has been opened in the browser and the plan has not arrived yet. */
   readonly sentToStripe: boolean;
@@ -184,13 +192,14 @@ export type PlanGateViewProps = {
   readonly onChoose: (plan: PurchasablePlan) => void;
   readonly onManage: () => void;
   readonly onCheckAgain: () => void;
-  readonly onSignOut: () => void;
+  readonly onSignOut: (options?: { readonly localOnly?: boolean }) => void;
 };
 
 /** Presentational, so every plan state renders in a test without a server. */
 export function PlanGateView({
   billing,
   email,
+  userId,
   busy,
   sentToStripe,
   problem,
@@ -255,6 +264,7 @@ export function PlanGateView({
 
       <SignedInAs
         email={email}
+        userId={userId}
         onSignOut={onSignOut}
         className="mt-7 border-t border-separator pt-4"
       />
@@ -265,25 +275,38 @@ export function PlanGateView({
 /** The way out for someone who signed in with the wrong account, or is not ready to pay. */
 function SignedInAs({
   email,
+  userId,
   onSignOut,
   className,
 }: {
   readonly email: string;
-  readonly onSignOut: () => void;
+  readonly userId?: string | undefined;
+  readonly onSignOut: (options?: { readonly localOnly?: boolean }) => void;
   readonly className: string;
 }) {
   const t = useT();
   return (
-    <p className={`text-caption text-muted ${className}`}>
-      {t('launch.planGate.signedInAs', { email })}{' '}
-      <button
-        type="button"
-        onClick={onSignOut}
-        className="font-medium text-foreground underline-offset-2 hover:underline"
-      >
-        {t('launch.planGate.signOut')}
-      </button>
-    </p>
+    <div className={className}>
+      <p className="text-caption text-muted">
+        {t('launch.planGate.signedInAs', { email })}{' '}
+        <button
+          type="button"
+          onClick={() => onSignOut()}
+          className="font-medium text-foreground underline-offset-2 hover:underline"
+        >
+          {t('launch.planGate.signOut')}
+        </button>
+      </p>
+      <div className="mt-3 flex flex-wrap justify-center gap-2">
+        <AccountActionButton
+          action="delete"
+          email={email}
+          userId={userId}
+          cloud
+          onSignOut={onSignOut}
+        />
+      </div>
+    </div>
   );
 }
 

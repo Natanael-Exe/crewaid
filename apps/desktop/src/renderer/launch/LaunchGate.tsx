@@ -55,7 +55,7 @@ import { useT } from '../i18n/i18n';
  */
 export type LaunchSession = {
   readonly user: SignInUser;
-  readonly signOut: () => void;
+  readonly signOut: (options?: { readonly localOnly?: boolean }) => void;
 };
 
 export type LaunchGateProps = {
@@ -168,13 +168,16 @@ export function LaunchGate({
     [apply],
   );
 
-  const signOut = useCallback(async () => {
-    setProblem(null);
-    setBusy(true);
-    setShowPaste(false);
-    setCode('');
-    apply(await accountRef.current.signOut());
-  }, [apply]);
+  const signOut = useCallback(
+    async (options?: { readonly localOnly?: boolean }) => {
+      setProblem(null);
+      setBusy(true);
+      setShowPaste(false);
+      setCode('');
+      apply(await accountRef.current.signOut(options));
+    },
+    [apply],
+  );
 
   const submitAddress = useCallback(async () => {
     const issue = addressIssue(address);
@@ -202,7 +205,7 @@ export function LaunchGate({
   }, [address, probe, recheck, save]);
 
   if (isReady(state) && !editingAddress) {
-    return <>{children({ user: state.user, signOut: () => void signOut() })}</>;
+    return <>{children({ user: state.user, signOut: (options) => void signOut(options) })}</>;
   }
 
   const copy = launchCopy(state, edition);

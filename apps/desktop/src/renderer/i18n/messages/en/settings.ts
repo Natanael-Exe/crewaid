@@ -58,6 +58,27 @@ export const settings = {
   'settings.theme.night': 'Night',
   'settings.theme.system': 'System',
   'settings.account.title': 'Account',
+  'settings.account.data': 'Account data',
+  'settings.account.reset': 'Reset account',
+  'settings.account.delete': 'Delete account',
+  'settings.account.resetSummary': 'Erase your workspace and go through setup again.',
+  'settings.account.deleteSummary': 'Permanently remove your Crewaid account and workspace.',
+  'settings.account.actionScope':
+    'This permanently erases your bots, conversations, files, computers and snapshots, work, connections, and settings.',
+  'settings.account.resetCloud':
+    'You’ll keep your sign-in, subscription, and usage for the current billing period.',
+  'settings.account.resetLocal': 'You’ll stay signed in and return to the welcome screen.',
+  'settings.account.deleteCloud':
+    'Your sign-in will be removed, you’ll be signed out on every device, and any subscription will be canceled.',
+  'settings.account.deleteLocal':
+    'Your sign-in will be removed and you’ll be signed out on every device.',
+  'settings.account.confirmEmail': 'Enter {email} to confirm',
+  'settings.account.actionCancel': 'Cancel',
+  'settings.account.actionWorking': 'Erasing…',
+  'settings.account.actionUnavailable': 'This action is unavailable on your server.',
+  'settings.account.reauthenticate': 'Sign in again, then return here to confirm.',
+  'settings.account.signInAgain': 'Sign in again',
+  'settings.account.actionRetry': 'A computer is changing state. Try again in a moment.',
   'settings.account.signOut': 'Sign out',
   'settings.account.signIn': 'Sign in with browser',
   'settings.account.hideCode': 'Hide code entry',

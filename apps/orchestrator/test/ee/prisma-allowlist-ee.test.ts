@@ -20,6 +20,42 @@ import {
 
 const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   {
+    file: 'apps/orchestrator/src/ee/billing/stripe-customer-deletion.service.ts',
+    scope: 'StripeCustomerDeletionService.prepareAccountReset',
+    receiver: 'tx',
+    model: '$client',
+    operation: '$executeRaw',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/ee/billing/stripe-customer-deletion.service.ts',
+    scope: 'StripeCustomerDeletionService.prepareAccountDeletion',
+    receiver: 'tx',
+    model: 'user',
+    operation: 'findUnique',
+    policy: 'scoped',
+    ownershipToken: 'id: userId',
+  },
+  {
+    file: 'apps/orchestrator/src/ee/billing/stripe-customer-deletion.service.ts',
+    scope: 'StripeCustomerDeletionService.prepareAccountDeletion',
+    receiver: 'tx',
+    model: 'subscription',
+    operation: 'deleteMany',
+    policy: 'scoped',
+    ownershipToken: 'referenceId: userId',
+  },
+  {
+    file: 'apps/orchestrator/src/ee/billing/billing.service.ts',
+    scope: 'BillingService.customerFor',
+    receiver: 'prisma',
+    model: 'user',
+    operation: 'count',
+    policy: 'scoped',
+    ownershipToken: 'id: userId',
+  },
+  {
     file: 'apps/orchestrator/src/ee/billing/billing.service.ts',
     scope: 'BillingService.accountOf',
     receiver: 'prisma',
@@ -374,6 +410,65 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
 
 const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   {
+    file: 'apps/orchestrator/src/ee/billing/billing.service.ts',
+    scope: 'BillingService.customerFor',
+    receiver: 'prisma',
+    model: 'stripeCustomerDeletion',
+    operation: 'createMany',
+    policy: 'exempt',
+    reason: 'Queues the Stripe customer created by a checkout after that same account was erased.',
+  },
+  {
+    file: 'apps/orchestrator/src/ee/billing/subscription-sync.service.ts',
+    scope: 'SubscriptionSyncService.sync',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$transaction',
+    policy: 'exempt',
+    reason:
+      'Serializes the verified webhook update with erasure of the resolved Stripe customer owner.',
+  },
+  {
+    file: 'apps/orchestrator/src/ee/billing/subscription-sync.service.ts',
+    scope: 'SubscriptionSyncService.sync',
+    receiver: 'tx',
+    model: '$client',
+    operation: '$queryRaw',
+    policy: 'exempt',
+    reason: 'Locks the user found by Stripe customer ID so erasure cannot race the webhook upsert.',
+  },
+  {
+    file: 'apps/orchestrator/src/ee/billing/stripe-customer-deletion.service.ts',
+    scope: 'StripeCustomerDeletionService.prepareAccountDeletion',
+    receiver: 'tx',
+    model: 'stripeCustomerDeletion',
+    operation: 'createMany',
+    policy: 'exempt',
+    reason: 'Only queues the Stripe customer ID from the locked account being deleted.',
+  },
+  ...['findMany', 'deleteMany', 'updateMany'].map(
+    (operation): ExemptAllowlistEntry => ({
+      file: 'apps/orchestrator/src/ee/billing/stripe-customer-deletion.service.ts',
+      scope: 'StripeCustomerDeletionService.drain',
+      receiver: 'prisma',
+      model: 'stripeCustomerDeletion',
+      operation,
+      policy: 'exempt',
+      reason: 'Hosted worker processes opaque billing customer IDs queued by account erasure.',
+    }),
+  ),
+  {
+    file: 'apps/orchestrator/src/ee/billing/stripe-customer-deletion.service.ts',
+    scope: 'StripeCustomerDeletionService.drain',
+    receiver: 'prisma',
+    model: 'stripeCustomerDeletion',
+    operation: 'deleteMany',
+    occurrence: 2,
+    policy: 'exempt',
+    reason:
+      'Hosted worker abandons permanently failing billing customer cleanup after exhausting the retry budget.',
+  },
+  {
     file: 'apps/orchestrator/src/ee/billing/included-models.service.ts',
     scope: 'IncludedModelsService.provision',
     receiver: 'tx',
@@ -396,7 +491,7 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   {
     file: 'apps/orchestrator/src/ee/billing/subscription-sync.service.ts',
     scope: 'SubscriptionSyncService.sync',
-    receiver: 'prisma',
+    receiver: 'tx',
     model: 'subscription',
     operation: 'upsert',
     policy: 'exempt',

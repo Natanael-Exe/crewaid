@@ -1,4 +1,11 @@
-import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+  UnauthorizedException,
+} from '@nestjs/common';
 import type Stripe from 'stripe';
 import {
   BILLING_PLANS,
@@ -11,6 +18,7 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import type { BillingConfig } from './billing.config.js';
 import { BILLING_CONFIG, STRIPE_CLIENT } from './billing.tokens.js';
 import { entitlementFrom, trialEligible, type Entitlement } from './entitlement.js';
+import { StripeCustomerDeletionService } from './stripe-customer-deletion.service.js';
 
 /** The `code` a checkout refused because a plan is already in force carries. */
 export const BILLING_PLAN_ACTIVE_CODE = 'BILLING_PLAN_ACTIVE';
@@ -33,6 +41,9 @@ export class BillingService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(BILLING_CONFIG) private readonly config: BillingConfig,
     @Inject(STRIPE_CLIENT) private readonly stripe: Stripe,
+    @Optional()
+    @Inject(StripeCustomerDeletionService)
+    private readonly customerDeletion?: StripeCustomerDeletionService,
   ) {}
 
   /** What this account may use right now. The one read every limit goes through. */
@@ -394,10 +405,19 @@ export class BillingService {
       { email: user.email, name: user.name, metadata: { userId } },
       { idempotencyKey: `crewaid-customer-${userId}` },
     );
-    await this.prisma.user.updateMany({
+    const saved = await this.prisma.user.updateMany({
       where: { id: userId, stripeCustomerId: null },
       data: { stripeCustomerId: customer.id },
     });
+    if (saved.count === 0 && (await this.prisma.user.count({ where: { id: userId } })) === 0) {
+      // Account deletion won the race against checkout's first customer creation.
+      await this.prisma.stripeCustomerDeletion.createMany({
+        data: [{ customerId: customer.id }],
+        skipDuplicates: true,
+      });
+      void this.customerDeletion?.sweep();
+      throw new UnauthorizedException();
+    }
     return customer.id;
   }
 }

@@ -20,6 +20,7 @@ import { appInfo, authBridge, tokenStore, type AuthPort } from '../bridge';
 import { Segment } from '../components/ui';
 import { fetchServerVersion, serverIsOlder } from './serverVersion';
 import { AccountSection } from './AccountSection';
+import { AccountActionButton } from './AccountActionButton';
 import { signInProblem } from './accountState';
 import { addressIssue, addressVerdict } from '../launch/launchState';
 import { probeReachable } from '../launch/probeReachable';
@@ -212,15 +213,18 @@ export function GeneralPane({
     if (problem !== null) setAuthBusy(false);
   }, []);
 
-  const signOut = useCallback(async () => {
-    setAuthProblem(null);
-    setAuthBusy(true);
-    const status = await accountRef.current.signOut();
-    setAuthStatus(status);
-    setAuthBusy(false);
-    await reloadFromStore();
-    onSavedRef.current?.();
-  }, [reloadFromStore]);
+  const signOut = useCallback(
+    async (options?: { readonly localOnly?: boolean }) => {
+      setAuthProblem(null);
+      setAuthBusy(true);
+      const status = await accountRef.current.signOut(options);
+      setAuthStatus(status);
+      setAuthBusy(false);
+      await reloadFromStore();
+      onSavedRef.current?.();
+    },
+    [reloadFromStore],
+  );
 
   const useCode = useCallback(
     async (code: string) => {
@@ -388,6 +392,37 @@ export function GeneralPane({
         <SystemSection />
         <BotsSection />
       </div>
+
+      {authStatus.status === 'signed-in' ? (
+        <SettingsSection title={t('settings.account.data')}>
+          <SettingsRow
+            label={t('settings.account.reset')}
+            description={t('settings.account.resetSummary')}
+            control={
+              <AccountActionButton
+                action="reset"
+                email={authStatus.user.email}
+                userId={authStatus.user.id}
+                cloud={edition === 'cloud'}
+                onSignOut={(options) => void signOut(options)}
+              />
+            }
+          />
+          <SettingsRow
+            label={t('settings.account.delete')}
+            description={t('settings.account.deleteSummary')}
+            control={
+              <AccountActionButton
+                action="delete"
+                email={authStatus.user.email}
+                userId={authStatus.user.id}
+                cloud={edition === 'cloud'}
+                onSignOut={(options) => void signOut(options)}
+              />
+            }
+          />
+        </SettingsSection>
+      ) : null}
     </div>
   );
 }
