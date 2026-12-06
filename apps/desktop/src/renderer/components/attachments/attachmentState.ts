@@ -1,3 +1,9 @@
+import {
+  ATTACHMENT_MAX_BYTES,
+  ATTACHMENT_MIME_TYPES,
+  attachmentMimeType,
+  type TranscriptAttachment,
+} from '@crewaid/shared';
 import { normalizeApiFailure, type ApiFailure } from '../../api/apiError';
 import { t } from '../../i18n/i18n';
 
@@ -15,25 +21,6 @@ import { t } from '../../i18n/i18n';
  * along for logs (never rendered).
  */
 
-// Server limits, mirrored for fast-fail (server stays source of truth)
-
-/** AttachmentsService.MAX_BYTES at the PR #9 head. */
-export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-
-/** AttachmentsService.ALLOWED_MIME at the PR #9 head. */
-export const ALLOWED_MIME = new Set([
-  'text/plain',
-  'text/csv',
-  'text/markdown',
-  'application/json',
-  'application/pdf',
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-  'application/zip',
-]);
-
 // Normalized errors
 
 /**
@@ -41,7 +28,8 @@ export const ALLOWED_MIME = new Set([
  * fences; 400/413 are the upload guards; the rest are transport-level.
  */
 export type AttachmentErrorCode =
-  | 'INVALID_FILE' // 400: empty / no content / unsupported MIME
+  | 'INVALID_FILE' // 400: empty / malformed content
+  | 'UNSUPPORTED_MEDIA_TYPE' // 415
   | 'TOO_LARGE' // 413
   | 'STORAGE_FULL' // 507: the account's file storage is full
   | 'NOT_FOUND' // 404: unknown or foreign id (non-leaking by design)
@@ -73,6 +61,12 @@ export function toAttachmentError(failure: ApiFailure): AttachmentError {
       return {
         code: 'INVALID_FILE',
         message: t('attachments.error.rejected'),
+        detail: failure.detail,
+      };
+    case 'UNSUPPORTED_MEDIA_TYPE':
+      return {
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        message: t('attachments.error.unsupported'),
         detail: failure.detail,
       };
     case 'TOO_LARGE':
@@ -125,19 +119,23 @@ export function normalizeAttachmentError(
 }
 
 /** Pre-flight the same guards the server enforces, so obvious failures never leave the client. */
-export function validateFile(file: { size: number; type: string }): AttachmentError | null {
+export function validateFile(file: Pick<File, 'name' | 'size' | 'type'>): AttachmentError | null {
   if (file.size <= 0) {
     return { code: 'INVALID_FILE', message: t('attachments.error.empty') };
   }
-  if (file.size > MAX_UPLOAD_BYTES) {
+  if (file.size > ATTACHMENT_MAX_BYTES) {
     return { code: 'TOO_LARGE', message: t('attachments.error.tooLarge') };
   }
-  // Browsers synthesize '' for unknown extensions — let the server make the
-  // final call on those rather than blocking a legitimate file locally.
-  if (file.type !== '' && !ALLOWED_MIME.has(file.type)) {
-    return { code: 'INVALID_FILE', message: t('attachments.error.unsupported') };
+  if (!ATTACHMENT_MIME_TYPES.has(attachmentMimeType(file.type, file.name))) {
+    return { code: 'UNSUPPORTED_MEDIA_TYPE', message: t('attachments.error.unsupported') };
   }
   return null;
+}
+
+export function pastedTextAttachment(text: string): File | null {
+  if (text.length <= 3_000 || text.trim() === '') return null;
+  // ASCII filename survives server filename sanitization identically across all locales.
+  return new File([text], 'pasted-text.txt', { type: 'text/plain' });
 }
 
 // Pending-attachment state machine
@@ -155,6 +153,8 @@ export interface PendingAttachment {
   file: File;
   /** Server-assigned id once ready. */
   remoteId?: string | undefined;
+  /** Server-stored attachment metadata once uploaded, for immediate display on send. */
+  uploaded?: TranscriptAttachment | undefined;
   status: 'queued' | 'uploading' | 'ready' | 'error';
   error?: AttachmentError | undefined;
 }
@@ -169,7 +169,7 @@ export function pendingStatus(
   list: PendingMap,
   localId: string,
   status: PendingAttachment['status'],
-  fields?: Partial<Pick<PendingAttachment, 'remoteId' | 'error'>>,
+  fields?: Partial<Pick<PendingAttachment, 'remoteId' | 'uploaded' | 'error'>>,
 ): PendingMap {
   const current = list[localId];
   if (!current) return list;
@@ -187,6 +187,64 @@ export function claimableIds(list: PendingMap): string[] {
   return Object.values(list)
     .filter((p) => p.status === 'ready' && typeof p.remoteId === 'string')
     .map((p) => p.remoteId as string);
+}
+
+/** Transcript display metadata for already-uploaded chips being claimed by a send or queued draft. */
+export function claimableAttachments(
+  list: PendingMap,
+  ids: readonly string[],
+): TranscriptAttachment[] {
+  if (ids.length === 0) return [];
+  const byRemoteId = new Map<string, PendingAttachment>();
+  for (const item of Object.values(list)) {
+    if (item.status === 'ready' && typeof item.remoteId === 'string') {
+      byRemoteId.set(item.remoteId, item);
+    }
+  }
+  const out: TranscriptAttachment[] = [];
+  for (const id of ids) {
+    const item = byRemoteId.get(id);
+    if (item === undefined) continue;
+    out.push(
+      item.uploaded ?? {
+        id,
+        filename: item.file.name,
+        mimeType: attachmentMimeType(item.file.type, item.file.name),
+        sizeBytes: item.file.size,
+        kind: 'FILE',
+        durationMs: null,
+      },
+    );
+  }
+  return out;
+}
+
+/** Partition staged chips into those claimed by a send and those staying in the composer. */
+export function extractClaimedPending(
+  list: PendingMap,
+  claimedIds: readonly string[],
+): { readonly remaining: PendingMap; readonly claimed: PendingAttachment[] } {
+  if (claimedIds.length === 0) return { remaining: list, claimed: [] };
+  const claimedSet = new Set(claimedIds);
+  let remaining = list;
+  const claimed: PendingAttachment[] = [];
+  for (const item of Object.values(list)) {
+    if (item.remoteId !== undefined && claimedSet.has(item.remoteId)) {
+      claimed.push(item);
+      remaining = pendingRemoved(remaining, item.localId);
+    }
+  }
+  return { remaining, claimed };
+}
+
+/** Put claimed chips back into the composer when message admission fails. */
+export function restorePending(list: PendingMap, items: readonly PendingAttachment[]): PendingMap {
+  if (items.length === 0) return list;
+  let next = list;
+  for (const item of items) {
+    if (next[item.localId] === undefined) next = pendingAdded(next, item);
+  }
+  return next;
 }
 
 // Chip/card tone mapping (PO acceptance note, )

@@ -542,8 +542,8 @@ describe('PR 1.2b — batched model attachment hydration', () => {
       {
         id: 'a4',
         messageId: 'm3',
-        filename: 'notes.pdf',
-        mimeType: 'application/pdf',
+        filename: 'notes.zip',
+        mimeType: 'application/zip',
         kind: 'FILE',
         storageKey: 'k4',
       },
@@ -561,7 +561,7 @@ describe('PR 1.2b — batched model attachment hydration', () => {
     const loaded = await loader(request, ['m1', 'm2', 'm3'], true);
 
     expect(findMany).toHaveBeenCalledTimes(1);
-    // Only the 2 newest images (k2 and k3) were read from object storage; k1 and notes.pdf were not.
+    // Only the two newest images (k2 and k3) were read from object storage.
     expect(get).toHaveBeenCalledTimes(2);
     expect(get).toHaveBeenCalledWith('k2');
     expect(get).toHaveBeenCalledWith('k3');
@@ -571,8 +571,8 @@ describe('PR 1.2b — batched model attachment hydration', () => {
     expect(loaded.get('m2')?.[0]?.data).toEqual(Buffer.from('bytes:k2'));
     expect(loaded.get('m3')?.[0]?.data).toEqual(Buffer.from('bytes:k3'));
     expect(loaded.get('m3')?.[1]).toEqual({
-      filename: 'notes.pdf',
-      mimeType: 'application/pdf',
+      filename: 'notes.zip',
+      mimeType: 'application/zip',
       kind: 'FILE',
     });
 

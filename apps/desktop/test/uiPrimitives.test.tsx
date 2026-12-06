@@ -13,7 +13,7 @@ import {
   ChatAttachment,
   ChatAttachmentGroup,
   ChatToolGroup,
-  clipboardImageFiles,
+  clipboardFiles,
   Command,
   ContextMenu,
   EmptyState,
@@ -265,10 +265,10 @@ describe('ChatAttachment', () => {
     expect(attachmentIcon(undefined, 'main.ts')).toBe(IconFileCode);
   });
 
-  it('extracts images from clipboard items first, falls back to files, and names unnamed pastes', () => {
+  it('extracts clipboard items first, falls back to files, and names unnamed pastes', () => {
     const unnamed = new File(['png'], '', { type: 'image/png', lastModified: 1_700_000_000_000 });
     const text = new File(['hello'], 'notes.txt', { type: 'text/plain' });
-    const fromItems = clipboardImageFiles({
+    const fromItems = clipboardFiles({
       clipboardData: {
         items: [
           { kind: 'string', type: 'text/plain', getAsFile: () => null },
@@ -282,11 +282,15 @@ describe('ChatAttachment', () => {
     expect(fromItems[0]?.lastModified).toBe(1_700_000_000_000);
 
     const svg = new File(['<svg/>'], '', { type: 'image/svg+xml' });
-    const fromFiles = clipboardImageFiles({
-      clipboardData: { items: [], files: [text, svg] },
+    const audio = new File(['opus'], '', { type: 'audio/webm;codecs=opus' });
+    const fromFiles = clipboardFiles({
+      clipboardData: { items: [], files: [text, svg, audio] },
     } as unknown as ClipboardEvent);
-    expect(fromFiles).toHaveLength(1);
-    expect(fromFiles[0]?.name).toBe('pasted-image-1.svg');
+    expect(fromFiles.map((file) => file.name)).toEqual([
+      'notes.txt',
+      'pasted-image-2.svg',
+      'pasted-file-3.webm',
+    ]);
   });
 });
 

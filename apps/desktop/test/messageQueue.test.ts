@@ -8,7 +8,9 @@ import {
   moveQueued,
   nextLocalId,
   queueOf,
+  readPersistedQueues,
   removeQueued,
+  writePersistedQueues,
   type MessageQueues,
 } from '../src/renderer/state/messageQueue';
 
@@ -49,6 +51,52 @@ describe('the message queue', () => {
     // and send-nothing, and the send gate refuses the second anyway.
     const queues = editQueued(withItems('a', 'b'), BOT, 'a', '   ');
     expect(queueOf(queues, BOT).map((item) => item.text)).toEqual(['b']);
+  });
+
+  it('keeps an attachment-bearing draft and normalizes whitespace-only edits to empty text', () => {
+    const queues = enqueue({}, BOT, {
+      localId: 'q-att',
+      text: 'check this',
+      attachmentIds: ['att-1'],
+    });
+    const updated = editQueued(queues, BOT, 'q-att', '   ');
+    expect(queueOf(updated, BOT)).toEqual([
+      { localId: 'q-att', text: '', attachmentIds: ['att-1'] },
+    ]);
+  });
+
+  it('persists and restores queued attachment display metadata across reloads', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+    };
+    const attachment = {
+      id: 'clx1a2b3c4d5e6f7g8h9i0j1',
+      filename: 'Natanael_Exe_Resume.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 57_000,
+      kind: 'FILE' as const,
+      durationMs: null,
+    };
+    const queues = enqueue({}, BOT, {
+      localId: 'q-pdf',
+      text: 'Still can’t see that?',
+      attachmentIds: [attachment.id],
+      attachments: [attachment],
+    });
+    writePersistedQueues(storage, 'crewaid.queued-messages', queues);
+    const restored = readPersistedQueues(storage, 'crewaid.queued-messages');
+    expect(queueOf(restored, BOT)).toEqual([
+      {
+        localId: 'q-pdf',
+        text: 'Still can’t see that?',
+        attachmentIds: [attachment.id],
+        attachments: [attachment],
+      },
+    ]);
   });
 
   it('removes by id, never by position', () => {

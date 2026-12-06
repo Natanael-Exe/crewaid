@@ -96,6 +96,46 @@ describe('the queue above the composer', () => {
     expect(html).toContain('draggable="true"');
   });
 
+  it('labels a queued attachment-only draft even when its text is whitespace', () => {
+    const html = composer({ queued: [{ localId: 'q1', text: '', attachmentIds: ['att-1'] }] });
+    expect(html).toContain('title="1 attachment"');
+    expect(html).toContain('aria-label="Edit &quot;1 attachment&quot;"');
+
+    const whitespace = composer({
+      queued: [{ localId: 'q2', text: '   ', attachmentIds: ['att-1', 'att-2'] }],
+    });
+    expect(whitespace).toContain('title="2 attachments"');
+    expect(whitespace).toContain('aria-label="Edit &quot;2 attachments&quot;"');
+  });
+
+  it('hides Retry for permanent file errors and keeps Retry for transient upload failures', () => {
+    const file = new File(['x'], 'bad.exe', { type: 'application/x-msdownload' });
+    const unsupported = composer({
+      pending: [
+        {
+          localId: 'p1',
+          file,
+          status: 'error',
+          error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'This file type is not supported.' },
+        },
+      ],
+    });
+    expect(unsupported).toContain('role="alert"');
+    expect(unsupported).not.toContain('>Retry<');
+
+    const network = composer({
+      pending: [
+        {
+          localId: 'p2',
+          file: new File(['x'], 'notes.txt', { type: 'text/plain' }),
+          status: 'error',
+          error: { code: 'NETWORK', message: 'Could not reach the server.' },
+        },
+      ],
+    });
+    expect(network).toContain('>Retry<');
+  });
+
   it('counts what is waiting, and says when a single one will go', () => {
     const one = render(
       <QueuedMessageList

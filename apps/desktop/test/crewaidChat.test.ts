@@ -170,6 +170,87 @@ describe('standalone AG-UI chat admission and one-reader delivery', () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
+  it('shows uploaded file attachments on the user bubble immediately while POST is in flight and keeps them through the run', async () => {
+    let resolvePost!: (response: Response) => void;
+    const fetchFn = vi.fn((_input: unknown, init?: RequestInit) => {
+      if (init?.method !== 'POST') return Promise.resolve(hydrate([]));
+      return new Promise<Response>((resolve) => {
+        resolvePost = resolve;
+      });
+    });
+    const { chat } = await client(fetchFn);
+    const pdf = {
+      id: 'clx1a2b3c4d5e6f7g8h9i0j1',
+      filename: 'Natanael_Exe_Resume.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 57_000,
+      kind: 'FILE' as const,
+      durationMs: null,
+    };
+
+    const sending = chat.sendMessage("Still can't see that?", {
+      body: { attachmentIds: [pdf.id] },
+      attachments: [pdf],
+    });
+    // Before the server even answers POST, the optimistic user bubble already shows the PDF card.
+    await until(() => chat.getSnapshot().messages.length === 1);
+    expect(toTranscriptMessage(chat.getSnapshot().messages[0]!, 'bot').attachments).toEqual([pdf]);
+
+    resolvePost(sse(events('run-pdf', 'Got your resume!')));
+    await sending;
+    await until(() => !chat.getSnapshot().sessionGenerating);
+
+    const userMessage = chat.getSnapshot().messages.find((m) => m.role === 'user');
+    expect(userMessage).toBeDefined();
+    expect(toTranscriptMessage(userMessage!, 'bot').attachments).toEqual([pdf]);
+  });
+
+  it('reconciles attachments from a stored message row onto an already-rendered user message', async () => {
+    const fetchFn = vi.fn(async (_input, init?: RequestInit) => {
+      if (init?.method !== 'POST') return hydrate([]);
+      return new Response(null, { status: 202 });
+    });
+    const { chat } = await client(fetchFn);
+    const pdf = {
+      id: 'clx1a2b3c4d5e6f7g8h9i0j2',
+      filename: 'Natanael_Exe_Resume.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 57_000,
+      kind: 'FILE' as const,
+      durationMs: null,
+    };
+
+    // Simulate a send whose optimistic message had no client-side attachment metadata yet.
+    const messageId = await chat.sendMessage("Still can't see that?", {
+      body: { attachmentIds: [pdf.id] },
+    });
+    expect(toTranscriptMessage(chat.getSnapshot().messages[0]!, 'bot').attachments).toBeUndefined();
+
+    // When `message.created` arrives from the server with the DB-claimed attachment, merge it in.
+    chat.appendStored({
+      id: messageId,
+      role: 'user',
+      content: "Still can't see that?",
+      metadata: {
+        tanstack: { createdAt: Date.now() },
+        crewaid: {
+          author: 'USER',
+          fromBotId: null,
+          runId: null,
+          sequence: 0,
+          stopReason: null,
+          taskId: null,
+          routineId: null,
+          chainId: null,
+          hopCount: 0,
+          startsTopic: false,
+          attachments: [pdf],
+        },
+      },
+    });
+    expect(toTranscriptMessage(chat.getSnapshot().messages[0]!, 'bot').attachments).toEqual([pdf]);
+  });
+
   it('replays an active run without duplicating its hydrated partial text', async () => {
     const { chat } = await client(
       vi.fn(async (input) =>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MIME_TYPES } from '@crewaid/shared';
 import {
   botSwitched,
   canSend,
@@ -8,15 +9,17 @@ import {
   type ComposerState,
 } from '../src/renderer/components/composer/composerState';
 import {
-  ALLOWED_MIME,
-  MAX_UPLOAD_BYTES,
   attachmentErrorTone,
+  claimableAttachments,
   claimableIds,
+  extractClaimedPending,
   hasInFlight,
   normalizeAttachmentError,
+  pastedTextAttachment,
   pendingAdded,
   pendingRemoved,
   pendingStatus,
+  restorePending,
   validateFile,
   type PendingAttachment,
   type PendingMap,
@@ -30,25 +33,55 @@ import {
 
 describe('validateFile (client pre-flight mirrors server guards)', () => {
   it('accepts every MIME on the server allowlist', () => {
-    for (const type of ALLOWED_MIME) {
-      expect(validateFile({ size: 10, type })).toBeNull();
+    for (const type of ATTACHMENT_MIME_TYPES) {
+      expect(validateFile({ name: 'test', size: 10, type })).toBeNull();
     }
   });
 
   it('rejects empty files before the network', () => {
-    expect(validateFile({ size: 0, type: 'text/plain' })?.code).toBe('INVALID_FILE');
+    expect(validateFile({ name: 'empty.txt', size: 0, type: 'text/plain' })?.code).toBe(
+      'INVALID_FILE',
+    );
   });
 
   it('rejects files over 25 MB before the network', () => {
-    expect(validateFile({ size: MAX_UPLOAD_BYTES + 1, type: 'image/png' })?.code).toBe('TOO_LARGE');
+    const image = { name: 'image.png', type: 'image/png' };
+    expect(validateFile({ ...image, size: ATTACHMENT_MAX_BYTES })).toBeNull();
+    expect(validateFile({ ...image, size: ATTACHMENT_MAX_BYTES + 1 })?.code).toBe('TOO_LARGE');
   });
 
   it('rejects non-allowlisted MIME types', () => {
-    expect(validateFile({ size: 10, type: 'application/x-msdownload' })?.code).toBe('INVALID_FILE');
+    expect(
+      validateFile({ name: 'test.exe', size: 10, type: 'application/x-msdownload' })?.code,
+    ).toBe('UNSUPPORTED_MEDIA_TYPE');
   });
 
-  it('lets the server decide unknown browser MIME (empty string)', () => {
-    expect(validateFile({ size: 10, type: '' })).toBeNull();
+  it('checks the extension when the browser has no MIME mapping', () => {
+    expect(validateFile({ name: 'notes.MD', size: 10, type: '' })).toBeNull();
+    expect(validateFile({ name: 'test.exe', size: 10, type: '' })?.code).toBe(
+      'UNSUPPORTED_MEDIA_TYPE',
+    );
+  });
+
+  it('accepts common browser MIME aliases for allowed file types', () => {
+    expect(validateFile({ name: 'notes.md', size: 10, type: 'text/x-markdown' })).toBeNull();
+    expect(
+      validateFile({ name: 'sales.csv', size: 10, type: 'application/vnd.ms-excel' }),
+    ).toBeNull();
+    expect(
+      validateFile({ name: 'legacy.xls', size: 10, type: 'application/vnd.ms-excel' })?.code,
+    ).toBe('UNSUPPORTED_MEDIA_TYPE');
+  });
+});
+
+describe('pasted text attachments', () => {
+  it('keeps a short paste inline and preserves the full long paste as UTF-8 text', async () => {
+    expect(pastedTextAttachment('a'.repeat(3_000))).toBeNull();
+    const paste = `  ${'é'.repeat(3_001)}\n`;
+    const file = pastedTextAttachment(paste);
+    expect(file?.name).toBe('pasted-text.txt');
+    expect(file?.type).toBe('text/plain');
+    expect(await file?.text()).toBe(paste);
   });
 });
 
@@ -62,6 +95,10 @@ describe('normalizeAttachmentError (status → normalized copy)', () => {
 
   it('413 → TOO_LARGE', () => {
     expect(normalizeAttachmentError(413).code).toBe('TOO_LARGE');
+  });
+
+  it('415 → UNSUPPORTED_MEDIA_TYPE with actionable copy', () => {
+    expect(normalizeAttachmentError(415).message).toBe('This file type is not supported.');
   });
 
   it('404 → NOT_FOUND (non-leaking: unknown ≡ foreign)', () => {
@@ -136,6 +173,38 @@ describe('pending attachment lifecycle', () => {
     let list: PendingMap = pendingAdded(pendingAdded({}, a), b);
     list = pendingRemoved(list, 'l1');
     expect(Object.keys(list)).toEqual(['l2']);
+  });
+
+  it('builds display metadata for ready uploads and moves/restores chips cleanly around send', () => {
+    const pdf = new File(['%PDF-1.4'], 'Natanael_Exe_Resume.pdf', { type: 'application/pdf' });
+    const uploaded = {
+      id: 'att_pdf',
+      filename: 'Natanael_Exe_Resume.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 57_000,
+      kind: 'FILE' as const,
+      durationMs: null,
+    };
+    const uploading: PendingAttachment = { localId: 'l1', file, status: 'uploading' };
+    const ready: PendingAttachment = {
+      localId: 'l2',
+      file: pdf,
+      status: 'ready',
+      remoteId: 'att_pdf',
+      uploaded,
+    };
+    const list: PendingMap = pendingAdded(pendingAdded({}, uploading), ready);
+
+    expect(claimableAttachments(list, ['att_pdf'])).toEqual([uploaded]);
+
+    const { remaining, claimed } = extractClaimedPending(list, ['att_pdf']);
+    expect(Object.keys(remaining)).toEqual(['l1']);
+    expect(claimed).toEqual([ready]);
+
+    // If send fails, the already-uploaded chip is restored beside any chips still uploading.
+    const restored = restorePending(remaining, claimed);
+    expect(Object.keys(restored).sort()).toEqual(['l1', 'l2']);
+    expect(restored['l2']?.uploaded).toEqual(uploaded);
   });
 });
 

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { D022_FILE_SIZE_BYTES, D022_MULTER_LIMITS } from '../src/attachments/d022-limits.js';
 import { signIn, signOutAndDelete } from './auth-fixture.js';
 
 /**
@@ -14,7 +15,13 @@ import { signIn, signOutAndDelete } from './auth-fixture.js';
  * 413, and a legitimate small upload must still 201.
  */
 const DATABASE_URL = process.env['DATABASE_URL'];
-const TWENTY_SIX_MIB = 26_214_400;
+const TWENTY_FIVE_MIB = 26_214_400;
+
+describe('D-022 Multer fileSize configuration', () => {
+  it('matches the inclusive 25 MiB public ceiling without adding an extra byte', () => {
+    expect(D022_MULTER_LIMITS.fileSize).toBe(D022_FILE_SIZE_BYTES);
+  });
+});
 
 describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-022 multipart limits', () => {
   let app: INestApplication;
@@ -63,8 +70,19 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-022 multip
     expect(res.body.sizeBytes).toBe(13);
   });
 
+  it('accepts a file of exactly 25 MiB (201)', async () => {
+    const exact = Buffer.alloc(TWENTY_FIVE_MIB, 0x61);
+    const res = await auth(
+      request(app.getHttpServer())
+        .post('/api/v1/attachments')
+        .attach('file', exact, { filename: 'exact.txt', contentType: 'text/plain' }),
+    );
+    expect(res.status).toBe(201);
+    expect(res.body.sizeBytes).toBe(TWENTY_FIVE_MIB);
+  });
+
   it('rejects a file over 25 MiB with 413', async () => {
-    const big = Buffer.alloc(TWENTY_SIX_MIB + 1, 0x61);
+    const big = Buffer.alloc(TWENTY_FIVE_MIB + 1, 0x61);
     const res = await auth(
       request(app.getHttpServer())
         .post('/api/v1/attachments')

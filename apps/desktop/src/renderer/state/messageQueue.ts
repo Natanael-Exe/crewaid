@@ -1,3 +1,5 @@
+import { TranscriptAttachmentSchema, type TranscriptAttachment } from '@crewaid/shared';
+
 /**
  * Messages typed while the bot is still working.
  *
@@ -21,8 +23,10 @@ export interface QueuedMessage {
    */
   readonly localId: string;
   readonly text: string;
-  /** Uploads claimed at enqueue time, sent with it. */
+  /** Staged uploads reserved for this draft and claimed when it is sent. */
   readonly attachmentIds: readonly string[];
+  /** Display metadata for the reserved uploads so the message renders them immediately when sent. */
+  readonly attachments?: readonly TranscriptAttachment[];
   /** Stable idempotency id sent as `Message.id` so reconnects/retries never duplicate sends. */
   readonly messageId?: string;
   /** Active run id observed when this message was queued, for target-scoped "Stop and send". */
@@ -59,26 +63,21 @@ export function removeQueued(queues: MessageQueues, botId: string, localId: stri
   return { ...queues, [botId]: queueOf(queues, botId).filter((item) => item.localId !== localId) };
 }
 
-/**
- * Edit in place, keeping the item's position.
- *
- * An empty edit REMOVES it: the operator cleared the text of something that
- * has not been sent, and the only two readings of that are "delete this" and
- * "send an empty message", which the send gate would refuse anyway.
- */
+/** Edit in place. Remove drafts that have neither text nor attachments. */
 export function editQueued(
   queues: MessageQueues,
   botId: string,
   localId: string,
   text: string,
 ): MessageQueues {
-  if (text.trim() === '') return removeQueued(queues, botId, localId);
+  const emptyText = text.trim() === '';
   return {
     ...queues,
-    [botId]: queueOf(queues, botId).map((item) => {
-      if (item.localId !== localId) return item;
+    [botId]: queueOf(queues, botId).flatMap((item) => {
+      if (item.localId !== localId) return [item];
+      if (emptyText && item.attachmentIds.length === 0) return [];
       const { notice: _cleared, ...rest } = item;
-      return { ...rest, text };
+      return [{ ...rest, text: emptyText ? '' : text }];
     }),
   };
 }
@@ -127,6 +126,12 @@ export function readPersistedQueues(storage: StorageLike | null, key: string): M
         const attachmentIds = Array.isArray(row['attachmentIds'])
           ? row['attachmentIds'].filter((id): id is string => typeof id === 'string')
           : [];
+        const attachments = Array.isArray(row['attachments'])
+          ? row['attachments'].flatMap((entry) => {
+              const parsedAttachment = TranscriptAttachmentSchema.safeParse(entry);
+              return parsedAttachment.success ? [parsedAttachment.data] : [];
+            })
+          : [];
         // A store written before ids were unique can hold the same id twice.
         const localId = seen.has(row['localId']) ? nextLocalId() : row['localId'];
         seen.add(localId);
@@ -134,6 +139,7 @@ export function readPersistedQueues(storage: StorageLike | null, key: string): M
           localId,
           text: row['text'],
           attachmentIds,
+          ...(attachments.length > 0 ? { attachments } : {}),
           ...(typeof row['messageId'] === 'string' ? { messageId: row['messageId'] } : {}),
           ...(typeof row['targetRunId'] === 'string' || row['targetRunId'] === null
             ? { targetRunId: row['targetRunId'] }

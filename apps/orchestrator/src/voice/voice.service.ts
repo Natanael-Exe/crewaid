@@ -10,16 +10,14 @@ import {
   PayloadTooLargeException,
 } from '@nestjs/common';
 import {
+  baseMimeType,
+  VOICE_MIME_TYPES,
   VOICE_ALLOWANCE_EXHAUSTED_CODE,
   type VoiceNoteResponse,
   type VoiceOption,
   type VoiceTranscriptionResponse,
 } from '@crewaid/shared';
-import {
-  AttachmentsService,
-  VOICE_MIME_TYPES,
-  baseMimeType,
-} from '../attachments/attachments.service.js';
+import { AttachmentsService } from '../attachments/attachments.service.js';
 import { CredentialService } from '../credentials/credential.service.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import {

@@ -95,6 +95,12 @@ function QueuedRow({
   const t = useT();
   const [editing, setEditing] = useState<string | null>(null);
   const [over, setOver] = useState(false);
+  const count = item.attachmentIds.length;
+  const description =
+    item.text.trim() ||
+    (count === 1
+      ? t('composer.queue.attachmentOne')
+      : t('composer.queue.attachmentMany', { count }));
 
   const commit = () => {
     if (editing !== null) onEdit(item.localId, editing);
@@ -144,8 +150,8 @@ function QueuedRow({
           {t('composer.queue.badge')}
         </span>
         {editing === null ? (
-          <span className="min-w-0 flex-1 truncate" title={item.text}>
-            {item.text}
+          <span className="min-w-0 flex-1 truncate" title={description}>
+            {description}
           </span>
         ) : (
           <Input
@@ -172,7 +178,7 @@ function QueuedRow({
               variant="secondary"
               data-stop-and-send
               isDisabled={interrupting}
-              aria-label={t('composer.queue.stopAndSendLabel', { text: item.text })}
+              aria-label={t('composer.queue.stopAndSendLabel', { text: description })}
               onPress={() => onSendNow(item.localId)}
               className="h-6 min-h-0 rounded-full px-2.5 text-micro font-medium"
             >
@@ -180,7 +186,7 @@ function QueuedRow({
             </Button>
           ) : (
             <IconButtonTooltip
-              label={t('composer.queue.sendNow', { text: item.text })}
+              label={t('composer.queue.sendNow', { text: description })}
               tooltip={t('composer.queue.sendNowHint')}
               placement="top"
               onPress={() => onSendNow(item.localId)}
@@ -190,7 +196,7 @@ function QueuedRow({
             </IconButtonTooltip>
           )}
           <IconButtonTooltip
-            label={t('composer.queue.edit', { text: item.text })}
+            label={t('composer.queue.edit', { text: description })}
             placement="top"
             onPress={() => setEditing(item.text)}
             className="size-7 rounded-full text-muted"
@@ -198,7 +204,7 @@ function QueuedRow({
             <IconPencil className="size-4" stroke={1.8} />
           </IconButtonTooltip>
           <IconButtonTooltip
-            label={t('composer.queue.remove', { text: item.text })}
+            label={t('composer.queue.remove', { text: description })}
             placement="top"
             onPress={() => onRemove(item.localId)}
             className="size-7 rounded-full text-muted"
