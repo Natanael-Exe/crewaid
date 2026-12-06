@@ -6,25 +6,59 @@ import type { AttachmentText } from './model-attachment-text.js';
 
 const MAX_PDF_PAGES = 100;
 
-async function readPage(page: PDFPageProxy, limit: number): Promise<string> {
+async function readPage(
+  page: PDFPageProxy,
+  limit: number,
+): Promise<{ readonly text: string; readonly truncated: boolean }> {
   // PDF.js types the stream without a chunk type, but its chunks use the
   // same items as getTextContent().
   type TextChunk = Pick<Awaited<ReturnType<PDFPageProxy['getTextContent']>>, 'items'>;
   const reader = (page.streamTextContent() as ReadableStream<TextChunk>).getReader();
   let text = '';
+  let pendingSep = '';
+  let finished = false;
+  let truncated = false;
   try {
-    while (text.length < limit) {
+    while (!truncated) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        finished = true;
+        break;
+      }
       for (const item of value.items) {
         if (!('str' in item)) continue;
-        text += item.str.slice(0, limit - text.length) + (item.hasEOL ? '\n' : ' ');
-        if (text.length >= limit) break;
+        if (item.str.trim() === '') {
+          if (text.length > 0) {
+            pendingSep = item.hasEOL ? '\n' : pendingSep || ' ';
+          }
+          continue;
+        }
+        const chunk = text.length === 0 ? item.str.trimStart() : item.str;
+        if (text.length >= limit) {
+          truncated = true;
+          break;
+        }
+        const combined = (text.length > 0 ? pendingSep : '') + chunk;
+        const remaining = limit - text.length;
+        if (combined.length > remaining) {
+          text += combined.slice(0, remaining);
+          if (combined.slice(remaining).trim() !== '') {
+            truncated = true;
+            break;
+          }
+        } else {
+          text += combined;
+        }
+        pendingSep = item.hasEOL ? '\n' : ' ';
       }
     }
-    return text.trim();
+    return {
+      text: text.trimEnd().replace(/[\uD800-\uDBFF]$/u, ''),
+      truncated,
+    };
   } finally {
-    await reader.cancel();
+    // PDF.js asserts cancel(reason) receives an Error instance when the stream is still open.
+    if (!finished) await reader.cancel(new Error('Reached attachment text limit'));
   }
 }
 
@@ -43,34 +77,34 @@ async function extract(bytes: Uint8Array, maxChars: number): Promise<AttachmentT
     const pages: string[] = [];
     let length = 0;
     let pagesWithoutText = 0;
+    let truncated = false;
     const pageLimit = Math.min(doc.numPages, MAX_PDF_PAGES);
     for (let number = 1; number <= pageLimit; number += 1) {
+      const prefix = pages.length > 0 ? '\n\n' : '';
+      const heading = `${prefix}## Page ${number}\n\n`;
+      const remaining = maxChars - length - heading.length;
+      if (remaining <= 0) {
+        truncated = true;
+        break;
+      }
       const page = await doc.getPage(number);
-      const heading = `## Page ${number}\n\n`;
-      const body = await readPage(page, maxChars + 1 - length - heading.length);
+      const { text: body, truncated: pageTruncated } = await readPage(page, remaining);
       page.cleanup();
       if (body === '') {
         pagesWithoutText += 1;
         continue;
       }
-      const markdown = `${heading}${body}\n\n`;
-      pages.push(markdown);
-      length += markdown.length;
-      if (length >= maxChars || maxChars - length <= heading.length) {
-        return {
-          text: pages
-            .join('')
-            .slice(0, maxChars)
-            .replace(/[\uD800-\uDBFF]$/u, '')
-            .trimEnd(),
-          truncated: length > maxChars || number < doc.numPages,
-          pagesWithoutText,
-        };
+      const section = `${heading}${body}`;
+      pages.push(section);
+      length += section.length;
+      if (pageTruncated) {
+        truncated = true;
+        break;
       }
     }
     return {
-      text: pages.join('').trimEnd(),
-      truncated: pageLimit < doc.numPages,
+      text: pages.join(''),
+      truncated: truncated || pageLimit < doc.numPages,
       pagesWithoutText,
     };
   } finally {

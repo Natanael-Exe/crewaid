@@ -3,6 +3,10 @@ import { Worker } from 'node:worker_threads';
 
 export const MAX_ATTACHMENT_TEXT_CHARS = 16_000;
 const PDF_EXTRACTION_TIMEOUT_MS = 8_000;
+const PDF_WORKER_URL = new URL(
+  import.meta.url.endsWith('.ts') ? './pdf-text-worker.ts' : './pdf-text-worker.js',
+  import.meta.url,
+);
 
 const TEXT_MIME_TYPES = new Set(['text/plain', 'text/markdown', 'text/csv', 'application/json']);
 
@@ -36,7 +40,7 @@ function limitText(text: string): AttachmentText {
 export async function extractPdfText(data: Uint8Array): Promise<AttachmentText> {
   // End parsing on timeout without blocking the orchestrator's event loop.
   const bytes = Uint8Array.from(data);
-  const worker = new Worker(new URL('./pdf-text-worker.js', import.meta.url), {
+  const worker = new Worker(PDF_WORKER_URL, {
     workerData: { bytes, maxChars: MAX_ATTACHMENT_TEXT_CHARS },
     transferList: [bytes.buffer],
     execArgv: [],
@@ -50,7 +54,8 @@ export async function extractPdfText(data: Uint8Array): Promise<AttachmentText> 
         PDF_EXTRACTION_TIMEOUT_MS,
       );
       worker.once('message', resolve);
-      worker.once('error', reject);
+      // Keep an error listener attached until termination so a late error cannot go uncaught.
+      worker.on('error', reject);
       worker.once('exit', () => reject(new Error('PDF worker exited before producing text')));
     });
   } finally {

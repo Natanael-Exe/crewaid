@@ -37,15 +37,29 @@ export const ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
   ...VOICE_MIME_TYPES,
 ]);
 
+const ATTACHMENT_MIME_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['text/x-markdown', 'text/markdown'],
+  ['application/x-zip-compressed', 'application/zip'],
+  ['audio/x-m4a', 'audio/mp4'],
+  ['audio/x-wav', 'audio/wav'],
+]);
+
 /** The declared media type without encoding parameters such as `codecs=opus`. */
 export function baseMimeType(type: string | undefined): string {
   return type?.split(';')[0]?.trim().toLowerCase() || 'application/octet-stream';
 }
 
-/** The browser may have no MIME mapping for files such as Markdown. */
+/**
+ * Resolve the canonical attachment MIME type from the browser-reported type
+ * and filename extension, normalizing common platform aliases without widening
+ * the allowlist.
+ */
 export function attachmentMimeType(type: string | undefined, filename: string | undefined): string {
-  const mimeType = baseMimeType(type);
-  if (mimeType !== 'application/octet-stream') return mimeType;
+  const raw = baseMimeType(type);
+  const mimeType = ATTACHMENT_MIME_ALIASES.get(raw) ?? raw;
   const extension = filename?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? '';
+  // Windows browsers with Excel installed often report `.csv` uploads as `application/vnd.ms-excel`.
+  if (mimeType === 'application/vnd.ms-excel' && extension === 'csv') return 'text/csv';
+  if (mimeType !== 'application/octet-stream') return mimeType;
   return ATTACHMENT_MIME_BY_EXTENSION.get(extension) ?? mimeType;
 }

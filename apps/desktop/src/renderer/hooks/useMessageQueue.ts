@@ -3,10 +3,13 @@ import type { TranscriptAttachment } from '@crewaid/shared';
 import { ApiRequestError, deleteAttachment, uploadAttachment, type ApiClient } from '../api';
 import type { ChatThreadView } from '../chat/ChatThread';
 import {
+  claimableAttachments,
+  extractClaimedPending,
   normalizeAttachmentError,
   pendingAdded,
   pendingRemoved,
   pendingStatus,
+  restorePending,
   toAttachmentError,
   validateFile,
   type PendingAttachment,
@@ -44,15 +47,7 @@ function queueStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
  * the pending tray is keyed by client-local ids.
  */
 function claimedRemoved(list: PendingMap, claimedIds: readonly string[]): PendingMap {
-  if (claimedIds.length === 0) return list;
-  const claimed = new Set(claimedIds);
-  let next = list;
-  for (const item of Object.values(list)) {
-    if (item.remoteId !== undefined && claimed.has(item.remoteId)) {
-      next = pendingRemoved(next, item.localId);
-    }
-  }
-  return next;
+  return extractClaimedPending(list, claimedIds).remaining;
 }
 
 export interface UseMessageQueueOptions {
@@ -101,6 +96,8 @@ export function useMessageQueue({
   selectedId,
 }: UseMessageQueueOptions): MessageQueueController {
   const [pending, setPending] = useState<PendingMap>({});
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
   // Held outside the chat reducer and persisted in sessionStorage so queued
   // messages and their target run survive bot switches and reconnects.
   const [queues, setQueues] = useState<MessageQueues>(() =>
@@ -134,16 +131,31 @@ export function useMessageQueue({
     (
       text: string,
       attachmentIds: readonly string[],
-      attachments?: readonly TranscriptAttachment[],
+      explicitAttachments?: readonly TranscriptAttachment[],
     ): Promise<string | null> => {
       const send = threadSend.current;
       // Only the mounted thread on screen has a live chat client.
       if (send === null) return Promise.resolve(null);
-      return send(text, attachmentIds, attachments).then((id) => {
-        // Remove only the claimed remote ids so chips still uploading stay visible.
-        if (id !== null) setPending((list) => claimedRemoved(list, [...attachmentIds]));
-        return id;
-      });
+      const currentPending = pendingRef.current;
+      const attachments =
+        explicitAttachments !== undefined
+          ? explicitAttachments
+          : claimableAttachments(currentPending, attachmentIds);
+      const { claimed } = extractClaimedPending(currentPending, attachmentIds);
+      // Move claimed chips out of the composer immediately so they transition
+      // directly into the optimistic user message instead of lingering during POST.
+      if (claimed.length > 0) {
+        setPending((list) => claimedRemoved(list, attachmentIds));
+      }
+      return send(text, attachmentIds, attachments.length > 0 ? attachments : undefined).then(
+        (id) => {
+          // Restore already-uploaded chips if admission failed so nothing disappears.
+          if (id === null && claimed.length > 0) {
+            setPending((list) => restorePending(list, claimed));
+          }
+          return id;
+        },
+      );
     },
     [],
   );
@@ -172,6 +184,7 @@ export function useMessageQueue({
         ? sendQueued({
             text: message.text,
             attachmentIds: message.attachmentIds,
+            ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
             messageId: message.messageId,
           }).then((result) => {
             if (result.kind === 'sent') {
@@ -180,7 +193,7 @@ export function useMessageQueue({
             }
             return false;
           })
-        : postMessage(message.text, message.attachmentIds);
+        : postMessage(message.text, message.attachmentIds, message.attachments);
     void attempt.then((sent) => {
       if (!sent) return;
       held.delete(botId);
@@ -199,6 +212,7 @@ export function useMessageQueue({
 
   const queueMessage = useCallback(
     (botId: string, text: string, attachmentIds: readonly string[]) => {
+      const attachments = claimableAttachments(pendingRef.current, attachmentIds);
       updateQueues(botId, (current) =>
         enqueue(current, botId, {
           localId: nextLocalId(),
@@ -206,6 +220,7 @@ export function useMessageQueue({
           targetRunId: botId === selectedId ? activeRunIdRef.current : null,
           text,
           attachmentIds,
+          ...(attachments.length > 0 ? { attachments } : {}),
         }),
       );
       setPending((list) => claimedRemoved(list, attachmentIds));
@@ -233,9 +248,16 @@ export function useMessageQueue({
 
   const removeQueuedMessage = useCallback(
     (botId: string, localId: string) => {
+      // Read before setState so StrictMode double-invocations cannot issue duplicate DELETEs.
+      const item = queueOf(queues, botId).find((row) => row.localId === localId);
+      if (item !== undefined) {
+        for (const id of item.attachmentIds) {
+          void deleteAttachment(client, id).catch(() => undefined);
+        }
+      }
       updateQueues(botId, (current) => removeQueued(current, botId, localId));
     },
-    [updateQueues],
+    [client, queues, updateQueues],
   );
 
   const sendQueuedNow = useCallback(
@@ -245,18 +267,18 @@ export function useMessageQueue({
       const sendQueued = threadSendQueued.current;
       if (sendQueued === null) {
         updateQueues(botId, (current) => removeQueued(current, botId, localId));
-        void postMessage(item.text, item.attachmentIds);
+        void postMessage(item.text, item.attachmentIds, item.attachments);
         return;
       }
-      const targetRunId =
-        threadGenerating
-          ? (item.targetRunId ?? activeRunIdRef.current ?? undefined)
-          : undefined;
+      const targetRunId = threadGenerating
+        ? (item.targetRunId ?? activeRunIdRef.current ?? undefined)
+        : undefined;
       setInterruptingId(localId);
       held.add(botId);
       void sendQueued({
         text: item.text,
         attachmentIds: item.attachmentIds,
+        ...(item.attachments === undefined ? {} : { attachments: item.attachments }),
         messageId: item.messageId,
         ...(targetRunId === undefined ? {} : { interruptRunId: targetRunId }),
       })
@@ -271,13 +293,7 @@ export function useMessageQueue({
             // Preserve the message, refresh its target run, and ask the user to retry.
             const nextRun = result.activeRunId ?? activeRunIdRef.current;
             setQueues((current) =>
-              setQueuedNotice(
-                current,
-                botId,
-                localId,
-                t('composer.queue.targetChanged'),
-                nextRun,
-              ),
+              setQueuedNotice(current, botId, localId, t('composer.queue.targetChanged'), nextRun),
             );
             return;
           }
@@ -317,7 +333,17 @@ export function useMessageQueue({
         setPending((list) => pendingStatus(list, localId, 'uploading'));
         uploadAttachment(client, file, controller.signal)
           .then((result) => {
-            setPending((list) => pendingStatus(list, localId, 'ready', { remoteId: result.id }));
+            const uploaded: TranscriptAttachment = {
+              id: result.id,
+              filename: result.filename,
+              mimeType: result.mimeType,
+              sizeBytes: result.sizeBytes,
+              kind: 'FILE',
+              durationMs: null,
+            };
+            setPending((list) =>
+              pendingStatus(list, localId, 'ready', { remoteId: result.id, uploaded }),
+            );
           })
           .catch((error: unknown) => {
             const normalized =

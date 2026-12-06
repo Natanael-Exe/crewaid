@@ -282,10 +282,15 @@ describe('ChatAttachment', () => {
     expect(fromItems[0]?.lastModified).toBe(1_700_000_000_000);
 
     const svg = new File(['<svg/>'], '', { type: 'image/svg+xml' });
+    const audio = new File(['opus'], '', { type: 'audio/webm;codecs=opus' });
     const fromFiles = clipboardFiles({
-      clipboardData: { items: [], files: [text, svg] },
+      clipboardData: { items: [], files: [text, svg, audio] },
     } as unknown as ClipboardEvent);
-    expect(fromFiles.map((file) => file.name)).toEqual(['notes.txt', 'pasted-image-2.svg']);
+    expect(fromFiles.map((file) => file.name)).toEqual([
+      'notes.txt',
+      'pasted-image-2.svg',
+      'pasted-file-3.webm',
+    ]);
   });
 });
 

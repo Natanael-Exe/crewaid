@@ -10,13 +10,16 @@ import {
 } from '../src/renderer/components/composer/composerState';
 import {
   attachmentErrorTone,
+  claimableAttachments,
   claimableIds,
+  extractClaimedPending,
   hasInFlight,
   normalizeAttachmentError,
   pastedTextAttachment,
   pendingAdded,
   pendingRemoved,
   pendingStatus,
+  restorePending,
   validateFile,
   type PendingAttachment,
   type PendingMap,
@@ -59,6 +62,16 @@ describe('validateFile (client pre-flight mirrors server guards)', () => {
       'UNSUPPORTED_MEDIA_TYPE',
     );
   });
+
+  it('accepts common browser MIME aliases for allowed file types', () => {
+    expect(validateFile({ name: 'notes.md', size: 10, type: 'text/x-markdown' })).toBeNull();
+    expect(
+      validateFile({ name: 'sales.csv', size: 10, type: 'application/vnd.ms-excel' }),
+    ).toBeNull();
+    expect(
+      validateFile({ name: 'legacy.xls', size: 10, type: 'application/vnd.ms-excel' })?.code,
+    ).toBe('UNSUPPORTED_MEDIA_TYPE');
+  });
 });
 
 describe('pasted text attachments', () => {
@@ -66,7 +79,7 @@ describe('pasted text attachments', () => {
     expect(pastedTextAttachment('a'.repeat(3_000))).toBeNull();
     const paste = `  ${'é'.repeat(3_001)}\n`;
     const file = pastedTextAttachment(paste);
-    expect(file?.name).toBe('Pasted text.txt');
+    expect(file?.name).toBe('pasted-text.txt');
     expect(file?.type).toBe('text/plain');
     expect(await file?.text()).toBe(paste);
   });
@@ -160,6 +173,38 @@ describe('pending attachment lifecycle', () => {
     let list: PendingMap = pendingAdded(pendingAdded({}, a), b);
     list = pendingRemoved(list, 'l1');
     expect(Object.keys(list)).toEqual(['l2']);
+  });
+
+  it('builds display metadata for ready uploads and moves/restores chips cleanly around send', () => {
+    const pdf = new File(['%PDF-1.4'], 'Natanael_Exe_Resume.pdf', { type: 'application/pdf' });
+    const uploaded = {
+      id: 'att_pdf',
+      filename: 'Natanael_Exe_Resume.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 57_000,
+      kind: 'FILE' as const,
+      durationMs: null,
+    };
+    const uploading: PendingAttachment = { localId: 'l1', file, status: 'uploading' };
+    const ready: PendingAttachment = {
+      localId: 'l2',
+      file: pdf,
+      status: 'ready',
+      remoteId: 'att_pdf',
+      uploaded,
+    };
+    const list: PendingMap = pendingAdded(pendingAdded({}, uploading), ready);
+
+    expect(claimableAttachments(list, ['att_pdf'])).toEqual([uploaded]);
+
+    const { remaining, claimed } = extractClaimedPending(list, ['att_pdf']);
+    expect(Object.keys(remaining)).toEqual(['l1']);
+    expect(claimed).toEqual([ready]);
+
+    // If send fails, the already-uploaded chip is restored beside any chips still uploading.
+    const restored = restorePending(remaining, claimed);
+    expect(Object.keys(restored).sort()).toEqual(['l1', 'l2']);
+    expect(restored['l2']?.uploaded).toEqual(uploaded);
   });
 });
 

@@ -79,6 +79,7 @@ export type ChatThreadView = {
   readonly sendQueued: (input: {
     readonly text: string;
     readonly attachmentIds: readonly string[];
+    readonly attachments?: readonly TranscriptAttachment[] | undefined;
     readonly messageId?: string | undefined;
     readonly interruptRunId?: string | undefined;
   }) => Promise<QueuedSendResult>;
@@ -229,9 +230,24 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   const [spokenReplyId, setSpokenReplyId] = useState<string | null>(null);
   const appendStoredRow = useCallback(
     (row: MessageWithAttachments) => {
+      const rowAttachments: TranscriptAttachment[] = row.attachments.map((a) => ({
+        id: a.id,
+        filename: a.filename,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        kind: a.kind,
+        durationMs: a.durationMs,
+      }));
+      const alreadyRendered = rendered.current.some((message) => message.id === row.id);
+      if (alreadyRendered) {
+        // Reconcile server-confirmed attachments onto an optimistic message that may lack them.
+        if (rowAttachments.length > 0) {
+          connection.applyAttachments({ messageId: row.id, attachments: rowAttachments });
+        }
+        return;
+      }
       if (appended.has(row.id)) return;
       appended.add(row.id);
-      if (rendered.current.some((message) => message.id === row.id)) return;
       // Set, never `append`: the client's `append` is a send, and streams a
       // run for whatever it was given. This row is already stored, and the
       // run it would start is refused (`/new` sends nothing, D-147).
@@ -256,14 +272,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
             chainId: row.chainId,
             hopCount: row.hopCount,
             startsTopic: row.startsTopic,
-            attachments: row.attachments.map((a) => ({
-              id: a.id,
-              filename: a.filename,
-              mimeType: a.mimeType,
-              sizeBytes: a.sizeBytes,
-              kind: a.kind,
-              durationMs: a.durationMs,
-            })),
+            attachments: rowAttachments,
           },
         },
       };
@@ -390,13 +399,14 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   );
 
   const sendQueued = useCallback<ChatThreadView['sendQueued']>(
-    async ({ text, attachmentIds, messageId, interruptRunId }) => {
+    async ({ text, attachmentIds, attachments, messageId, interruptRunId }) => {
       try {
         const id = await sendMessage(text, {
           body: {
             attachmentIds: [...attachmentIds],
             ...(interruptRunId === undefined ? {} : { interruptRunId }),
           },
+          ...(attachments === undefined ? {} : { attachments }),
           ...(messageId === undefined ? {} : { messageId }),
           ...(interruptRunId === undefined ? {} : { quietConflict: true }),
         });

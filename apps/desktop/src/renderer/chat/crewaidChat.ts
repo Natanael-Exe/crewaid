@@ -11,7 +11,6 @@ import { concatWith, defer, EMPTY, retry, tap, throwError, timer, type Observabl
 import {
   ChatHydrationSchema,
   ToolApprovalAnswerSchema,
-  type MessageAttachmentsPayload,
   type TranscriptAttachment,
 } from '@crewaid/shared';
 import type { ChatError } from '../state/chatReducer';
@@ -163,12 +162,15 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function applyAttachmentOverlay(
-  messages: Message[],
-  entries: readonly MessageAttachmentsPayload[],
-) {
+type AttachmentOverlay = {
+  readonly messageId: string;
+  readonly toolCallId?: string | undefined;
+  readonly attachments: readonly TranscriptAttachment[];
+};
+
+function applyAttachmentOverlay(messages: Message[], entries: readonly AttachmentOverlay[]) {
   let next = messages;
-  const unmatched: MessageAttachmentsPayload[] = [];
+  const unmatched: AttachmentOverlay[] = [];
   for (const entry of entries) {
     let index = next.findIndex((message) => message.id === entry.messageId);
     if (index === -1 && entry.toolCallId !== undefined) {
@@ -229,7 +231,7 @@ export class CrewaidChat {
   // erase them from it; they join that list once the read ends.
   private readonly sentWhileReading: Message[] = [];
   // A later SDK event can overwrite the message holding a newly published file.
-  private pendingAttachments: MessageAttachmentsPayload[] = [];
+  private pendingAttachments: AttachmentOverlay[] = [];
   private readonly runStarts = new Map<string, number>();
   private readonly codingProgressByCall = new Map<string, CodingTaskProgress>();
   private activeTurnPlan: readonly TurnPlanStep[] = EMPTY_TURN_PLAN;
@@ -398,7 +400,7 @@ export class CrewaidChat {
     this.changed(true);
   };
 
-  readonly applyAttachments = (payload: MessageAttachmentsPayload): void => {
+  readonly applyAttachments = (payload: AttachmentOverlay): void => {
     const current = this.pendingAttachments.findIndex(
       (entry) => entry.messageId === payload.messageId && entry.toolCallId === payload.toolCallId,
     );
@@ -420,11 +422,25 @@ export class CrewaidChat {
    * would vanish with the run's next event; it waits for the read to end.
    */
   readonly appendStored = (message: Message): void => {
+    const attachments = crewaidMetadataIn(message).attachments;
     if (this.readingRunId !== undefined) {
+      if (
+        attachments.length > 0 &&
+        (this.agent.messages.some((row) => row.id === message.id) ||
+          this.sentWhileReading.some((row) => row.id === message.id))
+      ) {
+        this.applyAttachments({ messageId: message.id, attachments });
+        return;
+      }
       this.held.push(message);
       return;
     }
-    if (this.agent.messages.some((row) => row.id === message.id)) return;
+    if (this.agent.messages.some((row) => row.id === message.id)) {
+      if (attachments.length > 0) {
+        this.applyAttachments({ messageId: message.id, attachments });
+      }
+      return;
+    }
     this.setMessages([...this.agent.messages, message]);
   };
   private fetch(url: string, init?: RequestInit): Promise<Response> {
@@ -542,10 +558,7 @@ export class CrewaidChat {
       if (at !== -1) this.sentWhileReading.splice(at, 1);
       this.setMessages(this.agent.messages.filter((row) => row.id !== message.id));
       const refusal = error instanceof RefusedAdmission ? error.failure.code : undefined;
-      if (
-        error instanceof RefusedAdmission &&
-        error.failure.code === 'TARGET_RUN_CHANGED'
-      ) {
+      if (error instanceof RefusedAdmission && error.failure.code === 'TARGET_RUN_CHANGED') {
         this.lastFailedSend = null;
         this.changed(true);
         throw new TargetRunChangedError(error.failure.message, error.activeRunId);

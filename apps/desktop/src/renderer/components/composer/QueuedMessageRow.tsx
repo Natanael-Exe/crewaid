@@ -97,7 +97,7 @@ function QueuedRow({
   const [over, setOver] = useState(false);
   const count = item.attachmentIds.length;
   const description =
-    item.text ||
+    item.text.trim() ||
     (count === 1
       ? t('composer.queue.attachmentOne')
       : t('composer.queue.attachmentMany', { count }));

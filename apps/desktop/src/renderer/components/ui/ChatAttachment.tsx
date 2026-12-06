@@ -1,4 +1,5 @@
 import { CloseButton, type CloseButtonProps } from '@heroui/react';
+import { baseMimeType } from '@crewaid/shared';
 import {
   IconFile,
   IconFileCode,
@@ -186,7 +187,8 @@ export function clipboardFiles(event: ClipboardEvent): File[] {
   }
   return files.map((file, index) => {
     if (file.name !== '') return file;
-    const [family, subtype] = file.type.split('/');
+    const mime = baseMimeType(file.type);
+    const [family, subtype] = mime === 'application/octet-stream' ? ['', ''] : mime.split('/');
     const extension = subtype?.replace(/\+.*$/, '');
     const base = family === 'image' ? 'pasted-image' : 'pasted-file';
     const name = `${base}-${index + 1}${extension ? `.${extension}` : ''}`;

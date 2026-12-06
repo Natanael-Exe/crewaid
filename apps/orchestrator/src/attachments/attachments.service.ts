@@ -69,8 +69,10 @@ const MAX_HYDRATED_MODEL_TEXT_FILES = 3;
 export class AttachmentsService {
   /** Configurable like every §5/§7 budget; 25 MiB covers screenshots and CSVs. */
   static readonly MAX_BYTES = ATTACHMENT_MAX_BYTES;
+  private static readonly MAX_CACHED_PDF_TEXTS = 64;
 
   private readonly logger = new Logger(AttachmentsService.name);
+  private readonly pdfTextCache = new Map<string, AttachmentText>();
 
   // Explicit token: vitest/esbuild does not emit design:paramtypes, so
   // type-based DI resolution silently fails in the integration suite.
@@ -411,18 +413,40 @@ export class AttachmentsService {
     };
     try {
       if (row.mimeType === 'application/pdf') {
+        const cached = this.readCachedPdfText(row.storageKey);
+        if (cached !== undefined) return { ...item, text: cached };
         const data = await this.artifacts.get(row.storageKey);
-        return data === null
-          ? { ...item, unavailable: true }
-          : { ...item, text: await extractPdfText(data) };
+        if (data === null) return { ...item, unavailable: true };
+        const text = await extractPdfText(data);
+        this.cachePdfText(row.storageKey, text);
+        return { ...item, text };
       }
       const stream = await this.artifacts.open(row.storageKey);
       return stream === null
         ? { ...item, unavailable: true }
         : { ...item, text: await readAttachmentText(stream) };
-    } catch {
-      this.logger.warn(`Could not extract text from attachment ${row.id}`);
+    } catch (error: unknown) {
+      const detail = errorReason(error);
+      this.logger.warn(`Could not extract text from attachment ${row.id}: ${detail}`);
       return { ...item, textExtractionFailed: true };
+    }
+  }
+
+  private readCachedPdfText(storageKey: string): AttachmentText | undefined {
+    const cached = this.pdfTextCache.get(storageKey);
+    if (cached === undefined) return undefined;
+    // Refresh recency so frequently referenced PDFs stay hot across follow-up turns.
+    this.pdfTextCache.delete(storageKey);
+    this.pdfTextCache.set(storageKey, cached);
+    return cached;
+  }
+
+  private cachePdfText(storageKey: string, text: AttachmentText): void {
+    this.pdfTextCache.delete(storageKey);
+    this.pdfTextCache.set(storageKey, text);
+    if (this.pdfTextCache.size > AttachmentsService.MAX_CACHED_PDF_TEXTS) {
+      const oldest = this.pdfTextCache.keys().next().value;
+      if (oldest !== undefined) this.pdfTextCache.delete(oldest);
     }
   }
 
@@ -509,6 +533,7 @@ export class AttachmentsService {
     for (const key of storageKeys) {
       try {
         await this.artifacts.delete(key);
+        this.pdfTextCache.delete(key);
         await this.prisma.artifactDeletion.deleteMany({ where: { storageKey: key } });
         removed += 1;
       } catch (error: unknown) {
@@ -533,7 +558,30 @@ function expiredAttachment(): GoneException {
  * re-parents them in the send transaction). Expired unclaimed uploads are
  * physically reaped by `AttachmentReaperService`.
  */
+function errorReason(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string' &&
+    error.message.trim() !== ''
+  ) {
+    return error.message;
+  }
+  return String(error);
+}
+
 function sanitizeFilename(name: string | undefined): string {
-  const base = path.basename(name ?? 'attachment').replace(/[^A-Za-z0-9._-]/g, '_');
-  return base.length > 0 ? base.slice(-128) : 'attachment';
+  const base = path
+    .basename(name ?? 'attachment')
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .slice(-128);
+  if (base.length === 0) return 'attachment';
+  const ext = path.extname(base);
+  const stem = ext.length > 0 ? base.slice(0, -ext.length) : base;
+  if (!/[A-Za-z0-9]/.test(stem)) {
+    return ext.length > 0 && /[A-Za-z0-9]/.test(ext) ? `attachment${ext}` : 'attachment';
+  }
+  return base;
 }

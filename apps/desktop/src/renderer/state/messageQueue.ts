@@ -1,3 +1,5 @@
+import { TranscriptAttachmentSchema, type TranscriptAttachment } from '@crewaid/shared';
+
 /**
  * Messages typed while the bot is still working.
  *
@@ -23,6 +25,8 @@ export interface QueuedMessage {
   readonly text: string;
   /** Staged uploads reserved for this draft and claimed when it is sent. */
   readonly attachmentIds: readonly string[];
+  /** Display metadata for the reserved uploads so the message renders them immediately when sent. */
+  readonly attachments?: readonly TranscriptAttachment[];
   /** Stable idempotency id sent as `Message.id` so reconnects/retries never duplicate sends. */
   readonly messageId?: string;
   /** Active run id observed when this message was queued, for target-scoped "Stop and send". */
@@ -73,7 +77,7 @@ export function editQueued(
       if (item.localId !== localId) return [item];
       if (emptyText && item.attachmentIds.length === 0) return [];
       const { notice: _cleared, ...rest } = item;
-      return [{ ...rest, text }];
+      return [{ ...rest, text: emptyText ? '' : text }];
     }),
   };
 }
@@ -122,6 +126,12 @@ export function readPersistedQueues(storage: StorageLike | null, key: string): M
         const attachmentIds = Array.isArray(row['attachmentIds'])
           ? row['attachmentIds'].filter((id): id is string => typeof id === 'string')
           : [];
+        const attachments = Array.isArray(row['attachments'])
+          ? row['attachments'].flatMap((entry) => {
+              const parsedAttachment = TranscriptAttachmentSchema.safeParse(entry);
+              return parsedAttachment.success ? [parsedAttachment.data] : [];
+            })
+          : [];
         // A store written before ids were unique can hold the same id twice.
         const localId = seen.has(row['localId']) ? nextLocalId() : row['localId'];
         seen.add(localId);
@@ -129,6 +139,7 @@ export function readPersistedQueues(storage: StorageLike | null, key: string): M
           localId,
           text: row['text'],
           attachmentIds,
+          ...(attachments.length > 0 ? { attachments } : {}),
           ...(typeof row['messageId'] === 'string' ? { messageId: row['messageId'] } : {}),
           ...(typeof row['targetRunId'] === 'string' || row['targetRunId'] === null
             ? { targetRunId: row['targetRunId'] }

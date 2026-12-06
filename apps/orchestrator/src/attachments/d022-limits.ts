@@ -31,8 +31,8 @@ export const MULTIPART_TEXT_LIMITS = {
 } as const;
 
 export const D022_MULTER_LIMITS = {
-  // Multer rejects when this value is reached. The public limit is inclusive.
-  fileSize: D022_FILE_SIZE_BYTES + 1,
+  // Multer 2.5+ forwards fileSize + 1 to Busboy so this ceiling is already inclusive.
+  fileSize: D022_FILE_SIZE_BYTES,
   files: D022_MAX_FILES,
   ...MULTIPART_TEXT_LIMITS,
   parts: D022_MAX_FILES + MULTIPART_TEXT_LIMITS.fields,

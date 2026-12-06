@@ -1,4 +1,9 @@
-import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MIME_TYPES, attachmentMimeType } from '@crewaid/shared';
+import {
+  ATTACHMENT_MAX_BYTES,
+  ATTACHMENT_MIME_TYPES,
+  attachmentMimeType,
+  type TranscriptAttachment,
+} from '@crewaid/shared';
 import { normalizeApiFailure, type ApiFailure } from '../../api/apiError';
 import { t } from '../../i18n/i18n';
 
@@ -129,7 +134,8 @@ export function validateFile(file: Pick<File, 'name' | 'size' | 'type'>): Attach
 
 export function pastedTextAttachment(text: string): File | null {
   if (text.length <= 3_000 || text.trim() === '') return null;
-  return new File([text], `${t('attachments.pastedText')}.txt`, { type: 'text/plain' });
+  // ASCII filename survives server filename sanitization identically across all locales.
+  return new File([text], 'pasted-text.txt', { type: 'text/plain' });
 }
 
 // Pending-attachment state machine
@@ -147,6 +153,8 @@ export interface PendingAttachment {
   file: File;
   /** Server-assigned id once ready. */
   remoteId?: string | undefined;
+  /** Server-stored attachment metadata once uploaded, for immediate display on send. */
+  uploaded?: TranscriptAttachment | undefined;
   status: 'queued' | 'uploading' | 'ready' | 'error';
   error?: AttachmentError | undefined;
 }
@@ -161,7 +169,7 @@ export function pendingStatus(
   list: PendingMap,
   localId: string,
   status: PendingAttachment['status'],
-  fields?: Partial<Pick<PendingAttachment, 'remoteId' | 'error'>>,
+  fields?: Partial<Pick<PendingAttachment, 'remoteId' | 'uploaded' | 'error'>>,
 ): PendingMap {
   const current = list[localId];
   if (!current) return list;
@@ -179,6 +187,64 @@ export function claimableIds(list: PendingMap): string[] {
   return Object.values(list)
     .filter((p) => p.status === 'ready' && typeof p.remoteId === 'string')
     .map((p) => p.remoteId as string);
+}
+
+/** Transcript display metadata for already-uploaded chips being claimed by a send or queued draft. */
+export function claimableAttachments(
+  list: PendingMap,
+  ids: readonly string[],
+): TranscriptAttachment[] {
+  if (ids.length === 0) return [];
+  const byRemoteId = new Map<string, PendingAttachment>();
+  for (const item of Object.values(list)) {
+    if (item.status === 'ready' && typeof item.remoteId === 'string') {
+      byRemoteId.set(item.remoteId, item);
+    }
+  }
+  const out: TranscriptAttachment[] = [];
+  for (const id of ids) {
+    const item = byRemoteId.get(id);
+    if (item === undefined) continue;
+    out.push(
+      item.uploaded ?? {
+        id,
+        filename: item.file.name,
+        mimeType: attachmentMimeType(item.file.type, item.file.name),
+        sizeBytes: item.file.size,
+        kind: 'FILE',
+        durationMs: null,
+      },
+    );
+  }
+  return out;
+}
+
+/** Partition staged chips into those claimed by a send and those staying in the composer. */
+export function extractClaimedPending(
+  list: PendingMap,
+  claimedIds: readonly string[],
+): { readonly remaining: PendingMap; readonly claimed: PendingAttachment[] } {
+  if (claimedIds.length === 0) return { remaining: list, claimed: [] };
+  const claimedSet = new Set(claimedIds);
+  let remaining = list;
+  const claimed: PendingAttachment[] = [];
+  for (const item of Object.values(list)) {
+    if (item.remoteId !== undefined && claimedSet.has(item.remoteId)) {
+      claimed.push(item);
+      remaining = pendingRemoved(remaining, item.localId);
+    }
+  }
+  return { remaining, claimed };
+}
+
+/** Put claimed chips back into the composer when message admission fails. */
+export function restorePending(list: PendingMap, items: readonly PendingAttachment[]): PendingMap {
+  if (items.length === 0) return list;
+  let next = list;
+  for (const item of items) {
+    if (next[item.localId] === undefined) next = pendingAdded(next, item);
+  }
+  return next;
 }
 
 // Chip/card tone mapping (PO acceptance note, )
