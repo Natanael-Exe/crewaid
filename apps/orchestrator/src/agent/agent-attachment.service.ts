@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { WORD_DOCUMENT_MIME } from '@crewaid/shared';
 
-import { AttachmentsService, WORD_DOCUMENT_MIME } from '../attachments/attachments.service.js';
+import { AttachmentsService } from '../attachments/attachments.service.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { recordFileDeliverable, type DeliverableFiling } from '../work/file-deliverable.js';

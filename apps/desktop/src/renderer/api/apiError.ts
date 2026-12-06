@@ -49,6 +49,7 @@ export type ApiFailureCode =
   | 'CONFLICT' // 409
   | 'GONE' // 410
   | 'TOO_LARGE' // 413
+  | 'UNSUPPORTED_MEDIA_TYPE' // 415
   | 'STORAGE_FULL' // 507: the account's file storage is full
   | 'SANDBOX_CAPACITY' // 503: the host is full, and it is temporary
   | 'SERVER_MISCONFIGURED' // 503 + the server naming its own missing configuration
@@ -121,6 +122,12 @@ export function normalizeApiFailure(status: number | undefined, rawBody?: string
       return { code: 'GONE', message: t('api.apiError.thatIsNoLongerAvailable'), detail: rawBody };
     case 413:
       return { code: 'TOO_LARGE', message: t('api.apiError.thatIsTooLargeTo'), detail: rawBody };
+    case 415:
+      return {
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        message: t('attachments.error.unsupported'),
+        detail: rawBody,
+      };
     // D-220. Not UNKNOWN: "try again" cannot help until something is deleted.
     case 507:
       return {
@@ -276,6 +283,7 @@ const PERMANENT_FAILURES: ReadonlySet<ApiFailureCode> = new Set<ApiFailureCode>(
   'CONFLICT',
   'GONE',
   'TOO_LARGE',
+  'UNSUPPORTED_MEDIA_TYPE',
   // Not until something is deleted.
   'STORAGE_FULL',
   'CONFIGURATION',

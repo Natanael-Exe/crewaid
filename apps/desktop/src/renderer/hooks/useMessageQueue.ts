@@ -208,6 +208,7 @@ export function useMessageQueue({
           attachmentIds,
         }),
       );
+      setPending((list) => claimedRemoved(list, attachmentIds));
     },
     [selectedId, updateQueues],
   );
@@ -305,7 +306,7 @@ export function useMessageQueue({
       for (const file of files) {
         const localId = crypto.randomUUID();
         const item: PendingAttachment = { localId, file, status: 'queued' };
-        const invalid = validateFile({ size: file.size, type: file.type });
+        const invalid = validateFile(file);
         setPending((list) => pendingAdded(list, item));
         if (invalid) {
           setPending((list) => pendingStatus(list, localId, 'error', { error: invalid }));

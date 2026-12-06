@@ -12,17 +12,27 @@ import {
   NotFoundException,
   Optional,
   PayloadTooLargeException,
+  UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import type { Attachment, AttachmentKind } from '@prisma/client';
-import { ATTACHMENT_MAX_BYTES, type Principal } from '@crewaid/shared';
+import {
+  ATTACHMENT_MAX_BYTES,
+  ATTACHMENT_MIME_TYPES,
+  attachmentMimeType,
+  WORD_DOCUMENT_MIME,
+  type Principal,
+} from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ARTIFACT_STORE, type ArtifactStore } from './artifact-store.js';
 import { UNCLAIMED_TTL_MS } from './attachments.config.js';
 import { DiskArtifactStore } from './disk-artifact-store.js';
+import {
+  extractPdfText,
+  isTextAttachment,
+  readAttachmentText,
+  type AttachmentText,
+} from './model-attachment-text.js';
 import { AttachmentReaperService } from './reaper.service.js';
-
-export const WORD_DOCUMENT_MIME =
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 /** TTL fence; expired uploads are reaped, and M8 may move the scheduler. */
 export { UNCLAIMED_TTL_MS };
@@ -34,35 +44,17 @@ export type ModelAttachment = {
   kind: AttachmentKind;
   /** Present only for images sent to a vision-capable model. */
   data?: Uint8Array;
+  text?: AttachmentText;
+  textExtractionFailed?: boolean;
   /** True when the historical object blob is missing from storage so the turn can degrade gracefully. */
   unavailable?: boolean;
-  /** True when an older historical image was intentionally omitted from bytes loading to bound context. */
+  /** True when only metadata was kept to bound context. */
   omitted?: boolean;
 };
 
 /** Maximum user-attached image blobs hydrated per model call (newest kept verbatim). */
 export const MAX_HYDRATED_MODEL_IMAGES = 2;
-
-/**
- * the audio a voice message records as, or a spoken reply is made in.
- * Shared with the voice routes so a clip is admitted by one list.
- */
-export const VOICE_MIME_TYPES: readonly string[] = [
-  'audio/webm',
-  'audio/ogg',
-  'audio/mp4',
-  'audio/mpeg',
-  'audio/wav',
-];
-
-/**
- * A recorder labels its clip `audio/webm;codecs=opus`; the parameters say how
- * it was encoded, not what it is, so they are not part of the type admitted.
- */
-export function baseMimeType(mimetype: string | undefined): string {
-  const base = (mimetype ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-  return base === '' ? 'application/octet-stream' : base;
-}
+const MAX_HYDRATED_MODEL_TEXT_FILES = 3;
 
 /**
  * Attachment storage (: `POST /attachments`, multipart).
@@ -77,28 +69,6 @@ export function baseMimeType(mimetype: string | undefined): string {
 export class AttachmentsService {
   /** Configurable like every §5/§7 budget; 25 MiB covers screenshots and CSVs. */
   static readonly MAX_BYTES = ATTACHMENT_MAX_BYTES;
-
-  /** Anything an operator legitimately attaches to a bot conversation. */
-  private static readonly ALLOWED_MIME = new Set([
-    'text/plain',
-    'text/csv',
-    'text/markdown',
-    'application/json',
-    'application/pdf',
-    'image/png',
-    'image/jpeg',
-    'image/webp',
-    'image/gif',
-    'application/zip',
-    WORD_DOCUMENT_MIME,
-    // Screen-recording evidence arrives through attach_file as an mp4/webm;
-    // both play in the desktop's inline preview, so there is no reason to
-    // force an operator to download a file to watch it.
-    'video/mp4',
-    'video/webm',
-    // voice messages and spoken replies, and audio a bot attaches.
-    ...VOICE_MIME_TYPES,
-  ]);
 
   private readonly logger = new Logger(AttachmentsService.name);
 
@@ -135,9 +105,9 @@ export class AttachmentsService {
       );
     }
 
-    const mimeType = baseMimeType(file.mimetype);
-    if (!AttachmentsService.ALLOWED_MIME.has(mimeType)) {
-      throw new BadRequestException(`Unsupported media type: ${mimeType}`);
+    const mimeType = attachmentMimeType(file.mimetype, file.originalname);
+    if (!ATTACHMENT_MIME_TYPES.has(mimeType)) {
+      throw new UnsupportedMediaTypeException('This file type is not supported');
     }
 
     if (
@@ -299,6 +269,10 @@ export class AttachmentsService {
 
     return Promise.all(
       rows.map(async (row) => {
+        if (isTextAttachment(row.mimeType)) {
+          const attachment = await this.findReadable(userId, row.id);
+          return this.loadTextForModel(attachment);
+        }
         if (!includeImages || !row.mimeType.startsWith('image/')) {
           return { filename: row.filename, mimeType: row.mimeType, kind: row.kind };
         }
@@ -324,8 +298,8 @@ export class AttachmentsService {
 
   /**
    * Batched model attachment loader: fetches metadata for all `messageIds` in ONE
-   * ownership-scoped query and reads binary image bytes only for the newest
-   * `maxImages` image attachments (default 2), omitting older image bytes.
+   * ownership-scoped query. Only the newest images and text-bearing files
+   * are loaded so long threads keep a bounded attachment footprint.
    */
   async forModelBatch(
     userId: string,
@@ -370,10 +344,22 @@ export class AttachmentsService {
         }
       }
     }
+    const textIds = new Set(
+      sorted
+        .filter((row) => isTextAttachment(row.mimeType))
+        .slice(-MAX_HYDRATED_MODEL_TEXT_FILES)
+        .map((row) => row.id),
+    );
 
     const hydrated = await Promise.all(
       sorted.map(async (row): Promise<{ messageId: string; item: ModelAttachment }> => {
         const messageId = row.messageId ?? '';
+        if (isTextAttachment(row.mimeType)) {
+          const item = textIds.has(row.id)
+            ? await this.loadTextForModel(row)
+            : { filename: row.filename, mimeType: row.mimeType, kind: row.kind, omitted: true };
+          return { messageId, item };
+        }
         if (!row.mimeType.startsWith('image/') || !options.includeImages) {
           return {
             messageId,
@@ -413,6 +399,31 @@ export class AttachmentsService {
       if (list !== undefined) list.push(item);
     }
     return out;
+  }
+
+  private async loadTextForModel(
+    row: Pick<Attachment, 'id' | 'filename' | 'mimeType' | 'kind' | 'storageKey'>,
+  ): Promise<ModelAttachment> {
+    const item: ModelAttachment = {
+      filename: row.filename,
+      mimeType: row.mimeType,
+      kind: row.kind,
+    };
+    try {
+      if (row.mimeType === 'application/pdf') {
+        const data = await this.artifacts.get(row.storageKey);
+        return data === null
+          ? { ...item, unavailable: true }
+          : { ...item, text: await extractPdfText(data) };
+      }
+      const stream = await this.artifacts.open(row.storageKey);
+      return stream === null
+        ? { ...item, unavailable: true }
+        : { ...item, text: await readAttachmentText(stream) };
+    } catch {
+      this.logger.warn(`Could not extract text from attachment ${row.id}`);
+      return { ...item, textExtractionFailed: true };
+    }
   }
 
   /**

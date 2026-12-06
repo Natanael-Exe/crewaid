@@ -1,3 +1,4 @@
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MIME_TYPES, attachmentMimeType } from '@crewaid/shared';
 import { normalizeApiFailure, type ApiFailure } from '../../api/apiError';
 import { t } from '../../i18n/i18n';
 
@@ -15,25 +16,6 @@ import { t } from '../../i18n/i18n';
  * along for logs (never rendered).
  */
 
-// Server limits, mirrored for fast-fail (server stays source of truth)
-
-/** AttachmentsService.MAX_BYTES at the PR #9 head. */
-export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-
-/** AttachmentsService.ALLOWED_MIME at the PR #9 head. */
-export const ALLOWED_MIME = new Set([
-  'text/plain',
-  'text/csv',
-  'text/markdown',
-  'application/json',
-  'application/pdf',
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-  'application/zip',
-]);
-
 // Normalized errors
 
 /**
@@ -41,7 +23,8 @@ export const ALLOWED_MIME = new Set([
  * fences; 400/413 are the upload guards; the rest are transport-level.
  */
 export type AttachmentErrorCode =
-  | 'INVALID_FILE' // 400: empty / no content / unsupported MIME
+  | 'INVALID_FILE' // 400: empty / malformed content
+  | 'UNSUPPORTED_MEDIA_TYPE' // 415
   | 'TOO_LARGE' // 413
   | 'STORAGE_FULL' // 507: the account's file storage is full
   | 'NOT_FOUND' // 404: unknown or foreign id (non-leaking by design)
@@ -73,6 +56,12 @@ export function toAttachmentError(failure: ApiFailure): AttachmentError {
       return {
         code: 'INVALID_FILE',
         message: t('attachments.error.rejected'),
+        detail: failure.detail,
+      };
+    case 'UNSUPPORTED_MEDIA_TYPE':
+      return {
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        message: t('attachments.error.unsupported'),
         detail: failure.detail,
       };
     case 'TOO_LARGE':
@@ -125,19 +114,22 @@ export function normalizeAttachmentError(
 }
 
 /** Pre-flight the same guards the server enforces, so obvious failures never leave the client. */
-export function validateFile(file: { size: number; type: string }): AttachmentError | null {
+export function validateFile(file: Pick<File, 'name' | 'size' | 'type'>): AttachmentError | null {
   if (file.size <= 0) {
     return { code: 'INVALID_FILE', message: t('attachments.error.empty') };
   }
-  if (file.size > MAX_UPLOAD_BYTES) {
+  if (file.size > ATTACHMENT_MAX_BYTES) {
     return { code: 'TOO_LARGE', message: t('attachments.error.tooLarge') };
   }
-  // Browsers synthesize '' for unknown extensions — let the server make the
-  // final call on those rather than blocking a legitimate file locally.
-  if (file.type !== '' && !ALLOWED_MIME.has(file.type)) {
-    return { code: 'INVALID_FILE', message: t('attachments.error.unsupported') };
+  if (!ATTACHMENT_MIME_TYPES.has(attachmentMimeType(file.type, file.name))) {
+    return { code: 'UNSUPPORTED_MEDIA_TYPE', message: t('attachments.error.unsupported') };
   }
   return null;
+}
+
+export function pastedTextAttachment(text: string): File | null {
+  if (text.length <= 3_000 || text.trim() === '') return null;
+  return new File([text], `${t('attachments.pastedText')}.txt`, { type: 'text/plain' });
 }
 
 // Pending-attachment state machine

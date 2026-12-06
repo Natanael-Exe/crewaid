@@ -1,6 +1,6 @@
 export { ChainOfThought } from './ChainOfThought';
 export { ChartTooltip, type ChartTooltipEntry } from './ChartTooltip';
-export { ChatAttachment, ChatAttachmentGroup, clipboardImageFiles } from './ChatAttachment';
+export { ChatAttachment, ChatAttachmentGroup, clipboardFiles } from './ChatAttachment';
 export { ChatToolGroup } from './ChatToolGroup';
 export { Command } from './Command';
 export { ContextMenu } from './ContextMenu';

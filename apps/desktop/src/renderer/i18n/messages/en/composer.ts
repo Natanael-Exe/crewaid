@@ -77,6 +77,8 @@ export const composer = {
   'composer.queue.badge': 'Queued',
   'composer.queue.one': 'Queued — sends when this turn ends',
   'composer.queue.many': '{count} queued',
+  'composer.queue.attachmentOne': '1 attachment',
+  'composer.queue.attachmentMany': '{count} attachments',
   'composer.queue.editLabel': 'Edit queued message',
   'composer.queue.stopAndSend': 'Stop and send',
   'composer.queue.stopAndSendHint': 'Stop the current step and send this now',

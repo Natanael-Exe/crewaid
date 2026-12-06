@@ -43,6 +43,7 @@ export const attachments = {
   'attachments.retry': 'Retry',
   'attachments.remove': 'Remove {name}',
   'attachments.pending': 'Pending attachments',
+  'attachments.pastedText': 'Pasted text',
   'attachments.voice.sending': 'Sending voice message…',
   'attachments.voice.discardLabel': 'Discard unsent voice message',
   'attachments.voice.discard': 'Discard',

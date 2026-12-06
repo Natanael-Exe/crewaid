@@ -1,7 +1,14 @@
+import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
+import {
+  claimedAttachmentLoader,
+  providerContext,
+} from '../src/agent/execution/provider-context.js';
 import type { ArtifactStore } from '../src/attachments/artifact-store.js';
 import { AttachmentsService } from '../src/attachments/attachments.service.js';
+import { MAX_ATTACHMENT_TEXT_CHARS } from '../src/attachments/model-attachment-text.js';
 
 describe('claimed attachments used as model input', () => {
   it('reads image bytes only for the owner, message, and vision model', async () => {
@@ -68,5 +75,54 @@ describe('claimed attachments used as model input', () => {
     expect(await service.forModel('owner-1', 'another-bot', 'message-1', true)).toEqual([]);
     expect(await service.forModel('owner-1', 'bot-1', 'another-message', true)).toEqual([]);
     expect(get).not.toHaveBeenCalled();
+  });
+
+  it('passes readable text through to a non-vision model and marks truncated content', async () => {
+    const paste = 'A pasted document — ' + 'x'.repeat(MAX_ATTACHMENT_TEXT_CHARS);
+    const open = vi.fn(async () => Readable.from([Buffer.from(paste)]));
+    const stored = {
+      id: 'attachment-1',
+      messageId: 'message-1',
+      storageKey: 'pasted.txt',
+      filename: 'Pasted text.txt',
+      mimeType: 'text/plain',
+      kind: 'FILE',
+    };
+    const findMany = vi.fn(async () => [stored]);
+    const service = new AttachmentsService({ attachment: { findMany } } as never, {} as never, {
+      kind: 'r2',
+      open,
+      get: vi.fn(),
+      put: vi.fn(),
+      delete: vi.fn(),
+    });
+    const request = { model: { userId: 'owner-1' }, botId: 'bot-1', tools: {} } as ExecutionRequest;
+    const middleware = providerContext(
+      request,
+      { kind: 'anthropic', vision: false },
+      claimedAttachmentLoader(service),
+    );
+    const messages = [{ id: 'message-1', role: 'user', content: '' }];
+    const result = await middleware.onConfig!({ phase: 'step' } as never, { messages } as never);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          messageId: { in: ['message-1'] },
+          message: { conversation: { botId: 'bot-1', bot: { userId: 'owner-1' } } },
+        },
+      }),
+    );
+    expect(open).toHaveBeenCalledWith('pasted.txt');
+    expect(result?.providerMessages?.[0]?.content).toEqual([
+      { type: 'text', content: 'The user attached files.' },
+      {
+        type: 'text',
+        content:
+          'Attachment "Pasted text.txt" (text/plain). Only the beginning fits in the attachment context.\n\n' +
+          paste.slice(0, MAX_ATTACHMENT_TEXT_CHARS),
+      },
+    ]);
+    expect(messages[0]?.content).toBe('');
   });
 });

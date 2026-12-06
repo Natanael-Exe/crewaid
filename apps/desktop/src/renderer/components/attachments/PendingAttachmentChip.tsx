@@ -20,6 +20,11 @@ export function PendingAttachmentChip({
 }) {
   const t = useT();
   const isUploading = item.status === 'uploading' || item.status === 'queued';
+  const canRetry =
+    item.status === 'error' &&
+    item.error?.code !== 'INVALID_FILE' &&
+    item.error?.code !== 'UNSUPPORTED_MEDIA_TYPE' &&
+    item.error?.code !== 'TOO_LARGE';
   const statusLabel = isUploading
     ? t('attachments.uploading')
     : item.status === 'error'
@@ -59,6 +64,7 @@ export function PendingAttachmentChip({
       <ChatAttachment.Info>
         <ChatAttachment.Name>{item.file.name}</ChatAttachment.Name>
         <ChatAttachment.Size
+          role={item.status === 'error' ? 'alert' : undefined}
           className={`tabular-nums ${
             status === 'danger'
               ? 'font-medium text-danger'
@@ -70,7 +76,7 @@ export function PendingAttachmentChip({
           {statusLabel}
         </ChatAttachment.Size>
       </ChatAttachment.Info>
-      {item.status === 'error' ? (
+      {canRetry ? (
         <Button
           variant="ghost"
           size="sm"

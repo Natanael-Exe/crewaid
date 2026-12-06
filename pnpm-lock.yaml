@@ -303,6 +303,9 @@ importers:
       ioredis:
         specifier: 6.0.0
         version: 6.0.0
+      pdfjs-dist:
+        specifier: 6.3.289
+        version: 6.3.289
       pino:
         specifier: 10.3.1
         version: 10.3.1
