@@ -92,26 +92,26 @@ HTTPS with Caddy, firewall details, and backups are in
 ### Option 2: One-click PaaS deploy (Orchestrator + Instabox sandboxes)
 
 <p>
-  <a href="https://railway.app/new/template?template=https%3A%2F%2Fgithub.com%2FNatanael-Exe%2Fcrewaid&envs=CREWAID_EDITION,SANDBOX_PROVIDER,SANDBOX_INSTABOX_IMAGE,SANDBOX_MAX_RUNNING,BETTER_AUTH_URL,BETTER_AUTH_SECRET,CREWAID_CREDENTIAL_KEYRING,CREDENTIAL_KEY,INSTABOX_API_KEY,DATABASE_URL,REDIS_URL,ARTIFACT_DIR"><img src="https://img.shields.io/badge/Deploy_on-Railway-0B0D0E?style=for-the-badge&logo=railway&logoColor=white" alt="Deploy on Railway"></a>
+  <a href="https://railway.com/deploy/crewaid?referralCode=S2uJ1l&amp;utm_medium=integration&amp;utm_source=template&amp;utm_campaign=generic"><img src="https://img.shields.io/badge/Deploy_on-Railway-0B0D0E?style=for-the-badge&logo=railway&logoColor=white" alt="Deploy on Railway"></a>
   <a href="https://render.com/deploy?repo=https://github.com/Natanael-Exe/crewaid"><img src="https://img.shields.io/badge/Deploy_to-Render-46E3B7?style=for-the-badge&logo=render&logoColor=black" alt="Deploy to Render"></a>
   <a href="https://fly.io/launch"><img src="https://img.shields.io/badge/Deploy_on-Fly.io-7B3FE4?style=for-the-badge&logo=flydotio&logoColor=white" alt="Deploy on Fly.io"></a>
   <a href="https://cloud.digitalocean.com/apps/new?repo=https://github.com/Natanael-Exe/crewaid/tree/main"><img src="https://img.shields.io/badge/Deploy_to-DigitalOcean-0080FF?style=for-the-badge&logo=digitalocean&logoColor=white" alt="Deploy to DigitalOcean"></a>
 </p>
 
-Each button builds [`infra/dokploy/Dockerfile`](infra/dokploy/Dockerfile) via the matching manifest in this repository (`railway.toml`, `render.yaml`, `fly.toml`, or `.do/deploy.template.yaml`). On startup the container applies Prisma migrations automatically and exposes `/health` on port `3000`.
+Each deployment builds [`infra/dokploy/Dockerfile`](infra/dokploy/Dockerfile). On startup the container applies Prisma migrations automatically and exposes `/health` on port `3000`.
 
+- **Railway** provisions Crewaid, private Postgres and Redis, and a volume for attachments. Enter your `INSTABOX_API_KEY` when you deploy. When Crewaid is healthy, copy its public HTTPS URL from Railway into Crewaid Lite and create an account. Railway wires the databases and generates the other secrets shown below.
 - **Render** provisions Postgres and Redis automatically from `render.yaml`.
 - **DigitalOcean App Platform** provisions Postgres from `.do/deploy.template.yaml` and sets `BETTER_AUTH_URL` automatically; add a managed Redis URL (e.g. DigitalOcean Valkey or Upstash) to `REDIS_URL`.
-- **Railway** builds from `railway.toml`; attach Railway's Postgres and Redis plugins to populate `DATABASE_URL` and `REDIS_URL`.
 - **Fly.io** uses `fly.toml` — clone the repo and run `fly launch --copy-config --no-deploy`, attach Fly Postgres + Redis, set secrets (commands in `fly.toml`), and run `fly deploy`.
 
-#### Required environment variables (PaaS / `SANDBOX_PROVIDER=instabox`)
+#### Environment variables (PaaS / `SANDBOX_PROVIDER=instabox`)
 
 | Variable | Example / how to generate | Purpose |
 | --- | --- | --- |
 | `CREWAID_EDITION` | `selfhosted` | Email/password sign-in with no billing routes |
-| `DATABASE_URL` | `postgresql://...` | Postgres 16 connection string (auto-wired on Render / DO) |
-| `REDIS_URL` | `redis://...` | Redis 7 for queues, routines, and bot-to-bot delivery |
+| `DATABASE_URL` | `postgresql://...` | Postgres connection string (auto-wired on Railway, Render, and DigitalOcean) |
+| `REDIS_URL` | `redis://...` | Redis for queues, routines, and bot-to-bot delivery (auto-wired on Railway and Render) |
 | `BETTER_AUTH_URL` | `https://your-app.example.com` | Public HTTPS origin of your orchestrator |
 | `BETTER_AUTH_SECRET` | `openssl rand -base64 32` | Signs sessions and auth tokens |
 | `CREWAID_CREDENTIAL_KEYRING` | `{"1":"<openssl rand -hex 32>"}` | AES-256-GCM key sealing provider keys and message text at rest |
@@ -125,7 +125,7 @@ Each button builds [`infra/dokploy/Dockerfile`](infra/dokploy/Dockerfile) via th
 >
 > **Using Runtime instead:** Set `SANDBOX_PROVIDER=runtime`, `RUNTIME_API_KEY`, and `SANDBOX_RUNTIME_IMAGE=crewaid-sandbox:latest` (imported into your [Runtime](https://withruntime.com) account with `pnpm --filter @crewaid/sandbox-runtime build-image`) for sub-second wakes, direct screen access, or whole-computer snapshots.
 
-For persistent chat attachments across PaaS redeploys, set `ARTIFACT_R2_ACCOUNT_ID`, `ARTIFACT_R2_ACCESS_KEY_ID`, `ARTIFACT_R2_SECRET_ACCESS_KEY`, and `ARTIFACT_R2_BUCKET` (Cloudflare R2) instead of a local `ARTIFACT_DIR`. Every variable is documented in [`infra/compose/.env.example`](infra/compose/.env.example).
+The Railway template keeps chat attachments on its mounted volume. On other PaaS deployments, you can store attachments in Cloudflare R2 across redeploys by setting `ARTIFACT_R2_ACCOUNT_ID`, `ARTIFACT_R2_ACCESS_KEY_ID`, `ARTIFACT_R2_SECRET_ACCESS_KEY`, and `ARTIFACT_R2_BUCKET`. Every variable is documented in [`infra/compose/.env.example`](infra/compose/.env.example).
 
 ## How it is built
 
