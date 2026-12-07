@@ -28,6 +28,7 @@
     "@better-auth/utils": "0.5.1",
     "@composio/core": "0.22.0",
     "@crewaid/acp-core": "workspace:*",
+    "@crewaid/emails": "workspace:*",
     "@crewaid/sandbox-cloudflare": "workspace:*",
     "@crewaid/sandbox-core": "workspace:*",
     "@crewaid/sandbox-digitalocean": "workspace:*",

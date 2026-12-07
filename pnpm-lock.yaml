@@ -201,6 +201,9 @@ importers:
       '@crewaid/acp-core':
         specifier: workspace:*
         version: link:../../packages/acp-core
+      '@crewaid/emails':
+        specifier: workspace:*
+        version: link:../../packages/emails
       '@crewaid/sandbox-cloudflare':
         specifier: workspace:*
         version: link:../../packages/sandbox-cloudflare
