@@ -71,7 +71,9 @@ export function MagicLinkEmail({
         >
           A one-time sign-in link was requested for{' '}
           <strong style={{ color: EMAIL_PALETTE.inkPrimary, fontWeight: 700 }}>{email}</strong>.
-          Click below to sign in to the Crewaid desktop app — no password needed.
+          Open it in the{' '}
+          <strong style={{ color: EMAIL_PALETTE.inkPrimary, fontWeight: 700 }}>same browser</strong>{' '}
+          where you started signing in to continue in the Crewaid desktop app — no password needed.
         </Text>
         <Button
           href={url}
@@ -169,7 +171,9 @@ export function MagicLinkEmail({
             color: EMAIL_PALETTE.inkPrimary,
           }}
         >
-          Copy this link and paste it into your browser:
+          Copy this link and paste it into the{' '}
+          <strong style={{ color: EMAIL_PALETTE.inkPrimary, fontWeight: 700 }}>same browser</strong>{' '}
+          where you started signing in:
         </Text>
         <Section
           style={{

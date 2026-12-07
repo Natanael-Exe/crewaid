@@ -21,6 +21,7 @@ describe('renderMagicLinkEmail', () => {
     expect(rendered.html).toContain(CREWAID_EMAIL_BRAND.privacyUrl);
     expect(rendered.html).toContain(CREWAID_EMAIL_BRAND.termsUrl);
     expect(rendered.html).toContain('expires in 5 minutes');
+    expect(rendered.html).toContain('same browser');
     expect(rendered.html).toContain('Having trouble with the button?');
     expect(rendered.html).toContain('&amp;callbackURL=');
     expect(rendered.html).not.toMatch(/<script\b/i);
@@ -28,6 +29,7 @@ describe('renderMagicLinkEmail', () => {
     expect(rendered.html).not.toContain('data:image/');
 
     expect(rendered.text).toContain('Hello, Alex');
+    expect(rendered.text).toContain('same browser');
     expect(rendered.text).toContain(sampleUrl);
     expect(rendered.text).toContain('5 minutes');
     expect(rendered.text).toContain(CREWAID_EMAIL_BRAND.supportEmail);

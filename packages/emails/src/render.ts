@@ -26,7 +26,7 @@ export async function renderMagicLinkEmail(props: MagicLinkEmailProps): Promise<
   const text = [
     greeting,
     '',
-    `A one-time sign-in link was requested for ${props.email}. Open the link below to sign in to Crewaid:`,
+    `A one-time sign-in link was requested for ${props.email}. Open the link below in the same browser where you started signing in to continue in Crewaid:`,
     '',
     props.url,
     '',
