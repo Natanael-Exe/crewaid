@@ -12,6 +12,8 @@ import {
   type Edition,
 } from '@crewaid/shared';
 import { readEdition } from '../common/edition.config.js';
+import { isEmailConfigured } from '../email/mailer.js';
+import { sendWelcomeEmail } from '../email/welcome-email.js';
 import { createPrismaClient } from '../prisma/prisma-client.factory.js';
 import { extensionPlugins } from './auth-extensions.js';
 import { desktopSignInPage, type DesktopSignInProvider } from './desktop-sign-in-page.js';
@@ -174,8 +176,7 @@ function signInMethods(edition: Edition): {
 } {
   const google = socialProvider('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET');
   const github = socialProvider('GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET');
-  const magicLink =
-    (process.env['RESEND_API_KEY'] ?? '') !== '' && (process.env['MAGIC_LINK_FROM'] ?? '') !== '';
+  const magicLink = isEmailConfigured();
   if (edition === 'cloud') {
     const providers = [
       ...(google ? (['google'] as const) : []),
@@ -413,6 +414,20 @@ export function createAuth(
 
     secret: requireEnv('BETTER_AUTH_SECRET'),
     baseURL: requireEnv('BETTER_AUTH_URL'),
+
+    ...(edition === 'cloud'
+      ? {
+          databaseHooks: {
+            user: {
+              create: {
+                after: async (user) => {
+                  await sendWelcomeEmail({ email: user.email, name: user.name });
+                },
+              },
+            },
+          },
+        }
+      : {}),
   });
 }
 
