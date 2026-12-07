@@ -1,6 +1,11 @@
+import 'reflect-metadata';
 import { createServer } from 'node:net';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HealthResponseSchema } from '@crewaid/shared';
 
+import { HealthController } from '../src/health/health.controller.js';
 import {
   HEALTH_PROBE_TIMEOUT_MS,
   HealthService,
@@ -52,53 +57,34 @@ function buildService(
   options: {
     db?: Promise<unknown>;
     docker?: Promise<unknown>;
-    sandboxes?: Promise<{ botId: string; state: string; healthy: boolean }[]>;
   } = {},
 ): {
   service: HealthService;
   provider: { listManagedSessions: ReturnType<typeof vi.fn> };
-  sandboxes: { snapshot: ReturnType<typeof vi.fn> };
 } {
   const prisma = { $queryRaw: vi.fn(() => options.db ?? Promise.resolve([{ '?column?': 1 }])) };
   const provider = {
     listManagedSessions: vi.fn(() => options.docker ?? Promise.resolve([])),
   };
-  const sandboxes = { snapshot: vi.fn(() => options.sandboxes ?? Promise.resolve([])) };
   return {
-    service: new HealthService(prisma as never, provider as never, sandboxes as never),
+    service: new HealthService(prisma as never, provider as never),
     provider,
-    sandboxes,
   };
 }
-
-/** The signed-in caller whose bots `sandboxes` lists. */
-const CALLER = 'usr_health_caller';
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
 
 describe('HealthService.read', () => {
-  it('lists the caller’s sandboxes only, and none — with no probe — for an anonymous read', async () => {
-    const entries = [{ botId: 'bot-a', state: 'STOPPED', healthy: false }];
-    const signedIn = buildService({ sandboxes: Promise.resolve(entries) });
-    expect((await signedIn.service.read(CALLER)).sandboxes).toEqual(entries);
-    expect(signedIn.sandboxes.snapshot).toHaveBeenCalledWith(CALLER);
-
-    const anonymous = buildService({ sandboxes: Promise.resolve(entries) });
-    expect((await anonymous.service.read(null)).sandboxes).toEqual([]);
-    expect(anonymous.sandboxes.snapshot).not.toHaveBeenCalled();
-  });
-
-  it('reports ok, with every sandbox row, when all three dependencies answer', async () => {
+  it('reports ok without any sandbox inventory when all three dependencies answer', async () => {
     const redis = await fakeRedis();
     vi.stubEnv('REDIS_URL', redis.url);
     try {
-      const entries = [{ botId: 'bot-a', state: 'STOPPED', healthy: false }];
-      const { service } = buildService({ sandboxes: Promise.resolve(entries) });
-      const health = await service.read(CALLER);
+      const { service } = buildService();
+      const health = await service.read();
       expect(health).toMatchObject({ status: 'ok', db: true, redis: true, docker: true });
-      expect(health.sandboxes).toEqual(entries);
+      expect(health).not.toHaveProperty('sandboxes');
     } finally {
       await redis.close();
     }
@@ -107,7 +93,7 @@ describe('HealthService.read', () => {
   it('degrades when Redis refuses and keeps the rest of the answer intact', async () => {
     vi.stubEnv('REDIS_URL', await closedPortUrl());
     const { service } = buildService();
-    await expect(service.read(CALLER)).resolves.toMatchObject({
+    await expect(service.read()).resolves.toMatchObject({
       status: 'degraded',
       db: true,
       redis: false,
@@ -118,7 +104,7 @@ describe('HealthService.read', () => {
   it('treats an unconfigured Redis as not available, never as healthy', async () => {
     vi.stubEnv('REDIS_URL', '');
     const { service } = buildService();
-    await expect(service.read(CALLER)).resolves.toMatchObject({ status: 'degraded', redis: false });
+    await expect(service.read()).resolves.toMatchObject({ status: 'degraded', redis: false });
   });
 
   it('degrades when Docker is unreachable and does not let the rejection escape', async () => {
@@ -126,7 +112,7 @@ describe('HealthService.read', () => {
     const { service, provider } = buildService({
       docker: Promise.reject(new Error('connect ENOENT /var/run/docker.sock')),
     });
-    await expect(service.read(CALLER)).resolves.toMatchObject({
+    await expect(service.read()).resolves.toMatchObject({
       status: 'degraded',
       docker: false,
     });
@@ -138,7 +124,7 @@ describe('HealthService.read', () => {
     vi.stubEnv('REDIS_URL', redis.url);
     try {
       const { service } = buildService({ db: Promise.reject(new Error('db down')) });
-      await expect(service.read(CALLER)).resolves.toMatchObject({
+      await expect(service.read()).resolves.toMatchObject({
         status: 'down',
         db: false,
         redis: true,
@@ -148,31 +134,18 @@ describe('HealthService.read', () => {
       await redis.close();
     }
   });
-
-  it('degrades the sandbox list to empty when the database cannot answer it', async () => {
-    vi.stubEnv('REDIS_URL', '');
-    const { service } = buildService({ sandboxes: Promise.reject(new Error('db down')) });
-    const health = await service.read(CALLER);
-    expect(health.sandboxes).toEqual([]);
-  });
 });
 
-describe('HealthService.read — the sandbox read is bounded like every other probe', () => {
-  /**
-   * The controlled shape that caught the unbounded snapshot: one arm hangs a
-   * probe the read already bounded, the other hangs the sandbox read itself.
-   * Both must settle `read()` at the bound anyway. The clock is controlled —
-   * waiting out a real bound would measure the suite, not the bound.
-   */
+describe('HealthService.read — every probe is bounded', () => {
   const hung = (): Promise<never> => new Promise<never>(() => undefined);
 
-  it('settles as down when the Postgres probe never answers (control)', async () => {
+  it('settles as down when the Postgres probe never answers', async () => {
     vi.useFakeTimers();
     vi.stubEnv('REDIS_URL', '');
     try {
       const { service } = buildService({ db: hung() });
       let settled = false;
-      const reading = service.read(CALLER).then((health) => {
+      const reading = service.read().then((health) => {
         settled = true;
         return health;
       });
@@ -181,39 +154,36 @@ describe('HealthService.read — the sandbox read is bounded like every other pr
       expect(settled).toBe(false);
       // …and settled within it.
       await vi.advanceTimersByTimeAsync(1);
-      await expect(reading).resolves.toMatchObject({
+      const health = await reading;
+      expect(health).toMatchObject({
         status: 'down',
         db: false,
         docker: true,
-        sandboxes: [],
       });
+      expect(health).not.toHaveProperty('sandboxes');
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('settles within the bound when the sandbox snapshot never resolves (treatment)', async () => {
+  it('settles as degraded when the Docker probe never answers', async () => {
     vi.useFakeTimers();
     vi.stubEnv('REDIS_URL', '');
     try {
-      const { service } = buildService({ sandboxes: hung() });
+      const { service } = buildService({ docker: hung() });
       let settled = false;
-      const reading = service.read(CALLER).then((health) => {
+      const reading = service.read().then((health) => {
         settled = true;
         return health;
       });
       await vi.advanceTimersByTimeAsync(HEALTH_PROBE_TIMEOUT_MS - 1);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
-      // The route answered without the snapshot, the list degraded to empty,
-      // and `status` is still exactly the db/redis/docker verdict — the
-      // sandbox portion never moves it, not even when it blows the bound.
       await expect(reading).resolves.toMatchObject({
         status: 'degraded',
         db: true,
         redis: false,
-        docker: true,
-        sandboxes: [],
+        docker: false,
       });
     } finally {
       vi.useRealTimers();
@@ -250,14 +220,48 @@ describe('withTimeout', () => {
     vi.stubEnv('CREWAID_EDITION', 'selfhosted');
     try {
       const { service } = buildService({});
-      await expect(service.read(CALLER)).resolves.toMatchObject({
+      await expect(service.read()).resolves.toMatchObject({
         version: '0.0.4',
         edition: 'selfhosted',
       });
       vi.stubEnv('CREWAID_VERSION', '');
-      await expect(service.read(CALLER)).resolves.toMatchObject({ version: 'dev' });
+      await expect(service.read()).resolves.toMatchObject({ version: 'dev' });
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('HealthController (HTTP)', () => {
+  it('serves GET /health without sandboxes, even with credentials, and marks responses no-store', async () => {
+    vi.stubEnv('REDIS_URL', '');
+    vi.stubEnv('CREWAID_EDITION', 'cloud');
+    vi.stubEnv('CREWAID_VERSION', '0.1.15');
+    const { service } = buildService();
+    const moduleRef = await Test.createTestingModule({
+      controllers: [HealthController],
+      providers: [{ provide: HealthService, useValue: service }],
+    }).compile();
+    const app = moduleRef.createNestApplication();
+    await app.init();
+    try {
+      const responses = [
+        await request(app.getHttpServer()).get('/health'),
+        await request(app.getHttpServer())
+          .get('/health')
+          .set('Authorization', 'Bearer test-session-token'),
+        await request(app.getHttpServer())
+          .get('/health')
+          .set('Cookie', 'better-auth.session_token=test.signature'),
+      ];
+      for (const res of responses) {
+        expect(res.status).toBe(200);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.body).not.toHaveProperty('sandboxes');
+        expect(HealthResponseSchema.safeParse(res.body).success).toBe(true);
+      }
+    } finally {
+      await app.close();
     }
   });
 });

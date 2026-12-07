@@ -1,6 +1,6 @@
 import { computerId } from './computer-fixtures.js';
 import 'reflect-metadata';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { request as httpRequest, type RequestOptions } from 'node:http';
 import { connect } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -13,15 +13,16 @@ import { FakeProvider } from './sandbox-fakes.js';
 import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
 
 /**
- * GET /health — the §4.1 readiness body (CC-02), exercised against the live
+ * GET /health — readiness and liveness, exercised against the live
  * compose stack (Postgres + Redis) and the live Docker daemon.
  *
- * The M1 suite pinned "liveness only, no DB dependency"; CC-02 is the ruling
- * that replaces it with §4.1's `{ status, db, redis, docker, sandboxes }`.
- * What does NOT change is liveness semantics, and that is what the first
- * tests re-pin: the route answers HTTP 200 unauthenticated, with a correct
- * token, and with a wrong one — and a dependency being down is a value in the
- * body, never a failed probe.
+ * Liveness semantics stay fixed: the route answers HTTP 200 unauthenticated,
+ * with a correct token, and with a wrong one — and a dependency being down is
+ * a value in the body, never a failed probe.
+ *
+ * The response never carries per-user sandbox inventory, even when the request
+ * carries a valid Bearer token or browser session cookie: `/health` is an
+ * unthrottled public probe, not an authenticated account surface.
  *
  * `docker` and `redis` are compared against an INDEPENDENT probe of each
  * dependency (the daemon's own /_ping, a raw PING on the wire), not against
@@ -105,13 +106,14 @@ function redisAnswers(): Promise<boolean> {
   });
 }
 
-function entryFor(body: unknown, botId: string): unknown {
-  const sandboxes = (body as { sandboxes?: Array<{ botId: string }> }).sandboxes ?? [];
-  return sandboxes.find((entry) => entry.botId === botId);
+function sessionCookieFor(token: string): string {
+  const secret = process.env['BETTER_AUTH_SECRET'] ?? '';
+  const signature = createHmac('sha256', secret).update(token).digest('base64');
+  return `better-auth.session_token=${encodeURIComponent(`${token}.${signature}`)}`;
 }
 
 describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
-  'GET /health (readiness, §4.1 body · §4.4 exempt · CC-02)',
+  'GET /health (readiness · @Public())',
   () => {
     let app: INestApplication;
     let prisma: PrismaService;
@@ -185,9 +187,11 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       await app?.close();
     });
 
-    it('answers 200 with no token and a body that IS the §4.1 schema', async () => {
+    it('answers 200 with no token, no-store caching, and no sandboxes field', async () => {
       const res = await request(app.getHttpServer()).get('/health');
       expect(res.status).toBe(200);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body).not.toHaveProperty('sandboxes');
       const parsed = HealthResponseSchema.safeParse(res.body);
       if (!parsed.success) {
         throw new Error(
@@ -198,7 +202,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(parsed.data.db).toBe(true);
       expect(parsed.data.docker).toBe(await dockerDaemonAnswers());
       expect(parsed.data.redis).toBe(await redisAnswers());
-      // The §4.1 status ladder, checked against the same response's fields.
+      // The status ladder, checked against the same response's fields.
       const expected = !parsed.data.db
         ? 'down'
         : parsed.data.redis && parsed.data.docker
@@ -222,53 +226,26 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(res.status).toBe(200);
     });
 
-    it('reports every sandbox row with its state — a stopped one is not a sick one', async () => {
-      const bot = await createBot();
-      const res = await request(app.getHttpServer()).get('/health').set(actor.headers);
-      expect(res.status).toBe(200);
-      expect(entryFor(res.body, bot.id)).toMatchObject({
-        botId: bot.id,
-        state: 'STOPPED',
-        healthy: false,
-      });
-    });
-
-    it('lists a sandbox to its owner only — never to an anonymous caller or another user', async () => {
-      const bot = await createBot();
-      const own = await request(app.getHttpServer()).get('/health').set(actor.headers);
-      expect(entryFor(own.body, bot.id)).toBeDefined();
-
+    it('never exposes sandbox inventory — anonymous, with a bearer token, or with a session cookie', async () => {
+      await createBot();
       const anonymous = await request(app.getHttpServer()).get('/health');
-      expect(anonymous.status).toBe(200);
-      expect((anonymous.body as { sandboxes: unknown[] }).sandboxes).toEqual([]);
+      const withBearer = await request(app.getHttpServer()).get('/health').set(actor.headers);
+      const withCookie = await request(app.getHttpServer())
+        .get('/health')
+        .set('Cookie', sessionCookieFor(actor.token));
 
-      const stranger = await signIn(prisma, { label: 'health-stranger' });
-      try {
-        const other = await request(app.getHttpServer()).get('/health').set(stranger.headers);
-        expect(other.status).toBe(200);
-        expect(entryFor(other.body, bot.id)).toBeUndefined();
-      } finally {
-        await signOutAndDelete(prisma, stranger.userId);
+      for (const res of [anonymous, withBearer, withCookie]) {
+        expect(res.status).toBe(200);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.body).not.toHaveProperty('sandboxes');
+        expect(HealthResponseSchema.safeParse(res.body).success).toBe(true);
       }
-    });
-
-    it('answers rather than failing when a RUNNING row has no container behind it', async () => {
-      const bot = await createBot();
-      await prisma.sandbox.update({
-        where: { id: await computerId(prisma, bot.id) },
-        data: { state: 'RUNNING', sessionId: `missing-${bot.id}` },
-      });
-      const res = await request(app.getHttpServer()).get('/health').set(actor.headers);
-      expect(res.status).toBe(200);
-      // No container carries that session id, so the live probe must say so —
-      // and a daemon that cannot answer is likewise not a healthy sandbox.
-      expect(entryFor(res.body, bot.id)).toMatchObject({ state: 'RUNNING', healthy: false });
     });
   },
 );
 
 describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
-  'GET /health sandbox entries (sandbox module, faked provider)',
+  'GET /health does not probe sandboxes (sandbox module, faked provider)',
   () => {
     let app: INestApplication;
     let prisma: PrismaService;
@@ -335,36 +312,23 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       createdBotIds.push(botId);
     });
 
-    it('reports a RUNNING sandbox as healthy only when its bridge answers', async () => {
+    it('omits sandboxes and performs no per-sandbox bridge probe for a RUNNING sandbox', async () => {
       await prisma.sandbox.update({
         where: { id: await computerId(prisma, botId) },
         data: { state: 'RUNNING', sessionId: 'cc02-bridge' },
       });
-
       provider.healthBySession.set('cc02-bridge', { ok: true });
-      let res = await request(app.getHttpServer()).get('/health').set(actor.headers);
-      expect(entryFor(res.body, botId)).toMatchObject({ state: 'RUNNING', healthy: true });
 
-      provider.healthBySession.set('cc02-bridge', { ok: false, reason: 'bridge 503' });
-      res = await request(app.getHttpServer()).get('/health').set(actor.headers);
-      expect(entryFor(res.body, botId)).toMatchObject({ state: 'RUNNING', healthy: false });
-    });
+      const withBearer = await request(app.getHttpServer()).get('/health').set(actor.headers);
+      const withCookie = await request(app.getHttpServer())
+        .get('/health')
+        .set('Cookie', sessionCookieFor(actor.token));
 
-    it('does not probe a stopped sandbox, and never calls it healthy', async () => {
-      const res = await request(app.getHttpServer()).get('/health').set(actor.headers);
-      expect(entryFor(res.body, botId)).toMatchObject({ state: 'STOPPED', healthy: false });
-      expect(provider.healthCallsFor(botId)).toBe(0);
-    });
-
-    it('reports an unreachable daemon as an unhealthy sandbox, not a failed route', async () => {
-      await prisma.sandbox.update({
-        where: { id: await computerId(prisma, botId) },
-        data: { state: 'RUNNING', sessionId: 'cc02-daemon-down' },
-      });
-      provider.failHealthFor.add('cc02-daemon-down');
-      const res = await request(app.getHttpServer()).get('/health').set(actor.headers);
-      expect(res.status).toBe(200);
-      expect(entryFor(res.body, botId)).toMatchObject({ state: 'RUNNING', healthy: false });
+      for (const res of [withBearer, withCookie]) {
+        expect(res.status).toBe(200);
+        expect(res.body).not.toHaveProperty('sandboxes');
+      }
+      expect(provider.healthCallsFor('cc02-bridge')).toBe(0);
     });
   },
 );

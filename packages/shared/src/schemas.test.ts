@@ -3250,7 +3250,6 @@ const pairs: Record<string, Pair> = {
       db: true,
       redis: true,
       docker: true,
-      sandboxes: [],
     },
     invalid: {
       status: 'ok',
@@ -3259,7 +3258,6 @@ const pairs: Record<string, Pair> = {
       db: true,
       redis: true,
       docker: true,
-      sandboxes: [],
     },
   },
   ApiErrorSchema: {

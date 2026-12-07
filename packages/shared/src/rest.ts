@@ -1538,7 +1538,7 @@ export type MemoryResponse = z.infer<typeof MemoryResponseSchema>;
 
 // Health
 
-/** `GET /health` — the only route that bypasses AuthGuard. */
+/** `GET /health` — public liveness and dependency readiness probe. */
 export const HealthResponseSchema = z.object({
   status: z.enum(['ok', 'degraded', 'down']),
   /**
@@ -1552,13 +1552,6 @@ export const HealthResponseSchema = z.object({
   db: z.boolean(),
   redis: z.boolean(),
   docker: z.boolean(),
-  sandboxes: z.array(
-    z.object({
-      botId: CuidSchema,
-      state: SandboxStateSchema,
-      healthy: z.boolean(),
-    }),
-  ),
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 

@@ -114,8 +114,8 @@ if (!AUTH_BASE_PATH.startsWith(`${API_PREFIX}/`)) {
     RecordingsModule,
     ScreenModule,
     // The REST health surface. It owns its controller because the
-    // readiness read needs the sandbox provider and the poll service, and
-    // "health" is not a feature of any other module.
+    // readiness read needs the sandbox provider, and "health" is not a
+    // feature of any other module.
     HealthModule,
     // The REST usage surface. Same reasoning: a cross-bot read of the
     // D-009(3) turn counters is not a feature of any single domain module.

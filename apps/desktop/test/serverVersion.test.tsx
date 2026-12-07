@@ -49,7 +49,6 @@ describe('fetchServerVersion', () => {
     db: true,
     redis: true,
     docker: true,
-    sandboxes: [],
   };
 
   it('reads the version from GET /health', async () => {
@@ -57,6 +56,14 @@ describe('fetchServerVersion', () => {
     vi.stubGlobal('fetch', fetch);
     await expect(fetchServerVersion('http://localhost:3000/')).resolves.toBe('0.0.4');
     expect(fetch).toHaveBeenCalledWith('http://localhost:3000/health');
+  });
+
+  it('still reads the version from an older server whose body includes sandboxes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...health, sandboxes: [] }))),
+    );
+    await expect(fetchServerVersion('http://localhost:3000/')).resolves.toBe('0.0.4');
   });
 
   it('answers null for an older server, an error, or no answer at all', async () => {
