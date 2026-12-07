@@ -7,7 +7,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { z } from 'zod';
-import { projectPublicSpeech } from '@crewaid/shared';
+import { isHiddenOperatorMessage, projectPublicSpeech } from '@crewaid/shared';
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
@@ -250,6 +250,10 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
     let last: (typeof fetched)[number] | undefined;
     let chars = 0;
     for (const message of fetched) {
+      if (isHiddenOperatorMessage(message.author, message.content)) {
+        last = message;
+        continue;
+      }
       const spoken = (
         message.author === 'BOT' ? projectPublicSpeech(message.content) : message.content
       ).trim();

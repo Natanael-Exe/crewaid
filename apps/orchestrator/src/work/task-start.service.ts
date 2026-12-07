@@ -380,7 +380,6 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
           taskId,
         },
       });
-      this.bus.emitCreated(botId, { ...message, attachments: [] });
       this.dispatch(userId, message.id);
     } catch (error) {
       this.logger.warn('task.work_trigger.failed', {

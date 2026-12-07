@@ -67,16 +67,35 @@ describe('native AG-UI transcript projection', () => {
     }
   });
 
-  it('omits stored automatic continuation counters while keeping stops and ordinary messages', () => {
-    const notice =
+  it('omits internal [System Event] triggers and retired system notices while keeping stops and ordinary messages', () => {
+    const continuation =
       'Paused after 25 steps of work. Still working — carrying on for up to 3 more rounds.';
+    const budgetNotice =
+      'This workflow used its token budget (1,555,782 of 500,000 tokens), so new delegation is paused. Work already in progress can still finish and report back.';
+    const systemEvent =
+      '[System Event] Give the user one final handoff for this workflow. It used its token budget, so new work has stopped.';
     const rows = toTranscript(
       [
-        message({ id: 'internal', content: notice, metadata: metadata({ author: 'SYSTEM' }) }),
+        message({
+          id: 'internal-continuation',
+          content: continuation,
+          metadata: metadata({ author: 'SYSTEM' }),
+        }),
+        message({
+          id: 'internal-budget',
+          content: budgetNotice,
+          metadata: metadata({ author: 'SYSTEM' }),
+        }),
+        message({
+          id: 'internal-system-event',
+          role: 'user',
+          content: systemEvent,
+          metadata: metadata({ author: 'USER' }),
+        }),
         message({
           id: 'user',
           role: 'user',
-          content: notice,
+          content: continuation,
           metadata: metadata({ author: 'USER' }),
         }),
         message({

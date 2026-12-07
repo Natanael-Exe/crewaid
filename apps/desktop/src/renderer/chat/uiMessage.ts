@@ -1,5 +1,5 @@
 import { currentLocale } from '../i18n/i18n';
-import { projectPublicSpeech } from '@crewaid/shared';
+import { isHiddenOperatorMessage, projectPublicSpeech } from '@crewaid/shared';
 import { crewaidMetadataIn } from './messageMetadata';
 export { crewaidMetadataIn } from './messageMetadata';
 import type { PendingApproval } from '../state/chatReducer';
@@ -221,6 +221,18 @@ export function toTranscriptMessage(
   return row(message, [], botId, live, Date.now());
 }
 
+function rawTextOf(message: Message): string {
+  const body: unknown = message.content;
+  if (typeof body === 'string') return body;
+  if (!Array.isArray(body)) return '';
+  return body
+    .map((part: unknown) => {
+      const value = object(part);
+      return value?.['type'] === 'text' && typeof value['text'] === 'string' ? value['text'] : '';
+    })
+    .join('');
+}
+
 /** Fold protocol reasoning/result fan-outs into the canonical assistant anchor. */
 function groups(messages: readonly Message[]): Array<{ message: Message; related: Message[] }> {
   const rows: Array<{ message: Message; related: Message[] }> = [];
@@ -231,16 +243,10 @@ function groups(messages: readonly Message[]): Array<{ message: Message; related
     reasoning = [];
   };
   for (const message of messages) {
-    // Internal continuation notices add no action for the person. Suppress
-    // stored notices as well as future ones, without hiding ordinary text.
-    if (
-      crewaidMetadataIn(message).author === 'SYSTEM' &&
-      typeof message.content === 'string' &&
-      /^Paused[^\n]*\. Still working — carrying on for (?:one more round|up to [\d,]+ more rounds)\.$/.test(
-        message.content,
-      )
-    )
-      continue;
+    // Internal model-only `[System Event]` wakeups and retired continuation or
+    // token-budget notices add no action for the person. Suppress stored rows
+    // as well as live ones, without hiding ordinary text.
+    if (isHiddenOperatorMessage(crewaidMetadataIn(message).author, rawTextOf(message))) continue;
     if (message.role === 'reasoning') {
       reasoning.push(message);
       continue;

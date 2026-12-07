@@ -391,38 +391,37 @@ export function GeneralPane({
         <AppearanceSection />
         <SystemSection />
         <BotsSection />
+        {authStatus.status === 'signed-in' ? (
+          <SettingsSection title={t('settings.account.data')}>
+            <SettingsRow
+              label={t('settings.account.reset')}
+              description={t('settings.account.resetSummary')}
+              control={
+                <AccountActionButton
+                  action="reset"
+                  email={authStatus.user.email}
+                  userId={authStatus.user.id}
+                  cloud={edition === 'cloud'}
+                  onSignOut={(options) => void signOut(options)}
+                />
+              }
+            />
+            <SettingsRow
+              label={t('settings.account.delete')}
+              description={t('settings.account.deleteSummary')}
+              control={
+                <AccountActionButton
+                  action="delete"
+                  email={authStatus.user.email}
+                  userId={authStatus.user.id}
+                  cloud={edition === 'cloud'}
+                  onSignOut={(options) => void signOut(options)}
+                />
+              }
+            />
+          </SettingsSection>
+        ) : null}
       </div>
-
-      {authStatus.status === 'signed-in' ? (
-        <SettingsSection title={t('settings.account.data')}>
-          <SettingsRow
-            label={t('settings.account.reset')}
-            description={t('settings.account.resetSummary')}
-            control={
-              <AccountActionButton
-                action="reset"
-                email={authStatus.user.email}
-                userId={authStatus.user.id}
-                cloud={edition === 'cloud'}
-                onSignOut={(options) => void signOut(options)}
-              />
-            }
-          />
-          <SettingsRow
-            label={t('settings.account.delete')}
-            description={t('settings.account.deleteSummary')}
-            control={
-              <AccountActionButton
-                action="delete"
-                email={authStatus.user.email}
-                userId={authStatus.user.id}
-                cloud={edition === 'cloud'}
-                onSignOut={(options) => void signOut(options)}
-              />
-            }
-          />
-        </SettingsSection>
-      ) : null}
     </div>
   );
 }

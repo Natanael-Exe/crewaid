@@ -1,4 +1,4 @@
-import { projectPublicSpeech } from '@crewaid/shared';
+import { isHiddenOperatorMessage, projectPublicSpeech } from '@crewaid/shared';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
 /**
@@ -83,6 +83,7 @@ export async function searchTranscripts(
   let chars = 0;
   for (const message of recent) {
     const raw = message.content.replaceAll('\u0000', '');
+    if (isHiddenOperatorMessage(message.author, raw)) continue;
     const clean = message.author === 'BOT' ? projectPublicSpeech(raw) : raw;
     if (clean.trim() === '') continue;
     const remaining = TRANSCRIPT_SEARCH_MAX_CHARS - chars;

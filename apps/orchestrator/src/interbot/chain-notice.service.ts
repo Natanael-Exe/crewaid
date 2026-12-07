@@ -65,7 +65,6 @@ export class ChainNoticeService {
         chainId: input.chainId,
         hopCount: input.hopCount,
       });
-      this.events.emitCreated(input.botId, row);
       if (input.wake && this.turns !== undefined) {
         await this.turns.dispatchStored(input.userId, input.botId, {
           id: row.id,

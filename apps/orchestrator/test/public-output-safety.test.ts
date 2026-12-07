@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { WebSocket } from 'ws';
 import {
   EventType,
   type ModelMessage,
@@ -9,7 +10,10 @@ import { BaseTextAdapter } from '@tanstack/ai/adapters';
 import type { Json } from '@crewaid/shared';
 import { TanStackExecutionBackend } from '../src/agent/execution/tanstack-execution-backend.js';
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
+import { createPrismaMessageStore } from '../src/agent/persistence/prisma-message-store.js';
 import { fromTranscriptRow, fromTranscriptRowForOperator } from '../src/agent/persistence/transcript.js';
+import { TurnEventBus } from '../src/agent/turn-event.bus.js';
+import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { toolFixture } from './mod-ai02-harness.js';
 
 class ScriptedStreamAdapter extends BaseTextAdapter<string> {
@@ -207,5 +211,123 @@ describe('Phase 0 — server-side public output protection', () => {
     expect(errorEvents).toHaveLength(1);
     const saved = (await f.persistence.stores.messages.loadThread(f.threadId)) as ModelMessage[];
     expect(saved.some((msg) => msg.id === messageId)).toBe(false);
+  });
+
+  it('keeps [System Event] rows in model context while omitting them and budget notices from operator history and live frames', async () => {
+    const botId = 'clx1a2b3c4d5e6f7g8h9i0j1';
+    const threadId = 'conv-1';
+    const baseRow = {
+      conversationId: threadId,
+      fromBotId: null,
+      runId: null,
+      stopReason: null,
+      taskId: null,
+      routineId: null,
+      chainId: null,
+      hopCount: 0,
+      startsTopic: false,
+      expectReply: true,
+      deliveryKey: null,
+      goalId: null,
+      steeredByRunId: null,
+      steeredAt: null,
+      createdAt: new Date('2026-12-07T07:06:00.000Z'),
+      attachments: [],
+    };
+    const storedRows = [
+      {
+        ...baseRow,
+        id: 'msg-user',
+        sequence: 1,
+        author: 'USER' as const,
+        content: 'Prepare the launch plan.',
+        parts: { role: 'user', content: 'Prepare the launch plan.' },
+      },
+      {
+        ...baseRow,
+        id: 'msg-budget',
+        sequence: 2,
+        author: 'SYSTEM' as const,
+        content:
+          'This workflow used its token budget (1,555,782 of 500,000 tokens), so new delegation is paused. Work already in progress can still finish and report back.',
+        parts: null,
+      },
+      {
+        ...baseRow,
+        id: 'msg-system-event',
+        sequence: 3,
+        author: 'USER' as const,
+        content: '[System Event] Give the user one final handoff for this workflow.',
+        parts: {
+          role: 'user',
+          content: '[System Event] Give the user one final handoff for this workflow.',
+        },
+      },
+      {
+        ...baseRow,
+        id: 'msg-reply',
+        sequence: 4,
+        author: 'BOT' as const,
+        fromBotId: botId,
+        runId: 'run-1',
+        content: 'The launch-day playbook is ready for review.',
+        parts: { role: 'assistant', content: 'The launch-day playbook is ready for review.' },
+      },
+    ];
+
+    const prisma = {
+      conversation: {
+        findFirst: vi.fn(async () => ({ id: threadId, botId, bot: { userId: 'user-1' } })),
+      },
+      bot: {
+        findUnique: vi.fn(async () => ({ userId: 'user-1' })),
+      },
+      message: {
+        findFirst: vi.fn(async () => null),
+        findMany: vi.fn(async () => storedRows),
+      },
+    } as unknown as PrismaService;
+
+    const modelStore = createPrismaMessageStore(prisma, {
+      userId: 'user-1',
+      botId,
+      runId: null,
+      view: 'model',
+    });
+    const operatorStore = createPrismaMessageStore(prisma, {
+      userId: 'user-1',
+      botId,
+      runId: null,
+      view: 'operator',
+    });
+
+    const forModel = (await modelStore.loadThread(threadId)) as ModelMessage[];
+    expect(forModel.map((msg) => msg.id)).toEqual(['msg-user', 'msg-system-event', 'msg-reply']);
+
+    const forOperator = (await operatorStore.loadThread(threadId)) as ModelMessage[];
+    expect(forOperator.map((msg) => msg.id)).toEqual(['msg-user', 'msg-reply']);
+
+    const bus = new TurnEventBus(prisma);
+    const sent: string[] = [];
+    const socket = {
+      readyState: 1,
+      bufferedAmount: 0,
+      send: vi.fn((frame: string) => {
+        sent.push(frame);
+      }),
+      once: vi.fn(),
+      close: vi.fn(),
+    } as unknown as WebSocket;
+    bus.add(socket, { userId: () => 'user-1' });
+
+    bus.emitCreated(botId, storedRows[1]!);
+    bus.emitCreated(botId, storedRows[2]!);
+    bus.emitCreated(botId, storedRows[0]!);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('msg-user');
+    expect(sent[0]).not.toContain('msg-system-event');
+    expect(sent[0]).not.toContain('msg-budget');
   });
 });

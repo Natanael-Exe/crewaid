@@ -767,6 +767,38 @@ export function createPublicOutputGuard(): PublicOutputGuard {
   };
 }
 
+/** Prefix carried by internal model-visible trigger rows (`author: 'USER'`). */
+export const SYSTEM_EVENT_PREFIX = '[System Event]';
+
+const INTERNAL_CONTINUATION_NOTICE_RE =
+  /^Paused[^\n]*\. Still working — carrying on for (?:one more round|up to [\d,]+ more rounds)\.$/;
+
+const INTERNAL_BUDGET_WRAP_UP_NOTICE_RE =
+  /^This workflow used its token budget \([^)\n]+\), so new delegation is paused\. Work already in progress can still finish and report back\.$/;
+
+/**
+ * Whether a stored or streamed message is internal orchestration plumbing that
+ * belongs in model context or server logs rather than the user's conversation,
+ * sidebar previews, transcript search, or memory distillation.
+ *
+ * Model-visible wakeups (`[System Event] ...`) must be stored with `author: 'USER'`
+ * so the model reads them as turns (`SYSTEM` rows are omitted from model context),
+ * while historical automatic continuation and token-budget pause notices were
+ * written as `SYSTEM` rows before being retired from chat.
+ */
+export function isHiddenOperatorMessage(author: string, content: string): boolean {
+  if (author === 'USER') {
+    return content.startsWith(SYSTEM_EVENT_PREFIX);
+  }
+  if (author === 'SYSTEM') {
+    return (
+      INTERNAL_CONTINUATION_NOTICE_RE.test(content) ||
+      INTERNAL_BUDGET_WRAP_UP_NOTICE_RE.test(content)
+    );
+  }
+  return false;
+}
+
 function findNextSpecial(text: string): number {
   let best = -1;
   for (const needle of ['<', '[', '`', '~']) {
