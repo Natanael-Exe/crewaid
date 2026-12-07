@@ -29,6 +29,8 @@ const STRIPE: BillingConfig = {
   automaticTax: false,
   returnUrl: 'https://crewaid.io/billing/done',
   openrouterKey: null,
+  includedModel: 'openai/gpt-6.1-terra',
+  utilityModel: 'openai/gpt-6-luna',
   elevenlabsKey: null,
   elevenlabsAgentId: null,
   fishKey: null,

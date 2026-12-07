@@ -74,5 +74,14 @@ export const DEFAULT_INCLUDED_MODEL = 'google/gemini-3.8-flash';
  */
 export const UTILITY_INCLUDED_MODEL = 'google/gemini-3.8-flash';
 
+/** The logical DB/wire ID for the single hidden built-in model. */
+export const CREWAID_DEFAULT_MODEL_ID = 'crewaid/default';
+
+/** Default OpenRouter model serving the hidden built-in Crewaid model. */
+export const DEFAULT_INCLUDED_UPSTREAM_MODEL = 'openai/gpt-6.1-terra';
+
+/** Default OpenRouter model serving hidden background utility calls. */
+export const DEFAULT_UTILITY_UPSTREAM_MODEL = 'openai/gpt-6-luna';
+
 /** The connection's name in Settings → Models and the picker. */
 export const INCLUDED_CONNECTION_NAME = 'Crewaid';

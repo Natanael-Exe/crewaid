@@ -28,6 +28,8 @@ const EVERYTHING_ON: BillingConfig = {
   automaticTax: false,
   returnUrl: 'https://crewaid.io/billing/done',
   openrouterKey: 'sk-or-route-coverage',
+  includedModel: 'openai/gpt-6.1-terra',
+  utilityModel: 'openai/gpt-6-luna',
   elevenlabsKey: 'sk_el_route_coverage',
   elevenlabsAgentId: 'agent_route_coverage',
   fishKey: 'sk_fish_route_coverage',

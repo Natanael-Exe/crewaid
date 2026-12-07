@@ -1,6 +1,10 @@
 import { Logger } from '@nestjs/common';
-import type { Edition } from '@crewaid/shared';
+import { UpstreamModelIdSchema, type Edition } from '@crewaid/shared';
 import type { VoiceProviderId } from '../../models/voice/voice-provider.js';
+import {
+  DEFAULT_INCLUDED_UPSTREAM_MODEL,
+  DEFAULT_UTILITY_UPSTREAM_MODEL,
+} from './included-models.js';
 
 /** What a billing server needs from its environment. */
 export type BillingConfig = {
@@ -24,6 +28,10 @@ export type BillingConfig = {
    * its own model keys. Never read anywhere but the included-models service.
    */
   readonly openrouterKey: string | null;
+  /** OpenRouter model backing the hidden built-in Crewaid model. */
+  readonly includedModel: string;
+  /** OpenRouter model backing hidden background utility calls (compaction, distillation). */
+  readonly utilityModel: string;
   /**
    * Crewaid's own ElevenLabs key, which dictation, voice messages and
    * spoken replies run on when speech is on ElevenLabs, metered like the
@@ -54,6 +62,16 @@ const PRICE_VARS = {
   starter: 'STRIPE_PRICE_STARTER',
   pro: 'STRIPE_PRICE_PRO',
 } as const;
+
+function readModelId(value: (name: string) => string, envVar: string, fallback: string): string {
+  const raw = value(envVar);
+  if (raw === '') return fallback;
+  const parsed = UpstreamModelIdSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(`${envVar} is not a valid model id: ${JSON.stringify(raw)}`);
+  }
+  return parsed.data;
+}
 
 function readVoicePair(
   value: (name: string) => string,
@@ -125,6 +143,8 @@ export function readBillingConfig(
     automaticTax: value('STRIPE_AUTOMATIC_TAX') === 'true',
     returnUrl: value('BILLING_RETURN_URL') || DEFAULT_RETURN_URL,
     openrouterKey: value('CREWAID_OPENROUTER_API_KEY') || null,
+    includedModel: readModelId(value, 'CREWAID_INCLUDED_MODEL', DEFAULT_INCLUDED_UPSTREAM_MODEL),
+    utilityModel: readModelId(value, 'CREWAID_UTILITY_MODEL', DEFAULT_UTILITY_UPSTREAM_MODEL),
     elevenlabsKey: elevenlabs.key,
     elevenlabsAgentId: elevenlabs.agentId,
     fishKey: fish.key,
