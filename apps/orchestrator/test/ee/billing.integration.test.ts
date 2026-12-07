@@ -32,6 +32,7 @@ import { SANDBOX_PROVIDER } from '../../src/sandbox/sandbox.provider.js';
 import { EventType, type StreamChunk, type TextOptions } from '@tanstack/ai';
 import { BaseTextAdapter } from '@tanstack/ai/adapters';
 import { TurnEventBus } from '../../src/agent/turn-event.bus.js';
+import { CredentialService } from '../../src/credentials/credential.service.js';
 import { IncludedModelsService } from '../../src/ee/billing/included-models.service.js';
 import { BillingService } from '../../src/ee/billing/billing.service.js';
 import { ModelAllowanceExhaustedError } from '../../src/models/included-models.port.js';
@@ -1340,6 +1341,41 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(migratedSettings.utilityModelId).toBe(byokModel.id);
     });
 
+    it('migrates retired included UserSettings.utilityModelId to crewaid/default without FK errors', async () => {
+      const user = await newUser('migrate-utility');
+      const crewaidConn = await prisma.providerConnection.create({
+        data: { userId: user.userId, kind: 'CREWAID', name: 'Crewaid', state: 'ACTIVE' },
+      });
+      const legacyHaiku = await prisma.providerModel.create({
+        data: {
+          connectionId: crewaidConn.id,
+          upstreamModelId: 'anthropic/claude-haiku-4.5',
+          label: 'Claude Haiku 4.5',
+          contextWindow: 200_000,
+        },
+      });
+      await prisma.userSettings.create({
+        data: {
+          userId: user.userId,
+          utilityModelId: legacyHaiku.id,
+        },
+      });
+
+      const { models } = await modelsOf(user);
+      const included = models.filter((m) => m.kind === 'crewaid');
+      expect(included).toHaveLength(1);
+      expect(included[0]?.upstreamModelId).toBe('crewaid/default');
+      const crewaidId = included[0]!.id;
+
+      const migratedSettings = await prisma.userSettings.findFirstOrThrow({
+        where: { userId: user.userId },
+      });
+      expect(migratedSettings.utilityModelId).toBe(crewaidId);
+      expect(
+        await prisma.providerModel.findUnique({ where: { id: legacyHaiku.id } }),
+      ).toBeNull();
+    });
+
     it('leaves the default alone for an account that already has its own connection', async () => {
       const user = await newUser('owndefault');
       await prisma.providerConnection.create({
@@ -1431,6 +1467,12 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         const resolved = await app.get(ModelResolutionService).resolveUtility(user.userId);
         expect(resolved.upstreamModelId).toBe('openai/gpt-6-luna');
         expect(resolved.included).toBe(true);
+        expect(resolved.contextWindow).toBe(128_000);
+        expect(resolved.capabilities).toEqual({
+          tools: false,
+          vision: false,
+          reasoning: false,
+        });
         for await (const _chunk of resolved.adapter.chatStream({
           model: 'm',
           messages: [{ role: 'user', content: 'summarize' }],
@@ -1447,6 +1489,45 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       ]);
       const listed = await modelsOf(user);
       expect(listed.models.filter((m) => m.kind === 'crewaid')).toHaveLength(1);
+    });
+
+    it('falls back to the account BYOK default when resolveUtility hits ModelAllowanceExhaustedError', async () => {
+      const user = await newUser('utility-fallback');
+      const period = await subscribe(user, 'starter', 'active');
+      const byokConn = await prisma.providerConnection.create({
+        data: { userId: user.userId, kind: 'OPENAI', name: 'Mine', state: 'ACTIVE' },
+      });
+      const byokModel = await prisma.providerModel.create({
+        data: {
+          connectionId: byokConn.id,
+          upstreamModelId: 'gpt-5.1',
+          label: 'GPT-5.1',
+          contextWindow: 400_000,
+        },
+      });
+      await prisma.userSettings.create({
+        data: { userId: user.userId, defaultModelId: byokModel.id },
+      });
+      await prisma.usageLedger.create({
+        data: {
+          userId: user.userId,
+          periodStart: period.start,
+          periodEnd: period.end,
+          modelMicroUsd: 5_000_000n,
+        },
+      });
+
+      const credSpy = vi
+        .spyOn(app.get(CredentialService), 'credentialFor')
+        .mockResolvedValue('sk-byok-utility-fallback');
+      try {
+        const resolved = await app.get(ModelResolutionService).resolveUtility(user.userId);
+        expect(resolved.modelId).toBe(byokModel.id);
+        expect(resolved.upstreamModelId).toBe('gpt-5.1');
+        expect(resolved.included).toBe(false);
+      } finally {
+        credSpy.mockRestore();
+      }
     });
 
     it('refuses an included model once the allowance is spent, and without a plan', async () => {

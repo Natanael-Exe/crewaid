@@ -15,6 +15,7 @@ import { buildTextAdapter, type BuiltTextAdapter } from './tanstack/text-adapter
 import {
   INCLUDED_MODELS,
   IncludedModelsUnavailableError,
+  ModelAllowanceExhaustedError,
   type IncludedModels,
 } from './included-models.port.js';
 import { ModelSetupError } from './model-setup-error.js';
@@ -91,6 +92,12 @@ export type ResolvedTextModel = Omit<ResolvedModelRow, 'kind'> &
      */
     readonly included: boolean;
   };
+
+/**
+ * Conservative context window for hidden plan utility calls (`CREWAID_UTILITY_MODEL`),
+ * decoupled from the visible `crewaid/default` chat model row.
+ */
+const INCLUDED_UTILITY_CONTEXT_WINDOW = 128_000;
 
 @Injectable()
 export class ModelResolutionService {
@@ -187,18 +194,24 @@ export class ModelResolutionService {
             connectionName: row.connection.name,
             upstreamModelId: resolved.upstreamModelId,
             label: row.label,
-            contextWindow: row.contextWindow,
+            contextWindow: INCLUDED_UTILITY_CONTEXT_WINDOW,
             capabilities: {
-              tools: row.supportsTools,
-              vision: row.supportsVision,
-              reasoning: row.supportsReasoning,
+              tools: false,
+              vision: false,
+              reasoning: false,
             },
             kind: 'openrouter',
             adapter: resolved.adapter,
             included: true,
           };
         }
-      } catch {
+      } catch (error) {
+        if (
+          !(error instanceof ModelAllowanceExhaustedError) &&
+          !(error instanceof IncludedModelsUnavailableError)
+        ) {
+          throw error;
+        }
         // An exhausted plan allowance or unavailable included connection falls
         // back to the account's own default model instead of failing summaries.
       }
