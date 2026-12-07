@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Skill, ToolInfo, WorkflowChainSummary } from '@crewaid/shared';
 import { welcomeCopy } from '@crewaid/shared';
 import {
+  fetchModelCatalog,
   getDeliverable,
   listDeliverables,
   listTools,
@@ -52,6 +53,10 @@ import { LaunchGate, type LaunchSession } from './launch/LaunchGate';
 import { PlanGate } from './launch/PlanGate';
 import { accountLabel } from './launch/launchState';
 import { useSyncAccountSettings } from './settings/accountSettings';
+import {
+  shouldShowModelSetupPrompt,
+  type ModelSetupCatalogStatus,
+} from './settings/modelSetupState';
 import type { LoadStatus } from './state/chatReducer';
 import { sectionOrder, sidebarSections } from './state/sidebarSections';
 import { textOfPart } from './state/transcriptRows';
@@ -540,6 +545,45 @@ function AppShell({ session }: { session: LaunchSession }) {
   );
   const call = useBotCall(callBot, (text) => queue.postMessageId(text, []), onBotFrames);
   const edition = useAppEdition();
+  const [modelCatalogStatus, setModelCatalogStatus] = useState<ModelSetupCatalogStatus>('idle');
+  const [modelSetupDismissedUserId, setModelSetupDismissedUserId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (edition !== 'selfhosted') {
+      setModelCatalogStatus('idle');
+      return;
+    }
+    let live = true;
+    fetchModelCatalog(client).then(
+      (catalog) => {
+        if (!live) return;
+        setModelCatalogStatus(
+          catalog.models.some((candidate) => candidate.available) ? 'has_usable' : 'needs_setup',
+        );
+      },
+      () => {
+        if (live) setModelCatalogStatus('error');
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [edition, client, session.user.id, credentialRevision, modals.catalogVersion]);
+
+  const modelSetupOpen = shouldShowModelSetupPrompt({
+    edition,
+    catalogStatus: modelCatalogStatus,
+    userId: session.user.id,
+    dismissedUserId: modelSetupDismissedUserId,
+    settingsOpen: modals.settingsOpen,
+  });
+
+  const handleCredentialsSaved = useCallback(() => {
+    previewCache.clear();
+    setCredentialRevision((revision) => revision + 1);
+    remountThread();
+    chatController.applyCredentialChange();
+  }, [previewCache, remountThread, chatController.applyCredentialChange]);
 
   useShellShortcuts({
     botIds: shortcutBotIds,
@@ -995,11 +1039,19 @@ function AppShell({ session }: { session: LaunchSession }) {
           },
           onSignOut: session.signOut,
           connectorsVersion: chat.connectorsVersion,
-          onCredentialsSaved: () => {
-            previewCache.clear();
-            setCredentialRevision((revision) => revision + 1);
-            remountThread();
-            chatController.applyCredentialChange();
+          onCredentialsSaved: handleCredentialsSaved,
+        }}
+        modelSetup={{
+          isOpen: modelSetupOpen,
+          onDismiss: () => setModelSetupDismissedUserId(session.user.id),
+          onOpenSettings: () => {
+            setModelSetupDismissedUserId(session.user.id);
+            modals.openModels();
+          },
+          onCompleted: () => {
+            setModelCatalogStatus('has_usable');
+            handleCredentialsSaved();
+            modals.bumpCatalog();
           },
         }}
         plugins={{ isOpen: modals.pluginsOpen, onOpenChange: modals.setPluginsOpen }}

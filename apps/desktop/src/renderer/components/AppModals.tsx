@@ -13,6 +13,7 @@ import { DeleteGroupDialog, GroupDialog, type GroupDraft } from '../bots/GroupDi
 import type { BotDraft } from '../bots/botProfileForm';
 import type { Experience } from '../experience/ExperienceGate';
 import { useT } from '../i18n/i18n';
+import { ModelSetupModal } from '../settings/ModelSetupModal';
 import { PluginsModal } from '../settings/PluginsModal';
 import { SettingsModal, type SettingsAccount } from '../settings/SettingsModal';
 import type { SettingsPaneId } from '../settings/settingsPanes';
@@ -91,6 +92,12 @@ export interface AppModalsProps {
     readonly onSignOut: () => void;
     readonly connectorsVersion?: number | undefined;
   };
+  readonly modelSetup?: {
+    readonly isOpen: boolean;
+    readonly onDismiss: () => void;
+    readonly onOpenSettings: () => void;
+    readonly onCompleted: () => void;
+  };
   readonly plugins: {
     readonly isOpen: boolean;
     readonly onOpenChange: (open: boolean) => void;
@@ -114,6 +121,7 @@ export function AppModals({
   templates,
   createBot,
   settings,
+  modelSetup,
   plugins,
   skillReview,
 }: AppModalsProps) {
@@ -231,6 +239,14 @@ export function AppModals({
         onSignOut={settings.onSignOut}
         connectorsVersion={settings.connectorsVersion}
       />
+      {modelSetup === undefined ? null : (
+        <ModelSetupModal
+          isOpen={modelSetup.isOpen}
+          onDismiss={modelSetup.onDismiss}
+          onOpenSettings={modelSetup.onOpenSettings}
+          onCompleted={modelSetup.onCompleted}
+        />
+      )}
       <PluginsModal
         isOpen={plugins.isOpen}
         onOpenChange={plugins.onOpenChange}

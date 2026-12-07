@@ -43,10 +43,17 @@ export function useShellModals() {
     setSettingsOpen(true);
   }, []);
 
-  const onSettingsOpenChange = useCallback((open: boolean) => {
-    setSettingsOpen(open);
-    if (!open) setCatalogVersion((version) => version + 1);
+  const bumpCatalog = useCallback(() => {
+    setCatalogVersion((version) => version + 1);
   }, []);
+
+  const onSettingsOpenChange = useCallback(
+    (open: boolean) => {
+      setSettingsOpen(open);
+      if (!open) bumpCatalog();
+    },
+    [bumpCatalog],
+  );
 
   const openCreateBot = useCallback((draft?: BotDraft) => {
     if (draft !== undefined) setCreateDraft(draft);
@@ -64,6 +71,7 @@ export function useShellModals() {
     settingsOpen,
     settingsPane,
     catalogVersion,
+    bumpCatalog,
     openSettings,
     openModels,
     openPlan,
