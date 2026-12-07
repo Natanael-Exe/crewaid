@@ -10,6 +10,7 @@ import {
 import type { Bot, Prisma, SandboxState } from '@prisma/client';
 import {
   DEFAULT_AUTO_REVIEW_RULES,
+  isHiddenOperatorMessage,
   MODEL_REF_DEFAULT,
   projectPublicSpeech,
   type CreateBotBody,
@@ -163,6 +164,7 @@ export class BotsService {
       // boundary filter as live/history so leaked reasoning or legacy loops
       // fall back to the previous spoken message instead of filling the sidebar.
       const opened = openStoredMessageText(row.text);
+      if (isHiddenOperatorMessage(row.author, opened)) continue;
       const clean = (row.author === 'BOT' ? projectPublicSpeech(opened) : opened)
         .replace(/\s+/g, ' ')
         .trim();

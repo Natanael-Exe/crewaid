@@ -496,6 +496,13 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     } as unknown as TanStackTurns;
 
     const events = { emitCreated: vi.fn() } as unknown as TurnEventBus;
+    const logs: Array<{ event: string; fields?: Record<string, unknown> }> = [];
+    const logger = {
+      ...noopLogger(),
+      info: vi.fn((event: string, fields?: Record<string, unknown>) => {
+        logs.push(fields === undefined ? { event } : { event, fields });
+      }),
+    } as unknown as StructuredLogger;
 
     const service = new WorkflowControlService(
       prisma,
@@ -503,10 +510,19 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
       turns,
       events,
       { enqueue: async (job) => void enqueued.push(job) },
-      noopLogger(),
+      logger,
     );
 
-    return { service, states, enqueued, cancelledRuns, systemMessages, dispatchStored };
+    return {
+      service,
+      states,
+      enqueued,
+      cancelledRuns,
+      systemMessages,
+      dispatchStored,
+      events,
+      logs,
+    };
   }
 
   it('Stop workflow cancels ONLY runs in the target chain and leaves unrelated chains running', async () => {
@@ -595,9 +611,17 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     second.service.onModuleDestroy();
   });
 
-  it('starts one budget closeout, preserves running work, and admits late results quietly', async () => {
-    const { service, states, enqueued, cancelledRuns, systemMessages, dispatchStored } =
-      makeWorkflowHarness(10_000);
+  it('starts one budget closeout quietly, preserves running work, and admits late results without system-event chat noise', async () => {
+    const {
+      service,
+      states,
+      enqueued,
+      cancelledRuns,
+      systemMessages,
+      dispatchStored,
+      events,
+      logs,
+    } = makeWorkflowHarness(10_000);
     try {
       await Promise.all([
         service.startBudgetWrapUp('usr_1', 'chain_a', 550_000, 500_000),
@@ -605,9 +629,16 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
       ]);
       expect(states.get('chain_a')?.status).toBe('WRAPPING_UP');
       expect(enqueued).toEqual([]);
-      expect(systemMessages).toHaveLength(1);
-      expect(systemMessages[0]?.content).toContain('550,000 of 500,000 tokens');
-      expect(systemMessages[0]?.content).not.toContain('CHAIN_MAX_TOKENS');
+      // Budget wrap-up stays quiet in chat; telemetry records the numbers.
+      expect(systemMessages).toHaveLength(0);
+      expect(logs).toContainEqual({
+        event: 'workflow.budget.reached',
+        fields: expect.objectContaining({
+          chainId: 'chain_a',
+          spent: 550_000,
+          limit: 500_000,
+        }),
+      });
 
       await service.recordOwnerResponse('usr_1', 'chain_a', 'bot_diana', 'bot_julian');
       expect(states.get('chain_a')?.respondedOwners).toEqual([]);
@@ -620,6 +651,9 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
       expect(systemMessages.at(-1)?.content).toBe(
         'Still working after the wrap-up window: Julian. Their results will appear here when they finish.',
       );
+      // Only the "Still working" notice was emitted live; the internal
+      // `[System Event]` final-handoff prompt stays out of the user's chat.
+      expect(events.emitCreated).toHaveBeenCalledTimes(1);
       expect(dispatchStored).toHaveBeenCalledTimes(1);
       expect(dispatchStored).toHaveBeenCalledWith(
         'usr_1',

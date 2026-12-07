@@ -10,6 +10,7 @@ import type { ScriptPart as LanguageModelV4StreamPart } from './model-resolution
 import { BotMessageDeliveryService } from '../src/interbot/bot-message.delivery.service.js';
 import { WorkflowControlService } from '../src/interbot/workflow-control.service.js';
 import { SPECIFIED_MAX_CHAIN_TOKENS } from '../src/interbot/chain.config.js';
+import { StructuredLogger } from '../src/logging/structured-logger.js';
 import { startChainHarness, USER_ID, type ChainHarness } from './m7-qa-harness.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
@@ -147,92 +148,99 @@ describe.skipIf(
     alpha = a.name;
     bravo = b.name;
 
-    const trigger = await harness.messages.createUserMessage(USER_ID, a.id, {
-      content: 'work with the other bot until the money runs out',
+    const budgetReached: Array<{ spent: number; limit: number }> = [];
+    const logger = harness.app.get(StructuredLogger);
+    const infoSpy = vi.spyOn(logger, 'info').mockImplementation((event, fields) => {
+      if (event === 'workflow.budget.reached' && fields !== undefined) {
+        budgetReached.push({
+          spent: Number(fields['spent']),
+          limit: Number(fields['limit']),
+        });
+      }
     });
-    await harness.turns.startStored(USER_ID, a.id, {
-      id: trigger.id,
-      content: trigger.content,
-      chainId: trigger.chainId,
-      hopCount: 0,
-    });
 
-    // Wait for the sentence that ENDS the chain, not for any system row:
-    // delivered hops now leave receipts in the sender's transcript, and a
-    // receipt is not a termination.
-    await vi.waitFor(
-      async () => {
-        const rows = [...(await harness.messagesOf(a.id)), ...(await harness.messagesOf(b.id))];
-        expect(
-          rows.some(
-            (row) => row.author === 'SYSTEM' && row.content.includes('used its token budget'),
-          ),
-        ).toBe(true);
-      },
-      { timeout: 60_000, interval: 250 },
-    );
+    try {
+      const trigger = await harness.messages.createUserMessage(USER_ID, a.id, {
+        content: 'work with the other bot until the money runs out',
+      });
+      await harness.turns.startStored(USER_ID, a.id, {
+        id: trigger.id,
+        content: trigger.content,
+        chainId: trigger.chainId,
+        hopCount: 0,
+      });
 
-    await vi.waitFor(
-      async () => {
-        const counts = await harness.queue.getJobCounts('waiting', 'active', 'delayed');
-        expect(counts.waiting + counts.active + counts.delayed).toBe(0);
-      },
-      { timeout: 30_000, interval: 250 },
-    );
+      // Wait for the budget wrap-up to trigger and close the chain.
+      await vi.waitFor(
+        async () => {
+          const state = await harness.prisma.workflowChainState.findUnique({
+            where: { chainId: trigger.id },
+          });
+          expect(state?.budgetWrapUp).toBe(true);
+          expect(budgetReached.length).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 60_000, interval: 250 },
+      );
 
-    const aRows = await harness.messagesOf(a.id);
-    const bRows = await harness.messagesOf(b.id);
-    const note = [...aRows, ...bRows].find(
-      (row) => row.author === 'SYSTEM' && row.content.includes('used its token budget'),
-    );
-    // The chat line names the numbers, not the setting: the person reading
-    // it may not be the operator who can change it.
-    expect(note?.content).not.toContain('CHAIN_MAX_TOKENS');
-    expect(note?.content).toContain(
-      `of ${SPECIFIED_MAX_CHAIN_TOKENS.toLocaleString('en-US')} tokens`,
-    );
+      await vi.waitFor(
+        async () => {
+          const counts = await harness.queue.getJobCounts('waiting', 'active', 'delayed');
+          expect(counts.waiting + counts.active + counts.delayed).toBe(0);
+        },
+        { timeout: 30_000, interval: 250 },
+      );
 
-    // §6/M7: "reports ACTUAL tokens spent". Checked against the turns that
-    // actually ran, summed the way `/usage` sums them — not against a
-    // constant this test chose, which would pass even if the meter counted
-    // the wrong turns or none of them.
-    // The chain's runs are the ones its messages triggered.
-    const inChain = await harness.prisma.message.findMany({
-      where: { OR: [{ id: trigger.id }, { chainId: trigger.id }] },
-      select: { id: true },
-    });
-    const turns = await harness.prisma.agentTurn.findMany({
-      where: { triggerMessageId: { in: inChain.map((row) => row.id) } },
-      select: {
-        inputTokens: true,
-        outputTokens: true,
-        cachedInputTokens: true,
-        cacheCreationTokens: true,
-      },
-    });
-    expect(turns.length).toBeGreaterThan(0);
-    const spent = turns.reduce((total, turn) => total + turn.inputTokens + turn.outputTokens, 0);
-    expect(turns.some((turn) => turn.cachedInputTokens > 0)).toBe(true);
-    expect(turns.some((turn) => turn.cacheCreationTokens > 0)).toBe(true);
-    expect(spent).toBeGreaterThanOrEqual(SPECIFIED_MAX_CHAIN_TOKENS);
-    // The measurement is of real work: every model call this stub serves costs
-    // exactly PER_CALL_INPUT + PER_CALL_OUTPUT, so a sum over real calls is a
-    // whole number of them — a meter that dropped or invented a call fails
-    // this.
-    expect(spent % (PER_CALL_INPUT + PER_CALL_OUTPUT)).toBe(0);
-    // The number in the notice is a measurement of this chain too, read at
-    // the moment the ceiling tripped: the run's tokens are durable before its
-    // tool runs (D-197), which is the instant a chain can be stopped. That
-    // figure is at or above the ceiling — it is what stopped the chain — and
-    // never above the chain's final total, because the run that tripped the
-    // ceiling still finishes and reports the rest.
-    const reported = Number(note?.content.match(/budget \(([\d,]+) of/)?.[1]?.replaceAll(',', ''));
-    expect(reported).toBeGreaterThanOrEqual(SPECIFIED_MAX_CHAIN_TOKENS);
-    expect(reported).toBeLessThanOrEqual(spent);
+      const aRows = await harness.messagesOf(a.id);
+      const bRows = await harness.messagesOf(b.id);
+      // Budget wrap-up no longer inserts noisy token-budget SYSTEM banners in chat.
+      expect(
+        [...aRows, ...bRows].some(
+          (row) => row.author === 'SYSTEM' && row.content.includes('used its token budget'),
+        ),
+      ).toBe(false);
 
-    // And the chain really stopped: no further deliveries after the note.
-    const counts = await harness.queue.getJobCounts('waiting', 'active', 'delayed', 'failed');
-    expect(counts).toMatchObject({ waiting: 0, active: 0, delayed: 0, failed: 0 });
+      // §6/M7: "reports ACTUAL tokens spent". Checked against the turns that
+      // actually ran, summed the way `/usage` sums them — not against a
+      // constant this test chose, which would pass even if the meter counted
+      // the wrong turns or none of them.
+      // The chain's runs are the ones its messages triggered.
+      const inChain = await harness.prisma.message.findMany({
+        where: { OR: [{ id: trigger.id }, { chainId: trigger.id }] },
+        select: { id: true },
+      });
+      const turns = await harness.prisma.agentTurn.findMany({
+        where: { triggerMessageId: { in: inChain.map((row) => row.id) } },
+        select: {
+          inputTokens: true,
+          outputTokens: true,
+          cachedInputTokens: true,
+          cacheCreationTokens: true,
+        },
+      });
+      expect(turns.length).toBeGreaterThan(0);
+      const spent = turns.reduce((total, turn) => total + turn.inputTokens + turn.outputTokens, 0);
+      expect(turns.some((turn) => turn.cachedInputTokens > 0)).toBe(true);
+      expect(turns.some((turn) => turn.cacheCreationTokens > 0)).toBe(true);
+      expect(spent).toBeGreaterThanOrEqual(SPECIFIED_MAX_CHAIN_TOKENS);
+      // The measurement is of real work: every model call this stub serves costs
+      // exactly PER_CALL_INPUT + PER_CALL_OUTPUT, so a sum over real calls is a
+      // whole number of them — a meter that dropped or invented a call fails
+      // this.
+      expect(spent % (PER_CALL_INPUT + PER_CALL_OUTPUT)).toBe(0);
+      // The logged budget event carries the real measurement read at the moment
+      // the ceiling tripped: at or above the ceiling, and never above the
+      // chain's final total.
+      const reported = budgetReached[0];
+      expect(reported?.limit).toBe(SPECIFIED_MAX_CHAIN_TOKENS);
+      expect(reported?.spent).toBeGreaterThanOrEqual(SPECIFIED_MAX_CHAIN_TOKENS);
+      expect(reported?.spent).toBeLessThanOrEqual(spent);
+
+      // And the chain really stopped: no further deliveries after wrap-up.
+      const counts = await harness.queue.getJobCounts('waiting', 'active', 'delayed', 'failed');
+      expect(counts).toMatchObject({ waiting: 0, active: 0, delayed: 0, failed: 0 });
+    } finally {
+      infoSpy.mockRestore();
+    }
   }, 180_000);
   it('relays the final answer from an ordinary request exactly once', async () => {
     harness.limits.maxTokens = 0;
@@ -403,7 +411,7 @@ describe.skipIf(
           rows.some(
             (row) => row.author === 'SYSTEM' && row.content.includes('used its token budget'),
           ),
-        ).toBe(true);
+        ).toBe(false);
         const lateResult = await harness.prisma.message.findFirst({
           where: {
             chainId: trigger.id,

@@ -256,18 +256,24 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    const ackText =
-      budget !== undefined
-        ? `This workflow used its token budget (${budget.spent.toLocaleString('en-US')} of ${budget.limit.toLocaleString('en-US')} tokens), so new delegation is paused. Work already in progress can still finish and report back.`
-        : expectedOwners.length === 0
+    // A user-requested wrap-up acknowledges immediately in chat. A budget
+    // closeout pauses delegation quietly in the background (logged under
+    // `workflow.budget.reached`) and lets the coordinator deliver one clean
+    // final handoff instead of inserting internal budget noise into the thread.
+    let acknowledgedMessageId = '';
+    if (budget === undefined) {
+      const ackText =
+        expectedOwners.length === 0
           ? 'Wrapping up this workflow now. No other teammates are active on it — publishing closeout.'
           : `Wrapping up this workflow now. New delegation is paused; waiting on final deliverables and blockers from ${ownerBots.map((owner) => owner.name).join(', ')} (up to ${Math.max(1, Math.round(this.deadlineMs / 60_000))} min).`;
 
-    const ackRow = await this.messages.createSystemMessage({
-      botId: bot.id,
-      content: ackText,
-    });
-    this.events.emitCreated(bot.id, { ...ackRow, attachments: [] });
+      const ackRow = await this.messages.createSystemMessage({
+        botId: bot.id,
+        content: ackText,
+      });
+      this.events.emitCreated(bot.id, { ...ackRow, attachments: [] });
+      acknowledgedMessageId = ackRow.id;
+    }
 
     if (expectedOwners.length === 0) {
       await this.finalizeWrapUp(userId, chainId, 'all-responded');
@@ -276,7 +282,7 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
         status: 'CLOSED',
         expectedOwners: [],
         deadlineAt: null,
-        acknowledgedMessageId: ackRow.id,
+        acknowledgedMessageId,
       };
     }
 
@@ -297,7 +303,7 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
       status: 'WRAPPING_UP',
       expectedOwners,
       deadlineAt: deadline?.toISOString() ?? null,
-      acknowledgedMessageId: ackRow.id,
+      acknowledgedMessageId,
     };
   }
 
@@ -644,8 +650,9 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
    * Wake the coordinator once to give the user its final answer.
    *
    * The teammates' results are already in its transcript, so the prompt
-   * names them rather than repeating them: the prompt row is shown in the
-   * chat too. The row's unique delivery key is what keeps it to one per chain.
+   * names them rather than repeating them. The row is stored as an internal
+   * `[System Event]` trigger for the model and is intentionally not emitted
+   * to the user's chat. Its unique delivery key keeps it to one per chain.
    */
   private async dispatchCloseoutAnswer(
     userId: string,
@@ -670,7 +677,6 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
           `Give the user one final handoff for this workflow. ${why}${from} ` +
           "Use your teammates' results above: say what is done, show any deliverables in a handoff visual with their IDs, and say what is still pending. Do not start new work.",
       });
-      this.events.emitCreated(input.rootBotId, prompt);
       await this.turns.dispatchStored(userId, input.rootBotId, {
         id: prompt.id,
         content: prompt.content,

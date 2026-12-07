@@ -3,6 +3,7 @@ import {
   createPublicOutputGuard,
   detectCorruptPublicOutput,
   detectDegenerateRepetition,
+  isHiddenOperatorMessage,
   projectPublicSpeech,
 } from './public-speech.js';
 
@@ -156,4 +157,49 @@ describe('createPublicOutputGuard (streaming)', () => {
       expect(emitted).toBe(LEGITIMATE_LONG_REPLY);
     },
   );
+});
+
+describe('isHiddenOperatorMessage', () => {
+  it('hides internal [System Event] user-role triggers while keeping ordinary user and bot text', () => {
+    expect(
+      isHiddenOperatorMessage(
+        'USER',
+        '[System Event] Give the user one final handoff for this workflow.',
+      ),
+    ).toBe(true);
+    expect(
+      isHiddenOperatorMessage(
+        'BOT',
+        '[System Event] Give the user one final handoff for this workflow.',
+      ),
+    ).toBe(false);
+    expect(isHiddenOperatorMessage('USER', 'Can you explain [System Event] notices?')).toBe(false);
+  });
+
+  it('hides internal continuation and workflow token-budget pause notices while keeping user-facing stops', () => {
+    expect(
+      isHiddenOperatorMessage(
+        'SYSTEM',
+        'Paused after 25 steps of work. Still working — carrying on for up to 3 more rounds.',
+      ),
+    ).toBe(true);
+    expect(
+      isHiddenOperatorMessage(
+        'SYSTEM',
+        'This workflow used its token budget (1,555,782 of 500,000 tokens), so new delegation is paused. Work already in progress can still finish and report back.',
+      ),
+    ).toBe(true);
+    expect(
+      isHiddenOperatorMessage(
+        'USER',
+        'This workflow used its token budget (1,555,782 of 500,000 tokens), so new delegation is paused. Work already in progress can still finish and report back.',
+      ),
+    ).toBe(false);
+    expect(
+      isHiddenOperatorMessage(
+        'SYSTEM',
+        'The bot paused before finishing. Send a message to continue.',
+      ),
+    ).toBe(false);
+  });
 });

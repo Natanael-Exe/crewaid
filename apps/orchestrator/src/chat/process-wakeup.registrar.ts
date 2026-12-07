@@ -1,7 +1,6 @@
 import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 
 import { TanStackTurns } from '../agent/tanstack-turns.js';
-import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { MessagesService } from '../messages/messages.service.js';
 import {
@@ -37,7 +36,6 @@ export class ProcessWakeupRegistrar implements OnModuleInit, OnModuleDestroy {
   constructor(
     @Inject(MachineProcessService) private readonly processes: MachineProcessService,
     @Inject(MessagesService) private readonly messages: MessagesService,
-    @Inject(TurnEventBus) private readonly events: TurnEventBus,
     @Inject(TanStackTurns) private readonly turns: TanStackTurns,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
   ) {}
@@ -53,7 +51,6 @@ export class ProcessWakeupRegistrar implements OnModuleInit, OnModuleDestroy {
   private async handleExit(event: ProcessExitWakeupEvent): Promise<void> {
     const content = formatProcessExitWakeup(event);
     const created = await this.messages.createUserMessage(event.userId, event.botId, { content });
-    this.events.emitCreated(event.botId, created);
     void this.turns
       .startStored(event.userId, event.botId, {
         id: created.id,
