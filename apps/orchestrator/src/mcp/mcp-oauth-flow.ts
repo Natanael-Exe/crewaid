@@ -1,4 +1,4 @@
-import { BadGatewayException, ConflictException } from '@nestjs/common';
+import { BadGatewayException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { McpServer } from '@prisma/client';
 import type { McpServerSummary as WireServer } from '@crewaid/shared';
 import { KeyringConfigError } from '../credentials/keyring.js';
@@ -6,7 +6,7 @@ import { parseMcpCredentialKey } from '../credentials/mcp-keyring.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { McpConnectionDeps } from './mcp-connection.js';
 import { findCuratedMcpServer, type CuratedOAuthConfig } from './mcp-directory.js';
-import { bounded, describeFailure, isMissingRow, isSerializationConflict } from './mcp-helpers.js';
+import { bounded, describeFailure, isMissingRow } from './mcp-helpers.js';
 import {
   buildAuthorizeUrl,
   codeChallengeFor,
@@ -212,37 +212,34 @@ export async function beginOAuthConnect(
     extra: configured?.authorizeParams,
   });
 
-  // Serializable isolation prevents concurrent Connect clicks from leaving
-  // multiple active flows for the same server across processes.
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await prisma.$transaction(
-        [
-          prisma.mcpOAuthFlow.deleteMany({ where: { serverId: server.id } }),
-          prisma.mcpOAuthFlow.deleteMany({
-            where: { expiresAt: { lt: new Date() }, server: { userId: server.userId } },
-          }),
-          prisma.mcpOAuthFlow.create({
-            data: {
-              state,
-              serverId: server.id,
-              codeVerifier,
-              clientId,
-              redirectUri,
-              tokenEndpoint: discovery.tokenEndpoint.href,
-              resource: discovery.resource,
-              scopes: [...discovery.scopes],
-              expiresAt: new Date(Date.now() + OAUTH_FLOW_TTL_MS),
-            },
-          }),
-        ],
-        { isolationLevel: 'Serializable' },
-      );
-      break;
-    } catch (error: unknown) {
-      if (attempt >= 4 || !isSerializationConflict(error)) throw error;
-    }
-  }
+  // Serialize concurrent Connect clicks for the same server across processes on
+  // the parent McpServer row so Postgres queues them cleanly without SSI
+  // serialization aborts. Run the user-wide expired sweep outside the row lock
+  // so simultaneous connects on different servers cannot contend on each other.
+  await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "McpServer" WHERE id = ${server.id} AND "userId" = ${server.userId} FOR UPDATE
+    `;
+    if (locked.length !== 1) throw new NotFoundException();
+    await tx.mcpOAuthFlow.deleteMany({ where: { serverId: server.id } });
+    await tx.mcpOAuthFlow.create({
+      data: {
+        state,
+        serverId: server.id,
+        codeVerifier,
+        clientId,
+        redirectUri,
+        tokenEndpoint: discovery.tokenEndpoint.href,
+        resource: discovery.resource,
+        scopes: [...discovery.scopes],
+        expiresAt: new Date(Date.now() + OAUTH_FLOW_TTL_MS),
+      },
+    });
+  });
+
+  await prisma.mcpOAuthFlow.deleteMany({
+    where: { expiresAt: { lt: new Date() }, server: { userId: server.userId } },
+  });
 
   return authorizeUrl.href;
 }

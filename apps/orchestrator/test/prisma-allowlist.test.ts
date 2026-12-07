@@ -3437,10 +3437,18 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   {
     file: 'apps/orchestrator/src/mcp/mcp-oauth-flow.ts',
     scope: 'beginOAuthConnect',
+    receiver: 'tx',
+    model: '$client',
+    operation: '$queryRaw',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/mcp/mcp-oauth-flow.ts',
+    scope: 'beginOAuthConnect',
     receiver: 'prisma',
     model: 'mcpOAuthFlow',
     operation: 'deleteMany',
-    occurrence: 2,
     policy: 'scoped',
     ownershipToken: 'userId',
   },
@@ -8344,27 +8352,27 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     operation: '$transaction',
     policy: 'exempt',
     reason:
-      'beginOAuthConnect()s flow transaction only groups three allowlisted statements: the supersede, the expired sweep and the insert. The wrapper writes no row and uses Serializable isolation to prevent concurrent replacement from leaving multiple flows.',
+      'beginOAuthConnect()s flow transaction groups three allowlisted statements: the owned McpServer FOR UPDATE lock, the supersede delete and the insert. The wrapper writes no row and serializes concurrent replacement per server on the parent row lock.',
   },
   {
     file: 'apps/orchestrator/src/mcp/mcp-oauth-flow.ts',
     scope: 'beginOAuthConnect',
-    receiver: 'prisma',
+    receiver: 'tx',
     model: 'mcpOAuthFlow',
     operation: 'create',
     policy: 'exempt',
     reason:
-      'beginOAuthConnect() inserts the flow for the server findOwned(userId, id) resolved two statements earlier; the row carries that serverId, and the cascade removes it with the server if the owner uninstalls mid-trip.',
+      'beginOAuthConnect() inserts the flow inside the transaction that just row-locked the owned McpServer; the row carries that serverId, and the cascade removes it with the server if the owner uninstalls mid-trip.',
   },
   {
     file: 'apps/orchestrator/src/mcp/mcp-oauth-flow.ts',
     scope: 'beginOAuthConnect',
-    receiver: 'prisma',
+    receiver: 'tx',
     model: 'mcpOAuthFlow',
     operation: 'deleteMany',
     policy: 'exempt',
     reason:
-      'The supersede deletes the previous flow of the server findOwned(userId, id) just resolved in beginOAuthConnect(); the where clause is that owned serverId, so it can only retire this callers own in-flight trip.',
+      'The supersede deletes the previous flow of the server just row-locked by (id, userId) in beginOAuthConnect(); the where clause is that owned serverId, so it can only retire this callers own in-flight trip.',
   },
   {
     file: 'apps/orchestrator/src/mcp/mcp-servers.service.ts',
