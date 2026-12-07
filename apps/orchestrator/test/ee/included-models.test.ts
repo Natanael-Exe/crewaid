@@ -30,6 +30,21 @@ describe('D-157 — the included model list', () => {
     expect(ids).toContain(DEFAULT_INCLUDED_MODEL);
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it('prices openrouter:openai/gpt-6.1-terra and openrouter:openai/gpt-6-luna in the fallback catalog', () => {
+    expect(catalogPriceForModel(modelKeyOf('openrouter', 'openai/gpt-6.1-terra'))).toEqual({
+      input: 1,
+      output: 5,
+      cacheRead: 0.05,
+      cacheWrite: 1.25,
+    });
+    expect(catalogPriceForModel(modelKeyOf('openrouter', 'openai/gpt-6-luna'))).toEqual({
+      input: 0.1,
+      output: 0.5,
+      cacheRead: 0.01,
+      cacheWrite: 0.125,
+    });
+  });
 });
 
 describe('D-157 — what one call costs', () => {

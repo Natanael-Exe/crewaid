@@ -81,7 +81,7 @@ describe('D-156 — entitlementFrom', () => {
     expect(entitlementFrom([row({ plan: 'pro' })], USER, NOW)).toMatchObject({
       plan: 'pro',
       computeLimitSeconds: null,
-      modelAllowanceMicroUsd: 10_000_000,
+      modelAllowanceMicroUsd: 20_000_000,
       // D-222: Pro's 30 call minutes a period.
       callLimitSeconds: 30 * 60,
       // D-223: twenty hours of listening, two of speaking.
