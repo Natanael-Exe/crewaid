@@ -5,4 +5,9 @@ export {
   MagicLinkEmail,
   type MagicLinkEmailProps,
 } from './templates/MagicLinkEmail.js';
-export { renderMagicLinkEmail, type RenderedEmail } from './render.js';
+export {
+  WELCOME_GETTING_STARTED_STEPS,
+  WelcomeEmail,
+  type WelcomeEmailProps,
+} from './templates/WelcomeEmail.js';
+export { renderMagicLinkEmail, renderWelcomeEmail, type RenderedEmail } from './render.js';

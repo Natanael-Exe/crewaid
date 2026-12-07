@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CREWAID_EMAIL_BRAND, renderMagicLinkEmail } from './index.js';
+import { CREWAID_EMAIL_BRAND, renderMagicLinkEmail, renderWelcomeEmail } from './index.js';
 
 describe('renderMagicLinkEmail', () => {
   const sampleUrl =
@@ -65,5 +65,55 @@ describe('renderMagicLinkEmail', () => {
     });
     expect(rendered.html).toContain('expires in 10 minutes');
     expect(rendered.text).toContain('10 minutes');
+  });
+});
+
+describe('renderWelcomeEmail', () => {
+  it('renders branded HTML and plain text with greeting, CTA, and 3 getting-started steps', async () => {
+    const rendered = await renderWelcomeEmail({
+      name: 'Ada',
+      email: 'ada@example.com',
+    });
+
+    expect(rendered.subject).toBe('Welcome to Crewaid');
+    expect(rendered.html).toContain('Hello, Ada');
+    expect(rendered.html).toContain('Welcome to Crewaid');
+    expect(rendered.html).toContain('Open Crewaid');
+    expect(rendered.html).toContain(`href="${CREWAID_EMAIL_BRAND.websiteUrl}"`);
+    expect(rendered.html).toContain(CREWAID_EMAIL_BRAND.appIconUrl);
+    expect(rendered.html).toContain(CREWAID_EMAIL_BRAND.supportEmail);
+    expect(rendered.html).toContain(CREWAID_EMAIL_BRAND.privacyUrl);
+    expect(rendered.html).toContain(CREWAID_EMAIL_BRAND.termsUrl);
+    expect(rendered.html).toContain('Pick a template or build your own');
+    expect(rendered.html).toContain('Connect your tools');
+    expect(rendered.html).toContain('Watch and steer live');
+    expect(rendered.html).not.toMatch(/<script\b/i);
+    expect(rendered.html).not.toMatch(/<svg\b/i);
+    expect(rendered.html).not.toContain('data:image/');
+
+    expect(rendered.text).toContain('Hello, Ada');
+    expect(rendered.text).toContain(CREWAID_EMAIL_BRAND.websiteUrl);
+    expect(rendered.text).toContain(CREWAID_EMAIL_BRAND.supportEmail);
+    expect(rendered.text).toContain('Pick a template or build your own');
+  });
+
+  it('falls back to "Hello," when name is omitted, blank, or matches email', async () => {
+    for (const props of [
+      undefined,
+      { email: 'ada@example.com' },
+      { name: '   ', email: 'ada@example.com' },
+      { name: 'ADA@EXAMPLE.COM', email: 'ada@example.com' },
+    ]) {
+      const rendered = await renderWelcomeEmail(props);
+      expect(rendered.html).toContain('Hello,');
+      expect(rendered.html).not.toContain('ADA@EXAMPLE.COM');
+      expect(rendered.text.startsWith('Hello,\n')).toBe(true);
+    }
+  });
+
+  it('uses custom appUrl when provided', async () => {
+    const rendered = await renderWelcomeEmail({ appUrl: 'https://crewaid.io/start' });
+    expect(rendered.html).toContain('href="https://crewaid.io/start"');
+    expect(rendered.text).toContain('https://crewaid.io/start');
   });
 });

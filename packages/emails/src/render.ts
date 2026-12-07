@@ -6,6 +6,11 @@ import {
   MagicLinkEmail,
   type MagicLinkEmailProps,
 } from './templates/MagicLinkEmail.js';
+import {
+  WELCOME_GETTING_STARTED_STEPS,
+  WelcomeEmail,
+  type WelcomeEmailProps,
+} from './templates/WelcomeEmail.js';
 
 export type RenderedEmail = {
   readonly subject: string;
@@ -33,6 +38,33 @@ export async function renderMagicLinkEmail(props: MagicLinkEmailProps): Promise<
 
   return {
     subject: 'Your Crewaid sign-in link',
+    html,
+    text,
+  };
+}
+
+export async function renderWelcomeEmail(props: WelcomeEmailProps = {}): Promise<RenderedEmail> {
+  const html = await render(createElement(WelcomeEmail, props));
+  const greeting = formatGreeting(props.name, props.email);
+  const resolvedAppUrl = props.appUrl?.trim() || CREWAID_EMAIL_BRAND.websiteUrl;
+
+  const text = [
+    greeting,
+    '',
+    'Welcome to Crewaid! Your desktop workspace is where AI bots browse, run skills, collaborate, track work, and stream their screens live.',
+    '',
+    `Open Crewaid: ${resolvedAppUrl}`,
+    '',
+    'Getting started:',
+    ...WELCOME_GETTING_STARTED_STEPS.map((step) => `- ${step.title}: ${step.description}`),
+    '',
+    `Questions, ideas, or stuck on setup? Write to ${CREWAID_EMAIL_BRAND.supportEmail} anytime.`,
+    '',
+    `${CREWAID_EMAIL_BRAND.name} — ${CREWAID_EMAIL_BRAND.websiteUrl}`,
+  ].join('\n');
+
+  return {
+    subject: 'Welcome to Crewaid',
     html,
     text,
   };
