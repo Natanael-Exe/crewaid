@@ -157,7 +157,9 @@ describe('sendWelcomeEmail', () => {
     vi.stubEnv('EMAIL_FROM', '');
     vi.stubEnv('MAGIC_LINK_FROM', '');
 
-    await expect(sendWelcomeEmail({ email: 'ada@example.com', name: 'Ada' })).resolves.toBeUndefined();
+    await expect(
+      sendWelcomeEmail({ email: 'ada@example.com', name: 'Ada' }),
+    ).resolves.toBeUndefined();
   });
 
   it('suppresses real Resend calls when setMagicLinkSender is installed without an explicit EmailTransport', async () => {
@@ -165,7 +167,9 @@ describe('sendWelcomeEmail', () => {
     vi.stubEnv('MAGIC_LINK_FROM', 'login@test.invalid');
     setMagicLinkSender({ send: () => Promise.resolve() });
 
-    await expect(sendWelcomeEmail({ email: 'ada@example.com', name: 'Ada' })).resolves.toBeUndefined();
+    await expect(
+      sendWelcomeEmail({ email: 'ada@example.com', name: 'Ada' }),
+    ).resolves.toBeUndefined();
   });
 
   it('swallows delivery errors so welcome email failures never break sign-up', async () => {
@@ -173,6 +177,8 @@ describe('sendWelcomeEmail', () => {
       send: () => Promise.reject(new Error('Resend 503 unavailable')),
     });
 
-    await expect(sendWelcomeEmail({ email: 'ada@example.com', name: 'Ada' })).resolves.toBeUndefined();
+    await expect(
+      sendWelcomeEmail({ email: 'ada@example.com', name: 'Ada' }),
+    ).resolves.toBeUndefined();
   });
 });

@@ -23,12 +23,13 @@ export type EmailLayoutProps = {
 
 const RESPONSIVE_CSS = `
 @media only screen and (max-width: 600px) {
+  .crewaid-body { padding: 0 0 32px !important; }
   .crewaid-card { border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
-  .crewaid-hero { padding: 35px 24px !important; }
+  .crewaid-hero > tbody > tr > td { padding: 35px 24px !important; }
   .crewaid-heading { font-size: 27px !important; line-height: 31px !important; letter-spacing: -0.5px !important; }
-  .crewaid-security { padding: 22px 20px !important; }
-  .crewaid-detail { padding: 35px 24px !important; }
-  .crewaid-footer { padding: 28px 24px !important; }
+  .crewaid-security > tbody > tr > td { padding: 22px 20px !important; }
+  .crewaid-detail > tbody > tr > td { padding: 35px 24px !important; }
+  .crewaid-footer > tbody > tr > td { padding: 28px 24px !important; }
   .crewaid-footer-col { display: block !important; width: 100% !important; text-align: left !important; }
   .crewaid-footer-links { padding-top: 14px !important; }
 }
@@ -49,6 +50,7 @@ export function EmailLayout({ preview, children }: EmailLayoutProps): ReactEleme
       <Preview>{preview}</Preview>
       <Tailwind config={{ presets: [pixelBasedPreset] }}>
         <Body
+          className="crewaid-body"
           style={{
             margin: 0,
             padding: '24px 0 48px',
