@@ -11,6 +11,7 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import {
   ModelAllowanceExhaustedError,
   type IncludedModels,
+  type IncludedTextResolution,
 } from '../../models/included-models.port.js';
 import {
   catalogPriceForModel,
@@ -25,8 +26,8 @@ import { buildTextAdapter } from '../../models/tanstack/text-adapter.js';
 import { isSpecUsage, normalizeUsage } from '../../models/tanstack/usage.js';
 import { crossedLevel } from './usage-notice.js';
 import {
+  CREWAID_DEFAULT_MODEL_ID,
   DEFAULT_INCLUDED_MODEL,
-  UTILITY_INCLUDED_MODEL,
   INCLUDED_CONNECTION_NAME,
   INCLUDED_MODEL_LIST,
 } from './included-models.js';
@@ -56,7 +57,6 @@ import {
 @Injectable()
 export class IncludedModelsService implements IncludedModels {
   private readonly logger = new Logger(IncludedModelsService.name);
-  readonly utilityUpstreamModelId = UTILITY_INCLUDED_MODEL;
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -71,7 +71,13 @@ export class IncludedModelsService implements IncludedModels {
       select: { models: { select: { upstreamModelId: true } } },
     });
     const have = new Set(existing?.models.map((model) => model.upstreamModelId) ?? []);
-    if (existing !== null && INCLUDED_MODEL_LIST.every((m) => have.has(m.upstreamModelId))) return;
+    if (
+      existing !== null &&
+      have.size === INCLUDED_MODEL_LIST.length &&
+      INCLUDED_MODEL_LIST.every((m) => have.has(m.upstreamModelId))
+    ) {
+      return;
+    }
 
     // Two model lists rendering at once would otherwise both create the
     // connection, or both add the same model. One lock per account.
@@ -81,9 +87,27 @@ export class IncludedModelsService implements IncludedModels {
     });
   }
 
-  async textAdapter(userId: string, upstreamModelId: string): Promise<AnyTextAdapter> {
+  /** Maps the logical built-in id to the configured OpenRouter upstream model. */
+  resolveUpstreamModelId(modelId: string): string {
+    return modelId === CREWAID_DEFAULT_MODEL_ID ? this.config.includedModel : modelId;
+  }
+
+  async textAdapter(userId: string, modelId: string): Promise<IncludedTextResolution> {
     await this.assertAllowance(userId);
-    return this.meterAdapter(userId, upstreamModelId, this.upstreamText(upstreamModelId));
+    const upstreamModelId = this.resolveUpstreamModelId(modelId);
+    return {
+      adapter: this.meterAdapter(userId, upstreamModelId, this.upstreamText(upstreamModelId)),
+      upstreamModelId,
+    };
+  }
+
+  async utilityAdapter(userId: string): Promise<IncludedTextResolution> {
+    await this.assertAllowance(userId);
+    const upstreamModelId = this.config.utilityModel;
+    return {
+      adapter: this.meterAdapter(userId, upstreamModelId, this.upstreamText(upstreamModelId)),
+      upstreamModelId,
+    };
   }
 
   /**
@@ -261,17 +285,17 @@ export class IncludedModelsService implements IncludedModels {
     }
   }
 
-  /** The connection, the models it is missing, and a default if the account has nothing else. */
+  /** The connection, the models it is missing, retired-row cleanup, and a default for new accounts. */
   private async provision(tx: Prisma.TransactionClient, userId: string): Promise<void> {
     const found = await tx.providerConnection.findFirst({
       where: { userId, kind: 'CREWAID' },
-      select: { id: true, models: { select: { upstreamModelId: true } } },
+      select: { id: true, models: { select: { id: true, upstreamModelId: true } } },
     });
     const connection =
       found ??
       (await tx.providerConnection.create({
         data: { userId, kind: 'CREWAID', name: INCLUDED_CONNECTION_NAME, state: 'ACTIVE' },
-        select: { id: true, models: { select: { upstreamModelId: true } } },
+        select: { id: true, models: { select: { id: true, upstreamModelId: true } } },
       }));
     const have = new Set(connection.models.map((model) => model.upstreamModelId));
     const missing = INCLUDED_MODEL_LIST.filter((model) => !have.has(model.upstreamModelId));
@@ -288,7 +312,45 @@ export class IncludedModelsService implements IncludedModels {
         })),
       });
     }
-    if (found !== null) return;
+
+    const defaultModel = await tx.providerModel.findFirst({
+      where: { connection: { id: connection.id, userId }, upstreamModelId: DEFAULT_INCLUDED_MODEL },
+      select: { id: true },
+    });
+
+    // Re-point any account references on retired included rows before removing them,
+    // because UserSettings.*ModelId FKs use onDelete: Restrict.
+    const desired = new Set(INCLUDED_MODEL_LIST.map((model) => model.upstreamModelId));
+    const retiredIds = connection.models
+      .filter((model) => !desired.has(model.upstreamModelId))
+      .map((model) => model.id);
+    if (retiredIds.length > 0 && defaultModel !== null) {
+      await tx.bot.updateMany({
+        where: { userId, modelId: { in: retiredIds } },
+        data: { modelId: defaultModel.id },
+      });
+      await tx.bot.updateMany({
+        where: { userId, codingModelId: { in: retiredIds } },
+        data: { codingModelId: defaultModel.id },
+      });
+      await tx.userSettings.updateMany({
+        where: { userId, defaultModelId: { in: retiredIds } },
+        data: { defaultModelId: defaultModel.id },
+      });
+      await tx.userSettings.updateMany({
+        where: { userId, codingModelId: { in: retiredIds } },
+        data: { codingModelId: defaultModel.id },
+      });
+      await tx.userSettings.updateMany({
+        where: { userId, utilityModelId: { in: retiredIds } },
+        data: { utilityModelId: defaultModel.id },
+      });
+      await tx.providerModel.deleteMany({
+        where: { id: { in: retiredIds }, connection: { id: connection.id, userId } },
+      });
+    }
+
+    if (found !== null || defaultModel === null) return;
 
     // A new account's bots carry the `default` alias, so they need a default
     // to run at all. Set only when this is the account's first way to answer:
@@ -301,15 +363,10 @@ export class IncludedModelsService implements IncludedModels {
       where: { userId, kind: { not: 'CREWAID' }, state: 'ACTIVE' },
     });
     if ((settings?.defaultModelId ?? null) !== null || ownActive > 0) return;
-    const model = await tx.providerModel.findFirst({
-      where: { connection: { id: connection.id, userId }, upstreamModelId: DEFAULT_INCLUDED_MODEL },
-      select: { id: true },
-    });
-    if (model === null) return;
     await tx.userSettings.upsert({
       where: { userId },
-      create: { userId, defaultModelId: model.id },
-      update: { defaultModelId: model.id },
+      create: { userId, defaultModelId: defaultModel.id },
+      update: { defaultModelId: defaultModel.id },
     });
   }
 }

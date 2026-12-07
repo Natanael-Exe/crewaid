@@ -120,12 +120,15 @@ export class ModelResolutionService {
   async resolveText(userId: string, modelRef: string): Promise<ResolvedTextModel> {
     const row = await this.rowFor(userId, modelRef);
     let built: BuiltTextAdapter;
+    let upstreamModelId = row.upstreamModelId;
     if (row.connection.kind === 'CREWAID') {
       if (this.included === undefined) throw new IncludedModelsUnavailableError();
+      const resolved = await this.included.textAdapter(userId, row.upstreamModelId);
       built = {
         kind: 'openrouter',
-        adapter: await this.included.textAdapter(userId, row.upstreamModelId),
+        adapter: resolved.adapter,
       };
+      upstreamModelId = resolved.upstreamModelId;
     } else {
       built = buildTextAdapter(
         await this.bindingFor(userId, row.connection, row.upstreamModelId),
@@ -136,7 +139,7 @@ export class ModelResolutionService {
       modelId: row.id,
       connectionId: row.connection.id,
       connectionName: row.connection.name,
-      upstreamModelId: row.upstreamModelId,
+      upstreamModelId,
       label: row.label,
       contextWindow: row.contextWindow,
       capabilities: {
@@ -167,18 +170,34 @@ export class ModelResolutionService {
     const chosen = settings?.utilityModelId;
     if (chosen !== undefined && chosen !== null) return this.resolveText(userId, chosen);
 
-    const planned = this.included?.utilityUpstreamModelId;
-    if (planned !== undefined) {
+    if (this.included?.utilityAdapter !== undefined) {
       try {
-        await this.included?.ensureFor(userId);
+        await this.included.ensureFor(userId);
         const row = await this.prisma.providerModel.findFirst({
           where: {
-            upstreamModelId: planned,
             connection: { userId, kind: 'CREWAID', state: 'ACTIVE' },
           },
-          select: { id: true },
+          include: { connection: true },
         });
-        if (row !== null) return await this.resolveText(userId, row.id);
+        if (row !== null) {
+          const resolved = await this.included.utilityAdapter(userId);
+          return {
+            modelId: row.id,
+            connectionId: row.connection.id,
+            connectionName: row.connection.name,
+            upstreamModelId: resolved.upstreamModelId,
+            label: row.label,
+            contextWindow: row.contextWindow,
+            capabilities: {
+              tools: row.supportsTools,
+              vision: row.supportsVision,
+              reasoning: row.supportsReasoning,
+            },
+            kind: 'openrouter',
+            adapter: resolved.adapter,
+            included: true,
+          };
+        }
       } catch {
         // An exhausted plan allowance or unavailable included connection falls
         // back to the account's own default model instead of failing summaries.

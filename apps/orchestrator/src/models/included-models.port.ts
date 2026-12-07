@@ -9,6 +9,12 @@ import { ModelSetupError } from './model-setup-error.js';
  * the model layer carries no notion of a plan and a self-hosted server never
  * has a model it does not pay for itself.
  */
+/** A resolved included model adapter alongside the real upstream OpenRouter model id. */
+export type IncludedTextResolution = {
+  readonly adapter: AnyTextAdapter;
+  readonly upstreamModelId: string;
+};
+
 export interface IncludedModels {
   /**
    * Make sure this account has its `crewaid` connection and the current list
@@ -17,18 +23,19 @@ export interface IncludedModels {
    */
   ensureFor(userId: string): Promise<void>;
   /**
-   * A text adapter for one included upstream model, charged to this account's
+   * A text adapter for one included model, charged to this account's
    * allowance call by call: every chat, structured-output and
    * structured-stream call reserves before it runs and settles once after.
-   * Throws `ModelAllowanceExhaustedError` when the allowance is already spent.
+   * Maps logical included model IDs to their configured upstream model and
+   * throws `ModelAllowanceExhaustedError` when the allowance is already spent.
    */
-  textAdapter(userId: string, upstreamModelId: string): Promise<AnyTextAdapter>;
+  textAdapter(userId: string, modelId: string): Promise<IncludedTextResolution>;
   /**
-   * The included model background work should run on (compaction summaries),
-   * when the plan names one. A cheap, fast model: this is work nobody reads
-   * directly, and it is billed against the same allowance as the turns.
+   * A text adapter for hidden background utility calls (compaction summaries,
+   * memory distillation) metered against the same allowance without exposing a
+   * second visible model in the user's picker.
    */
-  readonly utilityUpstreamModelId?: string;
+  utilityAdapter?(userId: string): Promise<IncludedTextResolution>;
 }
 
 export const INCLUDED_MODELS = Symbol('INCLUDED_MODELS');

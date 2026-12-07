@@ -1227,31 +1227,117 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       return Number(row?.modelMicroUsd ?? 0n);
     }
 
-    it('gives an account the included models and makes the default one of them', async () => {
+    it('gives an account a single hidden Crewaid model and makes it the default', async () => {
       const user = await newUser('included');
       // Two lists at once must not make two connections or duplicate models.
       const [first] = await Promise.all([modelsOf(user), modelsOf(user), modelsOf(user)]);
       const included = first.models.filter((model) => model.kind === 'crewaid');
-      expect(included.map((model) => model.upstreamModelId).sort()).toEqual(
-        [
-          'anthropic/claude-haiku-4.5',
-          'deepseek/deepseek-v4-pro-0813',
-          'google/gemini-3.8-flash',
-          'openai/gpt-5-mini',
-          'z-ai/glm-5.3-flash',
-        ].sort(),
-      );
-      expect(included.every((model) => model.available)).toBe(true);
+      expect(included).toHaveLength(1);
+      expect(included[0]).toMatchObject({
+        upstreamModelId: 'crewaid/default',
+        available: true,
+      });
+      const connectionsRes = await request(app.getHttpServer())
+        .get('/api/v1/providers/connections')
+        .set(user.headers)
+        .expect(200);
+      const wirePayloads = JSON.stringify({ models: first, connections: connectionsRes.body });
+      expect(wirePayloads).not.toContain('gpt-6.1-terra');
+      expect(wirePayloads).not.toContain('gpt-6-luna');
       expect(
         await prisma.providerConnection.count({ where: { userId: user.userId, kind: 'CREWAID' } }),
       ).toBe(1);
       expect(
         await prisma.providerModel.count({ where: { connection: { userId: user.userId } } }),
-      ).toBe(5);
+      ).toBe(1);
 
       const again = await modelsOf(user);
-      const gemini = again.models.find((m) => m.upstreamModelId === 'google/gemini-3.8-flash');
-      expect(again.defaultModelId).toBe(gemini?.id);
+      const crewaid = again.models.find((m) => m.upstreamModelId === 'crewaid/default');
+      expect(again.defaultModelId).toBe(crewaid?.id);
+    });
+
+    it('migrates retired included model rows to crewaid/default without breaking bots, settings, or BYOK', async () => {
+      const user = await newUser('migrate-included');
+      const crewaidConn = await prisma.providerConnection.create({
+        data: { userId: user.userId, kind: 'CREWAID', name: 'Crewaid', state: 'ACTIVE' },
+      });
+      const legacyGemini = await prisma.providerModel.create({
+        data: {
+          connectionId: crewaidConn.id,
+          upstreamModelId: 'google/gemini-3.8-flash',
+          label: 'Gemini 3.8 Flash',
+          contextWindow: 1_048_576,
+        },
+      });
+      const legacyHaiku = await prisma.providerModel.create({
+        data: {
+          connectionId: crewaidConn.id,
+          upstreamModelId: 'anthropic/claude-haiku-4.5',
+          label: 'Claude Haiku 4.5',
+          contextWindow: 200_000,
+        },
+      });
+      const byokConn = await prisma.providerConnection.create({
+        data: { userId: user.userId, kind: 'OPENAI', name: 'Mine', state: 'ACTIVE' },
+      });
+      const byokModel = await prisma.providerModel.create({
+        data: {
+          connectionId: byokConn.id,
+          upstreamModelId: 'gpt-5.1',
+          label: 'GPT-5.1',
+          contextWindow: 400_000,
+        },
+      });
+      const legacyBot = await prisma.bot.create({
+        data: {
+          userId: user.userId,
+          name: 'Legacy Bot',
+          role: 'Assistant',
+          avatarColor: '#000000',
+          systemPrompt: '',
+          modelId: legacyGemini.id,
+          codingModelId: legacyHaiku.id,
+        },
+      });
+      const byokBot = await prisma.bot.create({
+        data: {
+          userId: user.userId,
+          name: 'BYOK Bot',
+          role: 'Assistant',
+          avatarColor: '#000000',
+          systemPrompt: '',
+          modelId: byokModel.id,
+        },
+      });
+      await prisma.userSettings.create({
+        data: {
+          userId: user.userId,
+          defaultModelId: legacyGemini.id,
+          codingModelId: legacyHaiku.id,
+          utilityModelId: byokModel.id,
+        },
+      });
+
+      const [first, second] = await Promise.all([modelsOf(user), modelsOf(user)]);
+      const included = first.models.filter((m) => m.kind === 'crewaid');
+      expect(included).toHaveLength(1);
+      expect(included[0]?.upstreamModelId).toBe('crewaid/default');
+      expect(second.models.filter((m) => m.kind === 'crewaid')).toHaveLength(1);
+      const crewaidId = included[0]!.id;
+
+      const migratedBot = await prisma.bot.findUniqueOrThrow({ where: { id: legacyBot.id } });
+      expect(migratedBot.modelId).toBe(crewaidId);
+      expect(migratedBot.codingModelId).toBe(crewaidId);
+
+      const untouchedBot = await prisma.bot.findUniqueOrThrow({ where: { id: byokBot.id } });
+      expect(untouchedBot.modelId).toBe(byokModel.id);
+
+      const migratedSettings = await prisma.userSettings.findFirstOrThrow({
+        where: { userId: user.userId },
+      });
+      expect(migratedSettings.defaultModelId).toBe(crewaidId);
+      expect(migratedSettings.codingModelId).toBe(crewaidId);
+      expect(migratedSettings.utilityModelId).toBe(byokModel.id);
     });
 
     it('leaves the default alone for an account that already has its own connection', async () => {
@@ -1311,23 +1397,56 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       ).toBe('Crewaid');
     });
 
-    it('charges every call to the allowance, and itemises it', async () => {
+    it('charges every call to the allowance, and itemises it against the real upstream model', async () => {
       const user = await newUser('charge');
       const period = await subscribe(user, 'starter', 'active');
       const { models } = await modelsOf(user);
-      const gemini = models.find((m) => m.upstreamModelId === 'google/gemini-3.8-flash');
-      await drain(user, gemini?.id ?? '', new ScriptedIncluded({ costUsd: 0.002 }));
+      const crewaid = models.find((m) => m.upstreamModelId === 'crewaid/default');
+      const resolved = await app
+        .get(ModelResolutionService)
+        .resolveText(user.userId, crewaid?.id ?? '');
+      expect(resolved.upstreamModelId).toBe('openai/gpt-6.1-terra');
+
+      await drain(user, crewaid?.id ?? '', new ScriptedIncluded({ costUsd: 0.002 }));
       expect(await modelSpend(user, period.start)).toBe(2000);
-      await drain(user, gemini?.id ?? '', new ScriptedIncluded({ costUsd: 0.002 }));
+      await drain(user, crewaid?.id ?? '', new ScriptedIncluded({ costUsd: 0.002 }));
       expect(await modelSpend(user, period.start)).toBe(4000);
 
       const charges = await prisma.modelCharge.findMany({ where: { userId: user.userId } });
       expect(charges.every((row) => row.settledAt !== null)).toBe(true);
       expect(charges.map((row) => [row.upstreamModelId, Number(row.costMicroUsd)])).toEqual([
-        ['google/gemini-3.8-flash', 2000],
-        ['google/gemini-3.8-flash', 2000],
+        ['openai/gpt-6.1-terra', 2000],
+        ['openai/gpt-6.1-terra', 2000],
       ]);
       expect((await billingOf(user)).model).toEqual({ usedUsd: 0.004, allowanceUsd: 5 });
+    });
+
+    it('runs resolveUtility on the hidden utility model and meters it without listing a second model', async () => {
+      const user = await newUser('hidden-utility');
+      const period = await subscribe(user, 'starter', 'active');
+      const spy = vi
+        .spyOn(app.get(IncludedModelsService), 'upstreamText')
+        .mockImplementation(() => new ScriptedIncluded({ costUsd: 0.0005 }));
+      try {
+        const resolved = await app.get(ModelResolutionService).resolveUtility(user.userId);
+        expect(resolved.upstreamModelId).toBe('openai/gpt-6-luna');
+        expect(resolved.included).toBe(true);
+        for await (const _chunk of resolved.adapter.chatStream({
+          model: 'm',
+          messages: [{ role: 'user', content: 'summarize' }],
+        })) {
+          // Consumed to the end.
+        }
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await modelSpend(user, period.start)).toBe(500);
+      const charges = await prisma.modelCharge.findMany({ where: { userId: user.userId } });
+      expect(charges.map((row) => [row.upstreamModelId, Number(row.costMicroUsd)])).toEqual([
+        ['openai/gpt-6-luna', 500],
+      ]);
+      const listed = await modelsOf(user);
+      expect(listed.models.filter((m) => m.kind === 'crewaid')).toHaveLength(1);
     });
 
     it('refuses an included model once the allowance is spent, and without a plan', async () => {

@@ -161,7 +161,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const meter = {
         ensureFor: vi.fn(),
         languageModel: vi.fn(),
-        textAdapter: vi.fn(async () => metered),
+        textAdapter: vi.fn(async () => ({
+          adapter: metered,
+          upstreamModelId: 'openai/gpt-6.1-terra',
+        })),
       };
       const withMeter = new ModelResolutionService(prisma, new CredentialService(prisma), meter);
       const withoutMeter = new ModelResolutionService(prisma, new CredentialService(prisma));
@@ -169,8 +172,13 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         const resolved = await withMeter.resolveText(owner, model.id);
         expect(resolved.adapter).toBe(metered);
         expect(resolved.kind).toBe('openrouter');
+        expect(resolved.upstreamModelId).toBe('openai/gpt-6.1-terra');
         expect(meter.textAdapter).toHaveBeenCalledWith(owner, 'fixture');
         expect(meter.languageModel).not.toHaveBeenCalled();
+        const listed = await withMeter.options(owner);
+        expect(listed.models.find((entry) => entry.id === model.id)?.upstreamModelId).toBe(
+          'fixture',
+        );
         await expect(withoutMeter.resolveText(owner, model.id)).rejects.toBeInstanceOf(
           IncludedModelsUnavailableError,
         );
@@ -219,26 +227,34 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         const connection = await prisma.providerConnection.create({
           data: { userId: owner, kind: 'CREWAID', name: 'Crewaid', state: 'ACTIVE' },
         });
-        const utility = await prisma.providerModel.create({
+        const crewaidRow = await prisma.providerModel.create({
           data: {
             connectionId: connection.id,
-            upstreamModelId: 'fixture/utility',
-            label: 'Utility',
-            contextWindow: 10_000,
+            upstreamModelId: 'crewaid/default',
+            label: 'Crewaid',
+            contextWindow: 1_050_000,
           },
         });
         const metered = new ScriptedAdapter();
         const meter = {
           ensureFor: vi.fn(),
-          textAdapter: vi.fn(async () => metered),
-          utilityUpstreamModelId: 'fixture/utility',
+          textAdapter: vi.fn(async () => ({
+            adapter: metered,
+            upstreamModelId: 'openai/gpt-6.1-terra',
+          })),
+          utilityAdapter: vi.fn(async () => ({
+            adapter: metered,
+            upstreamModelId: 'openai/gpt-6-luna',
+          })),
         };
         const withMeter = new ModelResolutionService(prisma, new CredentialService(prisma), meter);
         try {
           await prisma.userSettings.create({ data: { userId: owner, defaultModelId: ownerModel } });
           const resolved = await withMeter.resolveUtility(owner);
-          expect(resolved.modelId).toBe(utility.id);
-          expect(meter.textAdapter).toHaveBeenCalledWith(owner, 'fixture/utility');
+          expect(resolved.modelId).toBe(crewaidRow.id);
+          expect(resolved.upstreamModelId).toBe('openai/gpt-6-luna');
+          expect(resolved.included).toBe(true);
+          expect(meter.utilityAdapter).toHaveBeenCalledWith(owner);
         } finally {
           await prisma.userSettings.deleteMany({ where: { userId: owner } });
           await prisma.providerConnection.delete({ where: { id: connection.id } });

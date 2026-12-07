@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CREWAID_DEFAULT_MODEL_ID,
   DEFAULT_INCLUDED_MODEL,
+  DEFAULT_INCLUDED_UPSTREAM_MODEL,
+  DEFAULT_UTILITY_UPSTREAM_MODEL,
   INCLUDED_MODEL_LIST,
 } from '../../src/ee/billing/included-models.js';
 import { costMicroUsd } from '../../src/ee/billing/included-models.service.js';
@@ -16,19 +19,24 @@ const usage = (input: number, output: number) => ({
 });
 
 describe('D-157 — the included model list', () => {
-  it('prices every included model, so no call is ever free when OpenRouter reports no cost', () => {
-    for (const model of INCLUDED_MODEL_LIST) {
-      expect(
-        catalogPriceForModel(modelKeyOf('openrouter', model.upstreamModelId)),
-        model.upstreamModelId,
-      ).toBeDefined();
-    }
-  });
-
-  it('names a default that is on the list, and lists no model twice', () => {
-    const ids = INCLUDED_MODEL_LIST.map((model) => model.upstreamModelId);
-    expect(ids).toContain(DEFAULT_INCLUDED_MODEL);
-    expect(new Set(ids).size).toBe(ids.length);
+  it('exposes a single hidden Crewaid model and prices the default upstream models', () => {
+    expect(INCLUDED_MODEL_LIST).toHaveLength(1);
+    expect(INCLUDED_MODEL_LIST[0]).toMatchObject({
+      upstreamModelId: CREWAID_DEFAULT_MODEL_ID,
+      label: 'Crewaid',
+      tools: true,
+      vision: true,
+      reasoning: true,
+    });
+    expect(DEFAULT_INCLUDED_MODEL).toBe(CREWAID_DEFAULT_MODEL_ID);
+    expect(
+      catalogPriceForModel(modelKeyOf('openrouter', DEFAULT_INCLUDED_UPSTREAM_MODEL)),
+      DEFAULT_INCLUDED_UPSTREAM_MODEL,
+    ).toBeDefined();
+    expect(
+      catalogPriceForModel(modelKeyOf('openrouter', DEFAULT_UTILITY_UPSTREAM_MODEL)),
+      DEFAULT_UTILITY_UPSTREAM_MODEL,
+    ).toBeDefined();
   });
 
   it('prices openrouter:openai/gpt-6.1-terra and openrouter:openai/gpt-6-luna in the fallback catalog', () => {
@@ -50,24 +58,26 @@ describe('D-157 — the included model list', () => {
 describe('D-157 — what one call costs', () => {
   it('charges OpenRouter’s own figure when it reports one, rounded up to a micro-dollar', () => {
     const metadata = { openrouter: { usage: { cost: 0.0123451 } } };
-    expect(costMicroUsd('google/gemini-3.8-flash', usage(1, 1), metadata)).toBe(12346);
+    expect(costMicroUsd('openai/gpt-6.1-terra', usage(1, 1), metadata)).toBe(12346);
   });
 
   it('falls back to the price table from the call’s tokens', () => {
-    // 1000 in at $0.75/M + 1000 out at $3.75/M = $0.0045.
-    expect(costMicroUsd('google/gemini-3.8-flash', usage(1000, 1000), undefined)).toBe(4500);
+    // 1000 in at $1/M + 1000 out at $5/M = $0.006 (Terra).
+    expect(costMicroUsd('openai/gpt-6.1-terra', usage(1000, 1000), undefined)).toBe(6000);
     expect(
-      costMicroUsd('google/gemini-3.8-flash', usage(1000, 1000), { openrouter: { usage: {} } }),
-    ).toBe(4500);
+      costMicroUsd('openai/gpt-6.1-terra', usage(1000, 1000), { openrouter: { usage: {} } }),
+    ).toBe(6000);
+    // 1000 in at $0.10/M + 1000 out at $0.50/M = $0.0006 (Luna).
+    expect(costMicroUsd('openai/gpt-6-luna', usage(1000, 1000), undefined)).toBe(600);
   });
 
   it('ignores a reported cost that is not a real amount', () => {
     for (const cost of [Number.NaN, -1, '0.5']) {
       expect(
-        costMicroUsd('google/gemini-3.8-flash', usage(1000, 1000), {
+        costMicroUsd('openai/gpt-6.1-terra', usage(1000, 1000), {
           openrouter: { usage: { cost } },
         }),
-      ).toBe(4500);
+      ).toBe(6000);
     }
   });
 });
