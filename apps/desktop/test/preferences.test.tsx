@@ -432,4 +432,30 @@ describe('D-234 — the settings rows', () => {
     expect(fieldHtml).toContain('data-bot-coding-model-field');
     expect(fieldHtml).toContain('Coding model');
   });
+
+  it('omits the internal upstream id from search keywords for the built-in crewaid model', () => {
+    const items = codingModelItems(
+      [
+        {
+          id: 'pm_crewaid',
+          connectionId: 'conn_crewaid',
+          connectionName: 'Crewaid',
+          kind: 'crewaid',
+          upstreamModelId: 'crewaid/default',
+          label: 'Crewaid',
+          contextWindow: 1_050_000,
+          capabilities: { tools: true, vision: true, reasoning: true },
+          available: true,
+          connectionState: 'ACTIVE',
+        },
+      ],
+      {
+        inheritLabel: 'Same as bot’s model',
+        currentId: null,
+        currentFallbackLabel: 'Current model',
+        unavailableLabel: 'Unavailable',
+      },
+    );
+    expect(items[1]?.keywords).toBe('Crewaid Crewaid');
+  });
 });

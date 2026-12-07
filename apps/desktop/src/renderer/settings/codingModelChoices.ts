@@ -43,7 +43,10 @@ export function codingModelItems(
       detail: model.available
         ? model.connectionName
         : `${model.connectionName} · ${options.unavailableLabel}`,
-      keywords: `${model.upstreamModelId} ${model.connectionName}`,
+      keywords:
+        model.kind === 'crewaid'
+          ? `${model.label} ${model.connectionName}`
+          : `${model.upstreamModelId} ${model.connectionName}`,
     });
   }
   if (

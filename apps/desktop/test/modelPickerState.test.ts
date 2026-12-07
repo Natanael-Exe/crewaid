@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelOption } from '@crewaid/shared';
 import {
+  connectionProviderSuffix,
   groupModelsByConnection,
   isDefaultOption,
   planSelection,
@@ -197,5 +198,11 @@ describe('model picker selection and grouping', () => {
     expect(groupModelsByConnection([dead])[0]?.models).toHaveLength(1);
     expect(unavailableReason(dead)).toBe('Old OpenAI has no API key');
     expect(unavailableReason(option({ id: 'pm_ok' }))).toBeNull();
+  });
+
+  it('omits the redundant provider suffix for the built-in crewaid connection', () => {
+    expect(connectionProviderSuffix('crewaid')).toBeNull();
+    expect(connectionProviderSuffix('openai')).toBe('OpenAI');
+    expect(connectionProviderSuffix('anthropic')).toBe('Anthropic');
   });
 });
