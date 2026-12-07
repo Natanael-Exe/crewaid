@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import type { Attachment, Message } from '@prisma/client';
 import {
+  isHiddenOperatorMessage,
   stampWireVersion,
   ServerFrameSchema,
   type BotStatus,
@@ -164,6 +165,8 @@ export class TurnEventBus {
    * whether it is a legal WebSocket payload.
    */
   emitCreated(botId: string, message: Message & { attachments: Attachment[] }): void {
+    // Internal model-only wakeups and retired notices stay out of live chat.
+    if (isHiddenOperatorMessage(message.author, message.content)) return;
     this.emit('message.created', botId, message);
   }
 

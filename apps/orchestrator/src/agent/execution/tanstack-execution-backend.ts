@@ -7,6 +7,7 @@ import {
 } from '@tanstack/ai';
 import {
   createPublicOutputGuard,
+  isHiddenOperatorMessage,
   JsonSchema,
   projectPublicSpeech,
   type PublicOutputGuard,
@@ -651,7 +652,17 @@ async function consumeStreamChunk(
     const maskSecrets = process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true';
     const resolveOpts = maskSecrets ? { maskSecrets: true } : undefined;
     const filteredMessages = chunk.messages
-      .filter((message) => message.role !== 'reasoning')
+      .filter((message) => {
+        if (message.role === 'reasoning') return false;
+        if (
+          message.role === 'user' &&
+          typeof message.content === 'string' &&
+          isHiddenOperatorMessage('USER', message.content)
+        ) {
+          return false;
+        }
+        return true;
+      })
       .map((message) => {
         if (message.role === 'activity' || typeof message.content !== 'string') return message;
         const rehydrated =

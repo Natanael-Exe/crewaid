@@ -60,7 +60,25 @@ test('Arabic mirrors menus while drafts, inline code and terminal output keep th
       }),
     );
     await page.route('**/api/v1/models', (route) =>
-      route.fulfill({ json: { models: [], defaultModelId: null } }),
+      route.fulfill({
+        json: {
+          models: [
+            {
+              id: 'cmodel000000000000000000001',
+              connectionId: 'cconnection000000000000001',
+              connectionName: 'Test',
+              kind: 'anthropic',
+              upstreamModelId: 'claude-sonnet-4',
+              label: 'Claude Sonnet 4',
+              contextWindow: 200000,
+              capabilities: { tools: true, vision: true, reasoning: true },
+              available: true,
+              connectionState: 'ACTIVE',
+            },
+          ],
+          defaultModelId: 'cmodel000000000000000000001',
+        },
+      }),
     );
     await page.route('**/api/v1/deliverables*', (route) =>
       route.fulfill({ json: { items: [], nextCursor: null, total: 0 } }),

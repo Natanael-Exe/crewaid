@@ -107,28 +107,47 @@ const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
   // this harness fails with "no model is configured", which reaches Playwright
   // as a transcript that holds the operator's message and never answers it.
   //
-  // Only `resolveText` is replaced, on the module's REAL service: `options()`
-  // still answers `GET /models` from this schema's own (empty) catalog, so the
-  // composer's model picker says what it says in production for a user with no
-  // connection rather than crashing the route.
+  // `options()` reports the same deterministic model as available so the
+  // self-hosted desktop shell sees a usable catalog instead of auto-opening
+  // the first-run model setup modal on top of unrelated e2e flows.
   .overrideProvider(ModelResolutionService)
   .useFactory({
     inject: [PrismaService, CredentialService],
     factory: (prisma, credentials) => {
       const service = new ModelResolutionService(prisma, credentials);
+      const e2eModelId = 'cmodel000000000000000000001';
+      const e2eConnectionId = 'cconnection000000000000001';
       service.resolveText = () =>
         Promise.resolve({
           adapter: createDeterministicTextAdapter({ approvalTool }),
           // Decides how the reported usage is read (`models/tanstack/usage.ts`);
           // the scripted figures are OpenAI-shaped.
           kind: 'custom',
-          modelId: 'pm_e2e_model',
-          connectionId: 'conn_e2e',
+          modelId: e2eModelId,
+          connectionId: e2eConnectionId,
           connectionName: 'E2E',
           upstreamModelId: 'm1-qa-05-deterministic',
           label: 'Deterministic E2E model',
           contextWindow: 200_000,
           capabilities: { tools: true, vision: true, reasoning: false },
+        });
+      service.options = () =>
+        Promise.resolve({
+          models: [
+            {
+              id: e2eModelId,
+              connectionId: e2eConnectionId,
+              connectionName: 'E2E',
+              kind: 'custom',
+              upstreamModelId: 'm1-qa-05-deterministic',
+              label: 'Deterministic E2E model',
+              contextWindow: 200_000,
+              capabilities: { tools: true, vision: true, reasoning: false },
+              available: true,
+              connectionState: 'ACTIVE',
+            },
+          ],
+          defaultModelId: e2eModelId,
         });
       return service;
     },

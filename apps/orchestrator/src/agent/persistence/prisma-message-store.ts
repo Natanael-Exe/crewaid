@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isHiddenOperatorMessage } from '@crewaid/shared';
 import { Prisma, type Message } from '@prisma/client';
 import { modelMessagesToUIMessages, type ModelMessage } from '@tanstack/ai';
 import { defineMessageStore, type MessagePage, type MessageStore } from '@tanstack/ai-persistence';
@@ -281,6 +282,7 @@ export function createPrismaMessageStore(
       const batch: ModelMessage[] = [];
       for (const { attachments, ...row } of limit === undefined ? rows : [...rows].reverse()) {
         if (reservationRole(row, thread.botId) !== undefined) continue;
+        if (isHiddenOperatorMessage(row.author, row.content)) continue;
         const read = fromTranscriptRowForOperator(row, thread.botId, attachments);
         if (!read.ok) throw contract(read.violation, `message ${row.id}`);
         batch.push(read.value);
