@@ -35,7 +35,7 @@
  * anything else.
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -44,67 +44,117 @@ import { Runtime } from 'withruntime';
 const IMAGE_NAME = 'crewaid-sandbox';
 const BRIDGE_PORT = 7070;
 const REQUEST_TIMEOUT_MS = 15 * 60_000;
+const RELEASE_LABEL = 'crewaid-release';
+const IN_PROGRESS_STATES = new Set(['queued', 'building', 'making']);
 // The provider's RUNTIME_START_COMMAND; its tests read this file to keep the two equal.
-const START_COMMAND = '/usr/local/bin/crewaid-runtime-start';
+export const START_COMMAND = '/usr/local/bin/crewaid-runtime-start';
 const USAGE =
   'usage: build-image.mjs <tag> [--from <registry image>] [--latest]\n' +
   '   e.g. build-image.mjs v0.0.9\n' +
   '        build-image.mjs v0.0.9 --from ghcr.io/natanael-exe/crewaid-sandbox:0.0.9 --latest';
 
-const args = process.argv.slice(2);
-const tag = args[0] ?? '';
-const fromAt = args.indexOf('--from');
-const from = fromAt === -1 ? null : (args[fromAt + 1] ?? '');
-const latest = args.includes('--latest');
-const extra = args.filter(
-  (arg, i) => i !== 0 && i !== fromAt && i !== fromAt + 1 && arg !== '--latest',
-);
-if (
-  !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(tag) ||
-  tag === 'latest' ||
-  from === '' ||
-  extra.length > 0
-) {
-  console.error(USAGE);
-  process.exit(2);
+/** Returns true when Runtime rejects `images.create.tags` as not implemented (HTTP 501). */
+export function isCreateTagsUnsupported(error) {
+  if (typeof error !== 'object' || error === null) return false;
+  const status = 'status' in error ? error.status : undefined;
+  const code = 'code' in error ? error.code : undefined;
+  const message = error instanceof Error ? error.message : String(error);
+  return status === 501 && code === 'not_implemented' && /\btags\b/i.test(message);
 }
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const runtime = new Runtime();
-const started = Date.now();
+/** Returns true when Runtime's post-build `:tag` endpoint is unavailable (501 or 404). */
+function isTagEndpointUnsupported(error) {
+  if (typeof error !== 'object' || error === null) return false;
+  const status = 'status' in error ? error.status : undefined;
+  const code = 'code' in error ? error.code : undefined;
+  return (
+    (status === 501 && code === 'not_implemented') ||
+    (status === 404 && (code === 'not_found' || code === undefined))
+  );
+}
 
-const source =
-  from === null
-    ? {
-        dockerfile: readFileSync(join(root, 'infra/sandbox-image/Dockerfile'), 'utf8'),
-        contextDir: root,
-      }
-    : { image: from };
-
-const image = await runtime.images.build(
+/**
+ * Creates a Runtime image version, follows build logs through both v1
+ * (`queued`/`building`) and v2 (`making`) states, and falls back gracefully
+ * when Runtime rejects `images.create.tags` with 501 `not_implemented`.
+ */
+export async function publishRuntimeImage(
+  images,
   {
+    tag,
+    source,
+    latest,
+    build,
+    onLog,
+    onWarn = (message) => console.warn(message),
+    timeoutMs = REQUEST_TIMEOUT_MS,
+    pollMs = 1000,
+  },
+) {
+  const requestOptions = { timeoutMs };
+  const baseInput = {
     name: IMAGE_NAME,
-    tags: latest ? [tag, 'latest'] : [tag],
+    labels: { [RELEASE_LABEL]: tag },
     ...source,
-    // Runtime's default builder is 2 vCPU / 4 GiB, the most an account
-    // without credit may use. A funded account can ask for a faster one with
-    // RUNTIME_BUILD_VCPU / RUNTIME_BUILD_MEMORY_MIB; the hour covers the slow one.
-    build: {
-      ...builderSize(),
-      timeoutSeconds: 3600,
-    },
+    build,
     start: {
       argv: [START_COMMAND],
       cwd: '/home/bot',
       readyPort: BRIDGE_PORT,
       readyTimeoutSeconds: 180,
     },
-  },
-  {
-    onLog: (line) => process.stdout.write(`${line.text}\n`),
-    timeoutMs: REQUEST_TIMEOUT_MS,
-  },
-);
+  };
+
+  let createdWithoutTags = false;
+  let image;
+  try {
+    image = await images.create(
+      { ...baseInput, tags: latest ? [tag, 'latest'] : [tag] },
+      requestOptions,
+    );
+  } catch (error) {
+    if (!isCreateTagsUnsupported(error)) throw error;
+    if (!latest) {
+      throw new Error(
+        `Runtime rejected images.create.tags (501 not_implemented), and omitting tags would move ` +
+          `${IMAGE_NAME}:latest to non-latest release ${tag}.`,
+        { cause: error },
+      );
+    }
+    // Runtime's API assigns `latest` automatically when `name` is set and `tags` is omitted.
+    createdWithoutTags = true;
+    onWarn(
+      `Runtime rejected images.create.tags (501 not_implemented); retrying without explicit tags so ${IMAGE_NAME}:latest advances to ${tag}.`,
+    );
+    image = await images.create(baseInput, requestOptions);
+  }
+
+  if (onLog && typeof images.followLogs === 'function') {
+    image = await images.followLogs(image.id, onLog, { ...requestOptions, pollMs });
+  }
+  while (IN_PROGRESS_STATES.has(image.state)) {
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, pollMs));
+    image = await images.get(image.id, requestOptions);
+  }
+  if (image.state !== 'ready') {
+    throw new Error(`Image ${image.id} ${image.state}: ${image.error ?? 'no error given'}`);
+  }
+
+  let versionTagApplied = !createdWithoutTags;
+  if (createdWithoutTags && typeof images.tag === 'function') {
+    try {
+      image = await images.tag(image.id, tag, requestOptions);
+      versionTagApplied = true;
+    } catch (error) {
+      if (!isTagEndpointUnsupported(error)) throw error;
+      onWarn(
+        `Runtime does not expose post-build image tagging yet; ${IMAGE_NAME}:latest points to ${image.id} (label ${RELEASE_LABEL}=${tag}) without a separate ${tag} tag.`,
+      );
+    }
+  }
+
+  return { image, versionTagApplied };
+}
 
 function builderSize() {
   const vcpu = Number(process.env.RUNTIME_BUILD_VCPU ?? '');
@@ -115,11 +165,70 @@ function builderSize() {
   };
 }
 
-const minutes = ((Date.now() - started) / 60_000).toFixed(1);
-const how = from === null ? 'built from the Dockerfile' : `imported from ${from}`;
-console.log(`\n${IMAGE_NAME}:${tag} (${image.id}) ${how} in ${minutes} min`);
-console.log(
-  latest
-    ? `${IMAGE_NAME}:latest now names it; computers following it switch on their next start`
-    : `SANDBOX_RUNTIME_IMAGE=${IMAGE_NAME}:${tag}`,
-);
+async function main(args) {
+  const tag = args[0] ?? '';
+  const fromAt = args.indexOf('--from');
+  const from = fromAt === -1 ? null : (args[fromAt + 1] ?? '');
+  const latest = args.includes('--latest');
+  const extra = args.filter(
+    (arg, i) => i !== 0 && i !== fromAt && i !== fromAt + 1 && arg !== '--latest',
+  );
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(tag) ||
+    tag === 'latest' ||
+    from === '' ||
+    extra.length > 0
+  ) {
+    console.error(USAGE);
+    process.exit(2);
+  }
+
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const runtime = new Runtime();
+  const started = Date.now();
+
+  const source =
+    from === null
+      ? {
+          dockerfile: readFileSync(join(root, 'infra/sandbox-image/Dockerfile'), 'utf8'),
+          contextDir: root,
+        }
+      : { image: from };
+
+  const { image, versionTagApplied } = await publishRuntimeImage(runtime.images, {
+    tag,
+    source,
+    latest,
+    // Runtime's default builder is 2 vCPU / 4 GiB, the most an account
+    // without credit may use. A funded account can ask for a faster one with
+    // RUNTIME_BUILD_VCPU / RUNTIME_BUILD_MEMORY_MIB; the hour covers the slow one.
+    build: {
+      ...builderSize(),
+      timeoutSeconds: 3600,
+    },
+    onLog: (line) => process.stdout.write(`${line.text}\n`),
+  });
+
+  const minutes = ((Date.now() - started) / 60_000).toFixed(1);
+  const how = from === null ? 'built from the Dockerfile' : `imported from ${from}`;
+  const ref = versionTagApplied ? `${IMAGE_NAME}:${tag}` : `${IMAGE_NAME}:latest`;
+  console.log(`\n${ref} (${image.id}) ${how} in ${minutes} min`);
+  console.log(
+    latest
+      ? `${IMAGE_NAME}:latest now names it; computers following it switch on their next start`
+      : `SANDBOX_RUNTIME_IMAGE=${IMAGE_NAME}:${tag}`,
+  );
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isMainModule()) {
+  await main(process.argv.slice(2));
+}

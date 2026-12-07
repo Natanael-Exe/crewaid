@@ -649,7 +649,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
 
     it('keeps only one active flow after simultaneous Connect requests', async () => {
       const server = await seedOAuthServer();
-      const urls = await Promise.all(Array.from({ length: 4 }, () => connect(server.id)));
+      const urls = await Promise.all(Array.from({ length: 10 }, () => connect(server.id)));
       const flows = await prisma.mcpOAuthFlow.findMany({ where: { serverId: server.id } });
       expect(flows).toHaveLength(1);
       expect(urls.map((url) => url.searchParams.get('state'))).toContain(flows[0]?.state);
@@ -662,6 +662,30 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         );
       }
       expect(behavior.lastTokenForm).toBeUndefined();
+    });
+
+    it('handles simultaneous Connect requests across different servers without deadlocking', async () => {
+      const first = await seedOAuthServer();
+      const second = await seedOAuthServer();
+      await prisma.mcpOAuthFlow.createMany({
+        data: [first, second].map((srv) => ({
+          state: `expired-${randomUUID()}`,
+          serverId: srv.id,
+          codeVerifier: 'v',
+          clientId: 'c',
+          redirectUri: 'http://127.0.0.1/cb',
+          tokenEndpoint: 'http://127.0.0.1/token',
+          resource: RESOURCE,
+          scopes: [],
+          expiresAt: new Date(Date.now() - 60_000),
+        })),
+      });
+      await Promise.all([
+        ...Array.from({ length: 4 }, () => connect(first.id)),
+        ...Array.from({ length: 4 }, () => connect(second.id)),
+      ]);
+      expect(await prisma.mcpOAuthFlow.count({ where: { serverId: first.id } })).toBe(1);
+      expect(await prisma.mcpOAuthFlow.count({ where: { serverId: second.id } })).toBe(1);
     });
 
     it('refuses a missing encryption key before discovery or consent', async () => {

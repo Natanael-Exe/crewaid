@@ -294,63 +294,80 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
   it('stores a message that arrives while a run is working, and refuses a second run', async () => {
     const f = await thread();
     const slow = body(f.threadId, { id: `u-${randomUUID()}`, content: 'slow please' });
-    adapter.wordDelayMs = 40;
-    const working = send(f.bot.id, slow);
-    // Give the producer time to claim its lease before the second request.
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    const deferred = body(f.threadId, { id: `u-${randomUUID()}`, content: 'and one more thing' });
-    const queued = await send(f.bot.id, deferred);
-    expect(queued.status).toBe(202);
-    expect(await queued.text()).toBe('');
-    // The client's own attempt to start a second concurrent run is the 409.
-    const concurrent = await send(f.bot.id, {
-      ...body(f.threadId, { id: `u-${randomUUID()}`, content: 'third' }),
-      messages: [],
-      resume: [{ interruptId: `i-${randomUUID()}`, status: 'cancelled' }],
-      parentRunId: slow.runId,
-    });
-    expect(concurrent.status).toBe(409);
-    await (await working).text();
-    adapter.wordDelayMs = 2;
-    const stored = await prisma.message.findMany({
-      where: { conversationId: f.threadId, author: 'USER' },
-      select: { id: true },
-    });
-    // Stored exactly once, and still unanswered: the run that answers it is
-    // the next one, announced by `run.started`.
-    expect(stored.map((row) => row.id).sort()).toEqual(
-      [slow.messages[0]!.id, deferred.messages[0]!.id].sort(),
-    );
+    adapter.wordDelayMs = 100;
+    try {
+      const working = send(f.bot.id, slow);
+      // Wait until the first run has entered its model call (past pre-flight
+      // and beforeModel soft-steering drain) so the follow-up queues behind it.
+      await vi.waitFor(
+        () => expect(adapter.calls.some((call) => call.runId === slow.runId)).toBe(true),
+        { timeout: 10_000, interval: 10 },
+      );
+      const deferred = body(f.threadId, { id: `u-${randomUUID()}`, content: 'and one more thing' });
+      const queued = await send(f.bot.id, deferred);
+      expect(queued.status).toBe(202);
+      expect(await queued.text()).toBe('');
+      // The client's own attempt to start a second concurrent run is the 409.
+      const concurrent = await send(f.bot.id, {
+        ...body(f.threadId, { id: `u-${randomUUID()}`, content: 'third' }),
+        messages: [],
+        resume: [{ interruptId: `i-${randomUUID()}`, status: 'cancelled' }],
+        parentRunId: slow.runId,
+      });
+      expect(concurrent.status).toBe(409);
+      adapter.wordDelayMs = 2;
+      await (await working).text();
+      await vi.waitFor(() => expect(settledFor(f.threadId)).toHaveLength(2), { timeout: 10_000 });
+      const stored = await prisma.message.findMany({
+        where: { conversationId: f.threadId, author: 'USER' },
+        select: { id: true },
+      });
+      // Stored exactly once; the deferred run answers it after the first settles.
+      expect(stored.map((row) => row.id).sort()).toEqual(
+        [slow.messages[0]!.id, deferred.messages[0]!.id].sort(),
+      );
+    } finally {
+      adapter.wordDelayMs = 2;
+    }
   });
 
   it('says which messages a run answered once nothing more will happen for them', async () => {
     const f = await thread();
     const first = body(f.threadId, { id: `u-${randomUUID()}`, content: 'slow please' });
-    adapter.wordDelayMs = 40;
-    const working = send(f.bot.id, first);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    // Two messages queue behind the first run; the next run answers both.
-    const second = body(f.threadId, { id: `u-${randomUUID()}`, content: 'and this' });
-    expect((await send(f.bot.id, second)).status).toBe(202);
-    const third = body(f.threadId, { id: `u-${randomUUID()}`, content: 'and that' });
-    expect((await send(f.bot.id, third)).status).toBe(202);
-    await (await working).text();
-    adapter.wordDelayMs = 2;
-    await vi.waitFor(() => expect(settledFor(f.threadId)).toHaveLength(2), { timeout: 10_000 });
-    expect(settledFor(f.threadId)).toEqual([
-      expect.objectContaining({
-        botId: f.bot.id,
-        runId: first.runId,
-        messageIds: [first.messages[0]!.id],
-        outcome: 'completed',
-        reply: expect.stringMatching(/^w0 w1/),
-      }),
-      expect.objectContaining({
-        // The newest message triggers the run; the older one is folded in.
-        messageIds: [third.messages[0]!.id, second.messages[0]!.id],
-        outcome: 'completed',
-      }),
-    ]);
+    adapter.wordDelayMs = 100;
+    try {
+      const working = send(f.bot.id, first);
+      // Wait until the first run has passed beforeModel steering drain and is
+      // actively streaming its reply, so the next two messages queue behind it.
+      await vi.waitFor(
+        () => expect(adapter.calls.some((call) => call.runId === first.runId)).toBe(true),
+        { timeout: 10_000, interval: 10 },
+      );
+      // Two messages queue behind the first run; the next run answers both.
+      const second = body(f.threadId, { id: `u-${randomUUID()}`, content: 'and this' });
+      expect((await send(f.bot.id, second)).status).toBe(202);
+      const third = body(f.threadId, { id: `u-${randomUUID()}`, content: 'and that' });
+      expect((await send(f.bot.id, third)).status).toBe(202);
+      adapter.wordDelayMs = 2;
+      await (await working).text();
+      await vi.waitFor(() => expect(settledFor(f.threadId)).toHaveLength(2), { timeout: 10_000 });
+      expect(settledFor(f.threadId)).toEqual([
+        expect.objectContaining({
+          botId: f.bot.id,
+          runId: first.runId,
+          messageIds: [first.messages[0]!.id],
+          outcome: 'completed',
+          reply: expect.stringMatching(/^w0 w1/),
+        }),
+        expect.objectContaining({
+          // The newest message triggers the run; the older one is folded in.
+          messageIds: [third.messages[0]!.id, second.messages[0]!.id],
+          outcome: 'completed',
+        }),
+      ]);
+    } finally {
+      adapter.wordDelayMs = 2;
+    }
   });
 
   it('refuses a wire version it does not speak', async () => {
