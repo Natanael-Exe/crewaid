@@ -21,6 +21,7 @@
   "references": [
     { "path": "../../packages/shared/tsconfig.build.json" },
     { "path": "../../packages/acp-core/tsconfig.build.json" },
+    { "path": "../../packages/emails/tsconfig.build.json" },
     { "path": "../../packages/sandbox-core/tsconfig.build.json" },
     { "path": "../../packages/sandbox-cloudflare/tsconfig.build.json" },
     { "path": "../../packages/sandbox-digitalocean/tsconfig.build.json" },
