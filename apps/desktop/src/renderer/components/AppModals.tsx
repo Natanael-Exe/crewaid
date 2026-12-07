@@ -94,8 +94,8 @@ export interface AppModalsProps {
   };
   readonly modelSetup?: {
     readonly isOpen: boolean;
-    readonly onDismiss: () => void;
-    readonly onOpenSettings: () => void;
+    readonly onDismiss: (dirty?: boolean) => void;
+    readonly onOpenSettings: (dirty?: boolean) => void;
     readonly onCompleted: () => void;
   };
   readonly plugins: {

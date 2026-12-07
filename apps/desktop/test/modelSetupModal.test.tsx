@@ -91,6 +91,29 @@ describe('ModelSetupBody', () => {
     };
     const html = renderBody({ existingConnection: existing });
     expect(html).toContain('An API key is already saved for OpenAI.');
+    // D-083 write-only: never pre-fills or renders masked dots in the key input
+    expect(html).toContain('id="model-setup-api-key"');
+    expect(html).toContain('value=""');
+    expect(html).not.toContain('••••');
+  });
+
+  it('exposes selection state to assistive technologies with role=group and aria-pressed', () => {
+    const html = renderBody();
+    expect(html).toContain('role="group"');
+    expect(html).toContain('aria-labelledby="model-setup-provider-heading"');
+    expect(html).toContain('aria-labelledby="model-setup-model-heading"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('aria-pressed="false"');
+  });
+
+  it('disables inputs and marks the form busy while saving', () => {
+    const draft = selectModelSetupProvider(initialModelSetupDraft([]), 'custom');
+    const html = renderBody({ draft, busy: true });
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain('Saving…');
+    expect(html).toMatch(/id="model-setup-api-key"[^>]*disabled/);
+    expect(html).toMatch(/id="model-setup-endpoint"[^>]*disabled/);
+    expect(html).toMatch(/id="model-setup-custom-id"[^>]*disabled/);
   });
 
   it('renders Base URL and custom model inputs when Custom provider is selected', () => {

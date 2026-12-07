@@ -54,8 +54,9 @@ import { PlanGate } from './launch/PlanGate';
 import { accountLabel } from './launch/launchState';
 import { useSyncAccountSettings } from './settings/accountSettings';
 import {
+  effectiveCatalogStatus,
   shouldShowModelSetupPrompt,
-  type ModelSetupCatalogStatus,
+  type TaggedCatalogStatus,
 } from './settings/modelSetupState';
 import type { LoadStatus } from './state/chatReducer';
 import { sectionOrder, sidebarSections } from './state/sidebarSections';
@@ -545,34 +546,41 @@ function AppShell({ session }: { session: LaunchSession }) {
   );
   const call = useBotCall(callBot, (text) => queue.postMessageId(text, []), onBotFrames);
   const edition = useAppEdition();
-  const [modelCatalogStatus, setModelCatalogStatus] = useState<ModelSetupCatalogStatus>('idle');
+  const modelCatalogKey = `${edition ?? 'none'}:${session.user.id}:${credentialRevision}:${modals.catalogVersion}`;
+  const [modelCatalogState, setModelCatalogState] = useState<TaggedCatalogStatus>({
+    key: '',
+    status: 'idle',
+  });
   const [modelSetupDismissedUserId, setModelSetupDismissedUserId] = useState<string | null>(null);
 
   useEffect(() => {
     if (edition !== 'selfhosted') {
-      setModelCatalogStatus('idle');
+      setModelCatalogState({ key: modelCatalogKey, status: 'idle' });
       return;
     }
     let live = true;
     fetchModelCatalog(client).then(
       (catalog) => {
         if (!live) return;
-        setModelCatalogStatus(
-          catalog.models.some((candidate) => candidate.available) ? 'has_usable' : 'needs_setup',
-        );
+        setModelCatalogState({
+          key: modelCatalogKey,
+          status: catalog.models.some((candidate) => candidate.available)
+            ? 'has_usable'
+            : 'needs_setup',
+        });
       },
       () => {
-        if (live) setModelCatalogStatus('error');
+        if (live) setModelCatalogState({ key: modelCatalogKey, status: 'error' });
       },
     );
     return () => {
       live = false;
     };
-  }, [edition, client, session.user.id, credentialRevision, modals.catalogVersion]);
+  }, [edition, client, modelCatalogKey]);
 
   const modelSetupOpen = shouldShowModelSetupPrompt({
     edition,
-    catalogStatus: modelCatalogStatus,
+    catalogStatus: effectiveCatalogStatus(modelCatalogState, modelCatalogKey),
     userId: session.user.id,
     dismissedUserId: modelSetupDismissedUserId,
     settingsOpen: modals.settingsOpen,
@@ -1043,15 +1051,21 @@ function AppShell({ session }: { session: LaunchSession }) {
         }}
         modelSetup={{
           isOpen: modelSetupOpen,
-          onDismiss: () => setModelSetupDismissedUserId(session.user.id),
-          onOpenSettings: () => {
+          onDismiss: (dirty) => {
             setModelSetupDismissedUserId(session.user.id);
+            if (dirty) modals.bumpCatalog();
+          },
+          onOpenSettings: (dirty) => {
+            setModelSetupDismissedUserId(session.user.id);
+            if (dirty) modals.bumpCatalog();
             modals.openModels();
           },
           onCompleted: () => {
-            setModelCatalogStatus('has_usable');
-            handleCredentialsSaved();
+            setModelCatalogState({ key: modelCatalogKey, status: 'has_usable' });
+            previewCache.clear();
+            remountThread();
             modals.bumpCatalog();
+            void chatController.reloadBots();
           },
         }}
         plugins={{ isOpen: modals.pluginsOpen, onOpenChange: modals.setPluginsOpen }}

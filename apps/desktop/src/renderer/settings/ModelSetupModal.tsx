@@ -9,7 +9,7 @@ import { contextWindowLabel } from './modelSettings';
 import {
   MODEL_SETUP_PROVIDERS,
   STARTER_MODEL_PRESETS,
-  existingBuiltInConnection,
+  existingConnectionForDraft,
   initialModelSetupDraft,
   liveModelSetupActions,
   modelSetupDraftIssue,
@@ -24,8 +24,9 @@ const ENDPOINT_EXAMPLE = 'https://api.example.com/v1';
 
 export type ModelSetupModalProps = {
   readonly isOpen: boolean;
-  readonly onDismiss: () => void;
-  readonly onOpenSettings: () => void;
+  /** `dirty` is true when a save attempt ran and may have modified server state. */
+  readonly onDismiss: (dirty?: boolean) => void;
+  readonly onOpenSettings: (dirty?: boolean) => void;
   readonly onCompleted: () => void;
   /** Test seam for injecting connection actions instead of live REST calls. */
   readonly actions?: ModelSetupActions;
@@ -71,22 +72,35 @@ export function ModelSetupBody({
   }
 
   return (
-    <form onSubmit={handleFormSubmit} className="flex flex-col gap-4" data-model-setup-form>
+    <form
+      onSubmit={handleFormSubmit}
+      aria-busy={busy}
+      className="flex flex-col gap-4"
+      data-model-setup-form
+    >
       <p className="text-footnote leading-[19px] text-muted">
         {t('settings.modelSetup.subtitle')}
       </p>
 
       <div className="space-y-1.5">
-        <span className="block text-caption font-medium text-foreground">
+        <span
+          id="model-setup-provider-heading"
+          className="block text-caption font-medium text-foreground"
+        >
           {t('settings.modelSetup.providerLabel')}
         </span>
-        <div className="flex flex-wrap gap-1.5">
+        <div
+          role="group"
+          aria-labelledby="model-setup-provider-heading"
+          className="flex flex-wrap gap-1.5"
+        >
           {MODEL_SETUP_PROVIDERS.map((kind) => (
             <Button
               key={kind}
               type="button"
               variant={draft.kind === kind ? 'primary' : 'tertiary'}
               size="sm"
+              aria-pressed={draft.kind === kind}
               isDisabled={busy}
               onPress={() => onChange(selectModelSetupProvider(draft, kind))}
               className="h-8 rounded-[10px] px-3 text-caption font-medium"
@@ -112,6 +126,7 @@ export function ModelSetupBody({
             inputMode="url"
             autoComplete="off"
             spellCheck={false}
+            disabled={busy}
             placeholder={ENDPOINT_EXAMPLE}
             value={draft.endpoint}
             onChange={(event) => onChange({ ...draft, endpoint: event.target.value })}
@@ -134,6 +149,7 @@ export function ModelSetupBody({
           type="password"
           autoComplete="off"
           spellCheck={false}
+          disabled={busy}
           placeholder={t('settings.connections.apiKey.placeholder')}
           value={draft.apiKey}
           onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
@@ -154,12 +170,19 @@ export function ModelSetupBody({
       </div>
 
       <div className="space-y-2">
-        <span className="block text-caption font-medium text-foreground">
+        <span
+          id="model-setup-model-heading"
+          className="block text-caption font-medium text-foreground"
+        >
           {t('settings.modelSetup.modelLabel')}
         </span>
 
         {presets.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5">
+          <div
+            role="group"
+            aria-labelledby="model-setup-model-heading"
+            className="flex flex-wrap gap-1.5"
+          >
             {presets.map((preset) => {
               const selected =
                 draft.modelMode === 'preset' && draft.presetId === preset.upstreamModelId;
@@ -169,6 +192,7 @@ export function ModelSetupBody({
                   type="button"
                   variant={selected ? 'primary' : 'tertiary'}
                   size="sm"
+                  aria-pressed={selected}
                   isDisabled={busy}
                   onPress={() =>
                     onChange({
@@ -187,6 +211,7 @@ export function ModelSetupBody({
               type="button"
               variant={draft.modelMode === 'custom' ? 'primary' : 'tertiary'}
               size="sm"
+              aria-pressed={draft.modelMode === 'custom'}
               isDisabled={busy}
               onPress={() => onChange({ ...draft, modelMode: 'custom' })}
               className="h-8 rounded-[10px] px-3 text-caption font-medium"
@@ -222,6 +247,7 @@ export function ModelSetupBody({
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
+                disabled={busy}
                 placeholder={t('settings.model.upstreamId.placeholder')}
                 value={draft.customModelId}
                 onChange={(event) => onChange({ ...draft, customModelId: event.target.value })}
@@ -242,6 +268,7 @@ export function ModelSetupBody({
                   variant="secondary"
                   type="text"
                   autoComplete="off"
+                  disabled={busy}
                   placeholder={t('settings.model.label.placeholder')}
                   value={draft.customLabel}
                   onChange={(event) => onChange({ ...draft, customLabel: event.target.value })}
@@ -262,6 +289,7 @@ export function ModelSetupBody({
                   type="text"
                   inputMode="numeric"
                   autoComplete="off"
+                  disabled={busy}
                   placeholder={t('settings.model.contextWindow.placeholder')}
                   value={draft.customContextWindow}
                   onChange={(event) =>
@@ -335,26 +363,46 @@ export function ModelSetupModal({
 }: ModelSetupModalProps) {
   const t = useT();
   const client = useApiClient();
-  const overlay = useOverlayState({
-    isOpen,
-    onOpenChange: (open) => {
-      if (!open && !busy) onDismiss();
-    },
-  });
 
   const [connections, setConnections] = useState<readonly ProviderConnectionWithModels[]>([]);
   const [draft, setDraft] = useState<ModelSetupDraft>(() => initialModelSetupDraft([]));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const touchedRef = useRef(false);
+  const submittingRef = useRef(false);
+  const mutatedRef = useRef(false);
+  const actionsRef = useRef(actions);
+  useEffect(() => {
+    actionsRef.current = actions;
+  }, [actions]);
+
+  const overlay = useOverlayState({
+    isOpen,
+    onOpenChange: (open) => {
+      if (!open && !submittingRef.current) onDismiss(mutatedRef.current);
+    },
+  });
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      // D-083: drop plaintext API key and stale connection state as soon as
+      // the dialog closes, since AppModals keeps this component mounted.
+      touchedRef.current = false;
+      mutatedRef.current = false;
+      setConnections([]);
+      setDraft(initialModelSetupDraft([]));
+      setProblem(null);
+      return;
+    }
     let active = true;
     touchedRef.current = false;
+    mutatedRef.current = false;
+    setConnections([]);
     setDraft(initialModelSetupDraft([]));
     setProblem(null);
-    const load = actions?.listConnections ?? (async () => (await listConnections(client)).connections);
+    const load =
+      actionsRef.current?.listConnections ??
+      (async () => (await listConnections(client)).connections);
     void load()
       .then((rows) => {
         if (!active) return;
@@ -368,37 +416,57 @@ export function ModelSetupModal({
     return () => {
       active = false;
     };
-  }, [isOpen, client, actions]);
+  }, [isOpen, client]);
 
-  const existingConnection = existingBuiltInConnection(connections, draft.kind);
+  const existingConnection = existingConnectionForDraft(connections, draft);
 
   async function handleSubmit(): Promise<void> {
-    if (busy) return;
+    if (submittingRef.current) return;
     const issue = modelSetupDraftIssue(draft, existingConnection);
     if (issue !== null) {
       setProblem(issue);
       return;
     }
+    submittingRef.current = true;
+    mutatedRef.current = true;
     setBusy(true);
     setProblem(null);
-    const result = await submitModelSetup(draft, actions ?? liveModelSetupActions(client));
-    setBusy(false);
+    const activeActions = actionsRef.current ?? liveModelSetupActions(client);
+    let result;
+    try {
+      result = await submitModelSetup(draft, activeActions);
+    } finally {
+      submittingRef.current = false;
+      setBusy(false);
+    }
     if (result.ok) {
+      // Clear secret material immediately before closing.
+      setDraft(initialModelSetupDraft([]));
+      setConnections([]);
+      setProblem(null);
+      mutatedRef.current = false;
       onCompleted();
       return;
     }
     setProblem(result.message);
+    void activeActions
+      .listConnections()
+      .then((rows) => setConnections(rows))
+      .catch(() => undefined);
   }
 
   return (
     <Modal state={overlay}>
-      <Modal.Backdrop>
+      <Modal.Backdrop isDismissable={!busy} isKeyboardDismissDisabled={busy}>
         <Modal.Container size="lg" placement="center" scroll="inside">
           <Modal.Dialog
             aria-label={t('settings.modelSetup.title')}
             className="sm:max-w-[540px]"
           >
-            <Modal.CloseTrigger />
+            <Modal.CloseTrigger
+              isDisabled={busy}
+              aria-label={t('settings.modelSetup.later')}
+            />
             <Modal.Header>
               <div className="flex items-center gap-2">
                 <IconSparkles className="size-4 text-accent" stroke={1.8} aria-hidden />
@@ -419,8 +487,8 @@ export function ModelSetupModal({
                   if (problem !== null) setProblem(null);
                 }}
                 onSubmit={() => void handleSubmit()}
-                onDismiss={onDismiss}
-                onOpenSettings={onOpenSettings}
+                onDismiss={() => onDismiss(mutatedRef.current)}
+                onOpenSettings={() => onOpenSettings(mutatedRef.current)}
               />
             </Modal.Body>
           </Modal.Dialog>

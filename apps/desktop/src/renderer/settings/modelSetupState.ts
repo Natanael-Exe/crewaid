@@ -146,6 +146,23 @@ export const STARTER_MODEL_PRESETS: Readonly<
 
 export type ModelSetupCatalogStatus = 'idle' | 'has_usable' | 'needs_setup' | 'error';
 
+export type TaggedCatalogStatus = {
+  readonly key: string;
+  readonly status: ModelSetupCatalogStatus;
+};
+
+/**
+ * Treat any catalog result captured under an older fetch key (e.g. before
+ * Settings closed or before an account switch) as `'idle'` synchronously during
+ * render so the setup modal never flashes on stale status.
+ */
+export function effectiveCatalogStatus(
+  state: TaggedCatalogStatus,
+  currentKey: string,
+): ModelSetupCatalogStatus {
+  return state.key === currentKey ? state.status : 'idle';
+}
+
 /**
  * Pure trigger rule for the self-hosted post-signup model setup modal.
  *
@@ -188,6 +205,16 @@ function defaultPresetIdFor(kind: ModelSetupProviderKind): string {
   return STARTER_MODEL_PRESETS[kind][0]?.upstreamModelId ?? '';
 }
 
+function normalizedEndpointUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return null;
+  try {
+    return new URL(trimmed).toString();
+  } catch {
+    return null;
+  }
+}
+
 /** Look up an existing built-in connection matching `kind`, if the account already has one. */
 export function existingBuiltInConnection(
   connections: readonly ProviderConnectionWithModels[],
@@ -195,6 +222,30 @@ export function existingBuiltInConnection(
 ): ProviderConnectionWithModels | null {
   if (!isBuiltInKind(kind)) return null;
   return connections.find((row) => row.kind === kind) ?? null;
+}
+
+/**
+ * Look up an existing connection that should be reused for `draft`:
+ * - Built-in kinds match the account's unique row for that kind.
+ * - Custom kind matches an existing custom row with the same normalized
+ *   endpoint URL so retrying after a model/default failure never creates
+ *   duplicate custom connections.
+ */
+export function existingConnectionForDraft(
+  connections: readonly ProviderConnectionWithModels[],
+  draft: ModelSetupDraft,
+): ProviderConnectionWithModels | null {
+  if (isBuiltInKind(draft.kind)) return existingBuiltInConnection(connections, draft.kind);
+  const target = normalizedEndpointUrl(draft.endpoint);
+  if (target === null) return null;
+  return (
+    connections.find(
+      (row) =>
+        row.kind === 'custom' &&
+        row.endpoint !== null &&
+        normalizedEndpointUrl(row.endpoint) === target,
+    ) ?? null
+  );
 }
 
 /** Initial form state, preferring an existing built-in provider if the account already created one. */
@@ -311,7 +362,7 @@ function toModelBody(draft: ModelSetupDraft): CreateProviderModelBody {
       : (parseContextWindow(rawContext) ?? DEFAULT_CUSTOM_CONTEXT_WINDOW);
   return {
     upstreamModelId,
-    label: customLabel === '' ? upstreamModelId : customLabel,
+    label: (customLabel === '' ? upstreamModelId : customLabel).slice(0, 128),
     contextWindow,
     capabilities: FULL_CAPABILITIES,
   };
@@ -361,7 +412,7 @@ export async function submitModelSetup(
 ): Promise<SubmitModelSetupResult> {
   try {
     const connections = await actions.listConnections();
-    const existing = existingBuiltInConnection(connections, draft.kind);
+    const existing = existingConnectionForDraft(connections, draft);
     const issue = modelSetupDraftIssue(draft, existing);
     if (issue !== null) return { ok: false, message: issue };
 

@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderConnectionWithModels, ProviderModel } from '@crewaid/shared';
-import { ApiRequestError, normalizeApiFailure } from '../src/renderer/api';
+import { ApiClient, ApiRequestError, normalizeApiFailure } from '../src/renderer/api';
 import {
   DEFAULT_CUSTOM_CONTEXT_WINDOW,
   MODEL_SETUP_PROVIDERS,
   STARTER_MODEL_PRESETS,
   customConnectionName,
+  effectiveCatalogStatus,
   existingBuiltInConnection,
   initialModelSetupDraft,
+  liveModelSetupActions,
   modelSetupDraftIssue,
   selectModelSetupProvider,
   shouldShowModelSetupPrompt,
@@ -123,6 +125,15 @@ describe('shouldShowModelSetupPrompt', () => {
       }),
     ).toBe(false);
   });
+
+  it('treats stale catalog status from an older fetch key as idle across settings close or user switch', () => {
+    const stale = { key: 'selfhosted:user_1:0:0', status: 'needs_setup' as const };
+    expect(effectiveCatalogStatus(stale, 'selfhosted:user_1:0:0')).toBe('needs_setup');
+    // Settings closed -> catalogVersion bumped from 0 to 1 before refetch settles
+    expect(effectiveCatalogStatus(stale, 'selfhosted:user_1:0:1')).toBe('idle');
+    // Account switched -> userId changed before refetch settles
+    expect(effectiveCatalogStatus(stale, 'selfhosted:user_2:0:0')).toBe('idle');
+  });
 });
 
 describe('STARTER_MODEL_PRESETS', () => {
@@ -235,6 +246,21 @@ describe('modelSetupDraftIssue', () => {
   it('derives custom connection name from endpoint hostname', () => {
     expect(customConnectionName('https://api.together.xyz/v1')).toBe('api.together.xyz');
     expect(customConnectionName('not-a-url')).toBe('Custom (OpenAI-compatible)');
+  });
+
+  it('validates built-in custom model mode, formatted context window, and custom label length', () => {
+    const builtInCustom: ModelSetupDraft = {
+      ...initialModelSetupDraft([]),
+      apiKey: 'sk-openai-valid',
+      modelMode: 'custom',
+      customModelId: 'gpt-6-custom',
+      customLabel: 'My Custom GPT',
+      customContextWindow: '128,000',
+    };
+    expect(modelSetupDraftIssue(builtInCustom, null)).toBeNull();
+    expect(
+      modelSetupDraftIssue({ ...builtInCustom, customLabel: 'x'.repeat(129) }, null),
+    ).not.toBeNull();
   });
 });
 
@@ -388,5 +414,240 @@ describe('submitModelSetup', () => {
 
     const result = await submitModelSetup(draft, act);
     expect(result).toEqual({ ok: false, message: 'bad upstream id' });
+  });
+
+  it('reuses a custom connection with the same normalized endpoint when retrying after a model failure', async () => {
+    const stored: ProviderConnectionWithModels[] = [];
+    let attempt = 0;
+    const act = actions({
+      listConnections: vi.fn(async () => stored),
+      createConnection: vi.fn(async (body) => {
+        const row = connection({
+          id: `conn_custom_${stored.length + 1}`,
+          kind: body.kind,
+          name: body.name,
+          endpoint: body.endpoint === undefined ? null : new URL(body.endpoint).toString(),
+          hasCredential: body.apiKey !== undefined,
+          models: [],
+        });
+        stored.push(row);
+        return row;
+      }),
+      createModel: vi.fn(async (connectionId, body) => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new ApiRequestError(
+            normalizeApiFailure(400, JSON.stringify({ message: 'model rejected' })),
+          );
+        }
+        return model({
+          id: 'model_custom_retry',
+          connectionId,
+          upstreamModelId: body.upstreamModelId,
+          label: body.label,
+          contextWindow: body.contextWindow,
+        });
+      }),
+    });
+    const draft: ModelSetupDraft = {
+      ...selectModelSetupProvider(initialModelSetupDraft([]), 'custom'),
+      endpoint: 'https://api.example.com/v1',
+      apiKey: 'sk-custom-key',
+      customModelId: 'llama-3.3-70b',
+      customLabel: '',
+      customContextWindow: '128,000',
+    };
+
+    const first = await submitModelSetup(draft, act);
+    expect(first).toEqual({ ok: false, message: 'model rejected' });
+    expect(act.createConnection).toHaveBeenCalledTimes(1);
+
+    const second = await submitModelSetup({ ...draft, customModelId: 'llama-3.3-70b-instruct' }, act);
+    expect(second).toEqual({ ok: true, modelId: 'model_custom_retry' });
+    expect(act.createConnection).toHaveBeenCalledTimes(1);
+    expect(act.setCredential).toHaveBeenCalledWith('conn_custom_1', 'sk-custom-key');
+    expect(act.createModel).toHaveBeenLastCalledWith('conn_custom_1', {
+      upstreamModelId: 'llama-3.3-70b-instruct',
+      label: 'llama-3.3-70b-instruct',
+      contextWindow: 128_000,
+      capabilities: { tools: true, vision: true, reasoning: true },
+    });
+  });
+
+  it('reuses existing connection and model when retrying after setDefaultModel fails', async () => {
+    const stored: ProviderConnectionWithModels[] = [];
+    let defaultAttempts = 0;
+    const act = actions({
+      listConnections: vi.fn(async () => stored),
+      createConnection: vi.fn(async (body) => {
+        const row = connection({
+          id: 'conn_retry_1',
+          kind: body.kind,
+          name: body.name,
+          models: [],
+        });
+        stored.push(row);
+        return row;
+      }),
+      createModel: vi.fn(async (connectionId, body) => {
+        const created = model({
+          id: 'model_retry_1',
+          connectionId,
+          upstreamModelId: body.upstreamModelId,
+          label: body.label,
+          contextWindow: body.contextWindow,
+        });
+        const target = stored.find((c) => c.id === connectionId);
+        if (target !== undefined) {
+          stored.splice(stored.indexOf(target), 1, { ...target, models: [...target.models, created] });
+        }
+        return created;
+      }),
+      setDefaultModel: vi.fn(async () => {
+        defaultAttempts += 1;
+        if (defaultAttempts === 1) {
+          throw new ApiRequestError(normalizeApiFailure(500));
+        }
+      }),
+    });
+    const draft: ModelSetupDraft = {
+      ...initialModelSetupDraft([]),
+      apiKey: 'sk-openai-valid',
+    };
+
+    const first = await submitModelSetup(draft, act);
+    expect(first.ok).toBe(false);
+    const second = await submitModelSetup(draft, act);
+    expect(second).toEqual({ ok: true, modelId: 'model_retry_1' });
+    expect(act.createConnection).toHaveBeenCalledTimes(1);
+    expect(act.createModel).toHaveBeenCalledTimes(1);
+    expect(act.setDefaultModel).toHaveBeenCalledTimes(2);
+  });
+
+  it('truncates auto-derived custom label to 128 chars when upstreamModelId is 129-200 chars', async () => {
+    const longId = `org/${'m'.repeat(150)}`;
+    const act = actions();
+    const draft: ModelSetupDraft = {
+      ...selectModelSetupProvider(initialModelSetupDraft([]), 'custom'),
+      endpoint: 'https://api.example.com/v1',
+      apiKey: 'sk-custom-key',
+      customModelId: longId,
+      customLabel: '',
+      customContextWindow: '',
+    };
+
+    expect(modelSetupDraftIssue(draft, null)).toBeNull();
+    const result = await submitModelSetup(draft, act);
+    expect(result).toEqual({ ok: true, modelId: 'model_new' });
+    expect(act.createModel).toHaveBeenCalledWith('conn_new', {
+      upstreamModelId: longId,
+      label: longId.slice(0, 128),
+      contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW,
+      capabilities: { tools: true, vision: true, reasoning: true },
+    });
+  });
+
+  it('maps liveModelSetupActions to the exact REST routes and payloads', async () => {
+    const calls: { method: string; url: string; body: unknown }[] = [];
+    const createdConn = connection({ id: 'clx000000000000000000001' });
+    const createdModel = model({
+      id: 'clx000000000000000000002',
+      connectionId: createdConn.id,
+    });
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ method, url, body });
+
+      if (method === 'GET' && url.endsWith('/api/v1/providers/connections')) {
+        return new Response(JSON.stringify({ connections: [] }), { status: 200 });
+      }
+      if (method === 'POST' && url.endsWith('/api/v1/providers/connections')) {
+        return new Response(JSON.stringify(createdConn), { status: 201 });
+      }
+      if (method === 'PUT' && url.includes('/credential')) {
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'PATCH' && url.includes('/api/v1/providers/connections/')) {
+        return new Response(JSON.stringify(createdConn), { status: 200 });
+      }
+      if (method === 'POST' && url.endsWith('/models')) {
+        return new Response(JSON.stringify(createdModel), { status: 201 });
+      }
+      if (method === 'PATCH' && url.endsWith('/api/v1/settings')) {
+        return new Response(
+          JSON.stringify({
+            settings: {
+              userId: 'clx000000000000000000009',
+              defaultModelId: createdModel.id,
+              codingModelId: null,
+              utilityModelId: null,
+              language: null,
+              timezone: null,
+              systemLanguage: null,
+              systemTimezone: null,
+              updatedAt: '2026-12-06T00:00:00.000Z',
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const client = new ApiClient({
+      credentialsProvider: async () => ({
+        orchestratorBaseUrl: 'http://localhost:3000',
+        orchestratorToken: 'tok',
+      }),
+      fetchFn: fetchMock as unknown as ConstructorParameters<typeof ApiClient>[0]['fetchFn'],
+    });
+    const live = liveModelSetupActions(client);
+    await live.listConnections();
+    await live.createConnection({ kind: 'openai', name: 'OpenAI', apiKey: 'sk-test-1234' });
+    await live.setCredential(createdConn.id, 'sk-test-5678');
+    await live.activateConnection(createdConn.id);
+    await live.createModel(createdConn.id, {
+      upstreamModelId: 'gpt-6.1-terra',
+      label: 'GPT-6.1 Terra',
+      contextWindow: 1_050_000,
+      capabilities: { tools: true, vision: true, reasoning: true },
+    });
+    await live.setDefaultModel(createdModel.id);
+
+    expect(calls).toEqual([
+      { method: 'GET', url: 'http://localhost:3000/api/v1/providers/connections', body: undefined },
+      {
+        method: 'POST',
+        url: 'http://localhost:3000/api/v1/providers/connections',
+        body: { kind: 'openai', name: 'OpenAI', apiKey: 'sk-test-1234' },
+      },
+      {
+        method: 'PUT',
+        url: `http://localhost:3000/api/v1/providers/connections/${createdConn.id}/credential`,
+        body: { apiKey: 'sk-test-5678' },
+      },
+      {
+        method: 'PATCH',
+        url: `http://localhost:3000/api/v1/providers/connections/${createdConn.id}`,
+        body: { state: 'ACTIVE' },
+      },
+      {
+        method: 'POST',
+        url: `http://localhost:3000/api/v1/providers/connections/${createdConn.id}/models`,
+        body: {
+          upstreamModelId: 'gpt-6.1-terra',
+          label: 'GPT-6.1 Terra',
+          contextWindow: 1_050_000,
+          capabilities: { tools: true, vision: true, reasoning: true },
+        },
+      },
+      {
+        method: 'PATCH',
+        url: 'http://localhost:3000/api/v1/settings',
+        body: { defaultModelId: createdModel.id },
+      },
+    ]);
   });
 });
