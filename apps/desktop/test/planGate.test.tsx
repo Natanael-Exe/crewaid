@@ -148,6 +148,7 @@ describe('D-156 — the plans it offers', () => {
     });
     expect(starter?.points[0]).toBe('10 hours of computer time in the trial, then 100 a month');
     expect(pro).toMatchObject({ plan: 'pro', price: '$100', then: 'a month', cta: 'Choose Pro' });
+    expect(pro?.points[1]).toBe('$20 of model use included each month');
   });
 
   it('offers Starter at its own price to an account that has had its trial', () => {

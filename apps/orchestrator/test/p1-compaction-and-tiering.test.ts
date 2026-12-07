@@ -14,6 +14,7 @@ import {
   renderTranscript,
   SESSION_STATE_PROMPT,
 } from '../src/agent/execution/session-summary.js';
+import { ModelAllowanceExhaustedError } from '../src/models/included-models.port.js';
 import {
   ModelResolutionService,
   type ResolvedTextModel,
@@ -557,19 +558,28 @@ describe('PR 1.2 — the session summary call', () => {
     });
   });
 
-  it('falls back to the account default model when the plan utility model is unavailable', async () => {
+  it('falls back to the account default model when the plan utility model allowance is exhausted', async () => {
     const prisma = {
       userSettings: {
         findFirst: vi.fn().mockResolvedValue({ utilityModelId: null, defaultModelId: 'pm_byok' }),
       },
       providerModel: {
-        findFirst: vi.fn().mockResolvedValue({ id: 'pm_plan_utility' }),
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'pm_crewaid',
+          upstreamModelId: 'crewaid/default',
+          label: 'Crewaid',
+          contextWindow: 1_050_000,
+          supportsTools: true,
+          supportsVision: true,
+          supportsReasoning: true,
+          connection: { id: 'conn_crewaid', name: 'Crewaid', kind: 'CREWAID', state: 'ACTIVE' },
+        }),
       },
     } as unknown as PrismaService;
     const included = {
       ensureFor: vi.fn().mockResolvedValue(undefined),
-      textAdapter: vi.fn().mockRejectedValue(new Error('plan allowance exhausted')),
-      utilityUpstreamModelId: 'google/gemini-3.8-flash',
+      textAdapter: vi.fn(),
+      utilityAdapter: vi.fn().mockRejectedValue(new ModelAllowanceExhaustedError()),
     };
     const service = new ModelResolutionService(prisma, {} as CredentialService, included);
     const byokResolved = {
@@ -577,15 +587,77 @@ describe('PR 1.2 — the session summary call', () => {
       modelId: 'pm_byok',
       included: false,
     };
-    const resolveTextSpy = vi
-      .spyOn(service, 'resolveText')
-      .mockImplementation(async (_userId, modelRef) => {
-        if (modelRef === 'pm_plan_utility') throw new Error('plan allowance exhausted');
-        return byokResolved;
-      });
+    const resolveTextSpy = vi.spyOn(service, 'resolveText').mockResolvedValue(byokResolved);
     const resolved = await service.resolveUtility('user_1');
     expect(resolved.modelId).toBe('pm_byok');
-    expect(resolveTextSpy).toHaveBeenNthCalledWith(1, 'user_1', 'pm_plan_utility');
-    expect(resolveTextSpy).toHaveBeenNthCalledWith(2, 'user_1', 'default');
+    expect(included.utilityAdapter).toHaveBeenCalledWith('user_1');
+    expect(resolveTextSpy).toHaveBeenCalledWith('user_1', 'default');
+  });
+
+  it('propagates unexpected errors from plan utility resolution instead of swallowing them', async () => {
+    const prisma = {
+      userSettings: {
+        findFirst: vi.fn().mockResolvedValue({ utilityModelId: null, defaultModelId: 'pm_byok' }),
+      },
+      providerModel: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'pm_crewaid',
+          upstreamModelId: 'crewaid/default',
+          label: 'Crewaid',
+          contextWindow: 1_050_000,
+          supportsTools: true,
+          supportsVision: true,
+          supportsReasoning: true,
+          connection: { id: 'conn_crewaid', name: 'Crewaid', kind: 'CREWAID', state: 'ACTIVE' },
+        }),
+      },
+    } as unknown as PrismaService;
+    const included = {
+      ensureFor: vi.fn().mockResolvedValue(undefined),
+      textAdapter: vi.fn(),
+      utilityAdapter: vi.fn().mockRejectedValue(new Error('db connection lost')),
+    };
+    const service = new ModelResolutionService(prisma, {} as CredentialService, included);
+    const resolveTextSpy = vi.spyOn(service, 'resolveText');
+    await expect(service.resolveUtility('user_1')).rejects.toThrow('db connection lost');
+    expect(resolveTextSpy).not.toHaveBeenCalled();
+  });
+
+  it('decouples hidden plan utility capabilities and context window from the visible crewaid/default row', async () => {
+    const prisma = {
+      userSettings: {
+        findFirst: vi.fn().mockResolvedValue({ utilityModelId: null, defaultModelId: 'pm_crewaid' }),
+      },
+      providerModel: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'pm_crewaid',
+          upstreamModelId: 'crewaid/default',
+          label: 'Crewaid',
+          contextWindow: 1_050_000,
+          supportsTools: true,
+          supportsVision: true,
+          supportsReasoning: true,
+          connection: { id: 'conn_crewaid', name: 'Crewaid', kind: 'CREWAID', state: 'ACTIVE' },
+        }),
+      },
+    } as unknown as PrismaService;
+    const included = {
+      ensureFor: vi.fn().mockResolvedValue(undefined),
+      textAdapter: vi.fn(),
+      utilityAdapter: vi.fn().mockResolvedValue({
+        adapter: new Recorder('ok'),
+        upstreamModelId: 'openai/gpt-6-luna',
+      }),
+    };
+    const service = new ModelResolutionService(prisma, {} as CredentialService, included);
+    const resolved = await service.resolveUtility('user_1');
+    expect(resolved.upstreamModelId).toBe('openai/gpt-6-luna');
+    expect(resolved.contextWindow).toBe(128_000);
+    expect(resolved.capabilities).toEqual({
+      tools: false,
+      vision: false,
+      reasoning: false,
+    });
+    expect(resolveReasoningOptions(resolved, { turnKind: 'utility' })).toBeUndefined();
   });
 });

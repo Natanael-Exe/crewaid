@@ -642,4 +642,22 @@ export const settings = {
     '{connector} is asking permission to run a local action.',
   'settings.localHarnesses.prompt.filesLabel': 'Files',
   'settings.localHarnesses.prompt.deny': 'Deny',
+  'settings.modelSetup.title': 'Connect a model to start chatting',
+  'settings.modelSetup.subtitle':
+    'Add an API key and pick a starter model so Crewaid can answer your first message. You can add more models or providers anytime in Settings.',
+  'settings.modelSetup.providerLabel': 'Provider',
+  'settings.modelSetup.modelLabel': 'Model',
+  'settings.modelSetup.customModelChip': 'Custom model',
+  'settings.modelSetup.apiKeyExistingHint':
+    'An API key is already saved for {provider}. Leave blank to keep it, or paste a new key to replace it.',
+  'settings.modelSetup.apiKeyWriteOnlyHint':
+    'Encrypted on your orchestrator and never sent back to this app.',
+  'settings.modelSetup.customLabelOptional': 'Display label (optional)',
+  'settings.modelSetup.customContextOptional': 'Context window (optional)',
+  'settings.modelSetup.presetMissing': 'Choose a model first.',
+  'settings.modelSetup.later': 'Set up later',
+  'settings.modelSetup.manageInSettings': 'Manage in Settings',
+  'settings.modelSetup.submit': 'Save & start chatting',
+  'settings.modelSetup.saving': 'Saving…',
+  'settings.modelSetup.actionSave': 'save your model setup',
 } as const;

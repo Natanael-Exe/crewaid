@@ -12,10 +12,10 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ModelOption as ModelOptionData } from '@crewaid/shared';
 import { ApiRequestError, failureOf, fetchModelCatalog, updateBot, useApiClient } from '../../api';
 import {
+  connectionProviderSuffix,
   groupModelsByConnection,
   isDefaultOption,
   planSelection,
-  providerDisplayName,
   resolveBotSelection,
   selectedOptionId,
   selectionSummary,
@@ -131,7 +131,11 @@ function ModelOption({ model, isDefault }: { model: ModelOptionData; isDefault: 
       // the name the provider knows the model by, and the one an operator
       // typed into settings. The connection name rides along because the
       // search box filters on this text alone.
-      textValue={`${model.upstreamModelId} ${model.label} ${model.connectionName}`}
+      textValue={
+        model.kind === 'crewaid'
+          ? `${model.label} ${model.connectionName}`
+          : `${model.upstreamModelId} ${model.label} ${model.connectionName}`
+      }
       isDisabled={!model.available}
       // The selection is marked in the list as well as on the trigger, and it
       // is the same grey the row already takes on hover.
@@ -397,23 +401,29 @@ export function ModelPicker({
                 </div>
               )}
             >
-              {groups.map((group) => (
-                <ListBox.Section key={group.connectionId} aria-label={group.connectionName}>
-                  <Header className="px-3 pb-1 pt-2 text-micro font-semibold text-muted">
-                    {group.connectionName}{' '}
-                    <span className="font-normal text-foreground-faint">
-                      · {providerDisplayName(group.kind)}
-                    </span>
-                  </Header>
-                  {group.models.map((model) => (
-                    <ModelOption
-                      key={model.id}
-                      model={model}
-                      isDefault={isDefaultOption(model, catalog.defaultModelId)}
-                    />
-                  ))}
-                </ListBox.Section>
-              ))}
+              {groups.map((group) => {
+                const suffix = connectionProviderSuffix(group.kind);
+                return (
+                  <ListBox.Section key={group.connectionId} aria-label={group.connectionName}>
+                    <Header className="px-3 pb-1 pt-2 text-micro font-semibold text-muted">
+                      {group.connectionName}
+                      {suffix === null ? null : (
+                        <>
+                          {' '}
+                          <span className="font-normal text-foreground-faint">· {suffix}</span>
+                        </>
+                      )}
+                    </Header>
+                    {group.models.map((model) => (
+                      <ModelOption
+                        key={model.id}
+                        model={model}
+                        isDefault={isDefaultOption(model, catalog.defaultModelId)}
+                      />
+                    ))}
+                  </ListBox.Section>
+                );
+              })}
             </ListBox>
           </Autocomplete.Filter>
         </Autocomplete.Popover>

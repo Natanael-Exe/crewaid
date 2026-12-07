@@ -153,6 +153,8 @@ const MODEL_PRICES_PER_MILLION_USD: Record<string, ModelPriceRates> = {
   // From OpenRouter's /api/v1/models on 2026-10-02.
   'openrouter:anthropic/claude-haiku-4.5': { input: 1, output: 5 },
   'openrouter:openai/gpt-5-mini': { input: 0.25, output: 2 },
+  'openrouter:openai/gpt-6.1-terra': { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
+  'openrouter:openai/gpt-6-luna': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
   // Test-harness models (production-DI-path tests only).
   'mock-provider:mock-model': { input: 2, output: 6 },
   'mock-provider:mock-model-id': { input: 2, output: 6 },

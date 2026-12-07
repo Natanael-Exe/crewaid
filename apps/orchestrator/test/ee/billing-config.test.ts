@@ -41,6 +41,8 @@ describe('D-156 — readBillingConfig', () => {
       automaticTax: false,
       returnUrl: 'https://crewaid.io/billing/done',
       openrouterKey: null,
+      includedModel: 'openai/gpt-6.1-terra',
+      utilityModel: 'openai/gpt-6-luna',
       elevenlabsKey: null,
       elevenlabsAgentId: null,
       fishKey: null,
@@ -146,6 +148,38 @@ describe('D-156 — readBillingConfig', () => {
       readBillingConfig('cloud', { ...STRIPE, CREWAID_OPENROUTER_API_KEY: 'sk-or-1' })
         ?.openrouterKey,
     ).toBe('sk-or-1');
+  });
+
+  it('reads CREWAID_INCLUDED_MODEL and CREWAID_UTILITY_MODEL overrides and ignores whitespace-only values', () => {
+    expect(
+      readBillingConfig('cloud', {
+        ...STRIPE,
+        CREWAID_INCLUDED_MODEL: '  openai/gpt-6.2-sol  ',
+        CREWAID_UTILITY_MODEL: 'anthropic/claude-haiku-5.5',
+      }),
+    ).toMatchObject({
+      includedModel: 'openai/gpt-6.2-sol',
+      utilityModel: 'anthropic/claude-haiku-5.5',
+    });
+    expect(
+      readBillingConfig('cloud', {
+        ...STRIPE,
+        CREWAID_INCLUDED_MODEL: '   ',
+        CREWAID_UTILITY_MODEL: '',
+      }),
+    ).toMatchObject({
+      includedModel: 'openai/gpt-6.1-terra',
+      utilityModel: 'openai/gpt-6-luna',
+    });
+  });
+
+  it('refuses to boot with a malformed CREWAID_INCLUDED_MODEL or CREWAID_UTILITY_MODEL', () => {
+    expect(() =>
+      readBillingConfig('cloud', { ...STRIPE, CREWAID_INCLUDED_MODEL: 'bad model id' }),
+    ).toThrow(/CREWAID_INCLUDED_MODEL/);
+    expect(() =>
+      readBillingConfig('cloud', { ...STRIPE, CREWAID_UTILITY_MODEL: 'has space' }),
+    ).toThrow(/CREWAID_UTILITY_MODEL/);
   });
 
   it('refuses to boot half-configured, naming every missing variable', () => {

@@ -127,4 +127,31 @@ describe('ModelPicker', () => {
     expect(output).not.toContain('data-model-picker-selected=');
     expect(output).toContain('have not set one');
   });
+
+  it('renders the built-in Crewaid model cleanly without exposing vendor ids', () => {
+    const output = renderPicker({
+      botModelId: 'default',
+      defaultModelId: 'pm_crewaid',
+      models: [
+        {
+          id: 'pm_crewaid',
+          connectionId: 'conn_crewaid',
+          connectionName: 'Crewaid',
+          kind: 'crewaid',
+          upstreamModelId: 'crewaid/default',
+          label: 'Crewaid',
+          contextWindow: 1_050_000,
+          capabilities: { tools: true, vision: true, reasoning: true },
+          available: true,
+          connectionState: 'ACTIVE',
+        },
+      ],
+    });
+
+    expect(output).toContain('data-model-picker-state="ready"');
+    expect(output).toContain('data-model-picker-selected="pm_crewaid"');
+    expect(output).toContain('Crewaid · default');
+    expect(output).not.toContain('Crewaid · Crewaid');
+    expect(output).not.toContain('gpt-6.1-terra');
+  });
 });

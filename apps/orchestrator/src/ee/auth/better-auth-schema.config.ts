@@ -1,5 +1,9 @@
 import { createAuth } from '../../auth/better-auth.js';
 import type { BillingConfig } from '../billing/billing.config.js';
+import {
+  DEFAULT_INCLUDED_UPSTREAM_MODEL,
+  DEFAULT_UTILITY_UPSTREAM_MODEL,
+} from '../billing/included-models.js';
 import { cloudAuthPlugins } from './cloud-auth-plugins.js';
 
 /**
@@ -23,6 +27,8 @@ const SCHEMA_ONLY_BILLING: BillingConfig = {
   automaticTax: false,
   returnUrl: 'https://crewaid.io',
   openrouterKey: null,
+  includedModel: DEFAULT_INCLUDED_UPSTREAM_MODEL,
+  utilityModel: DEFAULT_UTILITY_UPSTREAM_MODEL,
   elevenlabsKey: null,
   elevenlabsAgentId: null,
   fishKey: null,

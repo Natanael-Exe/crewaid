@@ -302,6 +302,7 @@ describe('useShellModals', () => {
     expect(modals.pluginsOpen).toBe(false);
     expect(modals.createOpen).toBe(false);
     expect(modals.catalogVersion).toBe(0);
+    expect(typeof modals.bumpCatalog).toBe('function');
     expect(modals.searchQuery).toBeNull();
   });
 });

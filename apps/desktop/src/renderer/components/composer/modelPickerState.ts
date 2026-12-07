@@ -234,6 +234,11 @@ export function providerDisplayName(kind: ProviderKind): string {
   }
 }
 
+/** Provider suffix shown beside a connection heading, omitted for the built-in Crewaid connection. */
+export function connectionProviderSuffix(kind: ProviderKind): string | null {
+  return kind === 'crewaid' ? null : providerDisplayName(kind);
+}
+
 /**
  * Why a model cannot be chosen, or null when it can.
  *

@@ -1365,7 +1365,7 @@ export const BILLING_PLANS = {
     label: 'Pro',
     monthlyUsd: 100,
     computeHours: null,
-    modelAllowanceUsd: 10,
+    modelAllowanceUsd: 20,
     listenMinutes: 1200,
     speakMinutes: 120,
     callMinutes: 30,
