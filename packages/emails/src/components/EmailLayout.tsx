@@ -23,7 +23,8 @@ export type EmailLayoutProps = {
 
 const RESPONSIVE_CSS = `
 @media only screen and (max-width: 600px) {
-  .crewaid-body { padding: 0 0 32px !important; }
+  .crewaid-body { padding: 0 !important; }
+  .crewaid-body > table > tbody > tr > td { padding: 0 0 32px !important; }
   .crewaid-card { border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
   .crewaid-hero > tbody > tr > td { padding: 35px 24px !important; }
   .crewaid-heading { font-size: 27px !important; line-height: 31px !important; letter-spacing: -0.5px !important; }

@@ -66,6 +66,17 @@ describe('renderMagicLinkEmail', () => {
     expect(rendered.html).toContain('expires in 10 minutes');
     expect(rendered.text).toContain('10 minutes');
   });
+
+  it('overrides mobile outer padding on React Email Body wrapper cell so mobile has no top gap', async () => {
+    const rendered = await renderMagicLinkEmail({
+      url: sampleUrl,
+      email: 'alex@example.com',
+    });
+    expect(rendered.html).toContain('.crewaid-body { padding: 0 !important; }');
+    expect(rendered.html).toContain(
+      '.crewaid-body > table > tbody > tr > td { padding: 0 0 32px !important; }',
+    );
+  });
 });
 
 describe('renderWelcomeEmail', () => {
