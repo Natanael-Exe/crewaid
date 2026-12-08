@@ -3,6 +3,7 @@ import { createElevenLabsSpeech, createElevenLabsTranscription } from '@tanstack
 import { VoiceOptionSchema, type VoiceOption } from '@crewaid/shared';
 import type { Transcript, VoiceEngine } from './voice-engine.js';
 import type { VoiceProvider } from './voice-provider.js';
+import { voiceThreadId } from './voice-thread.js';
 
 /** The upstream ids a charge is itemised under (the `ModelCharge`). */
 export const TRANSCRIPTION_MODEL = 'scribe_v2';
@@ -46,6 +47,7 @@ export function elevenLabsVoiceEngine(apiKey: string): VoiceEngine {
     async transcribe(audio, signal): Promise<Transcript> {
       const result = await generateTranscription({
         adapter: transcriber,
+        threadId: voiceThreadId('transcribe'),
         // Copied into a plain ArrayBuffer: a Blob part may not be a shared one.
         audio: new Blob([new Uint8Array(audio.bytes)], { type: audio.mimeType }),
         timeout: TRANSCRIBE_TIMEOUT_MS,
@@ -61,6 +63,7 @@ export function elevenLabsVoiceEngine(apiKey: string): VoiceEngine {
     async speak(text, voiceId, signal): Promise<Uint8Array> {
       const result = await generateSpeech({
         adapter: speaker,
+        threadId: voiceThreadId('speak'),
         text,
         voice: voiceId,
         format: 'mp3',

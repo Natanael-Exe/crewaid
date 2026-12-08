@@ -149,7 +149,8 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-06 Prisma native interrupt facets (real d
     () => defineAIPersistence({ stores: { interrupts: fixture().store } }),
     {
       // This suite provides only interrupts; run/transcript ownership and other stores have separate suites/owners.
-      skip: ['messages', 'runs', 'metadata', 'generationRuns', 'artifacts', 'blobs'],
+      // `activities` (1.x): Crewaid does not store AG-UI activity rows, so the library keeps them off the server.
+      skip: ['messages', 'runs', 'metadata', 'generationRuns', 'artifacts', 'blobs', 'activities'],
     },
   );
 

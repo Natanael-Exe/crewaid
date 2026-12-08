@@ -1,4 +1,4 @@
-import { EventType, type ChatMiddleware } from '@tanstack/ai';
+import { EventType, type ChatMiddleware, type ModelMessage } from '@tanstack/ai';
 import { withPersistence } from '@tanstack/ai-persistence';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
@@ -101,6 +101,61 @@ function createModelCallRecorder(input: {
   };
 }
 
+function stopReasonOf(message: ModelMessage): unknown {
+  const metadata = message.metadata as
+    { readonly tanstack?: { readonly stopReason?: unknown } } | undefined;
+  return metadata?.tanstack?.stopReason;
+}
+
+function isSameAssistantSegment(baseId: string | undefined, message: ModelMessage): boolean {
+  if (baseId === undefined || message.role !== 'assistant' || message.id === undefined) {
+    return false;
+  }
+  return (
+    message.id.startsWith(baseId) && /^-segment-[1-9]\d*$/.test(message.id.slice(baseId.length))
+  );
+}
+
+/**
+ * The user messages a continuation must hold back until its first model call.
+ *
+ * A continuation loads the run it resumes, where a message steered at that run
+ * sorts straight after the parked tool call (its result's row is a reservation
+ * no reader loads). TanStack AI reads a user message after a call as the person
+ * moving on, so the call they just approved would never run. Held messages go
+ * back at the tail once the engine has appended the call's result.
+ */
+export function holdPastParkedCall(messages: readonly ModelMessage[]): {
+  readonly kept: ModelMessage[];
+  readonly held: ModelMessage[];
+} {
+  const answered = new Set(
+    messages.flatMap((message) => (message.role === 'tool' ? [message.toolCallId] : [])),
+  );
+  const parkedAt = messages.findLastIndex((message) => {
+    if (message.role !== 'assistant') return false;
+    const stopReason = stopReasonOf(message);
+    if (stopReason === 'error' || stopReason === 'aborted') return false;
+    return (message.toolCalls ?? []).some((call) => !answered.has(call.id));
+  });
+  if (parkedAt === -1) return { kept: [...messages], held: [] };
+  const parked = messages[parkedAt];
+  // A later assistant turn already closed this batch: the unanswered call is a
+  // historical orphan, not the parked call being resumed.
+  for (let index = parkedAt + 1; index < messages.length; index += 1) {
+    const later = messages[index];
+    if (later?.role === 'assistant' && !isSameAssistantSegment(parked?.id, later)) {
+      return { kept: [...messages], held: [] };
+    }
+  }
+  const kept: ModelMessage[] = [];
+  const held: ModelMessage[] = [];
+  messages.forEach((message, index) =>
+    (index > parkedAt && message.role === 'user' ? held : kept).push(message),
+  );
+  return { kept, held };
+}
+
 /** First-win hooks that refuse tools on the closing call after a stall block. */
 export function buildStallCloseMiddleware(state: RunExecutionState): ChatMiddleware {
   return {
@@ -150,6 +205,7 @@ export function buildLifecycleMiddleware(input: {
   const stallWarned = new Set<string>();
   let stallClosing = false;
   let wrapUpSent = false;
+  let heldForResume: ModelMessage[] = [];
 
   return {
     name: 'crewaid-execution-lifecycle',
@@ -157,6 +213,13 @@ export function buildLifecycleMiddleware(input: {
       await ports.status('THINKING');
     },
     async onConfig(ctx, config) {
+      if (ctx.phase === 'init') {
+        if (request.resume === undefined) return;
+        const { kept, held } = holdPastParkedCall(config.messages);
+        if (held.length === 0) return;
+        heldForResume = held;
+        return { messages: kept };
+      }
       if (ctx.phase !== 'beforeModel') return;
       request.policy.invalidateCache?.();
       await persistence.assertLive();
@@ -177,8 +240,15 @@ export function buildLifecycleMiddleware(input: {
       callRecorder.markStart(ctx.iteration);
       // Drain soft-steering messages queued while this run was executing (D-248).
       // Appended strictly at the tail of `config.messages` so earlier KV-cache prefixes stay intact.
-      const drained = await persistence.drainSteeredMessages?.();
-      if (drained !== undefined && drained.length > 0) {
+      const drained = (await persistence.drainSteeredMessages?.()) ?? [];
+      // Messages held back at init rejoin here, after the resumed call's result.
+      const resumedHeld = heldForResume;
+      heldForResume = [];
+      if (drained.length === 0 && resumedHeld.length > 0) {
+        return { messages: [...config.messages, ...resumedHeld] };
+      }
+      if (drained.length > 0) {
+        const history = [...config.messages, ...resumedHeld];
         // A drained message the history already holds moves to the end rather
         // than staying put. A continuation loads the rows of the run it resumes,
         // where a message aimed at that run sorts straight after the parked tool
@@ -189,11 +259,11 @@ export function buildLifecycleMiddleware(input: {
           drained.flatMap((message) => (message.id === undefined ? [] : [message.id])),
         );
         const held = new Map(
-          config.messages.flatMap((message) =>
+          history.flatMap((message) =>
             message.id !== undefined && drainedIds.has(message.id) ? [[message.id, message]] : [],
           ),
         );
-        const kept = config.messages.filter(
+        const kept = history.filter(
           (message) => message.id === undefined || !drainedIds.has(message.id),
         );
         ctx.emitCustomEvent(TURN_STEERED_EVENT, {
@@ -217,7 +287,7 @@ export function buildLifecycleMiddleware(input: {
       state.checkpointable.add(info.iteration);
     },
     onUsage(ctx, reported) {
-      const normalized = normalizeUsage(resolved.kind, reported);
+      const normalized = normalizeUsage(reported);
       callRecorder.record(ctx.iteration, 'success', normalized);
       if (normalized === null) return;
       state.recordUsage(ctx.iteration, normalized);

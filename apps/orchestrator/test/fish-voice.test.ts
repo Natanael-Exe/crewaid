@@ -1,5 +1,5 @@
 import { BaseTTSAdapter, BaseTranscriptionAdapter } from '@tanstack/ai/adapters';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   FISH_API,
   FishRequestError,
@@ -265,16 +265,24 @@ describe('Fish Audio speech adapters and engine', () => {
   });
 
   it('forwards AbortSignal to fetch and exposes TanStack adapter instances and provider descriptor', async () => {
+    // The request hangs until its signal aborts. TanStack AI links the
+    // caller's signal to its own timeout only while the call runs, so the
+    // caller has to cancel mid-request to show the signal reaches fetch.
     const { fn, requests } = recordFetch(
-      () => new Response(new Uint8Array([1, 2]), { status: 200 }),
+      (req) =>
+        new Promise<Response>((_resolve, reject) => {
+          req.signal?.addEventListener('abort', () => reject(req.signal?.reason), { once: true });
+        }),
     );
     const controller = new AbortController();
     const engine = fishVoiceEngine('k', fn);
-    await engine.speak('hello', 'v1', controller.signal);
+    const speaking = engine.speak('hello', 'v1', controller.signal);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
 
     expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
     expect(requests[0]?.signal?.aborted).toBe(false);
     controller.abort();
+    await expect(speaking).rejects.toThrow();
     expect(requests[0]?.signal?.aborted).toBe(true);
 
     expect(createFishSpeech(FISH_SPEECH_MODEL, 'k', fn)).toBeInstanceOf(BaseTTSAdapter);

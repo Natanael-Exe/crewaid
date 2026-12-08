@@ -17,6 +17,7 @@ import {
 } from '@tanstack/ai';
 import { z } from 'zod';
 import { normalizeRunError } from '../src/models/normalize-error.js';
+import { reasoningChatOptions } from '../src/models/reasoning-policy.js';
 import { buildTextAdapter, type TextAdapterDeps } from '../src/models/tanstack/text-adapter.js';
 import { normalizeUsage, type NormalizedUsage } from '../src/models/tanstack/usage.js';
 import type { ProviderBinding } from '../src/models/provider-factory.js';
@@ -194,7 +195,7 @@ describe.each(CASES)('MOD-AI-01 $kind adapter', (c) => {
 
     expect(errors(chunks)).toEqual([]);
     expect(text(chunks)).toBe('Hello');
-    expect(normalizeUsage(build(c).kind, finished(chunks).at(-1)?.usage)).toEqual(c.usage);
+    expect(normalizeUsage(finished(chunks).at(-1)?.usage)).toEqual(c.usage);
     const request = stub.requests[0];
     expect(request?.path).toBe(c.path);
     expect(JSON.stringify(c.auth(request?.headers ?? {}))).toContain(KEY);
@@ -353,17 +354,104 @@ describe('MOD-AI-01 a dynamic model id is checked at runtime', () => {
   });
 });
 
+/**
+ * D-245's reasoning effort, as each provider receives it. What the policy
+ * returns is not enough: an adapter may drop an option it no longer reads
+ * (the Anthropic adapter ignores `modelOptions.thinking` since 1.x), so the
+ * request body the stub saw is what is checked.
+ */
+describe('MOD-AI-01 reasoning reaches the provider', () => {
+  const thinking = { tools: true, vision: false, reasoning: true };
+
+  async function requestBody(
+    c: Case,
+    turnKind: 'standard' | 'coding' | 'utility',
+    override?: 'off' | 'low' | 'medium' | 'high',
+  ): Promise<Record<string, unknown>> {
+    stub.answer({ kind: 'sse', frames: c.wire.text(['ok'], USAGE) });
+    const built = build(c);
+    for await (const chunk of chat({
+      adapter: built.adapter,
+      messages: ask('Think, then answer.'),
+      threadId: 'thread',
+      ...reasoningChatOptions({ kind: built.kind, capabilities: thinking }, turnKind, override),
+    })) {
+      void chunk;
+    }
+    return stub.requests.at(-1)?.body as Record<string, unknown>;
+  }
+
+  const byKind = (kind: Kind) => CASES.find((c) => c.kind === kind)!;
+
+  it('sends Claude a thinking budget for budget models, adaptive thinking for effort models, and nothing when off', async () => {
+    const claude = byKind('anthropic');
+    expect((await requestBody(claude, 'coding'))['thinking']).toMatchObject({
+      type: 'enabled',
+      budget_tokens: 16_384,
+    });
+    expect((await requestBody(claude, 'standard', 'off'))['thinking']).toBeUndefined();
+
+    // Desktop-suggested 5.5 models use adaptive thinking + effort rather than a token budget.
+    const adaptive = { ...claude, model: 'claude-sonnet-5-5' };
+    const adaptiveBody = await requestBody(adaptive, 'coding');
+    expect(adaptiveBody['thinking']).toMatchObject({
+      type: 'adaptive',
+      display: 'summarized',
+    });
+    expect(adaptiveBody['output_config']).toEqual({ effort: 'high' });
+  });
+
+  it('sends OpenAI an effort, and keeps its default when it is off', async () => {
+    const openai = byKind('openai');
+    expect((await requestBody(openai, 'coding'))['reasoning']).toEqual({ effort: 'high' });
+    expect((await requestBody(openai, 'standard', 'off'))['reasoning']).toBeUndefined();
+  });
+
+  it('sends OpenRouter an effort, and switches it off explicitly', async () => {
+    const openrouter = byKind('openrouter');
+    expect((await requestBody(openrouter, 'utility'))['reasoning']).toEqual({ effort: 'low' });
+    expect((await requestBody(openrouter, 'standard', 'off'))['reasoning']).toEqual({
+      effort: 'none',
+    });
+  });
+
+  it('sends a custom endpoint no reasoning field', async () => {
+    const body = await requestBody(byKind('custom'), 'coding');
+    expect(body['reasoning']).toBeUndefined();
+    expect(body['reasoning_effort']).toBeUndefined();
+  });
+});
+
 describe('MOD-AI-01 usage', () => {
   it('reads the AG-UI spec form a run event takes on the wire', () => {
     const { usage } = toSpecTokenUsage({ promptTokens: 40, completionTokens: 6, totalTokens: 46 });
-    expect(normalizeUsage('openai', usage)).toMatchObject({ inputTokens: 40, outputTokens: 6 });
+    expect(normalizeUsage(usage)).toMatchObject({ inputTokens: 40, outputTokens: 6 });
   });
 
   it('keeps unknown apart from zero', () => {
-    expect(normalizeUsage('openai', undefined)).toBeNull();
+    expect(normalizeUsage(undefined)).toBeNull();
+    expect(normalizeUsage({ promptTokens: 0, completionTokens: 0, totalTokens: 0 })).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      cacheCreationTokens: 0,
+    });
+  });
+
+  it('does not add cached or cache-write tokens onto promptTokens (already included in 1.x)', () => {
     expect(
-      normalizeUsage('openai', { promptTokens: 0, completionTokens: 0, totalTokens: 0 }),
-    ).toEqual({ inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheCreationTokens: 0 });
+      normalizeUsage({
+        promptTokens: 600,
+        completionTokens: 5,
+        totalTokens: 605,
+        promptTokensDetails: { cachedTokens: 300, cacheWriteTokens: 200 },
+      }),
+    ).toEqual({
+      inputTokens: 600,
+      outputTokens: 5,
+      cachedInputTokens: 300,
+      cacheCreationTokens: 200,
+    });
   });
 });
 
@@ -392,9 +480,7 @@ describe.skipIf(LIVE === '')('MOD-AI-01 live provider', () => {
     const answer = await run(live, ask('Reply with exactly the word: ready'), { build: built });
     expect(errors(answer)).toEqual([]);
     expect(text(answer).toLowerCase()).toContain('ready');
-    expect(normalizeUsage(built.kind, finished(answer).at(-1)?.usage)?.inputTokens).toBeGreaterThan(
-      0,
-    );
+    expect(normalizeUsage(finished(answer).at(-1)?.usage)?.inputTokens).toBeGreaterThan(0);
 
     const calls: unknown[] = [];
     const weather = toolDefinition({

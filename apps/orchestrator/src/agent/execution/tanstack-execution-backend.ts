@@ -39,7 +39,7 @@ import { tanstackTools } from './tanstack-tools.js';
 import { formatPlanForTail } from '../plan-tool.js';
 import { promptCacheTail } from './prompt-cache.js';
 import { createSessionSummarizer } from './session-summary.js';
-import { reasoningModelOptions } from '../../models/reasoning-policy.js';
+import { reasoningChatOptions } from '../../models/reasoning-policy.js';
 import { resolveCoveredMessageId } from './compaction-state.js';
 import { providerCompaction } from './context-compaction.js';
 import { publicEventWriter } from './ag-ui-events.js';
@@ -301,7 +301,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             resolved.upstreamModelId,
           ),
           tools: runTools,
-          ...reasoningModelOptions(resolved, 'standard', request.reasoningEffort),
+          ...reasoningChatOptions(resolved, 'standard', request.reasoningEffort),
           interrupts: [toolApproval],
           ...(request.resume === undefined ? {} : { resume: [...request.resume] }),
           ...(request.parentRunId === undefined ? {} : { parentRunId: request.parentRunId }),
@@ -339,6 +339,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
                 ? {}
                 : {
                     summarize: createSessionSummarizer({
+                      threadId: request.threadId,
                       resolve: () => resolveUtility(request.model.userId),
                       logger: this.deps.logger,
                     }),

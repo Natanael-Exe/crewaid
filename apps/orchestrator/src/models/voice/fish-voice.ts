@@ -3,6 +3,7 @@ import { VoiceOptionSchema, type VoiceOption } from '@crewaid/shared';
 import { FishRequestError, createFishSpeech, createFishTranscription } from './fish-adapters.js';
 import type { Transcript, VoiceEngine } from './voice-engine.js';
 import type { VoiceProvider } from './voice-provider.js';
+import { voiceThreadId } from './voice-thread.js';
 
 export const FISH_TRANSCRIPTION_MODEL = 'transcribe-1-pro';
 export const FISH_SPEECH_MODEL = 's2.1-pro';
@@ -30,6 +31,7 @@ export function fishVoiceEngine(apiKey: string, fetchFn?: typeof fetch): VoiceEn
       try {
         const result = await generateTranscription({
           adapter: transcriber,
+          threadId: voiceThreadId('transcribe'),
           // The default library error logger prints unredacted errors to stderr.
           debug: false,
           // Copied into a plain ArrayBuffer: a Blob part may not be a shared one.
@@ -53,6 +55,7 @@ export function fishVoiceEngine(apiKey: string, fetchFn?: typeof fetch): VoiceEn
     async speak(text, voiceId, signal): Promise<Uint8Array> {
       const result = await generateSpeech({
         adapter: speaker,
+        threadId: voiceThreadId('speak'),
         debug: false,
         text,
         voice: voiceId,

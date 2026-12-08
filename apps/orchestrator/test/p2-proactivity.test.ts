@@ -1,6 +1,8 @@
 import type { ToolContext } from '../src/agent/tool-registry.js';
 import { ConflictException, HttpException, UnauthorizedException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
+import { EventType, type StreamChunk } from '@tanstack/ai';
+import { BaseTextAdapter } from '@tanstack/ai/adapters';
 import { DEFAULT_AUTO_REVIEW_RULES, matchBotWebhookHookPath } from '@crewaid/shared';
 
 import { decideAutoReview } from '../src/agent/auto-review.js';
@@ -8,7 +10,7 @@ import { formatProcessExitWakeup } from '../src/chat/process-wakeup.registrar.js
 import type { StructuredLogger } from '../src/logging/structured-logger.js';
 import type { MessagesService } from '../src/messages/messages.service.js';
 import type { ModelResolutionService } from '../src/models/model-resolution.service.js';
-import { parsePreCheckDecision } from '../src/models/utility-text.js';
+import { parsePreCheckDecision, runUtilityPreCheck } from '../src/models/utility-text.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { FollowupsService, MAX_PENDING_FOLLOWUPS } from '../src/routines/followups.service.js';
 import { ROUTINE_CONCURRENCY } from '../src/routines/routine.processor.js';
@@ -72,6 +74,69 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
         summary: 'Alert triggered',
       });
       expect(parsePreCheckDecision('not valid json')).toBeNull();
+    });
+
+    it('reads the utility model answer through chat(), so a quiet routine can stay quiet', async () => {
+      class Answering extends BaseTextAdapter<
+        'pre',
+        Record<string, unknown>,
+        readonly ['text'],
+        never
+      > {
+        readonly name = 'pre';
+        constructor() {
+          super({}, 'pre');
+        }
+        async *chatStream(): AsyncIterable<StreamChunk> {
+          const at = Date.now();
+          yield {
+            type: EventType.RUN_STARTED,
+            runId: 'r',
+            threadId: 't',
+            timestamp: at,
+          } as StreamChunk;
+          yield {
+            type: EventType.TEXT_MESSAGE_START,
+            messageId: 'm',
+            role: 'assistant',
+            timestamp: at,
+          } as StreamChunk;
+          yield {
+            type: EventType.TEXT_MESSAGE_CONTENT,
+            messageId: 'm',
+            delta: '{"actionNeeded": false, "summary": "Nothing new"}',
+            timestamp: at,
+          } as StreamChunk;
+          yield { type: EventType.TEXT_MESSAGE_END, messageId: 'm', timestamp: at } as StreamChunk;
+          yield {
+            type: EventType.RUN_FINISHED,
+            runId: 'r',
+            threadId: 't',
+            timestamp: at,
+            finishReason: 'stop',
+          } as StreamChunk;
+        }
+        structuredOutput(): Promise<never> {
+          return Promise.reject(new Error('unused'));
+        }
+      }
+      const models = {
+        resolveUtility: async () =>
+          ({
+            adapter: new Answering(),
+            kind: 'openrouter',
+            capabilities: { tools: false, vision: false, reasoning: false },
+          }) as unknown as Awaited<ReturnType<ModelResolutionService['resolveUtility']>>,
+      };
+      await expect(
+        runUtilityPreCheck(models, {
+          userId: 'user_1',
+          routineName: 'Inbox sweep',
+          prompt: 'Summarize new mail.',
+          preCheckPrompt: 'Only run when there is new mail.',
+          timezone: 'UTC',
+        }),
+      ).resolves.toEqual({ actionNeeded: false, summary: 'Nothing new' });
     });
 
     it('skips creating any Message or starting a turn when utility pre-check says actionNeeded=false on silent routine', async () => {

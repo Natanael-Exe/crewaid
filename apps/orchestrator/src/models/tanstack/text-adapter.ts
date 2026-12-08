@@ -59,7 +59,7 @@ export type TextAdapterDeps = {
 
 export type BuiltTextAdapter = {
   readonly adapter: AnyTextAdapter;
-  /** The provider family, which decides how its usage is read (`usage.ts`). */
+  /** The provider family, which decides provider-specific request options such as reasoning. */
   readonly kind: Exclude<ProviderBinding['kind'], 'crewaid' | 'elevenlabs' | 'fish'>;
 };
 

@@ -38,46 +38,59 @@ export function readReasoningEffort(raw: string | null | undefined): ReasoningEf
   return parsed.success ? parsed.data : null;
 }
 
+/** The `chat()` options that carry one call's reasoning effort. */
+export type ReasoningChatOptions = {
+  readonly modelOptions?: Record<string, unknown>;
+  readonly reasoning?: {
+    readonly level: Exclude<ReasoningEffort, 'off'>;
+    readonly budgetTokens: number;
+    readonly summary: boolean;
+  };
+};
+
 /**
- * The provider options for one call, or `undefined` to send none.
+ * The `chat()` options for one call's reasoning, or none.
  *
  * Nothing is sent to a model that does not reason — a reasoning parameter is
  * an error on most of them — nor to a `custom` endpoint, whose server may not
  * know the field. `off` is only sent where a provider has a way to say it:
- * OpenRouter takes `enabled: false`; Claude is off unless thinking is
- * enabled; OpenAI models before gpt-5.1 refuse `none`, so OpenAI keeps its own
- * default instead.
+ * OpenRouter takes effort `none`; Claude is off unless thinking is enabled;
+ * OpenAI models before gpt-5.1 refuse `none`, so OpenAI keeps its own default
+ * instead.
+ *
+ * Claude goes through `chat({ reasoning })`: since TanStack AI 1.x its adapter
+ * drops `modelOptions.thinking`. OpenAI and OpenRouter stay in `modelOptions`,
+ * which their adapters still send as written. `chat({ reasoning })` would send
+ * nothing for a model id missing from the adapter's own reasoning table, and
+ * these are ids the user typed and marked as reasoning. OpenRouter's `off` is
+ * effort `none` because its SDK strips any other field, `enabled` included.
  */
-export function resolveReasoningOptions(
-  model: { readonly kind: BuiltTextAdapter['kind']; readonly capabilities: ModelCapabilities },
-  input: { readonly turnKind: TurnKind; readonly override?: ReasoningEffort | null | undefined },
-): Record<string, unknown> | undefined {
-  if (!model.capabilities.reasoning) return undefined;
-  const effort = input.override ?? DEFAULT_REASONING_EFFORT[input.turnKind];
-  switch (model.kind) {
-    case 'anthropic':
-      return effort === 'off'
-        ? undefined
-        : { thinking: { type: 'enabled', budget_tokens: ANTHROPIC_THINKING_BUDGET[effort] } };
-    case 'openai':
-      return effort === 'off' ? undefined : { reasoning: { effort } };
-    case 'openrouter':
-      return effort === 'off' ? { reasoning: { enabled: false } } : { reasoning: { effort } };
-    case 'custom':
-      return undefined;
-  }
-}
-
-/**
- * The `chat()` option for one call: `{ modelOptions }` when there is
- * something to send, nothing otherwise, so a model that does not reason is
- * called exactly as before.
- */
-export function reasoningModelOptions(
+export function reasoningChatOptions(
   model: { readonly kind: BuiltTextAdapter['kind']; readonly capabilities: ModelCapabilities },
   turnKind: TurnKind,
   override?: ReasoningEffort | null,
-): { readonly modelOptions?: Record<string, unknown> } {
-  const options = resolveReasoningOptions(model, { turnKind, override });
-  return options === undefined ? {} : { modelOptions: options };
+): ReasoningChatOptions {
+  if (!model.capabilities.reasoning) return {};
+  const effort = override ?? DEFAULT_REASONING_EFFORT[turnKind];
+  switch (model.kind) {
+    case 'anthropic':
+      return effort === 'off'
+        ? {}
+        : {
+            reasoning: {
+              level: effort,
+              // The adapter uses the budget on a model that takes one, and
+              // adaptive thinking at this level on one that does not.
+              budgetTokens: ANTHROPIC_THINKING_BUDGET[effort],
+              // Thinking text streams back as it did when thinking was enabled directly.
+              summary: true,
+            },
+          };
+    case 'openai':
+      return effort === 'off' ? {} : { modelOptions: { reasoning: { effort } } };
+    case 'openrouter':
+      return { modelOptions: { reasoning: { effort: effort === 'off' ? 'none' : effort } } };
+    case 'custom':
+      return {};
+  }
 }

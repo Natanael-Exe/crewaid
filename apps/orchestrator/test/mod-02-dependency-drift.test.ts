@@ -1,5 +1,5 @@
 /**
- * MOD-02 — the dependency set D-160 pins, and the surface D-159 codes against.
+ * MOD-02 — the dependency set D-255 (superseding D-160) pins, and the surface D-159 codes against.
  *
  * This is the cheap first alarm for an upgrade. `check-pins.mjs` proves the
  * manifests say an exact version; this proves the INSTALLED packages are that
@@ -42,7 +42,10 @@ function installed(app: string, name: string): Manifest {
   return manifestAt(join(app, 'node_modules', name));
 }
 
-/** `^x.y.z` on a 0.y line admits only x.y.*, which is all these ranges use. */
+/**
+ * Caret semantics, which is all these ranges use: `^1.y.z` admits any later
+ * 1.x, while `^0.y.z` admits only 0.y.* at or after z.
+ */
 function caretAdmits(range: string, version: string): boolean {
   const match = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(range);
   if (match === null) return range === version;

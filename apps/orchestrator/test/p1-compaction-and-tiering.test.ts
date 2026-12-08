@@ -28,7 +28,7 @@ import {
   type SessionSummarizer,
 } from '../src/agent/execution/context-compaction.js';
 import { compactionBudget } from '../src/models/context-budget.js';
-import { resolveReasoningOptions } from '../src/models/reasoning-policy.js';
+import { reasoningChatOptions } from '../src/models/reasoning-policy.js';
 
 /**
  * PR 1.2 — compaction that holds still, and models chosen for the job.
@@ -313,71 +313,41 @@ describe('PR 1.2 — reasoning effort by turn', () => {
   const plain = { tools: true, vision: false, reasoning: false };
 
   it('asks nothing of a model that does not reason, or of an unknown endpoint', () => {
-    expect(
-      resolveReasoningOptions({ kind: 'openai', capabilities: plain }, { turnKind: 'coding' }),
-    ).toBeUndefined();
-    expect(
-      resolveReasoningOptions({ kind: 'custom', capabilities: thinking }, { turnKind: 'coding' }),
-    ).toBeUndefined();
+    expect(reasoningChatOptions({ kind: 'openai', capabilities: plain }, 'coding')).toEqual({});
+    expect(reasoningChatOptions({ kind: 'custom', capabilities: thinking }, 'coding')).toEqual({});
   });
 
   it('maps standard, coding and utility turns per provider', () => {
-    expect(
-      resolveReasoningOptions({ kind: 'openai', capabilities: thinking }, { turnKind: 'standard' }),
-    ).toEqual({
-      reasoning: { effort: 'medium' },
+    expect(reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'standard')).toEqual({
+      modelOptions: { reasoning: { effort: 'medium' } },
     });
-    expect(
-      resolveReasoningOptions({ kind: 'openai', capabilities: thinking }, { turnKind: 'coding' }),
-    ).toEqual({
-      reasoning: { effort: 'high' },
+    expect(reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'coding')).toEqual({
+      modelOptions: { reasoning: { effort: 'high' } },
     });
-    expect(
-      resolveReasoningOptions(
-        { kind: 'openrouter', capabilities: thinking },
-        { turnKind: 'utility' },
-      ),
-    ).toEqual({
-      reasoning: { effort: 'low' },
-    });
-    expect(
-      resolveReasoningOptions(
-        { kind: 'anthropic', capabilities: thinking },
-        { turnKind: 'coding' },
-      ),
-    ).toEqual({
-      thinking: { type: 'enabled', budget_tokens: 16_384 },
+    expect(reasoningChatOptions({ kind: 'openrouter', capabilities: thinking }, 'utility')).toEqual(
+      { modelOptions: { reasoning: { effort: 'low' } } },
+    );
+    expect(reasoningChatOptions({ kind: 'anthropic', capabilities: thinking }, 'coding')).toEqual({
+      reasoning: { level: 'high', budgetTokens: 16_384, summary: true },
     });
   });
 
   it('lets a bot override the default, including switching reasoning off', () => {
     expect(
-      resolveReasoningOptions(
-        { kind: 'anthropic', capabilities: thinking },
-        { turnKind: 'standard', override: 'off' },
-      ),
-    ).toBeUndefined();
+      reasoningChatOptions({ kind: 'anthropic', capabilities: thinking }, 'standard', 'off'),
+    ).toEqual({});
     expect(
-      resolveReasoningOptions(
-        { kind: 'openrouter', capabilities: thinking },
-        { turnKind: 'standard', override: 'off' },
-      ),
-    ).toEqual({ reasoning: { enabled: false } });
+      reasoningChatOptions({ kind: 'openrouter', capabilities: thinking }, 'standard', 'off'),
+    ).toEqual({ modelOptions: { reasoning: { effort: 'none' } } });
     expect(
-      resolveReasoningOptions(
-        { kind: 'openai', capabilities: thinking },
-        { turnKind: 'utility', override: 'high' },
-      ),
-    ).toEqual({ reasoning: { effort: 'high' } });
+      reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'utility', 'high'),
+    ).toEqual({ modelOptions: { reasoning: { effort: 'high' } } });
   });
 
   it('never sends OpenAI an effort its older models refuse', () => {
     expect(
-      resolveReasoningOptions(
-        { kind: 'openai', capabilities: thinking },
-        { turnKind: 'standard', override: 'off' },
-      ),
-    ).toBeUndefined();
+      reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'standard', 'off'),
+    ).toEqual({});
   });
 });
 
@@ -440,7 +410,10 @@ describe('PR 1.2 — the session summary call', () => {
 
   it('asks the utility model for a handoff note, lightly reasoned', async () => {
     const adapter = new Recorder('Goal: migrate billing.');
-    const summarize = createSessionSummarizer({ resolve: async () => utility(adapter) });
+    const summarize = createSessionSummarizer({
+      threadId: 'thread-1',
+      resolve: async () => utility(adapter),
+    });
     const text = await summarize([
       { role: 'user', content: 'Goal: migrate the billing service.' },
       { role: 'assistant', content: 'On it.' },
@@ -455,6 +428,7 @@ describe('PR 1.2 — the session summary call', () => {
   it('fails loudly so compaction can fall back, and says why in the log', async () => {
     const warn = vi.fn();
     const summarize = createSessionSummarizer({
+      threadId: 'thread-1',
       resolve: () => Promise.reject(new Error('no utility model')),
       logger: { warn },
     });
@@ -480,7 +454,7 @@ describe('PR 1.2 — the session summary call', () => {
 
   it('fails immediately without resolving a model when the signal is already aborted', async () => {
     const resolve = vi.fn(async () => utility(new Recorder('unused')));
-    const summarize = createSessionSummarizer({ resolve });
+    const summarize = createSessionSummarizer({ threadId: 'thread-1', resolve });
     const controller = new AbortController();
     controller.abort(new Error('turn cancelled'));
     await expect(summarize([{ role: 'user', content: 'x' }], controller.signal)).rejects.toThrow(
@@ -518,6 +492,7 @@ describe('PR 1.2 — the session summary call', () => {
     }
 
     const stalling = createSessionSummarizer({
+      threadId: 'thread-1',
       resolve: async () => ({ ...utility(new Recorder('')), adapter: new StallingAdapter() }),
       timeoutMs: 25,
     });
@@ -547,6 +522,7 @@ describe('PR 1.2 — the session summary call', () => {
 
     const warn = vi.fn();
     const failing = createSessionSummarizer({
+      threadId: 'thread-1',
       resolve: async () => ({ ...utility(new Recorder('')), adapter: new ErrorAdapter() }),
       logger: { warn },
     });
@@ -658,6 +634,6 @@ describe('PR 1.2 — the session summary call', () => {
       vision: false,
       reasoning: false,
     });
-    expect(resolveReasoningOptions(resolved, { turnKind: 'utility' })).toBeUndefined();
+    expect(reasoningChatOptions(resolved, 'utility')).toEqual({});
   });
 });

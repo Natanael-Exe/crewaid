@@ -423,24 +423,37 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-06 owned closing boundary (real db)', () 
             },
           });
         });
+      let transcriptSaves = 0;
       const messages = {
         ...f.messages,
         saveThread: async (
           threadId: string,
           history: Parameters<typeof f.messages.saveThread>[1],
         ) => {
-          await f.boundary.transaction(async (tx) => {
-            const row = await tx.agentTurn.findUniqueOrThrow({ where: { id: f.input.runId } });
-            if (row.status === 'interrupted') {
-              if (fail) throw new Error('injected pause flush failure');
-              expect(await tx.runInterrupt.count({ where: { runId: f.input.runId } })).toBe(1);
-            }
+          await f.boundary.transaction(async () => {
             await f.messages.saveThread(threadId, history);
+            transcriptSaves += 1;
           });
         },
       };
+      // The pause writes the transcript, then the interrupt rows, and marks the
+      // run interrupted last. Failing that last write shows the earlier two
+      // roll back with it.
+      const runs = {
+        ...f.runs,
+        update: async (runId: string, patch: Parameters<typeof f.runs.update>[1]) => {
+          if (patch.status === 'interrupted') {
+            await f.boundary.transaction(async (tx) => {
+              expect(await tx.runInterrupt.count({ where: { runId: f.input.runId } })).toBe(1);
+            });
+            expect(transcriptSaves).toBeGreaterThan(0);
+            if (fail) throw new Error('injected pause flush failure');
+          }
+          return f.runs.update(runId, patch);
+        },
+      };
       const persistence = composePersistence(memory, {
-        overrides: { messages, runs: f.runs, interrupts },
+        overrides: { messages, runs, interrupts },
       });
       const pm = withPersistence(persistence);
       const failures: unknown[] = [];

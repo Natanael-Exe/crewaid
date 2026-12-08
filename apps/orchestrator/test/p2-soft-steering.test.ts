@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ChatMiddlewareConfig, ChatMiddlewareContext, ModelMessage } from '@tanstack/ai';
 import {
   buildLifecycleMiddleware,
+  holdPastParkedCall,
   TURN_STEERED_EVENT,
 } from '../src/agent/execution/run-lifecycle-middleware.js';
 import {
@@ -710,5 +711,49 @@ describe('PR 2.1 (D-248): Live Soft-Steering Inbox & Approval-Text Steering', ()
       });
       expect(h.createdMessages).toHaveLength(0);
     });
+  });
+});
+
+describe('D-248 a continuation holds a steered message past the parked call', () => {
+  const call = {
+    id: 'call-1',
+    type: 'function' as const,
+    function: { name: 'send', arguments: '{}' },
+  };
+  const parked: ModelMessage = { id: 'a1', role: 'assistant', content: null, toolCalls: [call] };
+  const steer: ModelMessage = { id: 'u2', role: 'user', content: 'and copy the team' };
+
+  it('holds user messages that sort after a call with no result, and nothing else', () => {
+    const before: ModelMessage = { id: 'u1', role: 'user', content: 'send it' };
+    const { kept, held } = holdPastParkedCall([before, parked, steer]);
+    expect(kept).toEqual([before, parked]);
+    expect(held).toEqual([steer]);
+  });
+
+  it('holds nothing once the call has its result', () => {
+    const result: ModelMessage = { role: 'tool', toolCallId: 'call-1', content: 'sent' };
+    const { kept, held } = holdPastParkedCall([parked, result, steer]);
+    expect(kept).toEqual([parked, result, steer]);
+    expect(held).toEqual([]);
+  });
+
+  it('holds nothing when an earlier unanswered call was closed by a later assistant turn', () => {
+    const followUp: ModelMessage = { id: 'a2', role: 'assistant', content: 'Moving on.' };
+    const nextUser: ModelMessage = { id: 'u3', role: 'user', content: 'thanks' };
+    const history = [parked, steer, followUp, nextUser];
+    const { kept, held } = holdPastParkedCall(history);
+    expect(kept).toEqual(history);
+    expect(held).toEqual([]);
+  });
+
+  it('ignores an unanswered call on an aborted or errored assistant message', () => {
+    const aborted: ModelMessage = {
+      ...parked,
+      metadata: { tanstack: { stopReason: 'aborted' } },
+    };
+    const history = [aborted, steer];
+    const { kept, held } = holdPastParkedCall(history);
+    expect(kept).toEqual(history);
+    expect(held).toEqual([]);
   });
 });

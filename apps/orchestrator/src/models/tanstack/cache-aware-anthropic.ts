@@ -1,9 +1,8 @@
-import type { ModelMessage } from '@tanstack/ai';
 import { AnthropicTextAdapter, type AnthropicTextAdapterConfig } from '@tanstack/ai-anthropic';
 
 type AnthropicModel = ConstructorParameters<typeof AnthropicTextAdapter>[1];
 
-type FormatMessagesFn = (messages: readonly ModelMessage[]) => unknown[];
+type FormatMessagesFn = (...args: readonly unknown[]) => unknown[];
 type AnthropicAdapterInternals = {
   formatMessages?: FormatMessagesFn;
 };
@@ -70,7 +69,7 @@ export class CacheAwareAnthropicTextAdapter extends AnthropicTextAdapter<Anthrop
       );
     }
     const bound = baseFormatMessages.bind(this);
-    internals.formatMessages = (messages) => hoistToolResultCacheControl(bound(messages));
+    internals.formatMessages = (...args) => hoistToolResultCacheControl(bound(...args));
   }
 }
 
