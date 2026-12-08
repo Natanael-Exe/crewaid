@@ -366,6 +366,22 @@ function restrictedImports(extra = {}) {
   ];
 }
 
+/** What packages/shared may never import (M0-04): it ships to both apps with zod alone. */
+const SHARED_RUNTIME_DEP_BANS = [
+  '@prisma/client',
+  '@nestjs/*',
+  'ai',
+  '@ai-sdk/*',
+  '@tanstack/*',
+  '@ag-ui/*',
+  'dockerode',
+  'ioredis',
+];
+const SHARED_ZERO_DEPS_MESSAGE =
+  'PRD M0 acceptance: packages/shared has zero runtime dependencies other than zod. ' +
+  'Both apps import it; it must stay dependency-free. D-159: AG-UI and TanStack ' +
+  'types are not re-declared here; the libraries validate their own wire.';
+
 export default tseslint.config(
   {
     ignores: [
@@ -726,22 +742,21 @@ export default tseslint.config(
     files: ['packages/shared/**/*.ts', 'tools/guard-probes/shared-*.probe.ts'],
     rules: {
       'no-restricted-imports': restrictedImports({
+        patterns: [{ group: SHARED_RUNTIME_DEP_BANS, message: SHARED_ZERO_DEPS_MESSAGE }],
+      }),
+    },
+  },
+  // Oracle files are tests, never part of the published runtime, so the one
+  // package they need, the oracle framework, is the only ban they lift.
+  {
+    name: 'crewaid/shared-oracle-tests',
+    files: ['packages/shared/src/**/*.oracle.test.ts'],
+    rules: {
+      'no-restricted-imports': restrictedImports({
         patterns: [
           {
-            group: [
-              '@prisma/client',
-              '@nestjs/*',
-              'ai',
-              '@ai-sdk/*',
-              '@tanstack/*',
-              '@ag-ui/*',
-              'dockerode',
-              'ioredis',
-            ],
-            message:
-              'PRD M0 acceptance: packages/shared has zero runtime dependencies other than zod. ' +
-              'Both apps import it; it must stay dependency-free. D-159: AG-UI and TanStack ' +
-              'types are not re-declared here; the libraries validate their own wire.',
+            group: [...SHARED_RUNTIME_DEP_BANS, '!@tanstack/oracles'],
+            message: SHARED_ZERO_DEPS_MESSAGE,
           },
         ],
       }),
