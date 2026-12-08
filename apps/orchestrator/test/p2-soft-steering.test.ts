@@ -746,12 +746,14 @@ describe('D-248 a continuation holds a steered message past the parked call', ()
     expect(held).toEqual([]);
   });
 
-  it('ignores an unanswered call on an aborted or errored assistant message', () => {
-    const aborted: ModelMessage = {
-      ...parked,
-      metadata: { tanstack: { stopReason: 'aborted' } },
-    };
-    const history = [aborted, steer];
+  // The same turns TanStack AI's getPendingToolCallsFromMessages never resumes.
+  it.each([
+    ['aborted', { stopReason: 'aborted' }],
+    ['errored', { stopReason: 'error' }],
+    ['cut by the output limit', { finishReason: 'length' }],
+  ])('ignores an unanswered call on an %s assistant message', (_label, tanstack) => {
+    const closed: ModelMessage = { ...parked, metadata: { tanstack } };
+    const history = [closed, steer];
     const { kept, held } = holdPastParkedCall(history);
     expect(kept).toEqual(history);
     expect(held).toEqual([]);

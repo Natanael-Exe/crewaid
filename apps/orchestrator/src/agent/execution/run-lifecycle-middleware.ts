@@ -101,10 +101,21 @@ function createModelCallRecorder(input: {
   };
 }
 
-function stopReasonOf(message: ModelMessage): unknown {
+/**
+ * Whether TanStack AI will never resume this message's calls: a failed or
+ * aborted turn, or one the output limit cut (1.x answers those calls with an
+ * error at once; history saved before 1.x has no such answer).
+ */
+function closedWithoutResume(message: ModelMessage): boolean {
   const metadata = message.metadata as
-    { readonly tanstack?: { readonly stopReason?: unknown } } | undefined;
-  return metadata?.tanstack?.stopReason;
+    | { readonly tanstack?: { readonly stopReason?: unknown; readonly finishReason?: unknown } }
+    | undefined;
+  const stopReason = metadata?.tanstack?.stopReason;
+  return (
+    stopReason === 'error' ||
+    stopReason === 'aborted' ||
+    metadata?.tanstack?.finishReason === 'length'
+  );
 }
 
 function isSameAssistantSegment(baseId: string | undefined, message: ModelMessage): boolean {
@@ -133,9 +144,7 @@ export function holdPastParkedCall(messages: readonly ModelMessage[]): {
     messages.flatMap((message) => (message.role === 'tool' ? [message.toolCallId] : [])),
   );
   const parkedAt = messages.findLastIndex((message) => {
-    if (message.role !== 'assistant') return false;
-    const stopReason = stopReasonOf(message);
-    if (stopReason === 'error' || stopReason === 'aborted') return false;
+    if (message.role !== 'assistant' || closedWithoutResume(message)) return false;
     return (message.toolCalls ?? []).some((call) => !answered.has(call.id));
   });
   if (parkedAt === -1) return { kept: [...messages], held: [] };
