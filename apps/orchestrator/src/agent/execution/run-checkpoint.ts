@@ -54,6 +54,19 @@ export class CrashCheckpointTracker {
     }
   }
 
+  /**
+   * Takes back the end of an in-flight reply that turned out to be reasoning,
+   * so a crash checkpoint keeps what the live view kept. The next save writes it.
+   */
+  onTextWithdraw(messageId: string, length: number): void {
+    const partial = this.partialText.get(messageId);
+    if (partial === undefined || typeof partial.content !== 'string') return;
+    this.partialText.set(messageId, {
+      ...partial,
+      content: partial.content.slice(0, Math.max(0, partial.content.length - length)),
+    });
+  }
+
   clearPersisted(messages: readonly ModelMessage[]): void {
     for (const message of messages) {
       if (message.id !== undefined) this.partialText.delete(message.id);

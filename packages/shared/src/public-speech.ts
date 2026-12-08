@@ -6,12 +6,11 @@
  * operator-facing surface (live SSE, replay, history, full-text search,
  * sidebar previews, copy, and saved message deliverables) while preserving
  * fenced code blocks, inline code spans, and legitimate long replies.
+ *
+ * One scanner (`createSpeechScanner`) reads the text for every surface: the
+ * streaming guard feeds it provider deltas and the projection feeds it a
+ * whole reply, so what streams live projects to what a reload shows.
  */
-
-import { stripModelControlTags } from './model-control-tags.js';
-
-/** Splits text into protected fenced/inline code segments (odd indices) and prose (even indices). */
-const CODE_SEGMENT_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g;
 
 const REASONING_TAG_NAMES = [
   'think',
@@ -23,26 +22,6 @@ const REASONING_TAG_NAMES = [
 ] as const;
 
 const REASONING_NAME_PATTERN = REASONING_TAG_NAMES.join('|');
-
-const PAIRED_REASONING_RE = new RegExp(
-  `<(${REASONING_NAME_PATTERN})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1\\s*>`,
-  'gi',
-);
-
-const UNTERMINATED_REASONING_RE = new RegExp(
-  `<(${REASONING_NAME_PATTERN})(?:\\s[^>]*)?>[\\s\\S]*$`,
-  'gi',
-);
-
-const ORPHAN_CLOSE_REASONING_RE = new RegExp(
-  `^[\\s\\S]*?<\\/(?:${REASONING_NAME_PATTERN})\\s*>`,
-  'i',
-);
-
-const STRAY_CLOSE_REASONING_RE = new RegExp(
-  `<\\/(?:${REASONING_NAME_PATTERN})\\s*>`,
-  'gi',
-);
 
 /**
  * Provider tool-call syntax when a model writes the call at the start of a reply.
@@ -102,10 +81,49 @@ export interface CorruptOutputMatch {
 }
 
 function proseOutsideCode(text: string): string {
-  return text
-    .split(CODE_SEGMENT_RE)
-    .filter((_, index) => index % 2 === 0)
+  return scanSpeech(text)
+    .flatMap((piece) => (piece.kind === 'prose' ? [piece.text] : []))
     .join('\n');
+}
+
+/** A Markdown table row, or a list item (a bullet or a number). */
+const STRUCTURED_LINE_RE = /^[ \t]*(?:\||[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/;
+/** Lines from which a table or list counts toward runaway repetition. */
+const STRUCTURED_BLOCK_LIMIT = 30;
+
+/**
+ * The prose the repetition rules judge. A table or list shorter than
+ * `STRUCTURED_BLOCK_LIMIT` lines is left out, since a plan's placeholder
+ * table or a checklist repeats rows on purpose; a longer one is judged like
+ * any prose, so a model looping one row is still stopped. Blank lines between
+ * list items keep a block together.
+ */
+function repetitionProse(prose: string): string {
+  const lines = prose.split('\n');
+  const kept: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i] ?? '';
+    if (!STRUCTURED_LINE_RE.test(line)) {
+      kept.push(line);
+      i += 1;
+      continue;
+    }
+    let end = i;
+    let rows = 0;
+    for (let j = i; j < lines.length; j += 1) {
+      const next = lines[j] ?? '';
+      if (STRUCTURED_LINE_RE.test(next)) {
+        rows += 1;
+        end = j;
+      } else if (next.trim() !== '') {
+        break;
+      }
+    }
+    if (rows >= STRUCTURED_BLOCK_LIMIT) kept.push(...lines.slice(i, end + 1));
+    i = end + 1;
+  }
+  return kept.join('\n');
 }
 
 function normalizeClause(clause: string): string {
@@ -120,9 +138,11 @@ function normalizeClause(clause: string): string {
  * Detects high-confidence degenerate repetition in non-code prose — such as
  * Gideon's `Produce. Write. Emit. Go. Now. Ok.` meltdown — while leaving
  * legitimate long prose, lists, Markdown tables, and code blocks untouched.
+ * Tables and lists shorter than 30 lines are not judged at all
+ * (`repetitionProse`); longer ones are judged like prose.
  */
 export function detectDegenerateRepetition(text: string): CorruptOutputMatch | null {
-  const prose = proseOutsideCode(text);
+  const prose = repetitionProse(proseOutsideCode(text));
   if (prose.length < 100) return null;
 
   // Rule 1: Consecutive short micro-sentence barrage (e.g. "Emit. Go. Now. Ok. Produce. Write.").
@@ -235,6 +255,483 @@ export function detectDegenerateRepetition(text: string): CorruptOutputMatch | n
   return null;
 }
 
+// ── The speech scanner ──────────────────────────────────────────────────────
+
+/**
+ * One run of visible text, prose or code, or the place where a reasoning
+ * closing tag with no opener ends a run of prose that was reasoning too.
+ */
+type SpeechPiece =
+  | { readonly kind: 'prose' | 'code'; readonly text: string }
+  | { readonly kind: 'stray-reasoning-close' };
+
+interface SpeechScanner {
+  readonly push: (text: string) => SpeechPiece[];
+  readonly end: () => SpeechPiece[];
+}
+
+/**
+ * The longest tag the scanner recognises. Names and attributes are bounded so
+ * that a stream, which waits at most this long for a tag's `>`, decides every
+ * tag exactly as a scan of the whole text does.
+ */
+const MAX_TAG_CHARS = 160;
+/**
+ * How far past its opening backtick run a code span's closing run may start.
+ * A stream waits for the closer, so without a bound one stray backtick would
+ * hold back the rest of its paragraph; a longer span reads as prose.
+ */
+const MAX_SPAN_CHARS = 160;
+const TAG_ATTRIBUTES = '(?:\\s[^>]{0,96}?)?';
+const HIDDEN_NAME_PATTERN = `budget:[a-z0-9_-]{1,48}|system[-_]reminder|${REASONING_NAME_PATTERN}`;
+const HIDDEN_OPEN_RE = new RegExp(`^<(${HIDDEN_NAME_PATTERN})${TAG_ATTRIBUTES}(\\/?)>`, 'i');
+const HIDDEN_CLOSE_RE = new RegExp(`^<\\/(${HIDDEN_NAME_PATTERN})\\s{0,8}>`, 'i');
+const REASONING_NAME_RE = new RegExp(`^(?:${REASONING_NAME_PATTERN})$`, 'i');
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Reads assistant text into visible prose and code, dropping hidden blocks,
+ * for every surface: the streaming guard pushes provider deltas into it, and
+ * the projection scans a whole reply. Where it waits for more text it only
+ * delays output, so its pieces never depend on where a stream was cut.
+ *
+ * - Code is what CommonMark reads as code: a fence of three or more backticks
+ *   or tildes at the start of a line, closed by a run at least as long, and a
+ *   code span between equal runs of backticks in one paragraph. A backtick run
+ *   that never closes is literal text. A span whose closing run starts more
+ *   than `MAX_SPAN_CHARS` after its opening run is read as prose: both runs
+ *   are literal, and so is every backtick run between them, so the runs after
+ *   it pair as CommonMark pairs them.
+ * - Hidden blocks are reasoning and harness control tags, in any letter case,
+ *   with attributes: paired (counting nested openers of the same name),
+ *   self-closing, or unclosed to the end of the text. Everything inside one is
+ *   hidden, code included. A stray closing tag is dropped. The first stray
+ *   reasoning closing tag in a run of prose means the provider's prompt
+ *   template opened the block, so the prose before it, back to the last code
+ *   region, was reasoning: the scanner reports it, for a whole reply to drop
+ *   (a stream has already shown it), and reads on as if it were gone.
+ * - A hidden tag alone at the start of its line takes its line break with it,
+ *   as if the line had never been written.
+ */
+function createSpeechScanner(initial = ''): SpeechScanner {
+  type Mode =
+    | { kind: 'prose' }
+    /** Inside a fenced block; `atLineStart` when the buffer starts a line of it. */
+    | { kind: 'fence'; char: string; length: number; atLineStart: boolean }
+    /**
+     * After an opening backtick run whose closer is not known yet: the buffer
+     * holds what follows the run, searched up to `searchFrom` so far.
+     */
+    | { kind: 'span'; length: number; searchFrom: number }
+    /** Inside a hidden block; `depth` counts open tags of the same name. */
+    | { kind: 'hidden'; name: string; depth: number }
+    /** Right after a hidden tag that stood at the start of its line. */
+    | { kind: 'vanishing' };
+
+  let buffer = initial;
+  let mode: Mode = { kind: 'prose' };
+  // Whether the output's current line shows anything but spaces: fences open,
+  // and hidden lines vanish, only at the start of a line.
+  let lineHasContent = false;
+  // `lineHasContent` where the last code region ended, for a dropped prose run.
+  let lineHasContentAfterCode = false;
+  let reasoningDroppedInRun = false;
+  // The last character shown, as of now and as of the last code region, and
+  // whether hidden text was removed after it: backtick runs that a removal
+  // brings together read as one longer run (CommonMark), which pairs the code
+  // around it differently, so a space keeps them apart.
+  let lastShown = '';
+  let lastShownAfterCode = '';
+  let removedSinceShown = false;
+  // After a span too long to wait for, the length of its opening run: until a
+  // run of that length closes it, or its paragraph ends, backtick runs are
+  // literal, as they would have been inside the span.
+  let longSpanTicks = 0;
+  // Line breaks shown since the last character that is not whitespace: two
+  // make a blank line, which ends a paragraph.
+  let breaksSinceContent = 0;
+  let pieces: SpeechPiece[] = [];
+
+  const append = (kind: 'prose' | 'code', text: string): void => {
+    lastShown = text.charAt(text.length - 1);
+    const last = pieces.at(-1);
+    if (last !== undefined && last.kind === kind) {
+      pieces[pieces.length - 1] = { kind, text: last.text + text };
+    } else {
+      pieces.push({ kind, text });
+    }
+    const newline = text.lastIndexOf('\n');
+    const shown = /[^ \t\r]/.test(newline === -1 ? text : text.slice(newline + 1));
+    lineHasContent = newline === -1 ? lineHasContent || shown : shown;
+    // A blank line anywhere in what is shown, counting the line breaks before
+    // this text, ends the paragraph.
+    if (/\n[ \t\r]*\n/.test('\n'.repeat(Math.min(breaksSinceContent, 1)) + text)) {
+      longSpanTicks = 0;
+    }
+    const content = text.search(/[^ \t\r\n][ \t\r\n]*$/);
+    const trailing = content === -1 ? text : text.slice(content + 1);
+    const breaks = trailing.split('\n').length - 1;
+    breaksSinceContent = content === -1 ? breaksSinceContent + breaks : breaks;
+    if (kind === 'code') {
+      lineHasContentAfterCode = lineHasContent;
+      lastShownAfterCode = lastShown;
+      reasoningDroppedInRun = false;
+    }
+  };
+
+  const emit = (kind: 'prose' | 'code', text: string): void => {
+    if (text === '') return;
+    if (removedSinceShown && lastShown === '`' && text.startsWith('`')) append('prose', ' ');
+    removedSinceShown = false;
+    append(kind, text);
+  };
+
+  const afterHiddenTag = (): Mode => (lineHasContent ? { kind: 'prose' } : { kind: 'vanishing' });
+
+  // Each step returns whether it made progress; false means wait for more text.
+
+  const backtickOrTilde = (final: boolean): boolean => {
+    const char = buffer.charAt(0);
+    let run = 1;
+    while (buffer.charAt(run) === char) run += 1;
+    if (run === buffer.length && !final) return false;
+    if (!lineHasContent && run >= 3) {
+      const newline = buffer.indexOf('\n', run);
+      if (newline === -1 && !final) return false;
+      const info = buffer.slice(run, newline === -1 ? buffer.length : newline);
+      // CommonMark: a backtick fence's info string holds no backtick.
+      if (char === '~' || !info.includes('`')) {
+        const opener = newline === -1 ? buffer : buffer.slice(0, newline + 1);
+        // A fence ends the paragraph, and a long span's run of literals with it.
+        longSpanTicks = 0;
+        emit('code', opener);
+        buffer = buffer.slice(opener.length);
+        mode = { kind: 'fence', char, length: run, atLineStart: newline !== -1 };
+        return true;
+      }
+    }
+    if (char === '`' && longSpanTicks > 0) {
+      if (run === longSpanTicks) longSpanTicks = 0;
+      emit('prose', buffer.slice(0, run));
+      buffer = buffer.slice(run);
+      return true;
+    }
+    if (char === '`') {
+      buffer = buffer.slice(run);
+      mode = { kind: 'span', length: run, searchFrom: 0 };
+      return true;
+    }
+    emit('prose', buffer.slice(0, run));
+    buffer = buffer.slice(run);
+    return true;
+  };
+
+  const bracket = (final: boolean): boolean => {
+    // Wait until `[TOOL_CALLS]` and its first payload character can be judged.
+    if (!final && ('[TOOL_CALLS]'.startsWith(buffer) || /^\[TOOL_CALLS\]\s*$/.test(buffer))) {
+      return false;
+    }
+    emit('prose', '[');
+    buffer = buffer.slice(1);
+    return true;
+  };
+
+  const angle = (final: boolean): boolean => {
+    const open = HIDDEN_OPEN_RE.exec(buffer);
+    if (open !== null) {
+      buffer = buffer.slice(open[0].length);
+      removedSinceShown = true;
+      if (open[2] === '/') mode = afterHiddenTag();
+      else mode = { kind: 'hidden', name: (open[1] ?? '').toLowerCase(), depth: 1 };
+      return true;
+    }
+    const close = HIDDEN_CLOSE_RE.exec(buffer);
+    if (close !== null) {
+      buffer = buffer.slice(close[0].length);
+      removedSinceShown = true;
+      if (REASONING_NAME_RE.test(close[1] ?? '') && !reasoningDroppedInRun) {
+        pieces.push({ kind: 'stray-reasoning-close' });
+        reasoningDroppedInRun = true;
+        lineHasContent = lineHasContentAfterCode;
+        lastShown = lastShownAfterCode;
+        // No code shows while a long span's runs are literal, so its opening
+        // run went with the dropped prose.
+        longSpanTicks = 0;
+      }
+      mode = afterHiddenTag();
+      return true;
+    }
+    if (!final) {
+      // Hold a possible tag until its `>` arrives, so the guard sees a hidden
+      // tag or a tool-call opener whole before any of it streams.
+      if (!buffer.includes('>') && buffer.length < MAX_TAG_CHARS && isPotentialTagPrefix(buffer)) {
+        return false;
+      }
+      // After `<tool_call>` or `<tool_use>`, the next character tells a prose
+      // mention from a payload.
+      if (/^<(?:tool_call|tool_use)(?:\s[^>]*)?>\s*$/i.test(buffer)) return false;
+    }
+    emit('prose', '<');
+    buffer = buffer.slice(1);
+    return true;
+  };
+
+  const prose = (final: boolean): boolean => {
+    if (buffer === '') return false;
+    const next = findNextSpecial(buffer);
+    if (next === -1) {
+      emit('prose', buffer);
+      buffer = '';
+      return true;
+    }
+    if (next > 0) {
+      emit('prose', buffer.slice(0, next));
+      buffer = buffer.slice(next);
+      return true;
+    }
+    const char = buffer.charAt(0);
+    if (char === '`' || char === '~') return backtickOrTilde(final);
+    if (char === '[') return bracket(final);
+    return angle(final);
+  };
+
+  const fence = (state: Extract<Mode, { kind: 'fence' }>, final: boolean): boolean => {
+    if (buffer === '') return false;
+    const newline = buffer.indexOf('\n');
+    const line = newline === -1 ? buffer : buffer.slice(0, newline);
+    if (state.atLineStart) {
+      const closing = new RegExp(`^ {0,3}${state.char}{${state.length},}[ \\t\\r]*$`);
+      if (closing.test(line) && (newline !== -1 || final)) {
+        // The line ending belongs to the closing fence line (CommonMark): as
+        // prose, a stray reasoning close could take it back and glue the next
+        // words onto the fence, which then no longer closes.
+        const closer = newline === -1 ? buffer : buffer.slice(0, newline + 1);
+        emit('code', closer);
+        buffer = buffer.slice(closer.length);
+        mode = { kind: 'prose' };
+        return true;
+      }
+      const couldClose = new RegExp(`^ {0,3}${state.char}*[ \\t\\r]*$`);
+      if (newline === -1 && !final && couldClose.test(line)) return false;
+    }
+    const piece = newline === -1 ? buffer : buffer.slice(0, newline + 1);
+    emit('code', piece);
+    buffer = buffer.slice(piece.length);
+    state.atLineStart = newline !== -1;
+    return true;
+  };
+
+  const span = (state: Extract<Mode, { kind: 'span' }>, final: boolean): boolean => {
+    const literal = (): boolean => {
+      // No closer in this paragraph: the run is text, and what followed it is
+      // read again as prose.
+      emit('prose', '`'.repeat(state.length));
+      mode = { kind: 'prose' };
+      return true;
+    };
+    let i = state.searchFrom;
+    while (i < buffer.length) {
+      if (i > MAX_SPAN_CHARS) {
+        // Too long to wait for: the run is text, what follows is read as
+        // prose, and the run that would have closed the span is text too.
+        longSpanTicks = state.length;
+        return literal();
+      }
+      const char = buffer.charAt(i);
+      if (char === '`') {
+        let end = i + 1;
+        while (buffer.charAt(end) === '`') end += 1;
+        if (end === buffer.length && !final) {
+          state.searchFrom = i;
+          return false;
+        }
+        if (end - i === state.length) {
+          emit('code', '`'.repeat(state.length) + buffer.slice(0, end));
+          buffer = buffer.slice(end);
+          mode = { kind: 'prose' };
+          return true;
+        }
+        i = end;
+        continue;
+      }
+      if (char === '\n') {
+        // A blank line or a fence ends the paragraph, and the span with it.
+        const rest = buffer.slice(i + 1);
+        const lineEnd = rest.indexOf('\n');
+        const line = lineEnd === -1 ? rest : rest.slice(0, lineEnd);
+        const complete = lineEnd !== -1 || final;
+        if (/^[ \t\r]*$/.test(line)) {
+          if (!complete) {
+            state.searchFrom = i;
+            return false;
+          }
+          return literal();
+        }
+        if (/^ {0,3}(?:```|~~~)/.test(line)) return literal();
+        if (!complete && /^ {0,3}(?:`{1,2}|~{1,2})$/.test(line)) {
+          state.searchFrom = i;
+          return false;
+        }
+      }
+      i += 1;
+    }
+    if (!final) {
+      state.searchFrom = i;
+      return false;
+    }
+    return literal();
+  };
+
+  const hidden = (state: Extract<Mode, { kind: 'hidden' }>, final: boolean): boolean => {
+    const name = escapeRegExp(state.name);
+    const closeRe = new RegExp(`^<\\/${name}\\s{0,8}>`, 'i');
+    const openRe = new RegExp(`^<${name}${TAG_ATTRIBUTES}(\\/?)>`, 'i');
+    let from = 0;
+    for (;;) {
+      const at = buffer.indexOf('<', from);
+      if (at === -1) {
+        buffer = '';
+        return false;
+      }
+      const rest = buffer.slice(at);
+      const close = closeRe.exec(rest);
+      if (close !== null) {
+        buffer = rest.slice(close[0].length);
+        state.depth -= 1;
+        if (state.depth === 0) mode = afterHiddenTag();
+        return true;
+      }
+      const open = openRe.exec(rest);
+      if (open !== null) {
+        buffer = rest.slice(open[0].length);
+        if (open[1] !== '/') state.depth += 1;
+        return true;
+      }
+      const lower = rest.toLowerCase();
+      const couldBeTag =
+        !rest.includes('>') &&
+        rest.length < MAX_TAG_CHARS &&
+        [`<${state.name}`, `</${state.name}`].some(
+          (tag) => tag.startsWith(lower) || lower.startsWith(tag),
+        );
+      if (!final && couldBeTag) {
+        buffer = rest;
+        return false;
+      }
+      from = at + 1;
+    }
+  };
+
+  const vanishing = (final: boolean): boolean => {
+    const lineBreak = /^[ \t]*\r?\n/.exec(buffer);
+    if (lineBreak !== null) {
+      buffer = buffer.slice(lineBreak[0].length);
+    } else if (!final && /^[ \t]*\r?$/.test(buffer)) {
+      return false;
+    }
+    mode = { kind: 'prose' };
+    return true;
+  };
+
+  const step = (final: boolean): boolean => {
+    switch (mode.kind) {
+      case 'prose':
+        return prose(final);
+      case 'fence':
+        return fence(mode, final);
+      case 'span':
+        return span(mode, final);
+      case 'hidden':
+        return hidden(mode, final);
+      case 'vanishing':
+        return vanishing(final);
+    }
+  };
+
+  const run = (final: boolean): SpeechPiece[] => {
+    while (step(final)) {
+      // Each step consumed text or changed mode.
+    }
+    const out = pieces;
+    pieces = [];
+    return out;
+  };
+
+  return {
+    push(text) {
+      buffer += text;
+      return run(false);
+    },
+    end() {
+      return run(true);
+    },
+  };
+}
+
+/** Scans a whole text at once, never waiting. */
+function scanSpeech(text: string): SpeechPiece[] {
+  return createSpeechScanner(text).end();
+}
+
+// ── Settled text ────────────────────────────────────────────────────────────
+
+interface VisiblePiece {
+  readonly kind: 'prose' | 'code';
+  readonly text: string;
+}
+
+/** A reply's visible pieces, without the prose a stray reasoning close ends. */
+function visibleSpeech(text: string): VisiblePiece[] {
+  const visible: VisiblePiece[] = [];
+  for (const piece of scanSpeech(text)) {
+    if (piece.kind === 'stray-reasoning-close') {
+      while (visible.at(-1)?.kind === 'prose') visible.pop();
+      continue;
+    }
+    const last = visible.at(-1);
+    if (last !== undefined && last.kind === piece.kind) {
+      visible[visible.length - 1] = { kind: piece.kind, text: last.text + piece.text };
+    } else {
+      visible.push(piece);
+    }
+  }
+  return visible;
+}
+
+function joinPieces(pieces: ReadonlyArray<VisiblePiece>): string {
+  return pieces.map((piece) => piece.text).join('');
+}
+
+function opensWithToolCall(text: string): boolean {
+  const trimmed = text.trimStart();
+  return START_TOOL_OPENERS.some((opener) => trimmed.startsWith(opener));
+}
+
+function hasToolMarkup(prose: string): boolean {
+  MID_TEXT_TOOL_MARKUP_RE.lastIndex = 0;
+  return MID_TEXT_TOOL_MARKUP_RE.test(prose);
+}
+
+/**
+ * Makes whitespace that renders the same either way canonical, so that every
+ * path to a reply gives one string: blank lines before it, runs of blank
+ * lines, and whitespace after it. Code keeps every byte.
+ */
+function normalizeSpeech(pieces: ReadonlyArray<VisiblePiece>): string {
+  return pieces
+    .map((piece, index) => {
+      if (piece.kind === 'code') return piece.text;
+      let text = piece.text.replace(/\n[ \t\r]*\n(?:[ \t\r]*\n)+/g, '\n\n');
+      if (index === 0) text = text.replace(/^(?:[ \t\r]*\n)+/, '');
+      if (index === pieces.length - 1) text = text.replace(/\s+$/, '');
+      return text;
+    })
+    .join('');
+}
+
 /**
  * Classifies whether a settled or in-flight assistant text contains corrupt
  * output that should abort/withdraw a reply: leaked tool-call markup outside
@@ -243,76 +740,16 @@ export function detectDegenerateRepetition(text: string): CorruptOutputMatch | n
 export function detectCorruptPublicOutput(text: string): CorruptOutputMatch | null {
   if (text.trim() === '') return null;
 
-  // Strip reasoning and control blocks before judging whether the remaining speech is corrupt.
-  const withoutTags = stripReasoningAndControlTags(text);
-  const trimmedStart = withoutTags.trimStart();
-  if (START_TOOL_OPENERS.some((opener) => trimmedStart.startsWith(opener))) {
+  // Judge only what would be shown: reasoning and control blocks are not speech.
+  const pieces = visibleSpeech(text);
+  const visible = joinPieces(pieces);
+  if (opensWithToolCall(visible)) {
     return { kind: 'leaked-tool-markup', detail: 'start-tool-opener' };
   }
-
-  // Check mid-text leaked tool markup strictly outside fenced/inline code.
-  const segments = withoutTags.split(CODE_SEGMENT_RE);
-  for (let index = 0; index < segments.length; index += 2) {
-    const prose = segments[index] ?? '';
-    MID_TEXT_TOOL_MARKUP_RE.lastIndex = 0;
-    if (MID_TEXT_TOOL_MARKUP_RE.test(prose)) {
-      return { kind: 'leaked-tool-markup', detail: 'mid-text-tool-markup' };
-    }
+  if (pieces.some((piece) => piece.kind === 'prose' && hasToolMarkup(piece.text))) {
+    return { kind: 'leaked-tool-markup', detail: 'mid-text-tool-markup' };
   }
-
-  return detectDegenerateRepetition(withoutTags);
-}
-
-function stripReasoningAndControlTags(text: string): string {
-  const withoutControl = stripModelControlTags(text);
-  const lower = withoutControl.toLowerCase();
-  const hasReasoningHint = REASONING_TAG_NAMES.some(
-    (name) => lower.includes(`<${name}`) || lower.includes(`</${name}`),
-  );
-  if (!hasReasoningHint) return withoutControl;
-
-  let changed = false;
-  const cleaned = withoutControl
-    .split(CODE_SEGMENT_RE)
-    .map((segment, index) => {
-      if (index % 2 === 1) return segment;
-      let next = segment;
-      // 1. Remove paired <think>...</think> blocks.
-      next = next.replace(PAIRED_REASONING_RE, () => {
-        changed = true;
-        return '';
-      });
-      // 2. If a stray closing </think> remains (split/missing opener), drop prefix up to it.
-      if (ORPHAN_CLOSE_REASONING_RE.test(next)) {
-        next = next.replace(ORPHAN_CLOSE_REASONING_RE, () => {
-          changed = true;
-          return '';
-        });
-      }
-      // 3. Remove any additional stray closing reasoning tags.
-      next = next.replace(STRAY_CLOSE_REASONING_RE, () => {
-        changed = true;
-        return '';
-      });
-      // 4. Remove unterminated <think>... to EOF.
-      next = next.replace(UNTERMINATED_REASONING_RE, () => {
-        changed = true;
-        return '';
-      });
-      return next;
-    })
-    .join('');
-
-  if (!changed) return withoutControl;
-  return collapseWhitespace(cleaned);
-}
-
-function collapseWhitespace(text: string): string {
-  return text
-    .replace(/\n{3,}/g, '\n\n')
-    .replace(/^[ \t]*\n+/, '')
-    .replace(/\n+[ \t]*$/, '')
-    .trim();
+  return detectDegenerateRepetition(visible);
 }
 
 /**
@@ -325,39 +762,66 @@ function collapseWhitespace(text: string): string {
  * - Strips leaked tool-call markup outside code.
  * - Suppresses corrupt runaway-repetition messages entirely so legacy
  *   meltdowns vanish from history, search, previews, copy, and deliverables.
+ * - Is idempotent, because the server projects snapshot messages that the
+ *   desktop projects again.
  */
 export function projectPublicSpeech(text: string): string {
   if (text === '') return '';
 
-  const stripped = stripReasoningAndControlTags(text);
-  if (stripped.trim() === '') return '';
+  let pieces = visibleSpeech(text);
+  const visible = joinPieces(pieces);
+  if (visible.trim() === '') return '';
 
   // High-confidence runaway repetition marks the entire message as corrupt output.
-  if (detectDegenerateRepetition(stripped) !== null) return '';
+  if (detectDegenerateRepetition(visible) !== null) return '';
 
   // Start-of-reply raw tool-call opener: entire reply was an unexecuted tool call.
-  if (START_TOOL_OPENERS.some((opener) => stripped.trimStart().startsWith(opener))) {
+  if (opensWithToolCall(visible)) return '';
+
+  // Removing markup can change how the rest reads: a pattern that runs to the
+  // end of its prose takes the line break before a fence with it, or the blank
+  // line that kept a stray backtick from pairing. So the result is read again
+  // until removing markup changes nothing. Every round shortens the text.
+  for (;;) {
+    const current = joinPieces(pieces);
+    const stripped = joinPieces(
+      pieces.map((piece) => {
+        if (piece.kind === 'code') return piece;
+        MID_TEXT_TOOL_MARKUP_RE.lastIndex = 0;
+        return { kind: piece.kind, text: piece.text.replace(MID_TEXT_TOOL_MARKUP_RE, '') };
+      }),
+    );
+    if (stripped === current) break;
+    pieces = visibleSpeech(stripped);
+  }
+  const cleaned = normalizeSpeech(pieces);
+  // Removing markup can leave a reply that a second projection would blank,
+  // so the result is judged again.
+  if (
+    cleaned.trim() === '' ||
+    opensWithToolCall(cleaned) ||
+    detectDegenerateRepetition(cleaned) !== null
+  ) {
     return '';
   }
-
-  let removedMarkup = false;
-  const cleaned = stripped
-    .split(CODE_SEGMENT_RE)
-    .map((segment, index) => {
-      if (index % 2 === 1) return segment;
-      MID_TEXT_TOOL_MARKUP_RE.lastIndex = 0;
-      return segment.replace(MID_TEXT_TOOL_MARKUP_RE, () => {
-        removedMarkup = true;
-        return '';
-      });
-    })
-    .join('');
-
-  if (!removedMarkup) return stripped;
-  return collapseWhitespace(cleaned);
+  return cleaned;
 }
 
+/**
+ * AG-UI CUSTOM event that carries a guard step's `withdraw` to clients, ahead
+ * of the step's text: `{ messageId, length }`, the UTF-16 code units to remove
+ * from the end of that message's streamed text.
+ */
+export const TEXT_WITHDRAWN_EVENT = 'crewaid.text.withdrawn';
+
 export interface PublicOutputGuardStep {
+  /**
+   * UTF-16 code units to take back from the end of what earlier steps let
+   * through, before `emit` is appended. Non-zero only when a stray reasoning
+   * close turns prose already streamed into reasoning, so the live view keeps
+   * matching the projection of the whole reply.
+   */
+  readonly withdraw: number;
   readonly emit: string;
   readonly corrupt: CorruptOutputMatch | null;
 }
@@ -365,18 +829,7 @@ export interface PublicOutputGuardStep {
 export interface PublicOutputGuard {
   readonly push: (delta: string) => PublicOutputGuardStep;
   readonly flush: () => PublicOutputGuardStep;
-  readonly tripped: () => CorruptOutputMatch | null;
 }
-
-const STREAM_SUPPRESSED_OPEN_RE = new RegExp(
-  `^<(budget:[a-z0-9_-]+|system[-_]reminder|${REASONING_NAME_PATTERN})(?:\\s[^>]*)?(\\/?)>`,
-  'i',
-);
-
-const STREAM_SUPPRESSED_CLOSE_RE = new RegExp(
-  `^<\\/(budget:[a-z0-9_-]+|system[-_]reminder|${REASONING_NAME_PATTERN})\\s*>`,
-  'i',
-);
 
 const STREAM_OPENER_PREFIXES = [
   '<budget:',
@@ -420,8 +873,6 @@ const STREAM_OPENER_PREFIXES = [
   '<memory_',
 ] as const;
 
-const MAX_REASONING_BUFFER_CHARS = 16_384;
-const MAX_UNCERTAIN_TAG_CHARS = 96;
 const REPETITION_TAIL_LIMIT = 4096;
 
 function isPotentialTagPrefix(fragment: string): boolean {
@@ -436,7 +887,8 @@ function isPotentialTagPrefix(fragment: string): boolean {
  * so the streaming guard can hold uncertain output BEFORE it leaks to chat.
  */
 function hasSuspiciousTrailingClauses(tailProse: string): boolean {
-  const rawClauses = tailProse.split(/[.!?\n;]+/);
+  // Rows that cannot trip yet are not held back either.
+  const rawClauses = repetitionProse(tailProse).split(/[.!?\n;]+/);
   let runCount = 0;
   const seen = new Map<string, number>();
   for (let i = rawClauses.length - 1; i >= 0; i -= 1) {
@@ -463,65 +915,70 @@ function hasSuspiciousTrailingClauses(tailProse: string): boolean {
 
 /**
  * Stateful streaming guard for live assistant text:
- * - Suppresses control tags and paired/split/unterminated reasoning blocks across
- *   arbitrary chunk boundaries while keeping fenced and inline code untouched.
+ * - Reads deltas with the same scanner as `projectPublicSpeech`, so control
+ *   tags and paired/split/unterminated reasoning blocks are suppressed across
+ *   arbitrary chunk boundaries while fenced and inline code stay untouched,
+ *   and the projection of what it emits equals the projection of the reply.
  * - Buffers uncertain `<...` / `[TOOL_CALLS` prefixes and suspicious short-clause
  *   repetition tails until classified.
+ * - Takes back (`withdraw`) the prose it already let through since the last
+ *   code region when a stray reasoning close shows that prose was reasoning
+ *   whose opener the prompt template sent, as the projection hides it.
  * - Signals `corrupt` immediately on leaked tool markup outside code or
  *   high-confidence runaway repetition so the orchestrator can abort & withdraw.
  */
 export function createPublicOutputGuard(): PublicOutputGuard {
-  let buffer = '';
-  let activeSuppressedTag: string | null = null;
-  let suppressedLen = 0;
-  let inCodeFence = false;
-  let codeFenceMarker = '```';
-  let inInlineCode = false;
+  const scanner = createSpeechScanner();
   let pendingRepeatHold = '';
+  // Prose emitted recently, with code regions as line breaks, for repetition.
   let recentProse = '';
+  // Prose since the last code region: tool markup is judged within one prose
+  // run, as `detectCorruptPublicOutput` judges it, so a prose mention of a tag
+  // never pairs with a closing tag inside code.
+  let proseRun = '';
   let hasEmitted = false;
   let corruptMatch: CorruptOutputMatch | null = null;
+  // A stray reasoning close turns the prose since the last code region into
+  // reasoning (`visibleSpeech`). What that prose changed is kept as it stood
+  // at the region, so it can be taken back: how much of it went out, and the
+  // state that judges what comes next.
+  let runEmitted = 0;
+  let recentProseAtRunStart = '';
+  let hasEmittedAtRunStart = false;
 
-  const inspectCandidate = (chunk: string, final: boolean, isCode = false): string => {
-    if (chunk === '' && !final) return '';
+  const trip = (match: CorruptOutputMatch): string => {
+    corruptMatch = match;
+    pendingRepeatHold = '';
+    return '';
+  };
 
-    // Inside code blocks/spans, emit immediately without repetition/markup checks.
-    if (isCode || inCodeFence || inInlineCode) {
-      let out = '';
-      if (pendingRepeatHold !== '') {
-        out += pendingRepeatHold;
-        pendingRepeatHold = '';
-      }
-      out += chunk;
-      if (out !== '') hasEmitted = true;
-      return out;
-    }
+  const inspectCode = (chunk: string): string => {
+    // Code is emitted immediately, without repetition or markup checks.
+    const out = pendingRepeatHold + chunk;
+    recentProse = `${recentProse}${pendingRepeatHold}\n`.slice(-REPETITION_TAIL_LIMIT);
+    pendingRepeatHold = '';
+    proseRun = '';
+    // Code pieces are never empty, so code always counts as shown.
+    hasEmitted = true;
+    runEmitted = 0;
+    recentProseAtRunStart = recentProse;
+    hasEmittedAtRunStart = hasEmitted;
+    return out;
+  };
 
+  const inspectProse = (chunk: string, final: boolean): string => {
     const combinedTail = recentProse + pendingRepeatHold + chunk;
 
     // Check for leaked tool markup at the very start of speech or mid-text.
-    if (!hasEmitted) {
-      const trimmed = combinedTail.trimStart();
-      if (START_TOOL_OPENERS.some((opener) => trimmed.startsWith(opener))) {
-        corruptMatch = { kind: 'leaked-tool-markup', detail: 'start-tool-opener' };
-        pendingRepeatHold = '';
-        return '';
-      }
+    if (!hasEmitted && opensWithToolCall(combinedTail)) {
+      return trip({ kind: 'leaked-tool-markup', detail: 'start-tool-opener' });
     }
-
-    MID_TEXT_TOOL_MARKUP_RE.lastIndex = 0;
-    if (MID_TEXT_TOOL_MARKUP_RE.test(combinedTail)) {
-      corruptMatch = { kind: 'leaked-tool-markup', detail: 'mid-text-tool-markup' };
-      pendingRepeatHold = '';
-      return '';
+    if (hasToolMarkup(proseRun + pendingRepeatHold + chunk)) {
+      return trip({ kind: 'leaked-tool-markup', detail: 'mid-text-tool-markup' });
     }
 
     const rep = detectDegenerateRepetition(combinedTail);
-    if (rep !== null) {
-      corruptMatch = rep;
-      pendingRepeatHold = '';
-      return '';
-    }
+    if (rep !== null) return trip(rep);
 
     // Hold suspicious short repetitive bursts until either normal prose resumes or it trips.
     if (!final && hasSuspiciousTrailingClauses(combinedTail) && pendingRepeatHold.length < 400) {
@@ -532,237 +989,53 @@ export function createPublicOutputGuard(): PublicOutputGuard {
     const emitNow = pendingRepeatHold + chunk;
     pendingRepeatHold = '';
     recentProse = (recentProse + emitNow).slice(-REPETITION_TAIL_LIMIT);
+    proseRun = (proseRun + emitNow).slice(-REPETITION_TAIL_LIMIT);
+    runEmitted += emitNow.length;
     if (emitNow.trim() !== '') hasEmitted = true;
     return emitNow;
   };
 
-  const drain = (final: boolean): PublicOutputGuardStep => {
-    if (corruptMatch !== null) {
-      buffer = '';
-      pendingRepeatHold = '';
-      return { emit: '', corrupt: corruptMatch };
-    }
+  // Takes the current prose run back: first from this step's text, the rest
+  // from what earlier steps let through. The run is always the tail of both,
+  // since any code region would have ended it.
+  const withdrawRun = (emitted: string): { emitted: string; earlier: number } => {
+    const inStep = Math.min(runEmitted, emitted.length);
+    const earlier = runEmitted - inStep;
+    runEmitted = 0;
+    pendingRepeatHold = '';
+    proseRun = '';
+    recentProse = recentProseAtRunStart;
+    hasEmitted = hasEmittedAtRunStart;
+    return { emitted: emitted.slice(0, emitted.length - inStep), earlier };
+  };
 
+  const feed = (pieces: ReadonlyArray<SpeechPiece>, final: boolean): PublicOutputGuardStep => {
     let emitted = '';
-
-    while (buffer.length > 0 && corruptMatch === null) {
-      if (inCodeFence) {
-        const closeAt = buffer.indexOf(codeFenceMarker);
-        if (closeAt === -1) {
-          if (final) {
-            const piece = buffer;
-            buffer = '';
-            emitted += inspectCandidate(piece, true, true);
-          } else {
-            const safeEnd =
-              buffer.endsWith('``') || buffer.endsWith('~~')
-                ? buffer.length - 2
-                : buffer.endsWith('`') || buffer.endsWith('~')
-                  ? buffer.length - 1
-                  : buffer.length;
-            if (safeEnd === 0) break;
-            const piece = buffer.slice(0, safeEnd);
-            buffer = buffer.slice(safeEnd);
-            emitted += inspectCandidate(piece, false, true);
-          }
-          break;
-        }
-        const piece = buffer.slice(0, closeAt + codeFenceMarker.length);
-        buffer = buffer.slice(closeAt + codeFenceMarker.length);
-        emitted += inspectCandidate(piece, false, true);
-        inCodeFence = false;
-        continue;
+    let withdraw = 0;
+    for (const piece of pieces) {
+      if (corruptMatch !== null) break;
+      if (piece.kind === 'code') emitted += inspectCode(piece.text);
+      else if (piece.kind === 'prose') emitted += inspectProse(piece.text, false);
+      else {
+        const taken = withdrawRun(emitted);
+        emitted = taken.emitted;
+        withdraw += taken.earlier;
       }
-
-      if (inInlineCode) {
-        const tick = buffer.indexOf('`');
-        const nl = buffer.indexOf('\n');
-        const stop = tick === -1 ? nl : nl === -1 ? tick : Math.min(tick, nl);
-        if (stop === -1) {
-          const piece = buffer;
-          buffer = '';
-          emitted += inspectCandidate(piece, final, true);
-          break;
-        }
-        const piece = buffer.slice(0, stop + 1);
-        buffer = buffer.slice(stop + 1);
-        emitted += inspectCandidate(piece, false, true);
-        inInlineCode = false;
-        continue;
-      }
-
-      if (activeSuppressedTag !== null) {
-        const closeToken = `</${activeSuppressedTag}>`;
-        const closeIdx = buffer.toLowerCase().indexOf(closeToken.toLowerCase());
-        if (closeIdx !== -1) {
-          let end = closeIdx + closeToken.length;
-          if (buffer[end] === '\r' && buffer[end + 1] === '\n') end += 2;
-          else if (buffer[end] === '\n') end += 1;
-          buffer = buffer.slice(end);
-          activeSuppressedTag = null;
-          suppressedLen = 0;
-          continue;
-        }
-        if (final) {
-          // Drop unterminated reasoning/control blocks completely on EOF.
-          buffer = '';
-          activeSuppressedTag = null;
-          suppressedLen = 0;
-          break;
-        }
-        // Keep only the possible partial closing tag tail so memory stays bounded.
-        const keep = closeToken.length;
-        if (buffer.length > keep) {
-          suppressedLen += buffer.length - keep;
-          buffer = buffer.slice(-keep);
-        }
-        if (suppressedLen > MAX_REASONING_BUFFER_CHARS && !activeSuppressedTag.includes(':')) {
-          // Still inside an unterminated reasoning block; keep discarding safely.
-          suppressedLen = MAX_REASONING_BUFFER_CHARS;
-        }
-        break;
-      }
-
-      // Look for the earliest special trigger: '<', '[', '`', '~'.
-      const nextSpecial = findNextSpecial(buffer);
-      if (nextSpecial === -1) {
-        const piece = buffer;
-        buffer = '';
-        emitted += inspectCandidate(piece, false);
-        break;
-      }
-
-      if (nextSpecial > 0) {
-        const before = buffer.slice(0, nextSpecial);
-        buffer = buffer.slice(nextSpecial);
-        emitted += inspectCandidate(before, false);
-        continue;
-      }
-
-      // Buffer now starts with '`', '~', '[', or '<'.
-      const ch = buffer[0];
-      if (ch === '`' || ch === '~') {
-        if (buffer.startsWith('```') || buffer.startsWith('~~~')) {
-          const marker = buffer.slice(0, 3);
-          buffer = buffer.slice(3);
-          inCodeFence = true;
-          codeFenceMarker = marker;
-          emitted += inspectCandidate(marker, false, true);
-          continue;
-        }
-        if (!final && (buffer === '`' || buffer === '``' || buffer === '~' || buffer === '~~')) {
-          break;
-        }
-        const single = buffer[0]!;
-        buffer = buffer.slice(1);
-        if (single === '`') {
-          inInlineCode = true;
-          emitted += inspectCandidate(single, false, true);
-        } else {
-          emitted += inspectCandidate(single, false);
-        }
-        continue;
-      }
-
-      if (ch === '[') {
-        if (!final && buffer.length < 16 && '[TOOL_CALLS]'.startsWith(buffer)) {
-          break;
-        }
-        if (buffer.startsWith('[TOOL_CALLS]')) {
-          if (!hasEmitted || /^\[TOOL_CALLS\]\s*[[{]/.test(buffer)) {
-            corruptMatch = { kind: 'leaked-tool-markup', detail: 'bracket-tool-calls' };
-            buffer = '';
-            pendingRepeatHold = '';
-            break;
-          }
-          if (!final && buffer.length < 16) break;
-        }
-        buffer = buffer.slice(1);
-        emitted += inspectCandidate('[', false);
-        continue;
-      }
-
-      // Buffer starts with '<'.
-      const openSuppressed = STREAM_SUPPRESSED_OPEN_RE.exec(buffer);
-      if (openSuppressed !== null) {
-        const tagName = openSuppressed[1] ?? '';
-        const selfClosing = openSuppressed[2] === '/';
-        buffer = buffer.slice(openSuppressed[0].length);
-        if (!selfClosing) {
-          activeSuppressedTag = tagName;
-          suppressedLen = 0;
-        }
-        continue;
-      }
-
-      const closeSuppressed = STREAM_SUPPRESSED_CLOSE_RE.exec(buffer);
-      if (closeSuppressed !== null) {
-        buffer = buffer.slice(closeSuppressed[0].length);
-        continue;
-      }
-
-      // Check provider tool sentinels or structured tool XML starting at '<'.
-      if (!hasEmitted && START_TOOL_OPENERS.some((opener) => buffer.startsWith(opener))) {
-        corruptMatch = { kind: 'leaked-tool-markup', detail: 'start-tool-opener' };
-        buffer = '';
-        pendingRepeatHold = '';
-        break;
-      }
-
-      MID_TEXT_TOOL_MARKUP_RE.lastIndex = 0;
-      const midMatch = MID_TEXT_TOOL_MARKUP_RE.exec(buffer);
-      if (midMatch !== null && midMatch.index === 0) {
-        corruptMatch = { kind: 'leaked-tool-markup', detail: 'mid-text-tool-markup' };
-        buffer = '';
-        pendingRepeatHold = '';
-        break;
-      }
-
-      // Buffer uncertain `<...` prefixes until '>' arrives or max tag length is exceeded.
-      const gt = buffer.indexOf('>');
-      if (!final) {
-        if (gt === -1 && buffer.length < MAX_UNCERTAIN_TAG_CHARS && isPotentialTagPrefix(buffer)) {
-          break;
-        }
-        // Wait for one more char after `<tool_call>` / `<tool_use>` to tell prose from `{...}` payload.
-        if (
-          gt !== -1 &&
-          gt < 32 &&
-          /^<(tool_call|tool_use)(?:\s[^>]*)?>$/i.test(buffer.slice(0, gt + 1)) &&
-          buffer.length < gt + 4
-        ) {
-          break;
-        }
-      }
-
-      // Ordinary '<' (e.g. `a < b` or HTML prose mention) — emit '<' and continue.
-      buffer = buffer.slice(1);
-      emitted += inspectCandidate('<', false);
     }
-
-    if (final && corruptMatch === null) {
-      const tailOut = inspectCandidate('', true);
-      emitted += tailOut;
-    }
-
-    if (corruptMatch !== null) {
-      return { emit: '', corrupt: corruptMatch };
-    }
-    return { emit: emitted, corrupt: null };
+    if (final && corruptMatch === null) emitted += inspectProse('', true);
+    if (corruptMatch !== null) return { withdraw: 0, emit: '', corrupt: corruptMatch };
+    return { withdraw, emit: emitted, corrupt: null };
   };
 
   return {
     push(delta: string): PublicOutputGuardStep {
-      if (corruptMatch !== null) return { emit: '', corrupt: corruptMatch };
-      if (delta === '') return { emit: '', corrupt: null };
-      buffer += delta;
-      return drain(false);
+      if (corruptMatch !== null) return { withdraw: 0, emit: '', corrupt: corruptMatch };
+      if (delta === '') return { withdraw: 0, emit: '', corrupt: null };
+      return feed(scanner.push(delta), false);
     },
     flush(): PublicOutputGuardStep {
-      return drain(true);
-    },
-    tripped(): CorruptOutputMatch | null {
-      return corruptMatch;
+      if (corruptMatch !== null) return { withdraw: 0, emit: '', corrupt: corruptMatch };
+      return feed(scanner.end(), true);
     },
   };
 }
