@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { chat } from '@tanstack/ai';
 import { z } from 'zod';
 import type { ModelResolutionService } from './model-resolution.service.js';
-import { reasoningModelOptions } from './reasoning-policy.js';
+import { reasoningChatOptions } from './reasoning-policy.js';
 
 const PRE_CHECK_TIMEOUT_MS = 20_000;
 
@@ -66,9 +67,11 @@ export async function runUtilityPreCheck(
     const resolved = await models.resolveUtility(input.userId);
     const timeout = AbortSignal.timeout(PRE_CHECK_TIMEOUT_MS);
     const signal = input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
-    const text = await chat({
+    const { text } = await chat({
       adapter: resolved.adapter,
       debug: false,
+      // A one-shot gate with no history: a conversation of its own, never stored.
+      threadId: `routine-precheck:${randomUUID()}`,
       stream: false,
       abortController: linkedAbortController(signal),
       systemPrompts: [
@@ -89,9 +92,9 @@ export async function runUtilityPreCheck(
           ].join('\n\n'),
         },
       ],
-      ...reasoningModelOptions(resolved, 'utility'),
+      ...reasoningChatOptions(resolved, 'utility'),
     });
-    const decision = parsePreCheckDecision(typeof text === 'string' ? text : '');
+    const decision = parsePreCheckDecision(text);
     return decision ?? { actionNeeded: true, summary: 'pre-check output unparseable' };
   } catch {
     return { actionNeeded: true, summary: 'pre-check unavailable' };

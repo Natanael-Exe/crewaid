@@ -4,7 +4,6 @@ import {
   composeStrategies,
   evictOldest,
   type CompactionContext,
-  type CompactionInfo,
   type CompactionStrategy,
 } from '@tanstack/ai-compaction';
 
@@ -722,7 +721,18 @@ export type SessionSummarizer = (
   signal?: AbortSignal,
 ) => Promise<string>;
 
-export type CompactionReport = CompactionInfo & {
+/**
+ * What one compaction did, for the run's log. This middleware calls the
+ * library's strategies itself rather than through `withCompaction`, so the
+ * report is its own shape, not the library's `CompactionInfo`.
+ */
+export type CompactionReport = {
+  /** Estimated tokens before compaction. */
+  readonly before: number;
+  /** Estimated tokens after compaction. */
+  readonly after: number;
+  readonly messagesBefore: number;
+  readonly messagesAfter: number;
   /** True when the head was replaced by a `<session_state>` summary. */
   readonly summarized: boolean;
 };
@@ -784,7 +794,14 @@ export function providerCompaction(input: {
         return reused === undefined ? undefined : { providerMessages: working };
       }
 
-      const result = await compactTo(working, trigger, target, input.summarize, ctx.signal);
+      const result = await compactTo(
+        working,
+        trigger,
+        target,
+        input.summarize,
+        ctx.signal,
+        ctx.threadId,
+      );
       checkpoint = {
         sourceCount: source.length,
         digests: source.map(digest),
@@ -825,8 +842,17 @@ async function compactTo(
   target: number,
   summarize: SessionSummarizer | undefined,
   signal: AbortSignal | undefined,
+  threadId: string,
 ): Promise<{ readonly messages: ModelMessage[]; readonly summarized: boolean }> {
-  const ctx: CompactionContext = { maxTokens: target, estimate: estimateTokens };
+  const ctx: CompactionContext = {
+    maxTokens: target,
+    estimate: estimateTokens,
+    // The library strategies used here (eviction and Crewaid's tool clearing)
+    // make no model call, so they have no usage to report; the session
+    // summary is a separate call with its own metering.
+    addUsage: () => undefined,
+    threadId,
+  };
   const cleared = (await clearToolOutput(messages, ctx)) ?? [...messages];
   const clearedTokens = totalTokens(cleared, estimateTokens);
   if (clearedTokens <= target) {

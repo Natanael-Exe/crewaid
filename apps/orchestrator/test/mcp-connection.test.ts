@@ -417,7 +417,9 @@ describe('openMcpConnection over streamable HTTP', () => {
     expect(tools[2]).toEqual({
       name: 'ping',
       description: '',
-      inputSchema: { type: 'object' },
+      // The server sent `{ type: 'object' }`; `@tanstack/ai-mcp` 1.x gives an
+      // object schema an empty `properties`, which means the same thing.
+      inputSchema: { type: 'object', properties: {} },
     });
     // Present-and-undefined rather than absent: the descriptor's field is part
     // of the contract M6-BE-08 reads, not an optional extra.

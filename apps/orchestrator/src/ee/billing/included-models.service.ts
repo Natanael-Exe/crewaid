@@ -445,7 +445,7 @@ export function tanstackCostMicroUsd(upstreamModelId: string, usage: TokenUsage)
   const reported = usage.cost;
   if (typeof reported === 'number' && Number.isFinite(reported) && reported >= 0)
     return Math.ceil(reported * 1_000_000);
-  const counters = normalizeUsage('openrouter', usage);
+  const counters = normalizeUsage(usage);
   return costMicroUsd(
     upstreamModelId,
     {

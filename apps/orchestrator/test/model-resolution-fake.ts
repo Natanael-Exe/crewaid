@@ -265,7 +265,9 @@ class ScriptedModelAdapter extends BaseTextAdapter<
 > {
   readonly name = 'mock';
 
-  constructor(private readonly model: MockLanguageModelV4) {
+  // Not `model`: the base class keeps the model id there, and the engine
+  // stamps that id on every message it records.
+  constructor(private readonly mock: MockLanguageModelV4) {
     super({}, 'fake-model');
   }
 
@@ -289,8 +291,8 @@ class ScriptedModelAdapter extends BaseTextAdapter<
 
     let parts: ScriptPart[] | AsyncIterable<ScriptPart>;
     try {
-      if (this.model.streams) {
-        const reader = (await this.model.doStream(call)).stream.getReader();
+      if (this.mock.streams) {
+        const reader = (await this.mock.doStream(call)).stream.getReader();
         parts = {
           async *[Symbol.asyncIterator]() {
             for (;;) {
@@ -301,7 +303,7 @@ class ScriptedModelAdapter extends BaseTextAdapter<
           },
         };
       } else {
-        const result = await this.model.doGenerate(call);
+        const result = await this.mock.doGenerate(call);
         parts = [
           ...result.content.flatMap((part): ScriptPart[] =>
             part.type === 'text'

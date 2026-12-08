@@ -180,6 +180,9 @@ export function runnerSubject(
         for await (const chunk of chat({
           adapter,
           debug: false,
+          // One conversation per case and subject: every user turn of the
+          // case continues it.
+          threadId: `behavior-eval:${evalCase.id}:${name}`,
           systemPrompts: [system],
           messages: [...history, { role: 'user', content: user }],
           tools,

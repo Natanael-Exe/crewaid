@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { chat, type ChatMiddleware, type ContentPart, type SystemPrompt } from '@tanstack/ai';
 import type { ResolvedTextModel } from './model-resolution.service.js';
 import { EPHEMERAL_CACHE, sendsCacheBreakpoints } from '../agent/execution/prompt-cache.js';
@@ -91,7 +92,7 @@ export async function askModelText(
           {
             name: 'crewaid-text-call-usage',
             onUsage: (_ctx, reported) => {
-              input.onUsage?.(normalizeUsage(model.kind ?? 'openai', reported));
+              input.onUsage?.(normalizeUsage(reported));
             },
           },
         ];
@@ -100,16 +101,19 @@ export async function askModelText(
   if (input.signal?.aborted === true) abort();
   input.signal?.addEventListener('abort', abort, { once: true });
   try {
-    return await chat({
+    const { text } = await chat({
       adapter: model.adapter,
       // The default library error logger prints unredacted provider transport objects.
       debug: false,
+      // One question with no history: a conversation of its own, never stored.
+      threadId: `text-call:${randomUUID()}`,
       systemPrompts,
       messages: [{ role: 'user', content }],
       stream: false,
       abortController: controller,
       ...(middleware.length === 0 ? {} : { middleware }),
     });
+    return text;
   } finally {
     input.signal?.removeEventListener('abort', abort);
   }

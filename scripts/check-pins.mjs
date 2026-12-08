@@ -80,23 +80,23 @@ const LOAD_BEARING = {
   // under a paid model call.
   bullmq: '6.3.4',
   ioredis: '6.0.0',
-  // D-158/D-160: the TanStack AI set the modernization migrates to. Pre-1.0,
-  // a minor a week, and the packages peer on each other — so they move as ONE
+  // D-158/D-160, now D-255: the TanStack AI set. It still ships often and the
+  // packages peer on each other — so they move as ONE
   // server set, and `mod-02-dependency-drift.test.ts`
   // checks that what is installed is what is written here and that the set
   // still agrees with itself. `@ag-ui/core` is the protocol version the core
   // pins exactly. D-205 uses the independent `@ag-ui/client` in the renderer
   // and compatibility suites, with its matching core and RxJS pins.
-  '@tanstack/ai': '0.64.0',
-  '@tanstack/ai-client': '0.36.1',
-  '@tanstack/ai-persistence': '0.7.2',
-  '@tanstack/ai-compaction': '0.1.12',
-  '@tanstack/ai-mcp': '0.7.0',
-  '@tanstack/ai-openai': '0.26.0',
-  '@tanstack/ai-anthropic': '0.19.4',
-  '@tanstack/ai-openrouter': '0.20.2',
+  '@tanstack/ai': '1.12.0',
+  '@tanstack/ai-client': '1.5.0',
+  '@tanstack/ai-persistence': '1.2.0',
+  '@tanstack/ai-compaction': '1.1.0',
+  '@tanstack/ai-mcp': '1.3.5',
+  '@tanstack/ai-openai': '1.3.0',
+  '@tanstack/ai-anthropic': '1.3.1',
+  '@tanstack/ai-openrouter': '1.2.0',
   // D-221: speech-to-text and text-to-speech, peered on the same core.
-  '@tanstack/ai-elevenlabs': '0.6.7',
+  '@tanstack/ai-elevenlabs': '1.2.0',
   // D-222: the call's voice, imported only by renderer/voice/elevenLabsLine.ts.
   '@elevenlabs/client': '1.28.0',
   // D-243: the Fish Audio call line, imported only by renderer/voice/fishLine.ts.

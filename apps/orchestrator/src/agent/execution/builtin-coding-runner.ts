@@ -59,7 +59,7 @@ import type {
 } from '../coding/coding-runner.port.js';
 import { providerCompaction } from './context-compaction.js';
 import { PrivacyVault } from './privacy-vault.js';
-import { reasoningModelOptions } from '../../models/reasoning-policy.js';
+import { reasoningChatOptions } from '../../models/reasoning-policy.js';
 import {
   EPHEMERAL_CACHE,
   promptCacheTail,
@@ -789,7 +789,7 @@ export class BuiltInCodingRunner implements CodingRunner {
         };
       },
       onUsage(ctx, reported) {
-        const normalized = normalizeUsage(resolved.kind, reported);
+        const normalized = normalizeUsage(reported);
         recordTelemetry(ctx.iteration, 'success', normalized);
         if (normalized === null) return;
         usageTotals.inputTokens += normalized.inputTokens;
@@ -881,10 +881,11 @@ export class BuiltInCodingRunner implements CodingRunner {
       for await (const chunk of chat({
         adapter: resolved.adapter,
         debug: false,
+        threadId: `coding:${invocation.sessionId}`,
         messages: [initialUserMessage],
         systemPrompts,
         tools: cappedTools,
-        ...reasoningModelOptions(resolved, 'coding', invocation.reasoningEffort),
+        ...reasoningChatOptions(resolved, 'coding', invocation.reasoningEffort),
         abortController: controller,
         agentLoopStrategy: ({ lastTurnToolCallCount }) =>
           lastTurnToolCallCount > 0 && finishedReport === undefined,

@@ -208,7 +208,7 @@ describe('MOD-02: the pinned TanStack AI set through a real Nest server and clie
     const client = mountClient(threadId);
     await client.sendMessage('a gated send please');
 
-    const pending = client.getPendingInterrupts();
+    const pending = client.getInterrupts();
     expect(pending).toHaveLength(1);
     const interrupt = pending[0]!;
     expect(interrupt.kind).toBe('generic');

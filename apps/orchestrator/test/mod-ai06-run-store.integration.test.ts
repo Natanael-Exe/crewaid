@@ -89,7 +89,16 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-06 scoped Prisma RunStore (real db)', () 
       return defineAIPersistence({ stores: { runs: store } });
     },
     {
-      skip: ['messages', 'interrupts', 'metadata', 'generationRuns', 'artifacts', 'blobs'],
+      // `activities` (1.x): Crewaid does not store AG-UI activity rows, so the library keeps them off the server.
+      skip: [
+        'messages',
+        'interrupts',
+        'metadata',
+        'generationRuns',
+        'artifacts',
+        'blobs',
+        'activities',
+      ],
       skipMethods: ['runs.listByParentRun'],
       checks: ['runs.listByThread.state'],
     },

@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { chat, EventType, type ChatMiddleware, type ModelMessage, type SystemPrompt } from '@tanstack/ai';
 import { projectPublicSpeech, type ReasoningEffort } from '@crewaid/shared';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
 import { normalizeModelError, normalizeRunError } from '../../models/normalize-error.js';
-import { reasoningModelOptions } from '../../models/reasoning-policy.js';
+import { reasoningChatOptions } from '../../models/reasoning-policy.js';
 import { normalizeUsage, type NormalizedUsage } from '../../models/tanstack/usage.js';
 import {
   productionCostEstimate,
@@ -181,7 +182,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       return { providerMessages: [...projected] };
     },
     onUsage(ctx, reported) {
-      const normalized = normalizeUsage(input.resolved.kind, reported);
+      const normalized = normalizeUsage(reported);
       recordTelemetry(ctx.iteration, 'success', normalized);
       if (normalized === null) return;
       usageTotals.inputTokens += normalized.inputTokens;
@@ -223,10 +224,12 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     for await (const chunk of chat({
       adapter: input.resolved.adapter,
       debug: false,
+      // A delegated turn is a conversation of its own, started fresh and never stored.
+      threadId: `delegated:${randomUUID()}`,
       messages: [initialUserMessage],
       systemPrompts,
       tools: sdkTools,
-      ...reasoningModelOptions(input.resolved, 'standard', input.reasoningEffort),
+      ...reasoningChatOptions(input.resolved, 'standard', input.reasoningEffort),
       abortController: controller,
       agentLoopStrategy: ({ lastTurnToolCallCount }) =>
         lastTurnToolCallCount > 0 && stepsDone < maxSteps && !controller.signal.aborted,

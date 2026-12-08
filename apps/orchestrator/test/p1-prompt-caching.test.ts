@@ -351,6 +351,24 @@ describe('PR 1.1 — the rolling breakpoint and the turn tail', () => {
     expect(JSON.stringify(imageToolResult?.['content'])).not.toContain('cache_control');
   });
 
+  it('forwards extra formatMessages arguments through CacheAwareAnthropicTextAdapter', () => {
+    const { adapter } = buildTextAdapter({
+      kind: 'anthropic',
+      apiKey: 'test',
+      endpoint: null,
+      upstreamModelId: 'claude-haiku-4-5',
+    });
+    const internals = adapter as unknown as {
+      formatMessages(
+        messages: readonly ModelMessage[],
+        systemMessages?: ReadonlyMap<number, { role: 'user'; content: string }>,
+      ): Array<{ role: string; content: unknown }>;
+    };
+    const midSystem = new Map([[1, { role: 'user' as const, content: 'Mid-turn system update' }]]);
+    const formatted = internals.formatMessages([user('u1', 'hi'), call('c1')], midSystem);
+    expect(JSON.stringify(formatted)).toContain('Mid-turn system update');
+  });
+
   it('does not drain one-shot notices outside the beforeModel phase', async () => {
     const notices = ['Wrap up now.'];
     const tail = promptCacheTail({

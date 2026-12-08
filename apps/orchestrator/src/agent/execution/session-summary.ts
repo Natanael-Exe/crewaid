@@ -1,7 +1,7 @@
 import { chat, EventType, type ModelMessage } from '@tanstack/ai';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
-import { reasoningModelOptions } from '../../models/reasoning-policy.js';
+import { reasoningChatOptions } from '../../models/reasoning-policy.js';
 import type { SessionSummarizer } from './context-compaction.js';
 
 /**
@@ -47,6 +47,8 @@ const DEFAULT_SUMMARY_TIMEOUT_MS = 20_000;
  * utility model on another provider never sees what the bot's did not.
  */
 export function createSessionSummarizer(input: {
+  /** The conversation being compacted; the summary call runs on a thread of its own under it. */
+  readonly threadId: string;
   readonly resolve: () => Promise<ResolvedTextModel>;
   readonly logger?: Pick<StructuredLogger, 'warn'> | undefined;
   readonly timeoutMs?: number | undefined;
@@ -76,10 +78,12 @@ export function createSessionSummarizer(input: {
         for await (const chunk of chat({
           adapter: model.adapter,
           debug: false,
+          // Its own thread: the summary is not a turn of the conversation it summarizes.
+          threadId: `${input.threadId}:compaction`,
           messages: [{ role: 'user', content: renderTranscript(head) }],
           systemPrompts: [SESSION_STATE_PROMPT],
           abortController: controller,
-          ...reasoningModelOptions(model, 'utility'),
+          ...reasoningChatOptions(model, 'utility'),
         })) {
           if (chunk.type === EventType.TEXT_MESSAGE_CONTENT) text += chunk.delta;
           if (chunk.type === EventType.RUN_ERROR) {
