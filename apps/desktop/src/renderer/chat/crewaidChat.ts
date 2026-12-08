@@ -19,6 +19,7 @@ import { admissionFailure, conflictActiveRunId, runFailure } from './chatFailure
 import { parseCodingProgress, type CodingTaskProgress } from './codingProgress';
 import { parseTurnPlan, type TurnPlanStep } from './turnPlan';
 import { parseTurnSteered } from './turnSteered';
+import { parseTextWithdrawn, withdrawText } from './textWithdrawn';
 import { t } from '../i18n/i18n';
 import { crewaidMetadataIn } from './messageMetadata';
 
@@ -269,6 +270,14 @@ export class CrewaidChat {
       onRunErrorEvent: ({ event }) => {
         // A stop leaves no banner: the reply's own note says it was stopped.
         this.error = runFailure(event) ?? this.error;
+      },
+      // Inside the client's own apply step, so the next text delta appends to
+      // the trimmed reply rather than to a copy this class edited on the side.
+      onCustomEvent: ({ event, messages }) => {
+        const withdrawn = parseTextWithdrawn(event.name, event.value);
+        if (withdrawn === undefined) return undefined;
+        const next = withdrawText(messages, withdrawn);
+        return next === undefined ? undefined : { messages: next };
       },
       onRunStartedEvent: ({ event, input }) => {
         if (typeof event.timestamp !== 'number') return;
