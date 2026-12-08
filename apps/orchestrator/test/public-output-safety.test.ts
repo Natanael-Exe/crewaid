@@ -7,7 +7,7 @@ import {
   type TextOptions,
 } from '@tanstack/ai';
 import { BaseTextAdapter } from '@tanstack/ai/adapters';
-import type { Json } from '@crewaid/shared';
+import { projectPublicSpeech, TEXT_WITHDRAWN_EVENT, type Json } from '@crewaid/shared';
 import { TanStackExecutionBackend } from '../src/agent/execution/tanstack-execution-backend.js';
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
 import { createPrismaMessageStore } from '../src/agent/persistence/prisma-message-store.js';
@@ -28,6 +28,89 @@ class ScriptedStreamAdapter extends BaseTextAdapter<string> {
   async structuredOutput(): Promise<{ data: unknown; rawText: string }> {
     return { data: {}, rawText: '{}' };
   }
+}
+
+/** Runs one scripted model stream through the real execution backend. */
+async function runScripted(runId: string, script: (threadId: string) => readonly StreamChunk[]) {
+  const f = toolFixture([], [], { mode: 'FULL', initialRunId: runId });
+  const chunks = script(f.threadId);
+  await f.persistence.stores.messages.saveThread(f.threadId, [
+    { id: 'user-1', role: 'user', content: 'Wrap up.' },
+  ]);
+  const withdrawn: string[] = [];
+  const adapter = new ScriptedStreamAdapter(chunks);
+  const backend = new TanStackExecutionBackend({
+    resolveModel: async () => ({
+      adapter,
+      modelId: 'scripted-model',
+      connectionId: 'fixture',
+      connectionName: 'Fixture',
+      kind: 'custom',
+      upstreamModelId: 'scripted',
+      label: 'Fixture',
+      contextWindow: 10000,
+      capabilities: { tools: true, vision: false, reasoning: false },
+    }),
+    openPersistence: async (input) => {
+      await f.persistence.stores.runs.createOrResume({
+        runId: input.runId,
+        threadId: input.threadId,
+        startedAt: Date.now(),
+      });
+      return {
+        persistence: f.persistence,
+        reserve: async () => {},
+        withdraw: async (_tid, id) => {
+          withdrawn.push(id);
+        },
+        assertLive: async () => {},
+        boundary: async (_next, operation) => operation(),
+        progress: async () => {},
+        authorizeResume: f.authorizeResume,
+        budget: {
+          steps: 0,
+          workingMs: 0,
+          usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            reportedCalls: 0,
+            unreportedCalls: 0,
+          },
+        },
+      };
+    },
+    loadAttachments: async () => new Map(),
+    logger: { warn: () => {} },
+  });
+
+  const request: ExecutionRequest = {
+    model: { userId: 'owner', modelRef: 'scripted-model' },
+    botId: 'owned-bot',
+    threadId: f.threadId,
+    runId,
+    triggerMessageId: 'user-1',
+    tools: f.resolved.toolSet,
+    policy: f.policy,
+    instructions: {
+      identity: { name: 'Gideon', role: 'PM' },
+      botPrompt: '',
+      memory: '',
+    },
+  };
+
+  const events: Json[] = [];
+  const outcome = await backend.execute(request, {
+    appendEvent: async (event) => {
+      events.push(event);
+    },
+    checkpoint: async () => {},
+    persistUsage: async () => {},
+    status: () => {},
+    releaseForApproval: async () => {},
+  });
+  return { f, outcome, events, withdrawn };
 }
 
 describe('Phase 0 — server-side public output protection', () => {
@@ -100,15 +183,10 @@ describe('Phase 0 — server-side public output protection', () => {
   });
 
   it('aborts a runaway repetition stream, withdraws the corrupt message, and emits one retryable error', async () => {
-    const f = toolFixture([], [], { mode: 'FULL', initialRunId: 'run-loop-1' });
-    await f.persistence.stores.messages.saveThread(f.threadId, [
-      { id: 'user-1', role: 'user', content: 'Wrap up.' },
-    ]);
-
     const messageId = 'asst-loop-1';
     const loopDeltas = Array.from({ length: 30 }, () => 'Produce. Write. Emit. Go. Now. Ok. ');
-    const chunks: StreamChunk[] = [
-      { type: EventType.RUN_STARTED, runId: 'run-loop-1', threadId: f.threadId, timestamp: 1 },
+    const script = (threadId: string): StreamChunk[] => [
+      { type: EventType.RUN_STARTED, runId: 'run-loop-1', threadId, timestamp: 1 },
       { type: EventType.TEXT_MESSAGE_START, messageId, role: 'assistant', timestamp: 2 },
       ...loopDeltas.map(
         (delta, idx): StreamChunk => ({
@@ -122,86 +200,13 @@ describe('Phase 0 — server-side public output protection', () => {
       {
         type: EventType.RUN_FINISHED,
         runId: 'run-loop-1',
-        threadId: f.threadId,
+        threadId,
         timestamp: 101,
         finishReason: 'stop',
       },
     ];
 
-    const withdrawn: string[] = [];
-    const adapter = new ScriptedStreamAdapter(chunks);
-    const backend = new TanStackExecutionBackend({
-      resolveModel: async () => ({
-        adapter,
-        modelId: 'scripted-model',
-        connectionId: 'fixture',
-        connectionName: 'Fixture',
-        kind: 'custom',
-        upstreamModelId: 'scripted',
-        label: 'Fixture',
-        contextWindow: 10000,
-        capabilities: { tools: true, vision: false, reasoning: false },
-      }),
-      openPersistence: async (input) => {
-        await f.persistence.stores.runs.createOrResume({
-          runId: input.runId,
-          threadId: input.threadId,
-          startedAt: Date.now(),
-        });
-        return {
-          persistence: f.persistence,
-          reserve: async () => {},
-          withdraw: async (_tid, id) => {
-            withdrawn.push(id);
-          },
-          assertLive: async () => {},
-          boundary: async (_next, operation) => operation(),
-          progress: async () => {},
-          authorizeResume: f.authorizeResume,
-          budget: {
-            steps: 0,
-            workingMs: 0,
-            usage: {
-              inputTokens: 0,
-              outputTokens: 0,
-              cachedInputTokens: 0,
-              cacheCreationTokens: 0,
-              reportedCalls: 0,
-              unreportedCalls: 0,
-            },
-          },
-        };
-      },
-      loadAttachments: async () => new Map(),
-      logger: { warn: () => {} },
-    });
-
-    const request: ExecutionRequest = {
-      model: { userId: 'owner', modelRef: 'scripted-model' },
-      botId: 'owned-bot',
-      threadId: f.threadId,
-      runId: 'run-loop-1',
-      triggerMessageId: 'user-1',
-      tools: f.resolved.toolSet,
-      policy: f.policy,
-      instructions: {
-        identity: { name: 'Gideon', role: 'PM' },
-        botPrompt: '',
-        memory: '',
-      },
-    };
-
-    const events: Json[] = [];
-    const outcome = await backend.execute(request, {
-      appendEvent: async (event) => {
-        events.push(event);
-      },
-      checkpoint: async () => {},
-      persistUsage: async () => {},
-      status: () => {},
-      releaseForApproval: async () => {},
-    });
-
+    const { f, outcome, events, withdrawn } = await runScripted('run-loop-1', script);
     expect(outcome.status).toBe('failed');
     expect(outcome.error?.code).toBe('PROVIDER_UNAVAILABLE');
     expect(withdrawn).toContain(messageId);
@@ -211,6 +216,60 @@ describe('Phase 0 — server-side public output protection', () => {
     expect(errorEvents).toHaveLength(1);
     const saved = (await f.persistence.stores.messages.loadThread(f.threadId)) as ModelMessage[];
     expect(saved.some((msg) => msg.id === messageId)).toBe(false);
+  });
+
+  it('takes back streamed text that a stray reasoning close turns into reasoning, so live matches reload', async () => {
+    const messageId = 'asst-think-1';
+    // The prompt template sent `<think>`, so the reply starts mid-reasoning;
+    // the backtick span is held open until the stream ends, then read again.
+    const deltas = ['Let me plan ', 'this first.', '</think>', 'Here is `ls`. ', 'Done `x'];
+    const raw = deltas.join('');
+    const script = (threadId: string): StreamChunk[] => [
+      { type: EventType.RUN_STARTED, runId: 'run-think-1', threadId, timestamp: 1 },
+      { type: EventType.TEXT_MESSAGE_START, messageId, role: 'assistant', timestamp: 2 },
+      ...deltas.map((delta, idx): StreamChunk => ({
+        type: EventType.TEXT_MESSAGE_CONTENT,
+        messageId,
+        delta,
+        timestamp: 3 + idx,
+      })),
+      { type: EventType.TEXT_MESSAGE_END, messageId, timestamp: 100 },
+      {
+        type: EventType.RUN_FINISHED,
+        runId: 'run-think-1',
+        threadId,
+        timestamp: 101,
+        finishReason: 'stop',
+      },
+    ];
+
+    const { outcome, events } = await runScripted('run-think-1', script);
+    expect(outcome.status).toBe('completed');
+
+    // Apply the events as the desktop does: trim on a withdrawal, then append.
+    let shown = '';
+    let withdrawals = 0;
+    let shownBeforeWithdrawal = '';
+    for (const event of events as Array<Record<string, unknown>>) {
+      if (event['messageId'] === messageId && event['type'] === EventType.TEXT_MESSAGE_CONTENT) {
+        shown += String(event['delta']);
+      }
+      const value = event['value'] as { messageId?: unknown; length?: unknown } | undefined;
+      if (
+        event['type'] === EventType.CUSTOM &&
+        event['name'] === TEXT_WITHDRAWN_EVENT &&
+        value?.messageId === messageId &&
+        typeof value.length === 'number'
+      ) {
+        withdrawals += 1;
+        shownBeforeWithdrawal = shown;
+        shown = shown.slice(0, shown.length - value.length);
+      }
+    }
+    expect(withdrawals).toBe(1);
+    expect(shownBeforeWithdrawal).toBe('Let me plan this first.');
+    expect(projectPublicSpeech(shown)).toBe(projectPublicSpeech(raw));
+    expect(projectPublicSpeech(shown)).toBe('Here is `ls`. Done `x');
   });
 
   it('keeps [System Event] rows in model context while omitting them and budget notices from operator history and live frames', async () => {

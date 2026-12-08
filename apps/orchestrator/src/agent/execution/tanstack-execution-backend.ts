@@ -10,7 +10,9 @@ import {
   isHiddenOperatorMessage,
   JsonSchema,
   projectPublicSpeech,
+  TEXT_WITHDRAWN_EVENT,
   type PublicOutputGuard,
+  type PublicOutputGuardStep,
 } from '@crewaid/shared';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import { failureCopy } from '../../models/failure-copy.js';
@@ -691,6 +693,32 @@ async function consumeStreamChunk(
     });
     controller.abort('CORRUPT_OUTPUT');
   };
+  // A guard step goes out as given: first what it takes back from text already
+  // sent (a stray reasoning close turned it into reasoning), then its text.
+  const deliver = async (
+    messageId: string,
+    step: PublicOutputGuardStep,
+    timestamp: number | undefined,
+    original?: StreamChunk,
+  ): Promise<void> => {
+    const stamp = timestamp === undefined ? {} : { timestamp };
+    if (step.withdraw > 0) {
+      crashCheckpoint.onTextWithdraw(messageId, step.withdraw);
+      await append({
+        type: EventType.CUSTOM,
+        name: TEXT_WITHDRAWN_EVENT,
+        value: { messageId, length: step.withdraw },
+        ...stamp,
+      });
+    }
+    if (step.emit === '') return;
+    await crashCheckpoint.onTextDelta(messageId, step.emit, persistence, request.threadId);
+    if (original?.type === EventType.TEXT_MESSAGE_CONTENT) {
+      await append(step.emit === original.delta ? original : { ...original, delta: step.emit });
+      return;
+    }
+    await append({ type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta: step.emit, ...stamp });
+  };
   if (chunk.type === EventType.TEXT_MESSAGE_START) {
     crashCheckpoint.onTextStart(chunk.messageId);
   }
@@ -703,22 +731,19 @@ async function consumeStreamChunk(
       tripCorrupt(chunk.messageId, step.corrupt.kind);
       return;
     }
-    if (step.emit === '') return;
-    await crashCheckpoint.onTextDelta(chunk.messageId, step.emit, persistence, request.threadId);
-    await append(step.emit === chunk.delta ? chunk : { ...chunk, delta: step.emit });
+    await deliver(chunk.messageId, step, chunk.timestamp, chunk);
     return;
   }
   if (chunk.type === EventType.TEXT_MESSAGE_END) {
     const rehydratedTail = rehydrators.flushText(chunk.messageId);
     const guard = rehydrators.outputGuard(chunk.messageId);
-    let tail = '';
     if (rehydratedTail !== '') {
       const pushed = guard.push(rehydratedTail);
       if (pushed.corrupt !== null) {
         tripCorrupt(chunk.messageId, pushed.corrupt.kind);
         return;
       }
-      tail += pushed.emit;
+      await deliver(chunk.messageId, pushed, chunk.timestamp);
     }
     const flushed = guard.flush();
     rehydrators.deleteOutputGuard(chunk.messageId);
@@ -726,16 +751,7 @@ async function consumeStreamChunk(
       tripCorrupt(chunk.messageId, flushed.corrupt.kind);
       return;
     }
-    tail += flushed.emit;
-    if (tail !== '') {
-      await crashCheckpoint.onTextDelta(chunk.messageId, tail, persistence, request.threadId);
-      await append({
-        type: EventType.TEXT_MESSAGE_CONTENT,
-        messageId: chunk.messageId,
-        delta: tail,
-        ...(chunk.timestamp === undefined ? {} : { timestamp: chunk.timestamp }),
-      });
-    }
+    await deliver(chunk.messageId, flushed, chunk.timestamp);
   }
   if (chunk.type === EventType.TOOL_CALL_ARGS) {
     const stream = rehydrators.toolArgs(chunk.toolCallId);
