@@ -698,6 +698,76 @@ describe('what a person reads when the chat fails (D-228)', () => {
     expect(bodies[1]).toMatchObject({ forwardedProps: { attachmentIds: ['att-1'] } });
   });
 
+  describe('retry after a failed run', () => {
+    const rateLimited = failedRun('failed', {
+      code: 'RATE_LIMITED',
+      message: 'The model is busy right now.',
+    });
+    /** A window that read the failed run, answering each continue with `answer`. */
+    async function afterFailure(answer: (body: Record<string, unknown>) => Response) {
+      const posts: Record<string, unknown>[] = [];
+      const { chat, runs } = await client(
+        vi.fn(async (input, init) => {
+          if (init?.method === 'POST') {
+            const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+            posts.push(body);
+            return answer(body);
+          }
+          return new URL(String(input)).searchParams.has('runId') ? sse(rateLimited) : hydrate();
+        }),
+      );
+      runs.announce('failed');
+      await until(() => !chat.getSnapshot().sessionGenerating);
+      expect(chat.getSnapshot().error?.code).toBe('RATE_LIMITED');
+      return { chat, posts };
+    }
+
+    it('carries on from the failed run without sending a message', async () => {
+      const { chat, posts } = await afterFailure((body) =>
+        sse(events(String(body['runId']), 'Carried on')),
+      );
+
+      await chat.retry();
+      await until(() => !chat.getSnapshot().sessionGenerating);
+
+      expect(posts).toEqual([
+        expect.objectContaining({ messages: [], forwardedProps: { continueRunId: 'failed' } }),
+      ]);
+      expect(chat.getSnapshot().error).toBeUndefined();
+      expect(chat.getSnapshot().messages.some((row) => row.role === 'user')).toBe(false);
+    });
+
+    it('clears the banner when a later run already answered', async () => {
+      const { chat } = await afterFailure(() =>
+        Response.json({ code: 'RUN_SUPERSEDED' }, { status: 409 }),
+      );
+
+      await chat.retry();
+
+      expect(chat.getSnapshot().error).toBeUndefined();
+    });
+
+    it('carries on from the same run when the first request never arrived', async () => {
+      let attempts = 0;
+      const { chat, posts } = await afterFailure((body) => {
+        attempts += 1;
+        if (attempts === 1) throw new TypeError('Failed to fetch');
+        return sse(events(String(body['runId']), 'Carried on'));
+      });
+
+      await chat.retry();
+      expect(chat.getSnapshot().error?.code).toBe('NETWORK');
+      await chat.retry();
+      await until(() => !chat.getSnapshot().sessionGenerating);
+
+      expect(posts.map((body) => body['forwardedProps'])).toEqual([
+        { continueRunId: 'failed' },
+        { continueRunId: 'failed' },
+      ]);
+      expect(chat.getSnapshot().error).toBeUndefined();
+    });
+  });
+
   it('hands Retry of a failed queued send back to its queue instead of resending the old text', async () => {
     let posts = 0;
     const { chat } = await client(

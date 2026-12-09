@@ -190,7 +190,7 @@
   "chat.chatFailure.answerUnreachable": "No se pudo conectar con el servidor, así que tu respuesta no se envió. Revisa tu conexión e inténtalo de nuevo.",
   "chat.chatFailure.messageNotSent": "No se pudo enviar tu mensaje. Inténtalo de nuevo.",
   "chat.chatFailure.answerNotSent": "No se pudo enviar tu respuesta. Inténtalo de nuevo.",
-  "chat.retryPrompt": "Inténtalo de nuevo.",
+  "chat.retryPrompt": "Continúa donde lo dejaste.",
   "chat.chatEndpoint.credentialsNotConfigured": "Las credenciales del orquestador no están configuradas.",
   "chat.chatEndpoint.urlNotValid": "La URL del orquestador no es válida.",
   "chat.chatEndpoint.urlMustUseHttp": "La URL del orquestador debe usar HTTP o HTTPS.",

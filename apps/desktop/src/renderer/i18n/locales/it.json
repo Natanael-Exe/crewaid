@@ -190,7 +190,7 @@
   "chat.chatFailure.answerUnreachable": "Impossibile raggiungere il server: la risposta non è stata inviata. Controlla la connessione e riprova.",
   "chat.chatFailure.messageNotSent": "Impossibile inviare il messaggio. Riprova.",
   "chat.chatFailure.answerNotSent": "Impossibile inviare la risposta. Riprova.",
-  "chat.retryPrompt": "Riprova.",
+  "chat.retryPrompt": "Continua da dove avevi lasciato.",
   "chat.chatEndpoint.credentialsNotConfigured": "Le credenziali dell'orchestratore non sono configurate.",
   "chat.chatEndpoint.urlNotValid": "L'URL dell'orchestratore non è valido.",
   "chat.chatEndpoint.urlMustUseHttp": "L'URL dell'orchestratore deve usare HTTP o HTTPS.",

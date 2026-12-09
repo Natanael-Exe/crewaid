@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Ba a iya isa uwar garke ba, don haka ba a aika amsarku ba. Ku duba haɗin ku sannan ku sake gwadawa.",
   "chat.chatFailure.messageNotSent": "Ba a iya aika saƙonku ba. Sake gwadawa.",
   "chat.chatFailure.answerNotSent": "Ba a iya aika amsarku ba. Sake gwadawa.",
-  "chat.retryPrompt": "Don Allah a sake gwadawa.",
+  "chat.retryPrompt": "Don Allah ku ci gaba daga inda kuka tsaya.",
   "chat.chatEndpoint.credentialsNotConfigured": "Ba a saita bayanan shaidar orchestrator ba.",
   "chat.chatEndpoint.urlNotValid": "Adireshin URL na orchestrator ba daidai ba ne.",
   "chat.chatEndpoint.urlMustUseHttp": "Adireshin URL na orchestrator dole ne ya yi amfani da HTTP ko HTTPS.",

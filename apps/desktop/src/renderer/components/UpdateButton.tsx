@@ -1,5 +1,5 @@
 import { Button, Tooltip } from '@heroui/react';
-import { IconDownload, IconRefresh } from '@tabler/icons-react';
+import { IconCircleArrowUp } from '@tabler/icons-react';
 import type { UpdateState } from '../../preload';
 import { appUpdate } from '../bridge';
 import { useAppUpdate } from '../state/useAppUpdate';
@@ -37,25 +37,25 @@ export function UpdateButtonView({
 }) {
   const offer = updateOffer(state);
   if (offer === null) return null;
-  const Icon = offer.kind === 'restart' ? IconRefresh : IconDownload;
+  // One icon for both offers: "a newer Crewaid is here" is the news, and
+  // the label says whether pressing it restarts or opens the download page.
   return (
     <Tooltip>
       <Button
         variant="ghost"
         isIconOnly
-        size="sm"
         aria-label={offer.label}
         onPress={onPress}
-        className="size-8 shrink-0 rounded-lg text-accent"
+        className="crewaid-topbar-trigger crewaid-topbar-update"
       >
-        <Icon className="size-[18px]" stroke={1.8} />
+        <IconCircleArrowUp className="size-5" stroke={1.8} aria-hidden />
       </Button>
-      <Tooltip.Content>{offer.label}</Tooltip.Content>
+      <Tooltip.Content placement="bottom">{offer.label}</Tooltip.Content>
     </Tooltip>
   );
 }
 
-/** The sidebar's update button: restarts into a downloaded update. */
+/** The top bar's update button: restarts into a downloaded update. */
 export function UpdateButton() {
   const state = useAppUpdate();
   return <UpdateButtonView state={state} onPress={() => void appUpdate.install()} />;

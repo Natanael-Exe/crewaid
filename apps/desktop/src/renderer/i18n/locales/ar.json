@@ -193,7 +193,7 @@
   "chat.chatFailure.answerUnreachable": "تعذّر الوصول إلى الخادم، لذلك لم تُرسل إجابتك. تحقّق من اتصالك وحاول مجددًا.",
   "chat.chatFailure.messageNotSent": "تعذّر إرسال رسالتك. حاول مجددًا.",
   "chat.chatFailure.answerNotSent": "تعذّر إرسال إجابتك. حاول مجددًا.",
-  "chat.retryPrompt": "حاول مرة أخرى.",
+  "chat.retryPrompt": "تابع من حيث توقفت.",
   "chat.chatEndpoint.credentialsNotConfigured": "بيانات اعتماد المنسّق غير مُعدّة.",
   "chat.chatEndpoint.urlNotValid": "رابط المنسّق غير صالح.",
   "chat.chatEndpoint.urlMustUseHttp": "يجب أن يستخدم رابط المنسّق HTTP أو HTTPS.",

@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "سرور تک رسائی نہیں ہو سکی، اس لیے آپ کا جواب نہیں بھیجا گیا۔ اپنا کنکشن چیک کریں اور دوبارہ کوشش کریں۔",
   "chat.chatFailure.messageNotSent": "آپ کا پیغام نہیں بھیجا جا سکا۔ دوبارہ کوشش کریں۔",
   "chat.chatFailure.answerNotSent": "آپ کا جواب نہیں بھیجا جا سکا۔ دوبارہ کوشش کریں۔",
-  "chat.retryPrompt": "براہ کرم دوبارہ کوشش کریں۔",
+  "chat.retryPrompt": "براہ کرم جہاں سے چھوڑا تھا وہیں سے جاری رکھیں۔",
   "chat.chatEndpoint.credentialsNotConfigured": "آرکسٹریٹر کی اسناد کنفیگر نہیں ہیں۔",
   "chat.chatEndpoint.urlNotValid": "آرکسٹریٹر کا URL درست نہیں ہے۔",
   "chat.chatEndpoint.urlMustUseHttp": "آرکسٹریٹر کا URL لازماً HTTP یا HTTPS استعمال کرنا چاہیے۔",

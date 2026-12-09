@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Palvelimeen ei saatu yhteyttä, joten vastaustasi ei lähetetty. Tarkista yhteytesi ja yritä uudelleen.",
   "chat.chatFailure.messageNotSent": "Viestiäsi ei voitu lähettää. Yritä uudelleen.",
   "chat.chatFailure.answerNotSent": "Vastaustasi ei voitu lähettää. Yritä uudelleen.",
-  "chat.retryPrompt": "Yritä uudelleen.",
+  "chat.retryPrompt": "Jatka siitä, mihin jäit.",
   "chat.chatEndpoint.credentialsNotConfigured": "Orkestraattorin tunnuksia ei ole määritetty.",
   "chat.chatEndpoint.urlNotValid": "Orkestraattorin URL ei ole kelvollinen.",
   "chat.chatEndpoint.urlMustUseHttp": "Orkestraattorin URL:n on käytettävä HTTP- tai HTTPS-protokollaa.",

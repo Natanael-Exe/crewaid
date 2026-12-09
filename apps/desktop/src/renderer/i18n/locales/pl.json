@@ -191,7 +191,7 @@
   "chat.chatFailure.answerUnreachable": "Nie udało się połączyć z serwerem, więc odpowiedź nie została wysłana. Sprawdź połączenie i spróbuj ponownie.",
   "chat.chatFailure.messageNotSent": "Nie udało się wysłać wiadomości. Spróbuj ponownie.",
   "chat.chatFailure.answerNotSent": "Nie udało się wysłać odpowiedzi. Spróbuj ponownie.",
-  "chat.retryPrompt": "Spróbuj ponownie.",
+  "chat.retryPrompt": "Kontynuuj od miejsca, w którym przerwałeś.",
   "chat.chatEndpoint.credentialsNotConfigured": "Poświadczenia orkiestratora nie są skonfigurowane.",
   "chat.chatEndpoint.urlNotValid": "Adres URL orkiestratora jest nieprawidłowy.",
   "chat.chatEndpoint.urlMustUseHttp": "Adres URL orkiestratora musi używać HTTP lub HTTPS.",

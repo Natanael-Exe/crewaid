@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Nem sikerült elérni a kiszolgálót, ezért a válaszod nem ment el. Ellenőrizd a kapcsolatot, és próbáld újra.",
   "chat.chatFailure.messageNotSent": "Az üzenetedet nem sikerült elküldeni. Próbáld újra.",
   "chat.chatFailure.answerNotSent": "A válaszodat nem sikerült elküldeni. Próbáld újra.",
-  "chat.retryPrompt": "Próbáld újra.",
+  "chat.retryPrompt": "Kérlek, folytasd ott, ahol abbahagytad.",
   "chat.chatEndpoint.credentialsNotConfigured": "Az orchestrator hitelesítő adatai nincsenek beállítva.",
   "chat.chatEndpoint.urlNotValid": "Az orchestrator URL érvénytelen.",
   "chat.chatEndpoint.urlMustUseHttp": "Az orchestrator URL csak HTTP vagy HTTPS lehet.",

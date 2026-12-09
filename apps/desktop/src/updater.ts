@@ -1,4 +1,5 @@
 import type { Edition } from '@crewaid/shared';
+import type { MenuLabels } from './applicationMenu.js';
 import { guardedIpc } from './tokenStore.js';
 import type { TokenIpcMainLike } from './tokenStore.js';
 
@@ -9,7 +10,9 @@ import type { TokenIpcMainLike } from './tokenStore.js';
  * into `app-update.yml` by electron-builder's `publish` config — downloads a
  * newer version in the background, and offers a restart once it is on disk.
  * Nothing restarts by itself: the person chooses the moment, from the button
- * in the sidebar, and an update left alone installs when they next quit.
+ * in the top bar, and an update left alone installs when they next quit.
+ * "Check for Updates…" in the menu runs the same check at once and answers
+ * in a dialog whatever it finds, so nobody waits for the timer.
  *
  * An unsigned macOS build cannot install its own update: Squirrel.Mac refuses
  * a bundle without a valid signature. There the same button opens the
@@ -58,11 +61,22 @@ export type UpdateControllerOptions = {
   readonly setIntervalFn?: (callback: () => void, ms: number) => unknown;
 };
 
+/**
+ * What a check the person asked for ("Check for Updates…") found. Unlike the
+ * background check, every answer is news here, "nothing newer" included.
+ */
+export type CheckOutcome =
+  | { readonly status: 'up-to-date' }
+  | { readonly status: 'failed' }
+  | Exclude<UpdateState, { readonly status: 'idle' }>;
+
 export type UpdateController = {
   readonly state: () => UpdateState;
   /** Begin checking: once shortly after launch, then every few hours. */
   readonly start: () => void;
   readonly check: () => Promise<void>;
+  /** Check now and say what was found; joins a check already under way. */
+  readonly checkNow: () => Promise<CheckOutcome>;
   /** Restart into a downloaded update, or open the download page. What it did, or why not. */
   readonly install: () => Promise<InstallResult>;
 };
@@ -104,7 +118,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   const { updater } = options;
   const log = options.log ?? (() => undefined);
   let state: UpdateState = { status: 'idle' };
-  let checking = false;
+  /** The check under way, if any; true once it reached the feed. */
+  let inFlight: Promise<boolean> | null = null;
 
   function set(next: UpdateState): void {
     state = next;
@@ -143,21 +158,56 @@ export function createUpdateController(options: UpdateControllerOptions): Update
     if (state.status === 'downloading') set({ status: 'idle' });
   });
 
-  async function check(): Promise<void> {
-    if (checking) return;
-    checking = true;
+  function failed(error: unknown): false {
+    log(`update check failed: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+
+  /**
+   * One check at a time: a second caller — the menu while the timer's check
+   * is out — waits for the same answer instead of asking twice. The handlers
+   * clear `inFlight`, and they always run after it is assigned below.
+   *
+   * electron-updater emits what it found before its promise settles, so when
+   * this resolves `state` already says what the check learned. It resolves to
+   * `null` without asking anything where the updater is off (an unpackaged
+   * build), which counts as not having reached the feed.
+   */
+  function runCheck(): Promise<boolean> {
+    if (inFlight !== null) return inFlight;
+    let pending: Promise<unknown>;
     try {
-      await updater.checkForUpdates();
+      pending = updater.checkForUpdates();
     } catch (error) {
-      log(`update check failed: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      checking = false;
+      return Promise.resolve(failed(error));
     }
+    inFlight = pending.then(
+      (result) => {
+        inFlight = null;
+        return result !== null;
+      },
+      (error: unknown) => {
+        inFlight = null;
+        return failed(error);
+      },
+    );
+    return inFlight;
+  }
+
+  async function check(): Promise<void> {
+    await runCheck();
   }
 
   return {
     state: () => state,
     check,
+    checkNow: async () => {
+      const reached = await runCheck();
+      // Something already on offer is the answer even when this check
+      // failed: a downloaded update can still be installed offline.
+      if (state.status !== 'idle') return state;
+      return reached ? { status: 'up-to-date' } : { status: 'failed' };
+    },
     start: () => {
       const setTimeoutFn = options.setTimeoutFn ?? setTimeout;
       const setIntervalFn = options.setIntervalFn ?? setInterval;
@@ -178,6 +228,66 @@ export function createUpdateController(options: UpdateControllerOptions): Update
       return { status: 'nothing' };
     },
   };
+}
+
+/** The native message box "Check for Updates…" answers with. */
+export type UpdateCheckDialog = {
+  readonly message: string;
+  readonly detail: string;
+  /** The first is the default; the last is what Escape picks. */
+  readonly buttons: readonly string[];
+  /** The button that installs (restart, or the download page); null when the box only informs. */
+  readonly installButton: number | null;
+};
+
+function fill(template: string, values: Readonly<Record<string, string>>): string {
+  return template.replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match);
+}
+
+/**
+ * The words and buttons for what a manual check found, as a pure function so
+ * every outcome can be read in a test. `current` is the running version; the
+ * outcome carries the one on offer.
+ */
+export function updateCheckDialog(
+  outcome: CheckOutcome,
+  context: { readonly app: string; readonly current: string; readonly labels: MenuLabels },
+): UpdateCheckDialog {
+  const { app, current, labels } = context;
+  const running = fill(labels.updateRunning, { app, version: current });
+  const inform = (message: string, detail: string): UpdateCheckDialog => ({
+    message,
+    detail,
+    buttons: [labels.updateOk],
+    installButton: null,
+  });
+  switch (outcome.status) {
+    case 'up-to-date':
+      return inform(fill(labels.updateUpToDate, { app, version: current }), '');
+    case 'failed':
+      return inform(labels.updateCheckFailed, labels.updateCheckFailedDetail);
+    case 'downloading':
+      // Nothing to press yet: the download started by itself, and the top
+      // bar's button offers the restart once it is on disk.
+      return inform(
+        fill(labels.updateAvailable, { app, version: outcome.version }),
+        `${running} ${labels.updateDownloading}`,
+      );
+    case 'ready':
+      return {
+        message: fill(labels.updateReady, { app, version: outcome.version }),
+        detail: running,
+        buttons: [labels.updateRestart, labels.updateLater],
+        installButton: 0,
+      };
+    case 'available':
+      return {
+        message: fill(labels.updateAvailable, { app, version: outcome.version }),
+        detail: running,
+        buttons: [labels.updateDownload, labels.updateLater],
+        installButton: 0,
+      };
+  }
 }
 
 /** Main → renderer, one way: the state changed. */

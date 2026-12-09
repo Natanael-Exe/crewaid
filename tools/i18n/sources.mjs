@@ -214,7 +214,7 @@ export function writeTranslations(byLocale) {
   writeFileSync(
     MENU_FILE,
     `${GENERATED}import type { Locale } from '@crewaid/shared';\nimport type { MenuLabels } from './applicationMenu.js';\n\n` +
-      `export const MENU_TRANSLATIONS: Readonly<Partial<Record<Locale, MenuLabels>>> = ` +
+      `export const MENU_TRANSLATIONS: Readonly<Partial<Record<Locale, Partial<MenuLabels>>>> = ` +
       `${JSON.stringify(menu, null, 2)};\n`,
   );
   written.push(MENU_FILE);

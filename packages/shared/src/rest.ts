@@ -381,6 +381,13 @@ export const ChatForwardedPropsSchema = z
      * active) and gives this user message priority when it releases its lease.
      */
     interruptRunId: z.string().min(1).max(128).optional(),
+    /**
+     * A failed run the person asked the bot to carry on from, sent with no
+     * messages. The server starts a new run for the same trigger with a
+     * hidden instruction to continue, so no message of the person's is made
+     * up for it. Refused (409 `RUN_SUPERSEDED`) once a later run has answered.
+     */
+    continueRunId: z.string().min(1).max(128).optional(),
   })
   .strict();
 export type ChatForwardedProps = z.infer<typeof ChatForwardedPropsSchema>;

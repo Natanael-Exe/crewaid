@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "De server was niet bereikbaar, dus je antwoord is niet verstuurd. Controleer je verbinding en probeer het opnieuw.",
   "chat.chatFailure.messageNotSent": "Je bericht kon niet worden verstuurd. Probeer het opnieuw.",
   "chat.chatFailure.answerNotSent": "Je antwoord kon niet worden verstuurd. Probeer het opnieuw.",
-  "chat.retryPrompt": "Probeer het opnieuw.",
+  "chat.retryPrompt": "Ga verder waar je gebleven was.",
   "chat.chatEndpoint.credentialsNotConfigured": "De inloggegevens van de orchestrator zijn niet ingesteld.",
   "chat.chatEndpoint.urlNotValid": "De URL van de orchestrator is ongeldig.",
   "chat.chatEndpoint.urlMustUseHttp": "De URL van de orchestrator moet HTTP of HTTPS gebruiken.",

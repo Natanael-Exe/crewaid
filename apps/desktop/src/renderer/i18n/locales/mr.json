@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "सर्व्हरपर्यंत पोहोचता आले नाही, त्यामुळे तुमचे उत्तर पाठवले गेले नाही. कनेक्शन तपासा आणि पुन्हा प्रयत्न करा.",
   "chat.chatFailure.messageNotSent": "तुमचा संदेश पाठवता आला नाही. पुन्हा प्रयत्न करा.",
   "chat.chatFailure.answerNotSent": "तुमचे उत्तर पाठवता आले नाही. पुन्हा प्रयत्न करा.",
-  "chat.retryPrompt": "कृपया पुन्हा प्रयत्न करा.",
+  "chat.retryPrompt": "कृपया जिथून थांबले होते तिथून पुढे सुरू ठेवा.",
   "chat.chatEndpoint.credentialsNotConfigured": "ऑर्केस्ट्रेटरची क्रेडेन्शियल्स कॉन्फिगर केलेली नाहीत.",
   "chat.chatEndpoint.urlNotValid": "ऑर्केस्ट्रेटरचा URL वैध नाही.",
   "chat.chatEndpoint.urlMustUseHttp": "ऑर्केस्ट्रेटरच्या URL मध्ये HTTP किंवा HTTPS वापरले पाहिजे.",

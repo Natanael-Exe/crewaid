@@ -11,10 +11,12 @@ import { concatWith, defer, EMPTY, retry, tap, throwError, timer, type Observabl
 import {
   ChatHydrationSchema,
   ToolApprovalAnswerSchema,
+  type ChatForwardedProps,
   type TranscriptAttachment,
 } from '@crewaid/shared';
 import type { ChatError } from '../state/chatReducer';
 import type { ChatEndpoint } from './chatEndpoint';
+import { bodyCode } from '../api/apiError';
 import { admissionFailure, conflictActiveRunId, runFailure } from './chatFailure';
 import { parseCodingProgress, type CodingTaskProgress } from './codingProgress';
 import { parseTurnPlan, type TurnPlanStep } from './turnPlan';
@@ -42,6 +44,8 @@ class RefusedAdmission extends AdmissionError {
   constructor(
     readonly failure: ChatError,
     readonly activeRunId: string | null = null,
+    /** The server's own refusal code, which `failure` words only when a person can act on it. */
+    readonly refusal: string | null = null,
   ) {
     super(failure.message);
   }
@@ -261,6 +265,8 @@ export class CrewaidChat {
   private lastFailedSend: FailedSend | null = null;
   private lastFailedResume: FailedResume | null = null;
   private error: ChatError | undefined;
+  /** The run behind the banner's error, while that error is the one showing. */
+  private failedRun: { readonly runId: string; readonly error: ChatError } | undefined;
   private cursor: string | undefined;
   private pausedRunId: string | undefined;
   private readonly listeners = new Set<() => void>();
@@ -282,9 +288,12 @@ export class CrewaidChat {
       onRunFinishedEvent: ({ event, input }) => {
         if (event.outcome?.type === 'interrupt') this.pausedRunId = input.runId;
       },
-      onRunErrorEvent: ({ event }) => {
+      onRunErrorEvent: ({ event, input }) => {
         // A stop leaves no banner: the reply's own note says it was stopped.
-        this.error = runFailure(event) ?? this.error;
+        const failure = runFailure(event);
+        if (failure === null) return;
+        this.error = failure;
+        this.failedRun = { runId: input.runId, error: failure };
       },
       // Inside the client's own apply step, so the next text delta appends to
       // the trimmed reply rather than to a copy this class edited on the side.
@@ -685,15 +694,32 @@ export class CrewaidChat {
         }
         return null;
       }
-      if (!NON_RETRYABLE_ERRORS.has(this.error.code)) {
-        // The failed run's finished tool calls are saved in the thread. Asking
-        // the bot to carry on, not to try again, keeps it from starting over
-        // and repeating what it already did, such as a message it sent.
+      if (NON_RETRYABLE_ERRORS.has(this.error.code)) return null;
+      const failed = this.failedRun;
+      if (failed !== undefined && failed.error === this.error) {
+        // The server carries on from the failed run with a hidden instruction,
+        // so no message the person never wrote lands in the transcript.
+        this.failedRun = undefined;
         try {
-          await this.sendMessage(t('chat.retryPrompt'));
-        } catch {
-          // sendMessage already surfaced the new error.
+          await this.admit([], { continueRunId: failed.runId } satisfies ChatForwardedProps);
+        } catch (error) {
+          if (error instanceof RefusedAdmission && error.refusal === 'RUN_SUPERSEDED') {
+            // A later run already answered: there is nothing left to carry on from.
+            this.error = undefined;
+          } else if (this.error !== undefined && !NON_RETRYABLE_ERRORS.has(this.error.code)) {
+            // The request never landed, so the next press carries on from the same run.
+            this.failedRun = { runId: failed.runId, error: this.error };
+          }
         }
+        return null;
+      }
+      // An error with no run behind it: ask in words. The failed run's finished
+      // tool calls are saved in the thread, so asking the bot to carry on, not
+      // to try again, keeps it from repeating what it already did.
+      try {
+        await this.sendMessage(t('chat.retryPrompt'));
+      } catch {
+        // sendMessage already surfaced the new error.
       }
       return null;
     } finally {
@@ -737,6 +763,7 @@ export class CrewaidChat {
         throw new RefusedAdmission(
           admissionFailure(response.status, body, sending),
           conflictActiveRunId(body),
+          bodyCode(body),
         );
       }
       if (response.status === 202) {

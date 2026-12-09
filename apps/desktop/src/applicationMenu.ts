@@ -28,17 +28,50 @@ export const NEW_BOT_CHANNEL = 'crewaid:menu:new-bot';
  */
 export const LOCALE_CHANNEL = 'crewaid:locale:set';
 
-/** The menu's own words. Edit, View and Window are Electron's roles, named by the OS. */
+/**
+ * The menu's own words, and those of the dialog "Check for Updates…" opens.
+ * Edit, View and Window are Electron's roles, named by the OS.
+ *
+ * Flat on purpose: a language that has not caught up with a new key reads
+ * that one key in English (`menuLabels`), which only works key by key.
+ */
 export type MenuLabels = {
   readonly file: string;
   readonly newBot: string;
   readonly newWindow: string;
+  readonly help: string;
+  readonly checkForUpdates: string;
+  readonly updateUpToDate: string;
+  readonly updateAvailable: string;
+  readonly updateReady: string;
+  readonly updateRunning: string;
+  readonly updateDownloading: string;
+  readonly updateCheckFailed: string;
+  readonly updateCheckFailedDetail: string;
+  readonly updateDownload: string;
+  readonly updateRestart: string;
+  readonly updateLater: string;
+  readonly updateOk: string;
 };
 
 export const MENU_LABELS_EN: MenuLabels = {
   file: 'File',
   newBot: 'New Bot',
   newWindow: 'New Window',
+  help: 'Help',
+  checkForUpdates: 'Check for Updates…',
+  updateUpToDate: '{app} {version} is currently the newest version available.',
+  updateAvailable: '{app} {version} is available.',
+  updateReady: '{app} {version} is ready to install.',
+  updateRunning: 'You’re running {app} {version}.',
+  updateDownloading:
+    'It’s downloading now. When it’s done, restart from the update button at the top of the window.',
+  updateCheckFailed: 'Couldn’t check for updates.',
+  updateCheckFailedDetail: 'Check your internet connection and try again.',
+  updateDownload: 'Download',
+  updateRestart: 'Restart',
+  updateLater: 'Later',
+  updateOk: 'OK',
 };
 
 export interface ApplicationMenuPorts {
@@ -47,6 +80,9 @@ export interface ApplicationMenuPorts {
   readonly labels: MenuLabels;
   readonly onNewBot: () => void;
   readonly onNewWindow: () => void;
+  /** False where there is no update feed to ask (an unpackaged build): the item shows, greyed. */
+  readonly canCheckForUpdates: boolean;
+  readonly onCheckForUpdates: () => void;
 }
 
 /**
@@ -59,8 +95,36 @@ export interface ApplicationMenuPorts {
  * what a template contains.
  */
 export function applicationMenuTemplate(ports: ApplicationMenuPorts): MenuItemConstructorOptions[] {
+  const checkForUpdates: MenuItemConstructorOptions = {
+    id: 'crewaid.check-for-updates',
+    label: ports.labels.checkForUpdates,
+    enabled: ports.canCheckForUpdates,
+    click: () => {
+      ports.onCheckForUpdates();
+    },
+  };
   return [
-    ...(ports.isMac ? [{ role: 'appMenu' as const }] : []),
+    // Electron's own app menu, spelled out only to put Check for Updates…
+    // under About, where macOS apps keep it.
+    ...(ports.isMac
+      ? [
+          {
+            role: 'appMenu' as const,
+            submenu: [
+              { role: 'about' as const },
+              checkForUpdates,
+              { type: 'separator' as const },
+              { role: 'services' as const },
+              { type: 'separator' as const },
+              { role: 'hide' as const },
+              { role: 'hideOthers' as const },
+              { role: 'unhide' as const },
+              { type: 'separator' as const },
+              { role: 'quit' as const },
+            ],
+          },
+        ]
+      : []),
     {
       label: ports.labels.file,
       submenu: [
@@ -90,5 +154,9 @@ export function applicationMenuTemplate(ports: ApplicationMenuPorts): MenuItemCo
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
+    // Windows and Linux have no app menu; Help is where their apps keep it.
+    ...(ports.isMac
+      ? []
+      : [{ role: 'help' as const, label: ports.labels.help, submenu: [checkForUpdates] }]),
   ];
 }

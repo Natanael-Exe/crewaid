@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Haikuwezekana kufikia seva, kwa hivyo jibu lako halikutumwa. Angalia muunganisho wako na ujaribu tena.",
   "chat.chatFailure.messageNotSent": "Ujumbe wako haukuweza kutumwa. Jaribu tena.",
   "chat.chatFailure.answerNotSent": "Jibu lako halikuweza kutumwa. Jaribu tena.",
-  "chat.retryPrompt": "Tafadhali jaribu tena.",
+  "chat.retryPrompt": "Tafadhali endelea ulipoishia.",
   "chat.chatEndpoint.credentialsNotConfigured": "Vitambulisho vya orchestrator havijasanidiwa.",
   "chat.chatEndpoint.urlNotValid": "URL ya orchestrator si sahihi.",
   "chat.chatEndpoint.urlMustUseHttp": "URL ya orchestrator lazima itumie HTTP au HTTPS.",

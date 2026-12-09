@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Δεν ήταν δυνατή η επικοινωνία με τον διακομιστή, οπότε η απάντησή σου δεν στάλθηκε. Έλεγξε τη σύνδεσή σου και δοκίμασε ξανά.",
   "chat.chatFailure.messageNotSent": "Το μήνυμά σου δεν στάλθηκε. Δοκίμασε ξανά.",
   "chat.chatFailure.answerNotSent": "Η απάντησή σου δεν στάλθηκε. Δοκίμασε ξανά.",
-  "chat.retryPrompt": "Δοκίμασε ξανά.",
+  "chat.retryPrompt": "Συνέχισε από εκεί που έμεινες.",
   "chat.chatEndpoint.credentialsNotConfigured": "Τα διαπιστευτήρια του orchestrator δεν έχουν ρυθμιστεί.",
   "chat.chatEndpoint.urlNotValid": "Η διεύθυνση URL του orchestrator δεν είναι έγκυρη.",
   "chat.chatEndpoint.urlMustUseHttp": "Η διεύθυνση URL του orchestrator πρέπει να χρησιμοποιεί HTTP ή HTTPS.",

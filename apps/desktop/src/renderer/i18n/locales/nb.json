@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Fikk ikke kontakt med serveren, så svaret ditt ble ikke sendt. Sjekk tilkoblingen og prøv igjen.",
   "chat.chatFailure.messageNotSent": "Meldingen din kunne ikke sendes. Prøv igjen.",
   "chat.chatFailure.answerNotSent": "Svaret ditt kunne ikke sendes. Prøv igjen.",
-  "chat.retryPrompt": "Prøv igjen.",
+  "chat.retryPrompt": "Fortsett der du slapp.",
   "chat.chatEndpoint.credentialsNotConfigured": "Legitimasjonen til orkestratoren er ikke konfigurert.",
   "chat.chatEndpoint.urlNotValid": "URL-en til orkestratoren er ugyldig.",
   "chat.chatEndpoint.urlMustUseHttp": "URL-en til orkestratoren må bruke HTTP eller HTTPS.",

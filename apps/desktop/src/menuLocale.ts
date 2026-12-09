@@ -3,9 +3,13 @@ import { LOCALE_CHANNEL, MENU_LABELS_EN, type MenuLabels } from './applicationMe
 import { MENU_TRANSLATIONS } from './menuTranslations.js';
 import { guardedIpc, type GuardedIpcOptions } from './tokenStore.js';
 
-/** The menu's words in `locale`, or in English when that language has not shipped. */
+/**
+ * The menu's words in `locale`, each one in English where that language has
+ * not shipped it yet — the rule the rest of the app follows, so a new menu
+ * string works before `pnpm i18n:translate` has run.
+ */
 export function menuLabels(locale: Locale): MenuLabels {
-  return MENU_TRANSLATIONS[locale] ?? MENU_LABELS_EN;
+  return { ...MENU_LABELS_EN, ...MENU_TRANSLATIONS[locale] };
 }
 
 /**

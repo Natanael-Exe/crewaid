@@ -34,6 +34,9 @@ export function RoomTopBar({
       <span className="crewaid-wordmark">{WORDMARK}</span>
       <WorkNav active={view} attention={attention} onSelect={onView} onCrew={() => onView(null)} />
       <div className="crewaid-topbar-actions window-no-drag">
+        {/* First, so an update on offer is the first thing the eye meets
+            in the bar; it renders nothing until there is one. */}
+        <UpdateButton />
         {/* Text only: an icon beside "Search" and "Plugins" says nothing the
             word does not, and doubles the weight of the bar. */}
         <Button
@@ -54,7 +57,6 @@ export function RoomTopBar({
         >
           {t('topbar.plugins')}
         </Button>
-        <UpdateButton />
         {/* The account lives in the settings sheet — plan, usage and sign out
             included — so the avatar opens it directly rather than a menu that
             only points into it. */}
