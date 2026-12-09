@@ -1,8 +1,11 @@
 import { Body, Controller, Delete, HttpCode, Inject, Post, Res } from '@nestjs/common';
 import {
   ConfirmAccountActionBodySchema,
+  LEGACY_RESET_ITEMS,
+  ResetAccountBodySchema,
   type ConfirmAccountActionBody,
   type Principal,
+  type ResetAccountBody,
 } from '@crewaid/shared';
 import { auth } from '../auth/better-auth.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
@@ -19,9 +22,9 @@ export class AccountController {
   @HttpCode(204)
   reset(
     @CurrentUser() principal: Principal,
-    @Body({ schema: ConfirmAccountActionBodySchema }) body: ConfirmAccountActionBody,
+    @Body({ schema: ResetAccountBodySchema }) body: ResetAccountBody,
   ): Promise<void> {
-    return this.accounts.reset(principal.userId, body.email);
+    return this.accounts.reset(principal.userId, body.email, body.items ?? LEGACY_RESET_ITEMS);
   }
 
   @Delete()

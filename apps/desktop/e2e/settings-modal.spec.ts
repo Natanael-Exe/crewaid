@@ -71,14 +71,31 @@ test('account actions require confirmation, reset the window, and sign out after
     const reset = page.getByRole('dialog', { name: 'Reset account' });
     const confirmReset = reset.getByRole('button', { name: 'Reset account' });
     const confirmation = reset.getByLabel(/enter .* to confirm/i);
+    const item = (name: RegExp) => reset.getByRole('checkbox', { name });
+    // Pressed on the row, where a person aims: the checkbox itself is a 1px
+    // clip rectangle inside it.
+    const press = (name: string) => reset.locator(`[data-reset-item="${name}"] label`).click();
     await expect(confirmReset).toBeDisabled();
     await confirmation.fill('someone-else@example.com');
+    await expect(confirmReset).toBeDisabled();
+    // The content is ticked and the connections are not.
+    await expect(item(/^Bots & chats/)).toBeChecked();
+    await expect(item(/^Memories/)).toBeChecked();
+    await expect(item(/^Work/)).toBeChecked();
+    await expect(item(/^Model connections/)).not.toBeChecked();
+    await expect(item(/^Telegram/)).not.toBeChecked();
+    // Nothing ticked means nothing to confirm, even with the right address.
+    await confirmation.fill(STUB_USER.email);
+    for (const name of ['bots', 'memories', 'work']) await press(name);
+    await expect(item(/^Work/)).not.toBeChecked();
     await expect(confirmReset).toBeDisabled();
     await reset.getByRole('button', { name: 'Cancel' }).click();
     await expect(reset).toBeHidden();
     expect(actions).toEqual([]);
     await settings.getByRole('button', { name: 'Reset account' }).click();
     await expect(confirmation).toHaveValue('');
+    // Reopening starts from the defaults again.
+    await expect(item(/^Work/)).toBeChecked();
     await confirmation.fill(STUB_USER.email);
     await confirmReset.click();
     await expect(reset.getByRole('alert')).toContainText('Sign in again');
@@ -86,7 +103,17 @@ test('account actions require confirmation, reset the window, and sign out after
     await reset.getByRole('button', { name: 'Cancel' }).click();
     stale = false;
     await settings.getByRole('button', { name: 'Reset account' }).click();
+    await press('work');
+    await expect(reset.getByText(/Tasks stay but lose their assignee/)).toBeVisible();
+    // The list outgrows the app's smallest window, so it scrolls: the buttons
+    // stay put, and the address can still be reached.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(980, 600));
+    await expect.poll(() => page.evaluate(() => window.innerHeight)).toBeLessThanOrEqual(600);
+    await expect(reset.getByRole('button', { name: 'Cancel' })).toBeInViewport({ ratio: 1 });
+    await expect(confirmReset).toBeInViewport({ ratio: 1 });
+    await confirmation.click();
     await confirmation.fill(STUB_USER.email);
+    await expect(confirmation).toBeInViewport({ ratio: 1 });
     await Promise.all([page.waitForEvent('domcontentloaded'), confirmReset.click()]);
     await expect(avatar).toBeVisible();
 
@@ -97,8 +124,16 @@ test('account actions require confirmation, reset the window, and sign out after
     await deletion.getByRole('button', { name: 'Delete account' }).click();
     await expect(avatar).toBeHidden();
     expect(actions).toEqual([
-      { method: 'POST', path: '/api/v1/account/reset', body: { email: STUB_USER.email } },
-      { method: 'POST', path: '/api/v1/account/reset', body: { email: STUB_USER.email } },
+      {
+        method: 'POST',
+        path: '/api/v1/account/reset',
+        body: { email: STUB_USER.email, items: ['bots', 'memories', 'work'] },
+      },
+      {
+        method: 'POST',
+        path: '/api/v1/account/reset',
+        body: { email: STUB_USER.email, items: ['bots', 'memories'] },
+      },
       { method: 'DELETE', path: '/api/v1/account', body: { email: STUB_USER.email } },
     ]);
   } finally {
