@@ -276,6 +276,7 @@
   "composer.queue.stopping": "Zastavování…",
   "composer.queue.targetChanged": "Bot přešel k dalšímu kroku. Přerušte ho znovu tlačítkem Zastavit a odeslat.",
   "composer.queue.interruptFailed": "Teď se nepodařilo přerušit. Vaše zpráva zůstává ve frontě.",
+  "composer.queue.sendFailed": "Zprávu se nepodařilo odeslat. Zůstane ve frontě, dokud ji neupravíte, neodešlete hned nebo nestisknete Zkusit znovu.",
   "composer.queue.sendNowHint": "Odeslat hned — bot na ni odpoví po tomto tahu",
   "composer.queue.sendNow": "Odeslat „{text}“ hned",
   "composer.queue.edit": "Upravit „{text}“",

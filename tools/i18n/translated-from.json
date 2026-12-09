@@ -372,6 +372,7 @@
   "app:composer.queue.many": "d3102b1679ff",
   "app:composer.queue.one": "d425b2a0a6f1",
   "app:composer.queue.remove": "16acbd5fdec3",
+  "app:composer.queue.sendFailed": "9395262c43df",
   "app:composer.queue.sendNow": "009d48acb2fa",
   "app:composer.queue.sendNowHint": "e888eb337841",
   "app:composer.queue.stopAndSend": "664aa077d05c",

@@ -274,6 +274,7 @@
   "composer.queue.stopping": "Ana tsayarwa…",
   "composer.queue.targetChanged": "Bot ɗin ya koma wani sabon mataki. Ku sake danna Tsaya sannan a aika don katse shi.",
   "composer.queue.interruptFailed": "Ba a iya katsewa yanzu ba. Saƙonku yana nan a layi.",
+  "composer.queue.sendFailed": "Ba a iya aika wannan saƙon ba. Zai ci gaba da jiran aiki har sai kun gyara shi, kun aika shi yanzu, ko kun danna Sake gwadawa.",
   "composer.queue.sendNowHint": "Aika yanzu — bot ɗin zai amsa bayan wannan zagayen",
   "composer.queue.sendNow": "Aika \"{text}\" yanzu",
   "composer.queue.edit": "Gyara \"{text}\"",

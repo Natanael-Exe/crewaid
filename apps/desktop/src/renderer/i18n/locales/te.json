@@ -274,6 +274,7 @@
   "composer.queue.stopping": "ఆపుతోంది…",
   "composer.queue.targetChanged": "బాట్ కొత్త దశకు మారింది. దాన్ని అడ్డుకోవాలంటే మళ్లీ ఆపి పంపండి నొక్కండి.",
   "composer.queue.interruptFailed": "ఇప్పుడు అడ్డుకోలేకపోయాం. మీ సందేశం ఇంకా క్యూలో ఉంది.",
+  "composer.queue.sendFailed": "ఈ సందేశాన్ని పంపడం కుదరలేదు. మీరు దాన్ని సవరించే వరకు, ఇప్పుడే పంపే వరకు లేదా మళ్లీ ప్రయత్నించండి నొక్కే వరకు అది క్యూలోనే ఉంటుంది.",
   "composer.queue.sendNowHint": "ఇప్పుడే పంపండి — ఈ టర్న్ తర్వాత బాట్ దానికి జవాబిస్తుంది",
   "composer.queue.sendNow": "\"{text}\" ఇప్పుడే పంపండి",
   "composer.queue.edit": "\"{text}\" సవరించండి",

@@ -275,6 +275,7 @@
   "composer.queue.stopping": "Parando…",
   "composer.queue.targetChanged": "O bot passou para uma nova etapa. Pressione Parar e enviar de novo para interromper.",
   "composer.queue.interruptFailed": "Não foi possível interromper agora. Sua mensagem continua na fila.",
+  "composer.queue.sendFailed": "Não foi possível enviar esta mensagem. Ela fica na fila até você editá-la, enviá-la agora ou clicar em Tentar novamente.",
   "composer.queue.sendNowHint": "Enviar agora — o bot responde depois desta rodada",
   "composer.queue.sendNow": "Enviar \"{text}\" agora",
   "composer.queue.edit": "Editar \"{text}\"",

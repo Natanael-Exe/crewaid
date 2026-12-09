@@ -275,6 +275,7 @@
   "composer.queue.stopping": "עוצר…",
   "composer.queue.targetChanged": "הבוט עבר לשלב חדש. לחץ שוב על \"עצור ושלח\" כדי לקטוע אותו.",
   "composer.queue.interruptFailed": "לא ניתן לקטוע כרגע. ההודעה שלך עדיין בתור.",
+  "composer.queue.sendFailed": "ההודעה הזו לא נשלחה. היא תישאר בתור עד שתערוך אותה, תשלח אותה עכשיו או תלחץ על ״נסה שוב״.",
   "composer.queue.sendNowHint": "שלח עכשיו — הבוט יענה עליה בתום התור",
   "composer.queue.sendNow": "שלח \"{text}\" עכשיו",
   "composer.queue.edit": "ערוך \"{text}\"",

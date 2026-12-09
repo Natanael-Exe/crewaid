@@ -274,6 +274,7 @@
   "composer.queue.stopping": "Leállítás…",
   "composer.queue.targetChanged": "A bot új lépésre váltott. A megszakításhoz nyomd meg újra a Leállítás és küldés gombot.",
   "composer.queue.interruptFailed": "Most nem sikerült megszakítani. Az üzeneted továbbra is sorban vár.",
+  "composer.queue.sendFailed": "Nem sikerült elküldeni ezt az üzenetet. A sorban marad, amíg nem szerkeszted, nem küldöd el most, vagy nem nyomod meg az Újrapróbálást.",
   "composer.queue.sendNowHint": "Küldés most — a bot a mostani kör után válaszol rá",
   "composer.queue.sendNow": "„{text}” küldése most",
   "composer.queue.edit": "„{text}” szerkesztése",

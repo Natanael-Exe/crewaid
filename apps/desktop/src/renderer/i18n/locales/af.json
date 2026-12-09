@@ -274,6 +274,7 @@
   "composer.queue.stopping": "Besig om te stop…",
   "composer.queue.targetChanged": "Die bot het na 'n nuwe stap oorgegaan. Druk weer Stop en stuur om dit te onderbreek.",
   "composer.queue.interruptFailed": "Kon nie nou onderbreek nie. Jou boodskap is steeds in die tou.",
+  "composer.queue.sendFailed": "Kon nie hierdie boodskap stuur nie. Dit bly in die tou totdat jy dit wysig, dit nou stuur of op Probeer weer druk.",
   "composer.queue.sendNowHint": "Stuur nou — die bot beantwoord dit ná hierdie beurt",
   "composer.queue.sendNow": "Stuur \"{text}\" nou",
   "composer.queue.edit": "Wysig \"{text}\"",
