@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Bot } from '@crewaid/shared';
 import type { Message } from '@ag-ui/core';
-import { toTranscript } from '../src/renderer/chat/uiMessage';
+import { createTranscriptProjection, toTranscript } from '../src/renderer/chat/uiMessage';
 import { Transcript } from '../src/renderer/components/Transcript';
 import { textOfPart } from '../src/renderer/state/transcriptRows';
 import { nextLocalId, readPersistedQueues } from '../src/renderer/state/messageQueue';
@@ -80,103 +80,69 @@ describe('a person’s own words are never run through the bot-speech projection
   });
 });
 
-describe('text beside a tool call is narration only when the run says something after it', () => {
-  const approvalStep = {
-    id: 'step-1',
-    role: 'assistant',
-    content: 'Here is the draft to Alex — approve it and I will send it.',
-    toolCalls: [
-      { id: 'c1', type: 'function', function: { name: 'send_email', arguments: '{"to":"alex"}' } },
-    ],
-  } as Message;
-
-  it('keeps it as the reply when the run parked on that step', () => {
-    const html = render(toTranscript([approvalStep], SELF, false));
-    expect(html).toContain('approve it and I will send it');
-    expect(html).not.toContain('data-work-note');
-  });
-
-  it('treats it as narration while the run is still working', () => {
-    const raw: Message[] = [
-      { id: 'u1', role: 'user', content: 'Draft the note to Alex and send it.' },
-      {
-        id: 'step-0',
-        role: 'assistant',
-        content: 'I’ll draft the note to Alex first.',
-        toolCalls: [{ id: 'c0', type: 'function', function: { name: 'fs_read', arguments: '{}' } }],
-      } as Message,
-      { id: 'r0', role: 'tool', toolCallId: 'c0', content: 'ok' } as Message,
-      approvalStep,
-    ];
-    const html = render(toTranscript(raw, SELF, true));
-    expect(html).toContain('I’ll draft the note to Alex first.');
-    expect(html).not.toContain('approve it and I will send it');
-  });
-
-  it('keeps the last text-bearing step of a finished run as speech', () => {
-    const raw: Message[] = [
-      { id: 'u1', role: 'user', content: 'Check the board, then the files.' },
-      {
-        id: 'step-1',
-        role: 'assistant',
-        content: 'Checking the board first.',
-        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'board_read', arguments: '{}' } }],
-      } as Message,
-      { id: 'r1', role: 'tool', toolCallId: 'c1', content: 'ok' } as Message,
-      {
-        id: 'step-2',
-        role: 'assistant',
-        content: 'Board read; moving on to the files.',
-        toolCalls: [{ id: 'c2', type: 'function', function: { name: 'fs_glob', arguments: '{}' } }],
-      } as Message,
-      { id: 'r2', role: 'tool', toolCallId: 'c2', content: 'ok' } as Message,
-      {
-        id: 'step-3',
-        role: 'assistant',
-        content: 'The board is clear; I stopped at the turn limit before the files.',
-        toolCalls: [{ id: 'c3', type: 'function', function: { name: 'fs_read', arguments: '{}' } }],
-      } as Message,
-      { id: 'r3', role: 'tool', toolCallId: 'c3', content: 'ok' } as Message,
-    ];
-    const html = render(toTranscript(raw, SELF, false));
-    expect(html).toContain('I stopped at the turn limit');
-    expect(html).not.toContain('moving on to the files');
-  });
-});
-
-describe('the opening line of an exchange is speech, not narration', () => {
-  const opener = (content: string): Message[] => [
-    { id: 'u1', role: 'user', content: 'Can I use another kit with this plan?' },
+describe('what a bot says stays in the chat, whatever it does next', () => {
+  const step = (n: number, text: string): Message[] => [
     {
-      id: 'step-1',
+      id: `step-${n}`,
       role: 'assistant',
-      content,
-      toolCalls: [{ id: 'c1', type: 'function', function: { name: 'web_search', arguments: '{}' } }],
+      content: text,
+      toolCalls: [{ id: `c${n}`, type: 'function', function: { name: 'fs_read', arguments: '{}' } }],
     } as Message,
-    { id: 'r1', role: 'tool', toolCallId: 'c1', content: 'ok' } as Message,
-    { id: 'final', role: 'assistant', content: 'Not automatically — ask support first.' } as Message,
+    { id: `r${n}`, role: 'tool', toolCallId: `c${n}`, content: 'ok' } as Message,
   ];
-
-  it('shows a short first line as its own bubble before the answer', () => {
-    const html = render(
-      toTranscript(opener('I’ll check whether the plan can move to another kit.'), SELF, false),
+  // Well past one line: a long message is still a message.
+  const LONG = Array.from({ length: 80 }, (_, n) => `finding${n}`).join(' ');
+  const run: Message[] = [
+    { id: 'u1', role: 'user', content: 'Run the daily check.' },
+    ...step(1, 'Daily run started.'),
+    ...step(2, 'Picking up on Customer.io.'),
+    ...step(3, LONG),
+    { id: 'final', role: 'assistant', content: 'All done.' } as Message,
+  ];
+  const spoken = (rows: ReturnType<typeof toTranscript>) =>
+    rows.flatMap((row) =>
+      row.author === 'BOT'
+        ? row.parts.filter((part) => part.type === 'text').map((part) => textOfPart(part).trim())
+        : [],
     );
-    expect(html).toContain('I’ll check whether the plan can move to another kit.');
-    expect(html).toContain('Not automatically');
-    expect(html.match(/data-message-bubble="bot"/g)).toHaveLength(2);
+  const SAID = ['Daily run started.', 'Picking up on Customer.io.', LONG, 'All done.'];
+
+  it('never takes a message back as the run goes on', () => {
+    const project = createTranscriptProjection(SELF);
+    let before: string[] = [];
+    for (let shown = 1; shown <= run.length; shown += 1) {
+      const now = spoken(project(run.slice(0, shown), true));
+      expect(now.slice(0, before.length)).toEqual(before);
+      before = now;
+    }
+    expect(before).toEqual(SAID);
+    expect(spoken(project(run, false))).toEqual(SAID);
   });
 
-  it('shows it while the run is still working, so the person hears back at once', () => {
-    const raw = opener('I’ll check whether the plan can move to another kit.').slice(0, 2);
-    const html = render(toTranscript(raw, SELF, true));
-    expect(html).toContain('I’ll check whether the plan can move to another kit.');
+  it('keeps a message when the step that wrote it goes on to use a tool', () => {
+    const project = createTranscriptProjection(SELF);
+    const writing = [...run.slice(0, 3), { ...run[3], toolCalls: undefined } as Message];
+    const calling = run.slice(0, 4);
+    const said = ['Daily run started.', 'Picking up on Customer.io.'];
+    expect(spoken(project(writing, true))).toEqual(said);
+    expect(spoken(project(calling, true))).toEqual(said);
   });
 
-  it('still folds a long pre-tool paragraph away as working narration', () => {
-    const long = `Let me start by looking at the plan. ${'I will go through every detail carefully. '.repeat(10)}`;
-    const html = render(toTranscript(opener(long), SELF, false));
-    expect(html).not.toContain('I will go through every detail carefully.');
+  it('still keeps thinking and tool use out of the chat', () => {
+    const html = render(
+      toTranscript(
+        [
+          run[0]!,
+          { id: 'think', role: 'reasoning', content: 'Weighing which page to open.' } as Message,
+          ...step(1, 'Daily run started.'),
+        ],
+        SELF,
+        false,
+      ),
+    );
     expect(html.match(/data-message-bubble="bot"/g)).toHaveLength(1);
+    expect(html).not.toContain('Weighing which page to open.');
+    expect(html).not.toContain('fs_read');
   });
 });
 

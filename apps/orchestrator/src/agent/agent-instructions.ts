@@ -40,8 +40,7 @@ import { MACHINE_HOME } from './workspace-paths.js';
  * about to be checked, specific to the request, tells the person their
  * message was understood while the work runs. It must be specific — a stock
  * "On it!" says nothing — and it must be the only one: play-by-play is still
- * narration. The desktop shows this first line as its own bubble and folds
- * later pre-tool text into the work log.
+ * narration, and the desktop shows every line of it as a message.
  *
  * Why the reply's shape is spelled out
  *

@@ -1,51 +1,34 @@
 /**
- * This oracle owns which of a bot's words the transcript shows as its reply,
- * and how a thread's messages fold into transcript rows. It is checked on the
+ * This oracle owns that a bot's words stay in the transcript, and how a
+ * thread's messages fold into transcript rows. It is checked on the
  * rows that `toTranscript` and the projector `ChatThread` keeps
  * (`createTranscriptProjection(botId)`) return, and owns both in
  * `src/renderer/chat/uiMessage.ts`.
  *
  * ```ts
- * toTranscript([you, bot('Checking.', call), result, bot('Approve the send?', call)], botId, false)
- *   // → 'Approve the send?' shown: nothing later in its request is the bot speaking
- * toTranscript([...thatRequest, notice('This turn stopped after 25 steps…')], botId, false)
- *   // → 'Approve the send?' still shown
- * toTranscript([...thatRequest, wakeup, bot('Export done.')], botId, false)
- *   // → 'Approve the send?' and 'Export done.' both shown
- * toTranscript([you, bot(first line ≤ 300 characters, call), result, bot('Done.')], botId, false)
- *   // → the first line shown
+ * toTranscript([you, bot('Checking.', call)], botId, true)
+ *   // → 'Checking.' shown, though the step that wrote it went on to a tool
+ * toTranscript([you, bot('Checking.', call), result, bot('Done.')], botId, false)
+ *   // → 'Checking.' and 'Done.' both shown
  * createTranscriptProjection(botId)(messages, generating, approvals, streamingTrigger) // → the rows a fresh projection returns
  * ```
  *
- * Text a bot writes beside a tool call is usually narration ("Checking the
- * board…"), folded into the working notes once the bot says something after
- * it. So why is the same text the reply when the next thing on screen is a
- * limit notice, or a run that a wakeup started? Neither is this bot going on
- * with the request the text belongs to: the notice is Crewaid's sentence,
- * written after the run stopped, and the wakeup run answers something else.
+ * A request is everything from a trigger (a person's message, a peer bot's
+ * message, or a hidden `[System Event]` wakeup) to the next one; a limit
+ * continuation adds no row, so it stays in the request it continues, and a
+ * notice (a SYSTEM row, which the server sends as `role: 'assistant'`)
+ * starts none.
  *
- * Three parts decide what is shown. The request: everything from a trigger (a
- * person's message, a peer bot's message, or a hidden `[System Event]`
- * wakeup) to the next one; a limit continuation adds no row, so it stays in
- * the request it continues, and a notice (a SYSTEM row, which the server
- * sends as `role: 'assistant'`) starts none. The reply: the bot's text
- * beside a tool call that nothing later in its request follows with speech.
- * The opening line: the first thing the bot says in a request.
- *
- * The reply stays: for every thread, text the bot writes beside a tool call
- * is folded into the working notes only when the bot itself says something
- * later in the same request, or that request is still streaming; otherwise it
- * is shown. `uiMessage.ts` states it as narration "only when the run goes on
- * to say something after it", and "the run parked on an approval, stopped at
- * a limit … that text IS the reply". Text with no tool call is always shown.
- * The opening line: for every request, the bot's first words, when they are
- * 300 visible characters or fewer, stay shown even beside a tool call, since
- * "that sentence is the acknowledgement, and folding it away would bring the
- * dead air back". Decision by Natanael Exe (GitHub Natanael-Exe), 2026-12-08:
- * a wakeup starts a request of its own, with its own opening line, and
- * Crewaid's notices are neither the bot speaking nor a new request; today's
- * server marks each bot row with the message that started its request, and
- * the desktop starts a request where that changes.
+ * What a bot says stays: for every thread, at every point while it streams
+ * and after, all of a bot step's text is shown as its message. It used to be
+ * folded away once its step called a tool, unless nothing followed it: but
+ * no one can tell that text from a reply until the call arrives, so the
+ * chat took back messages a person had already read. Decision by Natanael
+ * Exe (GitHub Natanael-Exe), 2026-12-09: hide only thinking and tool use,
+ * never a message. Decision by the same, 2026-12-08: a wakeup starts a
+ * request of its own, and Crewaid's notices are neither the bot speaking nor
+ * a new request; today's server marks each bot row with the message that
+ * started its request, and the desktop starts a request where that changes.
  * Exactly once: every message except `[System Event]` wakeups and retired
  * continuation and budget notices appears exactly once, in thread order: as
  * its own row, as a tool result in the row of the step that called it, or as
@@ -90,12 +73,11 @@
  * only where the desktop sees that request start, so a wakeup's run in that
  * moment is not checked. A row with no
  * timestamp keeps the time it was first seen, so reused and fresh renders
- * are compared without those rows' times. A bot step's text is one string:
- * between separate text parts the 300-character cutoff counts one space.
+ * are compared without those rows' times. A bot step's text is one string.
  * Visible text is plain numbered words, with a reasoning tag only in front:
  * what counts as visible is the public-speech oracle's. Tool call ids are
- * unique, approvals' bindings are never read, and how notes and reasoning
- * render is the renderer's.
+ * unique, approvals' bindings are never read, and how reasoning renders is
+ * the renderer's.
  */
 import fc from 'fast-check';
 import {
@@ -115,12 +97,9 @@ import type { PendingApproval } from '../src/renderer/state/chatReducer';
 const SELF = 'clx1a2b3c4d5e6f7g8h9i0j1';
 const PEER = 'clx2b3c4d5e6f7g8h9i0j1k2';
 const T0 = Date.parse('2026-12-08T10:00:00.000Z');
-/** The opening line's bound, as the developer approved it. */
-const OPENING_LINE = 300;
 
 const LAW = {
-  reply: 'The reply stays',
-  opening: 'The opening line',
+  said: 'What a bot says stays',
   once: 'Exactly once',
   reused: 'Reused matches fresh',
   kept: 'Unchanged rows are kept',
@@ -130,14 +109,13 @@ const LAW = {
 
 // ── Histories ────────────────────────────────────────────────────────────────
 //
-// Every kind below is a label the model can read. Visible text comes in the
-// lengths the laws turn on: short, exactly at the opening line's bound, one
-// past it, and long; the kinds with nothing visible are empty, blank, and a
-// reasoning tag alone.
+// Every kind below is a label the model can read. Visible text is short or
+// long; the kinds with nothing visible are empty, blank, and a reasoning tag
+// alone.
 
 // `absent` is a step with no content field at all, as the AG-UI client builds a
 // step that only calls tools.
-const TEXTS = ['none', 'absent', 'blank', 'hiddenOnly', 'short', 'at300', 'at301', 'long'] as const;
+const TEXTS = ['none', 'absent', 'blank', 'hiddenOnly', 'short', 'long'] as const;
 type TextKind = (typeof TEXTS)[number];
 const ARRIVALS = ['next', 'end', 'never'] as const;
 type Arrival = (typeof ARRIVALS)[number];
@@ -322,8 +300,6 @@ const VISIBLE: Readonly<Record<TextKind, number>> = {
   blank: 0,
   hiddenOnly: 0,
   short: 40,
-  at300: OPENING_LINE,
-  at301: OPENING_LINE + 1,
   long: 460,
 };
 function textOf(step: BotStep, salt: string): string {
@@ -601,9 +577,8 @@ function resolve(history: History): Plan {
 interface ShownExpectation {
   readonly id: string;
   readonly content: string;
-  /** `unseen`: the text has nothing visible, so it may be shown, folded, or absent. */
-  readonly want: 'speech' | 'note' | 'unseen';
-  readonly law: string;
+  /** `unseen`: the text has nothing visible, so it may be shown or absent. */
+  readonly want: 'speech' | 'unseen';
 }
 interface Expected {
   readonly rows: ReadonlyArray<{ readonly id: string; readonly folded: readonly string[] }>;
@@ -624,11 +599,8 @@ function botsOf(plan: Pick<Plan, 'entries'>, request: number) {
  * for the next bot step of its own request; any other visible message, or a
  * new request, leaves the waiting reasoning as rows of its own.
  *
- * What is shown follows The reply stays and The opening line, per request:
- * text with no tool call is speech; the request's first speaking step is
- * speech when it is short enough; any other step with a tool call is a note
- * exactly when a later step of its request speaks or the request is the one
- * still streaming.
+ * What is shown follows What a bot says stays: every bot step's text, as
+ * speech.
  */
 function model(plan: Plan): Expected {
   const rows: Array<{ id: string; folded: string[] }> = [];
@@ -668,28 +640,17 @@ function model(plan: Plan): Expected {
   }
   flush();
 
-  const shown: ShownExpectation[] = [];
-  plan.requests.forEach((_, r) => {
-    const { bots, speaking } = botsOf(plan, r);
-    const streaming = plan.generating && r === plan.requests.length - 1;
-    for (const bot of bots) {
-      const base = { id: bot.id, content: bot.content };
-      if (bot.visible === 0) {
-        shown.push({ ...base, want: 'unseen', law: LAW.reply });
-        continue;
-      }
-      if (bot.calls.length === 0) {
-        shown.push({ ...base, want: 'speech', law: LAW.reply });
-        continue;
-      }
-      if (bot === speaking[0] && bot.visible <= OPENING_LINE) {
-        shown.push({ ...base, want: 'speech', law: LAW.opening });
-        continue;
-      }
-      const saysLater = speaking.some((other) => bots.indexOf(other) > bots.indexOf(bot));
-      shown.push({ ...base, want: saysLater || streaming ? 'note' : 'speech', law: LAW.reply });
-    }
-  });
+  const shown = plan.entries.flatMap((entry): ShownExpectation[] =>
+    entry.role === 'bot'
+      ? [
+          {
+            id: entry.id,
+            content: entry.content,
+            want: entry.visible === 0 ? 'unseen' : 'speech',
+          },
+        ]
+      : [],
+  );
   const lastRow = plan.entries.find((entry) => entry.id === rows.at(-1)?.id);
   const live =
     plan.generating &&
@@ -709,14 +670,11 @@ const STATE = {
   replyThenNotice: 'reply, then a notice',
   replyThenTopic: 'reply, then a new topic',
   replyThenWakeup: 'reply, then a wakeup run speaks',
-  narration: 'narration, then speech',
+  saysMore: 'a message beside a tool call, then speech',
   streaming: 'reply still streaming',
-  opener300: 'opening line of 300',
-  opener301: 'opening line of 301',
-  wakeupOpener: 'opening line of a wakeup request',
   wakeupSent: 'a wakeup row an older server sends',
-  paddedOpener: 'padded opening line',
-  taggedOpener: 'opening line behind a reasoning tag',
+  padded: 'padded text',
+  tagged: 'text behind a reasoning tag',
   reasoningFolds: 'reasoning folds into its step',
   reasoningAlone: 'reasoning with no step after it',
   reasoningNotice: 'reasoning before a notice',
@@ -752,21 +710,10 @@ function statesOf(plan: Omit<Plan, 'states'>, history: History): string[] {
     const nextSpeaks = botsOf(plan, r + 1).speaking.length > 0;
     for (const bot of bots) {
       if (bot.calls.length === 0 || bot.visible === 0) continue;
-      const opener = bot === speaking[0];
-      const saysLater = speaking.some((other) => bots.indexOf(other) > bots.indexOf(bot));
-      if (opener && saysLater && bot.step !== null) {
-        if (bot.visible === OPENING_LINE) states.add(STATE.opener300);
-        if (bot.visible === OPENING_LINE + 1) states.add(STATE.opener301);
-        if (bot.visible <= OPENING_LINE) {
-          if (request.trigger === 'wakeup' || request.trigger === 'wakeupParts')
-            states.add(STATE.wakeupOpener);
-          if (bot.step.pad) states.add(STATE.paddedOpener);
-          if (bot.step.tagged) states.add(STATE.taggedOpener);
-        }
-      }
-      if (opener && bot.visible <= OPENING_LINE) continue;
-      if (saysLater) {
-        states.add(STATE.narration);
+      if (bot.step?.pad === true) states.add(STATE.padded);
+      if (bot.step?.tagged === true) states.add(STATE.tagged);
+      if (speaking.some((other) => bots.indexOf(other) > bots.indexOf(bot))) {
+        states.add(STATE.saysMore);
         continue;
       }
       if (streaming) {
@@ -898,16 +845,11 @@ const CONSTRUCTED: Readonly<Record<string, History>> = {
     req('you', bot('short')),
   ]),
   [STATE.replyThenWakeup]: thread(parked(), [req('wakeup', bot('short'))]),
-  [STATE.narration]: thread(req('you', bot('short', 1), bot('short', 1), bot('short'))),
+  [STATE.saysMore]: thread(req('you', bot('short', 1), bot('short', 1), bot('short'))),
   [STATE.streaming]: thread(parked(), [], { generating: true }),
-  [STATE.opener300]: thread(req('you', bot('at300', 1), bot('short'))),
-  [STATE.opener301]: thread(req('you', bot('at301', 1), bot('short'))),
-  [STATE.wakeupOpener]: thread(req('you', bot('short')), [
-    req('wakeup', bot('short', 1), bot('short')),
-  ]),
   [STATE.wakeupSent]: thread(parked(), [req('wakeup', bot('short', 1), bot('short'))], fromOlder),
-  [STATE.paddedOpener]: thread(req('you', bot('short', 1, { pad: true }), bot('short'))),
-  [STATE.taggedOpener]: thread(req('you', bot('short', 1, { tagged: true }), bot('short'))),
+  [STATE.padded]: thread(req('you', bot('short', 1, { pad: true }), bot('short'))),
+  [STATE.tagged]: thread(req('you', bot('short', 1, { tagged: true }), bot('short'))),
   [STATE.reasoningFolds]: thread(req('you', thinking, bot('short')), [], fromOlder),
   [STATE.reasoningAlone]: thread(req('you', bot('short'), thinking), [], fromOlder),
   [STATE.reasoningNotice]: thread(
@@ -978,12 +920,15 @@ const histories = (
 });
 
 // Fixed histories: threads that pin one decision each, where a draw rarely lands.
-const REPLY_FIXED = [
+const SAID_FIXED = [
   {
     name: 'a reply, then a step with nothing visible',
     history: thread(req('you', bot('short'), bot('long', 1), bot('hiddenOnly'))),
   },
-  { name: 'narration opens the page', history: thread(req('none', bot('long', 1), bot('short'))) },
+  {
+    name: 'a page that opens mid-request',
+    history: thread(req('none', bot('long', 1), bot('short'))),
+  },
   {
     name: 'a reply with no tool call, then more from the bot',
     history: thread(req('you', bot('short'), bot('long'), bot('short'))),
@@ -1005,16 +950,6 @@ const REPLY_FIXED = [
     history: thread(parked(), [req('wakeup', bot('short'))], { generating: true, server: 'older' }),
   },
 ];
-const OPENING_FIXED = [
-  {
-    name: 'opening line of your second request',
-    history: thread(req('you', bot('short')), [req('you', bot('short', 1), bot('short'))]),
-  },
-  {
-    name: 'opening line of a page that opens mid-request',
-    history: thread(req('none', bot('short', 1), bot('short'))),
-  },
-];
 const KEPT_FIXED = [
   {
     // The notice takes the live flag first, so only the exchange closing changes.
@@ -1033,15 +968,14 @@ const NO_THROW_FIXED = [
 //
 // The driver projects copies of the plan's messages, so an in-place edit
 // never reaches the plan. It records, per row, what the laws look at: the
-// row's id, the messages folded into it, and the text shown as speech and
-// as notes. The replay records whole rows, reused beside fresh.
+// row's id, the messages folded into it, and the text shown as speech. The
+// replay records whole rows, reused beside fresh.
 
 interface RowView {
   readonly id: string;
   readonly author: string;
   readonly folded: readonly string[];
   readonly speech: readonly string[];
-  readonly notes: readonly string[];
   readonly live: boolean;
 }
 type Projected = ReturnType<typeof toTranscript>;
@@ -1055,7 +989,6 @@ function view(rows: Projected): RowView[] {
     author: row.author,
     folded: row.foldedMessageIds ?? [],
     speech: texts(row, 'text'),
-    notes: texts(row, 'work-note'),
     live: row.live === true,
   }));
 }
@@ -1070,6 +1003,28 @@ function observeRows(plan: Plan, observe: (checkpoint: string, value: unknown) =
     observe(
       'rows',
       view(toTranscript(copies(plan), SELF, plan.generating, plan.runTriggers.at(-1))),
+    );
+  } catch (error) {
+    observe('threw', thrown(error));
+  }
+}
+
+/** The rows after each message arrives, the thread still generating until its last. */
+function observeArrivals(plan: Plan, observe: (checkpoint: string, value: unknown) => void): void {
+  try {
+    const messages = copies(plan);
+    const entries = sent(plan);
+    observe(
+      'arrivals',
+      messages.map((_, i) => {
+        const more = i < messages.length - 1;
+        const request = more ? entries[i]?.request : undefined;
+        const streaming =
+          request === undefined ? plan.runTriggers.at(-1) : plan.runTriggers[request];
+        return view(
+          toTranscript(messages.slice(0, i + 1), SELF, more || plan.generating, streaming),
+        );
+      }),
     );
   } catch (error) {
     observe('threw', thrown(error));
@@ -1192,50 +1147,29 @@ const find = (trace: ReadonlyArray<Observation>, checkpoint: string) =>
   trace.find((observation) => observation.checkpoint === checkpoint)?.value;
 const rowsIn = (trace: ReadonlyArray<Observation>) => find(trace, 'rows') as RowView[] | undefined;
 
-/** Compares each bot step's text with what its law owes: shown, folded, or (nothing visible) any. */
-function checkShown(law: string) {
-  return (_plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict => {
-    const rows = rowsIn(trace);
-    if (rows === undefined)
-      return violation('rows', `the projection threw: ${String(find(trace, 'threw'))}`, law);
-    for (const want of expected.shown) {
-      if (want.law !== law) continue;
-      const row = rows.find((candidate) => candidate.id === want.id);
-      const actual = { speech: row?.speech ?? [], notes: row?.notes ?? [] };
-      if (want.want === 'unseen') {
-        const allowed = [
-          { speech: [], notes: [] },
-          { speech: [want.content], notes: [] },
-          { speech: [], notes: [want.content] },
-        ];
-        if (allowed.some((option) => differs('', law, actual, option) === undefined)) continue;
-        return violation(
-          `text of ${want.id}`,
-          'text with nothing visible turned into something else',
-          law,
-          {
-            actual,
-            expected: allowed,
-          },
-        );
-      }
-      const owed =
-        want.want === 'speech'
-          ? { speech: [want.content], notes: [] }
-          : { speech: [], notes: [want.content] };
+/** Every bot step's text is shown from the moment it arrives, or has nothing to show. */
+function checkSaid(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+  const arrivals = find(trace, 'arrivals') as RowView[][] | undefined;
+  if (arrivals === undefined)
+    return violation('arrivals', `the projection threw: ${String(find(trace, 'threw'))}`, LAW.said);
+  const order = sent(plan).map((entry) => entry.id);
+  for (const want of expected.shown) {
+    const arrived = order.indexOf(want.id);
+    if (arrived === -1) continue;
+    for (let i = arrived; i < arrivals.length; i += 1) {
+      const speech = arrivals[i]?.find((row) => row.id === want.id)?.speech ?? [];
+      if (want.want === 'unseen' && speech.length === 0) continue;
       const verdict = differs(
-        `text of ${want.id}`,
-        law,
-        actual,
-        owed,
-        want.want === 'speech'
-          ? 'the bot’s text is folded into the notes instead of shown'
-          : 'narration is shown as the reply',
+        `text of ${want.id} after message ${i + 1}`,
+        LAW.said,
+        speech,
+        [want.content],
+        'the bot’s text is not shown as its message',
       );
       if (verdict !== undefined) return verdict;
     }
-    return pass;
-  };
+  }
+  return pass;
 }
 
 function checkOnce(_plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
@@ -1357,42 +1291,29 @@ const replaced = (trace: ReadonlyArray<Observation>, checkpoint: string, value: 
   trace.map((observation) =>
     observation.checkpoint === checkpoint ? { checkpoint, value } : observation,
   );
-/** Moves one bot row's shown text into its notes. */
-function foldRow(
-  trace: ReadonlyArray<Observation>,
-  pick: (rows: RowView[]) => RowView | undefined,
-) {
-  const rows = rowsIn(trace);
-  const target = rows === undefined ? undefined : pick(rows);
-  if (rows === undefined || target === undefined) return undefined;
-  return replaced(
-    trace,
-    'rows',
-    rows.map((row) =>
-      row === target ? { ...row, speech: [], notes: [...row.notes, ...row.speech] } : row,
-    ),
-  );
+/** Hides the text of the first bot row that shows some, in the thread's last rows. */
+function hideLast(trace: ReadonlyArray<Observation>) {
+  const arrivals = find(trace, 'arrivals') as RowView[][] | undefined;
+  const rows = arrivals?.at(-1);
+  const target = rows?.find((row) => row.speech.length > 0 && row.author === 'BOT');
+  if (arrivals === undefined || rows === undefined || target === undefined) return undefined;
+  return replaced(trace, 'arrivals', [
+    ...arrivals.slice(0, -1),
+    rows.map((row) => (row === target ? { ...row, speech: [] } : row)),
+  ]);
 }
 
-const REPLY_STATES = [
+const SAID_STATES = [
   STATE.replyThenYou,
   STATE.replyThenPeer,
   STATE.replyThenNotice,
   STATE.replyThenTopic,
   STATE.replyThenWakeup,
   STATE.wakeupSent,
-  STATE.narration,
+  STATE.saysMore,
   STATE.streaming,
-  // One character past the opening line's bound, the reply law decides it.
-  STATE.opener301,
-];
-const OPENING_STATES = [
-  STATE.opener300,
-  STATE.opener301,
-  STATE.wakeupOpener,
-  STATE.wakeupSent,
-  STATE.paddedOpener,
-  STATE.taggedOpener,
+  STATE.padded,
+  STATE.tagged,
 ];
 const ONCE_STATES = [
   STATE.reasoningFolds,
@@ -1422,14 +1343,15 @@ const KEPT_STATES = [
 const LIVE_STATES = [STATE.liveStep, STATE.liveReasoning, STATE.noticeLast, STATE.earlierLast];
 const NO_THROW_STATES = [STATE.badArgs, STATE.noMeta, STATE.noStamp];
 const DECISION =
-  'Decision by Natanael Exe (GitHub Natanael-Exe), 2026-12-08: a wakeup starts a request of its own, with its own opening line, and Crewaid’s notices are neither the bot speaking nor a new request. Today’s server marks each bot row with the message that started its request, and the desktop starts a request where that changes.';
+  'Decision by Natanael Exe (GitHub Natanael-Exe), 2026-12-08: a wakeup starts a request of its own, and Crewaid’s notices are neither the bot speaking nor a new request. Today’s server marks each bot row with the message that started its request, and the desktop starts a request where that changes.';
 
 oracleProperty({
-  id: 'transcript-reply/the-reply-stays',
+  id: 'transcript-reply/what-a-bot-says-stays',
   law: {
     statement:
-      'For every thread, text the bot writes beside a tool call is folded into the working notes only when the bot itself says something later in the same request, or that request is still streaming; otherwise it is shown, and text with no tool call is always shown.',
-    authority: `uiMessage.ts preToolNarration doc ("only when the run goes on to say something after it"; "the run parked on an approval, stopped at a limit … that text IS the reply"). ${DECISION}`,
+      'For every thread, at every point while it arrives and after, all of a bot step’s text is shown as its message, whatever the bot does or says next; text with nothing visible may be left out.',
+    authority:
+      'uiMessage.ts parts ("Everything a bot writes is shown as its message, including the text beside a tool call"). Decision by Natanael Exe (GitHub Natanael-Exe), 2026-12-09: hide only thinking and tool use, never a bot’s message.',
     limits:
       'Today’s server sends no wakeup row and marks where a request starts with each bot row’s trigger; a streamed step carries the trigger its run announced, as the desktop stamps it. Visible text is plain words with a reasoning tag only in front; what counts as visible is the public-speech oracle’s.',
   },
@@ -1437,51 +1359,18 @@ oracleProperty({
     'src/renderer/chat/uiMessage.ts#createTranscriptProjection',
     'src/renderer/chat/uiMessage.ts#toTranscript',
   ],
-  histories: histories(REPLY_STATES, 100, REPLY_FIXED),
+  histories: histories(SAID_STATES, 100, SAID_FIXED),
   resolve,
   model,
   reached: (plan) => plan.states,
-  driver: observeRows,
-  check: checkShown(LAW.reply),
+  driver: observeArrivals,
+  check: checkSaid,
   calibrations: [
     {
-      name: 'the reply is folded away',
-      law: LAW.reply,
-      history: { constructed: STATE.replyThenYou },
-      corrupt: (trace) =>
-        foldRow(trace, (rows) =>
-          rows.findLast((row) => row.speech.length > 0 && row.author === 'BOT'),
-        ),
-    },
-  ],
-});
-
-oracleProperty({
-  id: 'transcript-reply/the-opening-line',
-  law: {
-    statement:
-      'For every request, the bot’s first words, when they are 300 visible characters or fewer, stay shown even beside a tool call.',
-    authority: `uiMessage.ts preToolNarration doc ("that sentence is the acknowledgement, and folding it away would bring the dead air back"; "Only a short first line qualifies"). ${DECISION}`,
-    limits:
-      'A bot step’s text is one string; between separate text parts the cutoff counts one space. Today’s server sends no wakeup row and marks where a request starts with each bot row’s trigger; a streamed step carries the trigger its run announced, as the desktop stamps it.',
-  },
-  owns: [
-    'src/renderer/chat/uiMessage.ts#createTranscriptProjection',
-    'src/renderer/chat/uiMessage.ts#toTranscript',
-  ],
-  histories: histories(OPENING_STATES, 100, OPENING_FIXED),
-  resolve,
-  model,
-  reached: (plan) => plan.states,
-  driver: observeRows,
-  check: checkShown(LAW.opening),
-  calibrations: [
-    {
-      name: 'the opening line is folded away',
-      law: LAW.opening,
-      history: { constructed: STATE.opener300 },
-      corrupt: (trace) =>
-        foldRow(trace, (rows) => rows.find((row) => row.speech.length > 0 && row.author === 'BOT')),
+      name: 'a message is taken back once the bot says more',
+      law: LAW.said,
+      history: { constructed: STATE.saysMore },
+      corrupt: hideLast,
     },
   ],
 });
@@ -1520,7 +1409,7 @@ oracleProperty({
           ? undefined
           : replaced(trace, 'rows', [
               ...rows,
-              { id, author: 'BOT', folded: [], speech: [], notes: [], live: false },
+              { id, author: 'BOT', folded: [], speech: [], live: false },
             ]);
       },
     },

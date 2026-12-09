@@ -54,7 +54,7 @@ function msg(over: Partial<TranscriptMessage>): TranscriptMessage {
 }
 
 describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and send', () => {
-  it('folds pre-tool assistant narration out of speech bubbles', () => {
+  it('shows everything the bot said as messages, with or without its work', () => {
     const raw: Message[] = [
       { id: 'u1', role: 'user', content: 'Is the audit ready?' },
       {
@@ -97,8 +97,8 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
     );
     expect(calm).toContain('The audit is ready for Gate 1.');
     expect(calm).toContain('I’ll check the audit file.');
-    expect(calm).not.toContain('Let me check the second audit file too.');
-    expect(calm.match(/data-message-bubble="bot"/g)).toHaveLength(2);
+    expect(calm).toContain('Let me check the second audit file too.');
+    expect(calm.match(/data-message-bubble="bot"/g)).toHaveLength(3);
 
     const verbose = renderToStaticMarkup(
       <Transcript
@@ -116,16 +116,15 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
         onRetryPending={() => {}}
       />,
     );
-    expect(verbose).toContain('data-work-note');
     expect(verbose).toContain('Let me check the second audit file too.');
-    expect(verbose.match(/data-message-bubble="bot"/g)).toHaveLength(2);
+    expect(verbose.match(/data-message-bubble="bot"/g)).toHaveLength(3);
   });
 
   it('derives trusted live status labels from active tools rather than pre-tool prose', () => {
     const live = msg({
       live: true,
       parts: [
-        { type: 'work-note', text: 'I am about to inspect the board and some files...' },
+        { type: 'text', text: 'I am about to inspect the board and some files...' },
         {
           type: 'tool-activity',
           calls: [
