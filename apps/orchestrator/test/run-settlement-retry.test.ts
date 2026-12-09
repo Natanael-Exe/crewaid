@@ -31,12 +31,13 @@ const trigger: ProducedTrigger = {
   hopCount: 0,
 };
 
-function harness(latestRunId: string) {
+function harness(latestRunId: string, runs = { all: 1, failed: 1 }) {
   const started: string[] = [];
   const notices: string[] = [];
   const prisma = {
     agentTurn: {
-      count: async () => 1,
+      count: async ({ where }: { where: { status?: string } }) =>
+        where.status === 'failed' ? runs.failed : runs.all,
       findFirst: async () => ({ id: latestRunId }),
     },
     workflowChainState: { findFirst: async () => null },
@@ -92,6 +93,23 @@ describe('the retry between runs', () => {
       'turn.retry.scheduled',
       expect.objectContaining({ code: 'RATE_LIMITED', attempt: 1, delayMs: expect.any(Number) }),
     );
+  });
+
+  it('waits as for a first failure after runs that only carried on past a ceiling', async () => {
+    vi.useFakeTimers();
+    // Two continuations past the step ceiling, then the run that failed.
+    const h = harness('run_failed', { all: 3, failed: 1 });
+    const retried = h.retry('RATE_LIMITED');
+    await vi.advanceTimersByTimeAsync(6_000);
+    await expect(retried).resolves.toBe(true);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'turn.retry.scheduled',
+      expect.objectContaining({ attempt: 3, delayMs: expect.any(Number) }),
+    );
+    const scheduled = vi
+      .mocked(h.logger.info)
+      .mock.calls.find(([event]) => event === 'turn.retry.scheduled')?.[1];
+    expect(scheduled?.['delayMs']).toBeLessThanOrEqual(6_000);
   });
 
   it('gives way to a run the person started while it waited', async () => {

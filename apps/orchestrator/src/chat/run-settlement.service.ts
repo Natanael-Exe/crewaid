@@ -506,6 +506,17 @@ export class RunSettlementService {
     });
   }
 
+  /** The failed runs among them, the one settling now included. */
+  private async failedRunsForTrigger(
+    lease: RunLease,
+    bot: TurnBot,
+    triggerMessageId: string,
+  ): Promise<number> {
+    return this.prisma.agentTurn.count({
+      where: { triggerMessageId, botId: bot.id, status: 'failed', bot: { userId: lease.userId } },
+    });
+  }
+
   /**
    * Retries a transient provider failure using the same trigger run budget so
    * a persistent fault cannot loop indefinitely.
@@ -530,8 +541,12 @@ export class RunSettlementService {
       return false;
     }
     // The run already retried this call inside itself, so the provider has been
-    // failing for a while; starting again at once would only fail again.
-    const delayMs = runRetryDelayMs(used + 1);
+    // failing for a while; starting again at once would only fail again. The
+    // wait grows with this trigger's failures only: a run that carried on past
+    // a step ceiling shares the budget above, but nothing failed in it.
+    const delayMs = runRetryDelayMs(
+      await this.failedRunsForTrigger(lease, bot, trigger.triggerMessageId),
+    );
     await this.postSystemMessage(bot.id, retryOperatorCopy());
     logger.info('turn.retry.scheduled', {
       code: error.code,

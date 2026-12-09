@@ -2147,6 +2147,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'userId',
   },
   {
+    file: 'apps/orchestrator/src/chat/run-settlement.service.ts',
+    scope: 'RunSettlementService.failedRunsForTrigger',
+    receiver: 'prisma',
+    model: 'agentTurn',
+    operation: 'count',
+    policy: 'scoped',
+    ownershipToken: 'lease.userId',
+  },
+  {
     file: 'apps/orchestrator/src/chat/run-producer.service.ts',
     scope: 'RunProducerService.readResumedDefinitionNames',
     receiver: 'prisma',

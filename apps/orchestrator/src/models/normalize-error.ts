@@ -31,6 +31,10 @@ import { ModelSetupError } from './model-setup-error.js';
 /**
  * Heuristic classifiers for failures that carry only a message.
  * Ordered: each returns a code or undefined; the first hit wins.
+ *
+ * A status is matched only as a whole number. The text read here includes the
+ * upstream provider's own message, which quotes token counts and request ids:
+ * "prompt is too long: 214290 tokens" is not a rate limit.
  */
 function classifyMessage(message: string): ModelErrorCode | undefined {
   const m = message.toLowerCase();
@@ -39,7 +43,7 @@ function classifyMessage(message: string): ModelErrorCode | undefined {
   }
   // "rate limit", "rate-limited", "rate_limit_exceeded", "ratelimit": the
   // upstream text OpenRouter forwards spells it every way.
-  if (/rate[\s_-]?limit/.test(m) || m.includes('too many requests') || m.includes('429')) {
+  if (/rate[\s_-]?limit/.test(m) || m.includes('too many requests') || /\b429\b/.test(m)) {
     return 'RATE_LIMITED';
   }
   if (
@@ -65,7 +69,7 @@ function classifyMessage(message: string): ModelErrorCode | undefined {
     m.includes('incorrect api key') ||
     m.includes('unauthorized') ||
     m.includes('authentication') ||
-    m.includes('401')
+    /\b401\b/.test(m)
   ) {
     return 'AUTH_FAILED';
   }
@@ -85,16 +89,14 @@ function classifyMessage(message: string): ModelErrorCode | undefined {
   // once their own retries are spent: nothing about the request was wrong, so
   // a fresh attempt can succeed. Whole-message matches, because the same
   // words inside a longer sentence can mean something else.
-  if (TRANSPORT.test(message) || DROPPED_CONNECTION.has(m.trim().replace(/[.!]+$/, ''))) {
+  if (DROPPED_TRANSPORT.test(message) || DROPPED_CONNECTION.has(m.trim().replace(/[.!]+$/, ''))) {
     return 'PROVIDER_UNAVAILABLE';
   }
   if (
     m.includes('overloaded') ||
     m.includes('unavailable') ||
     m.includes('bad gateway') ||
-    m.includes('502') ||
-    m.includes('503') ||
-    m.includes('529')
+    /\b(?:502|503|529)\b/.test(m)
   ) {
     return 'PROVIDER_UNAVAILABLE';
   }
@@ -103,7 +105,7 @@ function classifyMessage(message: string): ModelErrorCode | undefined {
     m.includes('invalid_parameter') ||
     m.includes('malformed') ||
     m.includes('unsupported') ||
-    m.includes('400')
+    /\b400\b/.test(m)
   ) {
     return 'INVALID_REQUEST';
   }
@@ -327,6 +329,9 @@ const PROVIDER_CODES: Readonly<Record<string, ModelErrorCode>> = {
   subscription_sharing_usage_limit_exceeded: 'QUOTA_EXCEEDED',
   billing_error: 'QUOTA_EXCEEDED',
   context_length_exceeded: 'CONTEXT_OVERFLOW',
+  // TanStack's own code for it (`CONTEXT_OVERFLOW_CODE`), which the OpenRouter
+  // adapter sets beside a message full of token counts.
+  context_overflow: 'CONTEXT_OVERFLOW',
   request_too_large: 'CONTEXT_OVERFLOW',
   content_filter: 'CONTENT_REFUSED',
   invalid_request_error: 'INVALID_REQUEST',
@@ -468,6 +473,15 @@ const SAYS_NOTHING: ReadonlySet<string> = new Set([
 /** Plumbing: a person can do nothing with a socket's name for a failure. */
 const TRANSPORT =
   /\b(?:ECONN[A-Z]+|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_[A-Z_]+)\b|socket hang up/;
+
+/**
+ * The transport failures a fresh attempt can survive: a connection refused,
+ * reset or cut, or a DNS answer that did not come. Not `ENOTFOUND`: a host
+ * name that does not exist is a setting to fix, and retrying it only makes
+ * the person wait for the same failure.
+ */
+const DROPPED_TRANSPORT =
+  /\b(?:ECONN(?:RESET|REFUSED|ABORTED)|EPIPE|EAI_AGAIN|UND_ERR_(?:SOCKET|CLOSED))\b|socket hang up/;
 
 /** Whole messages that mean the connection dropped, lowercased, without a trailing stop. */
 const DROPPED_CONNECTION: ReadonlySet<string> = new Set([

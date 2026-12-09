@@ -53,6 +53,30 @@ describe('a provider status in the error body', () => {
     ).toBe('AUTH_FAILED');
   });
 
+  it('does not read a status inside a longer number', () => {
+    // An upstream context overflow, as OpenRouter wraps it: the token count
+    // contains 429, which is not a status here.
+    expect(
+      normalizeRunError({
+        message: 'Provider returned error',
+        rawEvent: openRouterBody(400, 'prompt is too long: 214290 tokens > 200000 maximum'),
+      }).code,
+    ).toBe('CONTEXT_OVERFLOW');
+    expect(normalizeModelError(new Error('Invalid request req_8f4291: unknown field')).code).toBe(
+      'INVALID_REQUEST',
+    );
+  });
+
+  it('reads TanStack’s context overflow code without the text', () => {
+    expect(
+      normalizeRunError({
+        message: 'maximum context length is 200000 tokens, you requested 214290',
+        code: 'context_overflow',
+        rawEvent: { code: 400 },
+      }).code,
+    ).toBe('CONTEXT_OVERFLOW');
+  });
+
   it('lets a named provider code win over a status in the body', () => {
     expect(
       normalizeRunError({ message: 'slow down', code: 'rate_limit_error', rawEvent: { code: 500 } })
@@ -110,6 +134,11 @@ describe('a dropped connection', () => {
     const { code } = normalizeModelError(new Error(message));
     expect(code).toBe('PROVIDER_UNAVAILABLE');
     expect(isRetryableModelCode(code)).toBe(true);
+  });
+
+  it('does not retry a host name that does not exist', () => {
+    const { code } = normalizeModelError(new Error('getaddrinfo ENOTFOUND llm.example.invalid'));
+    expect(isRetryableModelCode(code)).toBe(false);
   });
 
   it('reads a connect timeout as a timeout', () => {
@@ -170,6 +199,13 @@ describe('the waits between attempts', () => {
   it('honours a provider’s retry-after, up to a bound', () => {
     expect(modelCallRetryDelayMs(1, 5_000, middle)).toBe(5_000);
     expect(modelCallRetryDelayMs(1, MODEL_CALL_MAX_RETRY_AFTER_MS + 1, middle)).toBeUndefined();
+  });
+
+  it('never waits less than the backoff for a short retry-after', () => {
+    // The OpenRouter adapter's hint on every streamed 5xx.
+    expect(modelCallRetryDelayMs(1, 500, middle)).toBe(2_000);
+    expect(modelCallRetryDelayMs(2, 500, middle)).toBe(8_000);
+    expect(modelCallRetryDelayMs(1, 500, () => 0)).toBe(1_600);
   });
 
   it('waits longer before each whole-run retry, and keeps the last wait after that', () => {

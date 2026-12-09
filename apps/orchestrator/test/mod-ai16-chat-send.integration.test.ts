@@ -34,6 +34,18 @@ import { PolicyProposalSchema } from '../src/agent/policy/proposal-store.js';
 import { ownedThread, produceOwned } from './mod-ai06-owned-harness.js';
 import { FakeProvider } from './sandbox-fakes.js';
 
+/**
+ * A transient failure is retried after a wait of seconds, inside the run and
+ * between runs. This suite checks what the retries do, not how long they
+ * wait (model-error-retry.test.ts does, on fake timers), so here a wait ends
+ * at once unless the run was stopped.
+ */
+vi.mock('../src/agent/turn-retry.js', async () => ({
+  ...(await vi.importActual<object>('../src/agent/turn-retry.js')),
+  waitUnlessAborted: (_ms: number, signal?: AbortSignal): Promise<boolean> =>
+    Promise.resolve(signal?.aborted !== true),
+}));
+
 const DATABASE_URL = process.env['DATABASE_URL'];
 
 type Frame = { readonly id: string | undefined; readonly event: Record<string, unknown> };

@@ -302,7 +302,13 @@ export class TanStackExecutionBackend implements ExecutionBackend {
                 botId: request.botId,
                 errorCode: code,
                 providerCode: error.code,
-                httpStatus: httpStatusInBody(error.rawEvent),
+                // Most adapters carry the status as the code; OpenRouter's
+                // body is the only place some of its failures say it.
+                httpStatus:
+                  httpStatusInBody(error.rawEvent) ??
+                  (error.code !== undefined && /^\d{3}$/.test(error.code)
+                    ? Number(error.code)
+                    : undefined),
                 providerDetail: providerLogDetail(error),
                 attempt,
                 retryInMs,

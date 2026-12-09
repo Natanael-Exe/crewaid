@@ -23,14 +23,16 @@ export function retryOperatorCopy(): string {
 
 /**
  * Waits before the run calls the model again after a transient failure, one
- * per retry, so each model call gets two retries. They happen inside the run, so the person sees the bot still thinking, not an
- * error: a burst of 429s or a dropped connection is usually over in seconds.
+ * per retry, so each model call gets two retries. They happen inside the run,
+ * so the person sees the bot still thinking, not an error: a burst of 429s or
+ * a dropped connection is usually over in seconds.
  */
 export const MODEL_CALL_RETRY_DELAYS_MS: readonly number[] = [2_000, 8_000];
 
 /**
  * The longest wait a provider's own `retry-after` may ask for inside the run.
- * A longer one ends the run, and the slower retry between runs takes over.
+ * A longer one ends the run. The retry between runs keeps its own schedule
+ * and does not read the provider's ask, so it may come sooner than asked.
  */
 export const MODEL_CALL_MAX_RETRY_AFTER_MS = 30_000;
 
@@ -50,6 +52,11 @@ function jittered(ms: number, random: () => number): number {
 /**
  * How long to wait before calling the model again inside the run (`attempt`
  * counts from 1), or undefined when the run should stop retrying.
+ *
+ * A provider's `retry-after` is the least wait, never the whole schedule. The
+ * OpenRouter adapter puts its SDK's first backoff step (500 ms) on every 5xx
+ * that arrives in the stream; taken as the wait, both retries would land
+ * within a second of the failure, in step with every other bot that failed.
  */
 export function modelCallRetryDelayMs(
   attempt: number,
@@ -58,10 +65,10 @@ export function modelCallRetryDelayMs(
 ): number | undefined {
   const base = MODEL_CALL_RETRY_DELAYS_MS[attempt - 1];
   if (base === undefined) return undefined;
-  if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs)) {
-    return retryAfterMs <= MODEL_CALL_MAX_RETRY_AFTER_MS ? Math.max(0, retryAfterMs) : undefined;
-  }
-  return jittered(base, random);
+  const backoff = jittered(base, random);
+  if (retryAfterMs === undefined || !Number.isFinite(retryAfterMs)) return backoff;
+  if (retryAfterMs > MODEL_CALL_MAX_RETRY_AFTER_MS) return undefined;
+  return Math.max(backoff, retryAfterMs);
 }
 
 /** How long to wait before whole-run retry number `attempt` (from 1). */

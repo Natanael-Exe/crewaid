@@ -25,6 +25,18 @@ import {
 import { ScriptedAdapter } from './mod-02-tanstack-harness.js';
 import { EventType, type StreamChunk, type TextOptions } from '@tanstack/ai';
 
+/**
+ * A transient failure is retried after a wait of seconds, inside the run and
+ * between runs. This suite checks what the retries do, not how long they
+ * wait (model-error-retry.test.ts does, on fake timers), so here a wait ends
+ * at once unless the run was stopped.
+ */
+vi.mock('../src/agent/turn-retry.js', async () => ({
+  ...(await vi.importActual<object>('../src/agent/turn-retry.js')),
+  waitUnlessAborted: (_ms: number, signal?: AbortSignal): Promise<boolean> =>
+    Promise.resolve(signal?.aborted !== true),
+}));
+
 const DATABASE_URL = process.env['DATABASE_URL'];
 
 describe.skipIf(!DATABASE_URL)('MOD-AI-06 owned approval resume end to end (real db)', () => {
