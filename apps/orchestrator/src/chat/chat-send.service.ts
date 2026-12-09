@@ -84,7 +84,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       readonly userId: string;
       readonly runId: string;
       readonly controller: AbortController;
-      /** Resolves once this producer has put its run down. */
+      /** Resolves once this producer has settled its run. */
       settled: Promise<void>;
     }
   >();
@@ -986,10 +986,9 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       failure = { error };
       outcome = await this.endOfThrownRun(lease, controller.signal.aborted);
     }
-    // Clear the producing entry before settlement so a handoff starts cleanly as a new run.
-    const mine = this.producing.get(bot.id);
-    if (mine?.runId === lease.runId) this.producing.delete(bot.id);
     if (outcome !== undefined) {
+      // Keep the Stop signal reachable during settlement and retry backoff.
+      // A new run replaces this entry, and the old producer only clears its own entry.
       await this.settlement.settle(
         lease,
         bot,
@@ -998,6 +997,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
         logger,
         (userId, nextBot, threadId, nextTrigger) =>
           this.runStored(userId, nextBot, threadId, nextTrigger),
+        controller.signal,
       );
     }
     if (failure !== undefined) throw failure.error;

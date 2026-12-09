@@ -2279,7 +2279,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/chat/run-settlement.service.ts',
-    scope: 'RunSettlementService.runsForTrigger',
+    scope: 'RunSettlementService.completedRunsForTrigger',
     receiver: 'prisma',
     model: 'agentTurn',
     operation: 'count',

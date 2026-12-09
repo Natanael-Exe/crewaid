@@ -30,6 +30,8 @@ import { tool } from '../src/agent/tool-contract.js';
 import { z } from 'zod';
 import { createDispatchLedger } from '../src/agent/policy/dispatch-ledger.js';
 import { readMaxSteps } from '../src/agent/agent-loop.config.js';
+import { waitUnlessAborted } from '../src/agent/turn-retry.js';
+import { TurnControlService } from '../src/agent/turn-control.service.js';
 import { PolicyProposalSchema } from '../src/agent/policy/proposal-store.js';
 import { ownedThread, produceOwned } from './mod-ai06-owned-harness.js';
 import { FakeProvider } from './sandbox-fakes.js';
@@ -42,8 +44,9 @@ import { FakeProvider } from './sandbox-fakes.js';
  */
 vi.mock('../src/agent/turn-retry.js', async () => ({
   ...(await vi.importActual<object>('../src/agent/turn-retry.js')),
-  waitUnlessAborted: (_ms: number, signal?: AbortSignal): Promise<boolean> =>
+  waitUnlessAborted: vi.fn((_ms: number, signal?: AbortSignal): Promise<boolean> =>
     Promise.resolve(signal?.aborted !== true),
+  ),
 }));
 
 const DATABASE_URL = process.env['DATABASE_URL'];
@@ -598,7 +601,7 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
     const spy = vi.spyOn(adapter, 'chatStream');
     try {
       for (const [detail, attempts] of [
-        ['provider timeout', 4],
+        ['provider timeout', 6],
         ['invalid api key', 1],
       ] as const) {
         spy.mockImplementation(() =>
@@ -620,6 +623,44 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
       }
     } finally {
       spy.mockImplementation(natural);
+      spy.mockRestore();
+    }
+  });
+
+  it('stops a pending whole-run retry through the bot Stop control', async () => {
+    const f = await thread();
+    const payload = body(f.threadId, { id: `u-${randomUUID()}`, content: 'hello' });
+    const retryWaiting = Promise.withResolvers<void>();
+    const finishWait = Promise.withResolvers<boolean>();
+    const immediateWait = vi.mocked(waitUnlessAborted).getMockImplementation();
+    vi.mocked(waitUnlessAborted).mockImplementation((ms, signal) => {
+      // Only the first whole-run backoff jitters between four and six seconds.
+      if (ms < 4_000 || ms > 6_000) return Promise.resolve(signal?.aborted !== true);
+      signal?.addEventListener('abort', () => finishWait.resolve(false), { once: true });
+      retryWaiting.resolve();
+      return finishWait.promise;
+    });
+    const spy = vi.spyOn(adapter, 'chatStream').mockImplementation(() =>
+      (async function* () {
+        throw new Error('provider timeout');
+      })(),
+    );
+    try {
+      await send(f.bot.id, payload).then((response) => response.text());
+      await retryWaiting.promise;
+      expect(app.get(TurnControlService).cancelTurn(owner.userId, f.bot.id)).toBe(true);
+      await vi.waitFor(() =>
+        expect(settledFor(f.threadId)).toEqual([
+          expect.objectContaining({ runId: payload.runId, outcome: 'stopped' }),
+        ]),
+      );
+      await expect(prisma.agentTurn.count({ where: { conversationId: f.threadId } })).resolves.toBe(
+        1,
+      );
+    } finally {
+      finishWait.resolve(false);
+      if (immediateWait !== undefined)
+        vi.mocked(waitUnlessAborted).mockImplementation(immediateWait);
       spy.mockRestore();
     }
   });
