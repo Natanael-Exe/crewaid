@@ -38,6 +38,7 @@ import {
   createUpdateController,
   downloadPageUrl,
   registerUpdateIpc,
+  updateCheckDialog,
   type UpdateController,
   type UpdateState,
 } from './updater.js';
@@ -304,6 +305,42 @@ async function pickLocalFolder(): Promise<PickFolderResult> {
   };
 }
 
+let checkingFromMenu = false;
+
+/**
+ * "Check for Updates…": check now and answer in a native message box,
+ * whatever the check found, "you are up to date" included.
+ *
+ * No parent window, so it is an app-wide alert rather than a sheet on one
+ * window: the app menu outlives its windows on macOS. A second click while
+ * the first box is up opens nothing more.
+ */
+async function checkForUpdatesFromMenu(): Promise<void> {
+  if (updateController === undefined || checkingFromMenu) return;
+  checkingFromMenu = true;
+  try {
+    const outcome = await updateController.checkNow();
+    const prompt = updateCheckDialog(outcome, {
+      app: app.name,
+      current: app.getVersion(),
+      labels: menuLabels(menuLocale ?? DEFAULT_LOCALE),
+    });
+    const { response } = await dialog.showMessageBox({
+      type: outcome.status === 'failed' ? 'warning' : 'info',
+      title: app.name,
+      message: prompt.message,
+      ...(prompt.detail === '' ? {} : { detail: prompt.detail }),
+      buttons: [...prompt.buttons],
+      defaultId: 0,
+      cancelId: prompt.buttons.length - 1,
+      noLink: true,
+    });
+    if (response === prompt.installButton) await updateController.install();
+  } finally {
+    checkingFromMenu = false;
+  }
+}
+
 /** Every window, like the auth status: an update is a fact about the machine. */
 function broadcastUpdateState(state: UpdateState): void {
   for (const window of rendererWindows) {
@@ -542,6 +579,17 @@ function installApplicationMenu(): void {
         onNewBot: promptNewBot,
         onNewWindow: () => {
           createMainWindow();
+        },
+        // The same condition the timer starts on: an unpackaged build has
+        // no feed, so its menu shows the item greyed rather than a dialog
+        // that could only say the check failed.
+        canCheckForUpdates: app.isPackaged,
+        onCheckForUpdates: () => {
+          void checkForUpdatesFromMenu().catch((error: unknown) =>
+            console.warn(
+              `[crewaid:update] ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
         },
       }),
     ),

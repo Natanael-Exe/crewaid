@@ -134,6 +134,14 @@
   color: var(--room-muted);
   font-size: var(--text-footnote);
 }
+/* The update offer: the same frosted pill as Search, squared to a circle,
+   in full ink rather than muted, because it is news. */
+.crewaid-topbar-update.button {
+  width: var(--control-height-topbar);
+  min-width: var(--control-height-topbar);
+  padding-inline: 0;
+  color: var(--room-foreground);
+}
 
 @keyframes crewaid-control-nudge {
   0%,
