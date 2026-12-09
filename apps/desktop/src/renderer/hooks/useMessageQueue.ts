@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import type { TranscriptAttachment } from '@crewaid/shared';
 import { ApiRequestError, deleteAttachment, uploadAttachment, type ApiClient } from '../api';
 import type { ChatThreadView } from '../chat/ChatThread';
@@ -16,6 +24,7 @@ import {
   type PendingMap,
 } from '../components/attachments/attachmentState';
 import {
+  botsWithQueue,
   editQueued,
   enqueue,
   moveQueued,
@@ -61,8 +70,12 @@ export interface MessageQueueController {
   readonly threadGenerating: boolean;
   readonly threadStartedAt: number | null;
   readonly interruptingId: string | null;
+  /** Queued rows whose message is on its way: locked until the server answers. */
+  readonly sendingIds: ReadonlySet<string>;
   readonly noteGenerating: (generating: boolean) => void;
   readonly noteActiveRun: (runId: string | null) => void;
+  /** A row's editor opened or closed: the queue does not send a row you are editing. */
+  readonly noteEditing: (localId: string, open: boolean) => void;
   readonly pending: PendingAttachment[];
   readonly stageFiles: (files: File[]) => void;
   readonly removePending: (localId: string) => void;
@@ -108,24 +121,131 @@ export function useMessageQueue({
   }, [queues]);
   // Ref keeps one stable map across renders so abort and upload always agree.
   const aborters = useRef(new Map<string, AbortController>()).current;
-  const held = useRef(new Set<string>()).current;
+  // Per row, by local id. Refs, not state, because the drain effect decides
+  // from them in the same commit that changes them, and a second run of it
+  // (StrictMode, or a render before the state lands) must not send twice.
+  //   sending: on its way; locked, so what arrives is what the row shows.
+  //   refused: the server refused it; not sent again on its own until it
+  //     changes, which is what stops a retry storm. Only that row waits.
+  //   editing: its editor is open; the queue waits for the edit.
+  const sending = useRef(new Set<string>()).current;
+  const refused = useRef(new Set<string>()).current;
+  const editing = useRef(new Set<string>()).current;
+  const [sendingIds, setSendingIds] = useState<ReadonlySet<string>>(() => new Set());
+  // Re-runs the drain when only a ref changed: a thread mounting, an editor closing.
+  const [drainTick, wakeDrain] = useReducer((tick: number) => tick + 1, 0);
 
   const threadSend = useRef<ChatThreadView['send'] | null>(null);
   const threadSendQueued = useRef<ChatThreadView['sendQueued'] | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
   const [threadGenerating, setThreadGenerating] = useState(false);
+  // The thread reports from its effects, which run before this hook's in the
+  // same commit. The drain reads this copy: the state above is still the last
+  // render's, which for a thread mounting mid-run says the bot is idle.
+  const generatingRef = useRef(false);
   // Local timestamp when the user clicked Send, before server status frames arrive.
   const [threadStartedAt, setThreadStartedAt] = useState<number | null>(null);
   const [interruptingId, setInterruptingId] = useState<string | null>(null);
 
   const noteGenerating = useCallback((generating: boolean) => {
+    generatingRef.current = generating;
     setThreadGenerating(generating);
     setThreadStartedAt((current) => (generating ? (current ?? Date.now()) : null));
+    // A thread reports here when it mounts, after putting its send in the
+    // ref; an idle thread changes no state, so wake the drain explicitly.
+    wakeDrain();
   }, []);
 
   const noteActiveRun = useCallback((runId: string | null) => {
     activeRunIdRef.current = runId;
   }, []);
+
+  const noteEditing = useCallback(
+    (localId: string, open: boolean) => {
+      if (open) editing.add(localId);
+      else if (editing.delete(localId)) wakeDrain();
+    },
+    [editing],
+  );
+
+  const markSending = useCallback(
+    (localId: string, on: boolean) => {
+      if (on) sending.add(localId);
+      else sending.delete(localId);
+      setSendingIds(new Set(sending));
+    },
+    [sending],
+  );
+
+  // The chat's Retry for a failed queued send: the queue sends the row again,
+  // as it reads now, in its turn. The chat never resends queued text itself.
+  const retryQueued = useCallback(
+    (botId: string, localId: string) => {
+      if (!refused.delete(localId)) return;
+      setQueues((current) => setQueuedNotice(current, botId, localId, undefined));
+    },
+    [refused],
+  );
+
+  /**
+   * Sends one queued row and settles it: gone once the server has it,
+   * otherwise kept with a notice. Only a refusal of a plain send, answered
+   * to the thread that is still on screen, holds the row back: a failed
+   * Stop and send, or a send cut off by the thread going away, is retried by
+   * the drain when the bot is free.
+   */
+  const sendRow = useCallback(
+    (
+      botId: string,
+      item: QueuedMessage,
+      send: ChatThreadView['sendQueued'],
+      interruptRunId?: string,
+    ): Promise<void> => {
+      markSending(item.localId, true);
+      return send({
+        text: item.text,
+        attachmentIds: item.attachmentIds,
+        ...(item.attachments === undefined ? {} : { attachments: item.attachments }),
+        messageId: item.messageId,
+        ...(interruptRunId === undefined ? {} : { interruptRunId }),
+        retry: () => retryQueued(botId, item.localId),
+      }).then((result) => {
+        markSending(item.localId, false);
+        if (result.kind === 'sent') {
+          refused.delete(item.localId);
+          setPending((list) => claimedRemoved(list, [...item.attachmentIds]));
+          setQueues((current) => removeQueued(current, botId, item.localId));
+          return;
+        }
+        if (result.kind === 'target-changed') {
+          // Preserve the message, refresh its target run, and ask the user to retry.
+          const nextRun = result.activeRunId ?? activeRunIdRef.current;
+          setQueues((current) =>
+            setQueuedNotice(
+              current,
+              botId,
+              item.localId,
+              t('composer.queue.targetChanged'),
+              nextRun,
+            ),
+          );
+          return;
+        }
+        if (interruptRunId !== undefined) {
+          setQueues((current) =>
+            setQueuedNotice(current, botId, item.localId, t('composer.queue.interruptFailed')),
+          );
+          return;
+        }
+        if (threadSendQueued.current !== send) return;
+        refused.add(item.localId);
+        setQueues((current) =>
+          setQueuedNotice(current, botId, item.localId, t('composer.queue.sendFailed')),
+        );
+      });
+    },
+    [markSending, refused, retryQueued],
+  );
 
   const postMessageId = useCallback(
     (
@@ -171,49 +291,49 @@ export function useMessageQueue({
   );
 
   // Drain one queued message at a time once the visible bot stops generating.
-  // `held` prevents duplicate POSTs across renders and stops retry storms on failure
-  // until the operator edits, reorders, or re-sends the queue.
+  // Only the thread on screen can send, so nothing goes while it is away or
+  // still loading; a bot waits while one of its rows is on its way, or while
+  // its first row is refused or being edited.
   useEffect(() => {
-    const next = nextDrain(queues, (botId) => botId !== selectedId || threadGenerating, held);
+    const send = threadSendQueued.current;
+    if (send === null) return;
+    const blocked = new Set<string>();
+    for (const botId of botsWithQueue(queues)) {
+      const items = queueOf(queues, botId);
+      const head = items[0];
+      if (
+        items.some((item) => sending.has(item.localId)) ||
+        (head !== undefined && (refused.has(head.localId) || editing.has(head.localId)))
+      ) {
+        blocked.add(botId);
+      }
+    }
+    const next = nextDrain(
+      queues,
+      (botId) => botId !== selectedId || generatingRef.current,
+      blocked,
+    );
     if (next === undefined) return;
-    const { botId, message } = next;
-    held.add(botId);
-    const sendQueued = threadSendQueued.current;
-    const attempt =
-      sendQueued !== null
-        ? sendQueued({
-            text: message.text,
-            attachmentIds: message.attachmentIds,
-            ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
-            messageId: message.messageId,
-          }).then((result) => {
-            if (result.kind === 'sent') {
-              setPending((list) => claimedRemoved(list, [...message.attachmentIds]));
-              return true;
-            }
-            return false;
-          })
-        : postMessage(message.text, message.attachmentIds, message.attachments);
-    void attempt.then((sent) => {
-      if (!sent) return;
-      held.delete(botId);
-      setQueues((current) => removeQueued(current, botId, message.localId));
-    });
-  }, [queues, selectedId, threadGenerating, postMessage, held]);
-
-  // Any operator edit to a bot's queue lifts a prior failure hold.
-  const updateQueues = useCallback(
-    (botId: string, change: (current: MessageQueues) => MessageQueues) => {
-      held.delete(botId);
-      setQueues(change);
-    },
-    [held],
-  );
+    void sendRow(next.botId, next.message, send);
+    // `sendingIds` changes whenever a send settles. A send cut off by its
+    // thread going away settles without touching the queue, and the drain must
+    // still look again, or the row waits beside an idle bot.
+  }, [
+    queues,
+    selectedId,
+    threadGenerating,
+    drainTick,
+    sendingIds,
+    sendRow,
+    sending,
+    refused,
+    editing,
+  ]);
 
   const queueMessage = useCallback(
     (botId: string, text: string, attachmentIds: readonly string[]) => {
       const attachments = claimableAttachments(pendingRef.current, attachmentIds);
-      updateQueues(botId, (current) =>
+      setQueues((current) =>
         enqueue(current, botId, {
           localId: nextLocalId(),
           messageId: crypto.randomUUID(),
@@ -225,7 +345,7 @@ export function useMessageQueue({
       );
       setPending((list) => claimedRemoved(list, attachmentIds));
     },
-    [selectedId, updateQueues],
+    [selectedId],
   );
 
   const queueOrSend = useCallback(
@@ -241,78 +361,62 @@ export function useMessageQueue({
 
   const editQueuedMessage = useCallback(
     (botId: string, localId: string, text: string) => {
-      updateQueues(botId, (current) => editQueued(current, botId, localId, text));
+      const item = queueOf(queues, botId).find((row) => row.localId === localId);
+      // A row on its way is locked; an unchanged one keeps its id and any hold.
+      if (item === undefined || sending.has(localId) || item.text === text) return;
+      refused.delete(localId);
+      setQueues((current) => editQueued(current, botId, localId, text, crypto.randomUUID()));
     },
-    [updateQueues],
+    [queues, sending, refused],
   );
 
   const removeQueuedMessage = useCallback(
     (botId: string, localId: string) => {
       // Read before setState so StrictMode double-invocations cannot issue duplicate DELETEs.
       const item = queueOf(queues, botId).find((row) => row.localId === localId);
-      if (item !== undefined) {
-        for (const id of item.attachmentIds) {
-          void deleteAttachment(client, id).catch(() => undefined);
-        }
+      // A row on its way is locked: the server may store it, files and all.
+      if (item === undefined || sending.has(localId)) return;
+      for (const id of item.attachmentIds) {
+        void deleteAttachment(client, id).catch(() => undefined);
       }
-      updateQueues(botId, (current) => removeQueued(current, botId, localId));
+      refused.delete(localId);
+      setQueues((current) => removeQueued(current, botId, localId));
     },
-    [client, queues, updateQueues],
+    [client, queues, sending, refused],
   );
 
   const sendQueuedNow = useCallback(
     (botId: string, localId: string) => {
       const item = queueOf(queues, botId).find((row) => row.localId === localId);
-      if (item === undefined || interruptingId !== null) return;
-      const sendQueued = threadSendQueued.current;
-      if (sendQueued === null) {
-        updateQueues(botId, (current) => removeQueued(current, botId, localId));
-        void postMessage(item.text, item.attachmentIds, item.attachments);
-        return;
-      }
+      if (item === undefined || interruptingId !== null || sending.has(localId)) return;
+      // Rows are only on screen beside their thread; without one, the drain
+      // sends this when it can.
+      const send = threadSendQueued.current;
+      if (send === null) return;
       const targetRunId = threadGenerating
         ? (item.targetRunId ?? activeRunIdRef.current ?? undefined)
         : undefined;
       setInterruptingId(localId);
-      held.add(botId);
-      void sendQueued({
-        text: item.text,
-        attachmentIds: item.attachmentIds,
-        ...(item.attachments === undefined ? {} : { attachments: item.attachments }),
-        messageId: item.messageId,
-        ...(targetRunId === undefined ? {} : { interruptRunId: targetRunId }),
-      })
-        .then((result) => {
-          if (result.kind === 'sent') {
-            setPending((list) => claimedRemoved(list, [...item.attachmentIds]));
-            held.delete(botId);
-            setQueues((current) => removeQueued(current, botId, localId));
-            return;
-          }
-          if (result.kind === 'target-changed') {
-            // Preserve the message, refresh its target run, and ask the user to retry.
-            const nextRun = result.activeRunId ?? activeRunIdRef.current;
-            setQueues((current) =>
-              setQueuedNotice(current, botId, localId, t('composer.queue.targetChanged'), nextRun),
-            );
-            return;
-          }
-          setQueues((current) =>
-            setQueuedNotice(current, botId, localId, t('composer.queue.interruptFailed')),
-          );
-        })
-        .finally(() => {
-          setInterruptingId(null);
-        });
+      refused.delete(localId);
+      void sendRow(botId, item, send, targetRunId).finally(() => {
+        setInterruptingId(null);
+      });
     },
-    [queues, interruptingId, threadGenerating, held, updateQueues, postMessage],
+    [queues, interruptingId, threadGenerating, sending, refused, sendRow],
   );
 
   const moveQueuedMessage = useCallback(
     (botId: string, from: number, to: number) => {
-      updateQueues(botId, (current) => moveQueued(current, botId, from, to));
+      const items = queueOf(queues, botId);
+      const low = Math.min(from, to);
+      const high = Math.max(from, to);
+      // A row on its way keeps its place, and nothing passes it.
+      if (items.some((item, index) => index >= low && index <= high && sending.has(item.localId))) {
+        return;
+      }
+      setQueues((current) => moveQueued(current, botId, from, to));
     },
-    [updateQueues],
+    [queues, sending],
   );
 
   const queuedFor = useCallback((botId: string) => queueOf(queues, botId), [queues]);
@@ -398,8 +502,10 @@ export function useMessageQueue({
     threadGenerating,
     threadStartedAt,
     interruptingId,
+    sendingIds,
     noteGenerating,
     noteActiveRun,
+    noteEditing,
     pending: pendingList,
     stageFiles,
     removePending,

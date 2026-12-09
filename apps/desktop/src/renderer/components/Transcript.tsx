@@ -130,6 +130,8 @@ export interface TranscriptProps {
   activity?: TurnActivity | undefined;
   queued?: readonly QueuedMessage[] | undefined;
   interruptingQueuedId?: string | null | undefined;
+  sendingQueuedIds?: ReadonlySet<string> | undefined;
+  onEditingQueued?: ((localId: string, open: boolean) => void) | undefined;
   onQueue?: ((text: string, attachmentIds: string[]) => void) | undefined;
   onEditQueued?: ((localId: string, text: string) => void) | undefined;
   onRemoveQueued?: ((localId: string) => void) | undefined;
@@ -169,6 +171,8 @@ export function Transcript({
   activity,
   queued,
   interruptingQueuedId,
+  sendingQueuedIds,
+  onEditingQueued,
   onQueue,
   onEditQueued,
   onRemoveQueued,
@@ -521,6 +525,8 @@ export function Transcript({
             streaming={writing || activity !== undefined}
             queued={queued}
             interruptingQueuedId={interruptingQueuedId}
+            sendingQueuedIds={sendingQueuedIds}
+            onEditingQueued={onEditingQueued}
             onQueue={onQueue}
             onEditQueued={onEditQueued}
             onRemoveQueued={onRemoveQueued}

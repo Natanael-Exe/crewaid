@@ -1,6 +1,6 @@
 import { Button, Input } from '@heroui/react';
 import { IconGripVertical, IconPencil, IconSend2, IconTrash } from '@tabler/icons-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { QueuedMessage } from '../../state/messageQueue';
 import { IconButtonTooltip } from '../ui';
 import { useT } from '../../i18n/i18n';
@@ -10,13 +10,16 @@ import { useT } from '../../i18n/i18n';
  *
  * Shows a `Queued` badge immediately and offers an explicit `Stop and send`
  * action while a run is active (or `Send now` when idle), plus drag/keyboard
- * reordering, inline edit, and remove.
+ * reordering, inline edit, and remove. A row whose message is on its way
+ * offers none of them until the server answers: what arrives is what it shows.
  */
 export function QueuedMessageList({
   items,
   streaming = false,
   interruptingId = null,
+  sendingIds,
   onEdit,
+  onEditingChange,
   onRemove,
   onSendNow,
   onMove,
@@ -24,7 +27,10 @@ export function QueuedMessageList({
   items: readonly QueuedMessage[];
   streaming?: boolean;
   interruptingId?: string | null;
+  sendingIds?: ReadonlySet<string> | undefined;
   onEdit: (localId: string, text: string) => void;
+  /** A row's editor opened or closed; the queue holds a row while you edit it. */
+  onEditingChange?: ((localId: string, open: boolean) => void) | undefined;
   onRemove: (localId: string) => void;
   onSendNow: (localId: string) => void;
   onMove: (from: number, to: number) => void;
@@ -49,7 +55,9 @@ export function QueuedMessageList({
           total={items.length}
           streaming={streaming}
           interrupting={interruptingId === item.localId}
+          sending={sendingIds?.has(item.localId) ?? false}
           onEdit={onEdit}
+          onEditingChange={onEditingChange}
           onRemove={onRemove}
           onSendNow={onSendNow}
           onMove={onMove}
@@ -73,7 +81,9 @@ function QueuedRow({
   total,
   streaming,
   interrupting,
+  sending,
   onEdit,
+  onEditingChange,
   onRemove,
   onSendNow,
   onMove,
@@ -85,7 +95,9 @@ function QueuedRow({
   total: number;
   streaming: boolean;
   interrupting: boolean;
+  sending: boolean;
   onEdit: (localId: string, text: string) => void;
+  onEditingChange: ((localId: string, open: boolean) => void) | undefined;
   onRemove: (localId: string) => void;
   onSendNow: (localId: string) => void;
   onMove: (from: number, to: number) => void;
@@ -95,6 +107,17 @@ function QueuedRow({
   const t = useT();
   const [editing, setEditing] = useState<string | null>(null);
   const [over, setOver] = useState(false);
+  // No editor on a row being sent: an edit it could not take would be lost.
+  const open = editing !== null && !sending;
+  const reportRef = useRef(onEditingChange);
+  useEffect(() => {
+    reportRef.current = onEditingChange;
+  }, [onEditingChange]);
+  useEffect(() => {
+    if (!open) return;
+    reportRef.current?.(item.localId, true);
+    return () => reportRef.current?.(item.localId, false);
+  }, [open, item.localId]);
   const count = item.attachmentIds.length;
   const description =
     item.text.trim() ||
@@ -112,7 +135,8 @@ function QueuedRow({
       <div
         data-queued-message={item.localId}
         data-queued-index={index}
-        draggable={editing === null}
+        aria-busy={sending}
+        draggable={!open && !sending}
         onDragStart={onDragStart}
         onDragOver={(event) => {
           event.preventDefault();
@@ -125,7 +149,7 @@ function QueuedRow({
           onDropAt();
         }}
         onKeyDown={(event) => {
-          if (editing !== null || !event.altKey) return;
+          if (open || sending || !event.altKey) return;
           if (event.key === 'ArrowUp' && index > 0) {
             event.preventDefault();
             onMove(index, index - 1);
@@ -149,7 +173,7 @@ function QueuedRow({
         >
           {t('composer.queue.badge')}
         </span>
-        {editing === null ? (
+        {!open ? (
           <span className="min-w-0 flex-1 truncate" title={description}>
             {description}
           </span>
@@ -177,7 +201,7 @@ function QueuedRow({
               size="sm"
               variant="secondary"
               data-stop-and-send
-              isDisabled={interrupting}
+              isDisabled={interrupting || sending}
               aria-label={t('composer.queue.stopAndSendLabel', { text: description })}
               onPress={() => onSendNow(item.localId)}
               className="h-6 min-h-0 rounded-full px-2.5 text-micro font-medium"
@@ -189,6 +213,7 @@ function QueuedRow({
               label={t('composer.queue.sendNow', { text: description })}
               tooltip={t('composer.queue.sendNowHint')}
               placement="top"
+              isDisabled={sending}
               onPress={() => onSendNow(item.localId)}
               className="size-7 rounded-full text-muted"
             >
@@ -198,6 +223,7 @@ function QueuedRow({
           <IconButtonTooltip
             label={t('composer.queue.edit', { text: description })}
             placement="top"
+            isDisabled={sending}
             onPress={() => setEditing(item.text)}
             className="size-7 rounded-full text-muted"
           >
@@ -206,6 +232,7 @@ function QueuedRow({
           <IconButtonTooltip
             label={t('composer.queue.remove', { text: description })}
             placement="top"
+            isDisabled={sending}
             onPress={() => onRemove(item.localId)}
             className="size-7 rounded-full text-muted"
           >

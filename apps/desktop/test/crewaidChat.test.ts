@@ -698,6 +698,31 @@ describe('what a person reads when the chat fails (D-228)', () => {
     expect(bodies[1]).toMatchObject({ forwardedProps: { attachmentIds: ['att-1'] } });
   });
 
+  it('hands Retry of a failed queued send back to its queue instead of resending the old text', async () => {
+    let posts = 0;
+    const { chat } = await client(
+      vi.fn(async (_url, init) => {
+        if (init?.method !== 'POST') return hydrate();
+        posts += 1;
+        return new Response('', { status: 500 });
+      }),
+    );
+    const retried = vi.fn();
+    await expect(
+      chat.sendMessage('queued text', {
+        body: { attachmentIds: [] },
+        messageId: 'queued-1',
+        retry: retried,
+      }),
+    ).rejects.toThrow();
+    expect(chat.getSnapshot().canRetry).toBe(true);
+
+    expect(await chat.retry()).toBeNull();
+    expect(retried).toHaveBeenCalledTimes(1);
+    expect(posts).toBe(1);
+    expect(chat.getSnapshot().error).toBeUndefined();
+  });
+
   it('marks approval-blocked sends as non-retryable until answered', async () => {
     const { chat } = await client(
       vi.fn(async (_url, init) =>

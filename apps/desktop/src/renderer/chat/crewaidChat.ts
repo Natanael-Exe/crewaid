@@ -122,6 +122,12 @@ export type SendMessageOptions = {
   readonly messageId?: string;
   /** Suppress the global transcript error banner on TARGET_RUN_CHANGED conflicts. */
   readonly quietConflict?: boolean;
+  /**
+   * Who sends this message again when Retry is pressed after it failed. A
+   * queued message goes back through its queue, which sends what its row
+   * shows now; resending the text it failed with would undo an edit.
+   */
+  readonly retry?: () => void;
 };
 
 type FailedSend = {
@@ -630,6 +636,12 @@ export class CrewaidChat {
       if (this.lastFailedSend !== null) {
         const failed = this.lastFailedSend;
         this.lastFailedSend = null;
+        const owner = failed.data?.retry;
+        if (owner !== undefined) {
+          this.error = undefined;
+          owner();
+          return null;
+        }
         try {
           await this.sendMessage(failed.text, failed.data);
           return failed.data?.body.attachmentIds ?? [];
