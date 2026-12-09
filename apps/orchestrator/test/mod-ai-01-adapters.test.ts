@@ -298,6 +298,34 @@ describe.each(CASES)('MOD-AI-01 $kind adapter', (c) => {
   });
 });
 
+describe('MOD-AI-01 an OpenRouter failure keeps its status', () => {
+  const openrouter = CASES.find((c) => c.kind === 'openrouter');
+  if (openrouter === undefined) throw new Error('fixture');
+
+  // OpenRouter's wording when the upstream it routed to refused: the status
+  // is the only part of the answer that says what happened.
+  it('reports an upstream 429 as RATE_LIMITED, not UNKNOWN', async () => {
+    stub.answer({
+      kind: 'error',
+      status: 429,
+      body: {
+        error: {
+          code: 429,
+          message: 'Provider returned error',
+          metadata: { provider_name: 'Google', raw: 'temporarily rate-limited upstream' },
+        },
+      },
+    });
+    const chunks = await run(openrouter, ask('hello'));
+    const failure = errors(chunks)[0];
+    expect(failure?.code).toBe('429');
+    // What the run's error hook is given: the message and the code, nothing else.
+    expect(normalizeRunError({ message: failure?.message, code: failure?.code }).code).toBe(
+      'RATE_LIMITED',
+    );
+  });
+});
+
 describe('MOD-AI-01 a custom endpoint is guarded (D-085)', () => {
   const custom = CASES.find((c) => c.kind === 'custom');
   if (custom === undefined) throw new Error('fixture');

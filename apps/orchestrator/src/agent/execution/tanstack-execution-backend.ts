@@ -18,9 +18,11 @@ import type { StructuredLogger } from '../../logging/structured-logger.js';
 import { failureCopy } from '../../models/failure-copy.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
 import {
+  httpStatusInBody,
   httpStatusOf,
   normalizeModelError,
   normalizeRunError,
+  providerLogDetail,
 } from '../../models/normalize-error.js';
 import type { AiTelemetryCostResolver, AiTelemetrySink } from '../../telemetry/ai-telemetry.js';
 import { compactionBudget } from '../../models/context-budget.js';
@@ -41,6 +43,7 @@ import { tanstackTools } from './tanstack-tools.js';
 import { formatPlanForTail } from '../plan-tool.js';
 import { promptCacheTail } from './prompt-cache.js';
 import { createSessionSummarizer } from './session-summary.js';
+import { withModelCallRetry } from './model-call-retry.js';
 import { reasoningChatOptions } from '../../models/reasoning-policy.js';
 import { resolveCoveredMessageId } from './compaction-state.js';
 import { providerCompaction } from './context-compaction.js';
@@ -290,7 +293,22 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         const runTools = resolved.capabilities.tools ? tanstackTools(request.tools) : [];
         const streamRehydrators = createStreamRehydratorRegistry(vault);
         for await (const chunk of chat({
-          adapter: resolved.adapter,
+          adapter: withModelCallRetry(resolved.adapter, {
+            classify: (error) =>
+              normalizeRunError(error, state.errorContext(resolved.modelId)).code,
+            onFailedAttempt: ({ error, code, attempt, retryInMs }) => {
+              this.deps.logger.warn('turn.model.error', {
+                runId: request.runId,
+                botId: request.botId,
+                errorCode: code,
+                providerCode: error.code,
+                httpStatus: httpStatusInBody(error.rawEvent),
+                providerDetail: providerLogDetail(error),
+                attempt,
+                retryInMs,
+              });
+            },
+          }),
           // Default library debug logging prints unredacted provider transport objects.
           debug: false,
           threadId: request.threadId,
@@ -459,6 +477,11 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         errorName: error instanceof Error ? error.name : typeof error,
         errorCode: normalized.code,
         httpStatus: httpStatusOf(error),
+        // Only a model failure's text is the provider's; a persistence or
+        // delivery failure's is this server's, and stays out of the line.
+        ...(state.boundaryFailed || state.deliveryFailed
+          ? {}
+          : { providerDetail: providerLogDetail(error) }),
       });
     }
     if (state.runtime !== undefined && state.closedStatus === undefined) {

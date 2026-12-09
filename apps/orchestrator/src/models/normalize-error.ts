@@ -34,13 +34,12 @@ import { ModelSetupError } from './model-setup-error.js';
  */
 function classifyMessage(message: string): ModelErrorCode | undefined {
   const m = message.toLowerCase();
-  if (
-    m.includes('subscription_sharing_usage_limit_exceeded') ||
-    m.includes('insufficient_quota')
-  ) {
+  if (m.includes('subscription_sharing_usage_limit_exceeded') || m.includes('insufficient_quota')) {
     return 'QUOTA_EXCEEDED';
   }
-  if (m.includes('rate limit') || m.includes('too many requests') || m.includes('429')) {
+  // "rate limit", "rate-limited", "rate_limit_exceeded", "ratelimit": the
+  // upstream text OpenRouter forwards spells it every way.
+  if (/rate[\s_-]?limit/.test(m) || m.includes('too many requests') || m.includes('429')) {
     return 'RATE_LIMITED';
   }
   if (
@@ -78,8 +77,16 @@ function classifyMessage(message: string): ModelErrorCode | undefined {
   ) {
     return 'QUOTA_EXCEEDED';
   }
-  if (m.includes('timeout') || m.includes('timed out')) {
+  if (m.includes('timeout') || m.includes('timed out') || m.includes('etimedout')) {
     return 'TIMEOUT';
+  }
+  // A connection that dropped before or during the answer. Node's fetch says
+  // only "terminated" or "fetch failed", and the SDKs say "Connection error."
+  // once their own retries are spent: nothing about the request was wrong, so
+  // a fresh attempt can succeed. Whole-message matches, because the same
+  // words inside a longer sentence can mean something else.
+  if (TRANSPORT.test(message) || DROPPED_CONNECTION.has(m.trim().replace(/[.!]+$/, ''))) {
+    return 'PROVIDER_UNAVAILABLE';
   }
   if (
     m.includes('overloaded') ||
@@ -350,19 +357,82 @@ export function normalizeRunError(
   if (raw === ALLOWANCE_EXHAUSTED_CODE) {
     return normalized('ALLOWANCE_EXHAUSTED', 'included model allowance exhausted', context);
   }
-  const status = /^\d{3}$/.test(raw) ? Number(raw) : undefined;
+  const providerCode = Object.hasOwn(PROVIDER_CODES, raw) ? PROVIDER_CODES[raw] : undefined;
+  // An adapter whose SDK names the status `statusCode` (OpenRouter's) leaves
+  // `code` empty, but the body it kept still says it — and the message beside
+  // it is often only "Provider returned error".
+  const status = /^\d{3}$/.test(raw)
+    ? Number(raw)
+    : providerCode === undefined
+      ? httpStatusInBody(error.rawEvent)
+      : undefined;
+  const body = bodySentences(error.rawEvent);
+  // The provider's own words decide where the status alone cannot: the
+  // upstream text says "rate-limited" when the wrapper says nothing.
+  const text = [messageText, ...body].join('\n');
   const known = ModelErrorCodeSchema.safeParse(raw);
   const code: ModelErrorCode = known.success
     ? known.data
     : status !== undefined
-      ? codeForStatus(status, messageText)
-      : (PROVIDER_CODES[raw] ?? classifyMessage(messageText) ?? 'UNKNOWN');
+      ? codeForStatus(status, text)
+      : (providerCode ?? classifyMessage(text) ?? 'UNKNOWN');
   const fromProvider =
-    status !== undefined || Object.hasOwn(PROVIDER_CODES, raw) || error.rawEvent !== undefined;
-  return normalized(code, messageText, context, [
-    ...bodySentences(error.rawEvent),
-    ...(fromProvider ? [messageText] : []),
-  ]);
+    status !== undefined || providerCode !== undefined || error.rawEvent !== undefined;
+  return normalized(code, messageText, context, [...body, ...(fromProvider ? [messageText] : [])]);
+}
+
+/**
+ * The HTTP status a provider's error body names, when it names one. OpenRouter
+ * writes it as the body's numeric `code`; a string code there (OpenAI's
+ * `rate_limit_exceeded`) is a name, not a status, and is read elsewhere.
+ */
+export function httpStatusInBody(body: unknown): number | undefined {
+  const fields = recordOf(body);
+  if (fields === undefined) return undefined;
+  for (const value of [fields['code'], fields['status']]) {
+    const status =
+      typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+    if (Number.isInteger(status) && status >= 400 && status <= 599) return status;
+  }
+  return undefined;
+}
+
+const LOG_DETAIL_MAX = 300;
+
+/**
+ * What the provider said, for the log line beside a failure: the message and
+ * the upstream text OpenRouter wraps, joined, bounded, and with key-shaped
+ * strings hidden. Never for display — a person reads `message`, which this
+ * file writes. Without it a failure logs as `Error` and `UNKNOWN` and no one
+ * can tell a rate limit from a dropped connection afterwards.
+ */
+export function providerLogDetail(error: unknown): string | undefined {
+  if (typeof error === 'string') return cleanForLog([error]);
+  if (typeof error !== 'object' || error === null) return undefined;
+  const message: unknown = Reflect.get(error, 'message');
+  const body: unknown =
+    Reflect.get(error, 'rawEvent') ??
+    (error instanceof Error ? Reflect.get(error, 'error') : undefined);
+  return cleanForLog([typeof message === 'string' ? message : '', ...bodySentences(body)]);
+}
+
+function cleanForLog(texts: readonly string[]): string | undefined {
+  const parts = [
+    ...new Set(
+      texts.map((text) =>
+        text
+          .slice(0, LOG_DETAIL_MAX * 4)
+          .replace(/\s+/g, ' ')
+          .trim(),
+      ),
+    ),
+  ].filter((text) => text !== '');
+  if (parts.length === 0) return undefined;
+  const safe = SECRET_SHAPES.reduce(
+    (out, shape) => out.replace(shape, '[hidden]'),
+    parts.join(' | '),
+  );
+  return safe.length <= LOG_DETAIL_MAX ? safe : `${safe.slice(0, LOG_DETAIL_MAX - 1).trimEnd()}…`;
 }
 
 // What a person may read of the provider's own words
@@ -398,6 +468,15 @@ const SAYS_NOTHING: ReadonlySet<string> = new Set([
 /** Plumbing: a person can do nothing with a socket's name for a failure. */
 const TRANSPORT =
   /\b(?:ECONN[A-Z]+|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_[A-Z_]+)\b|socket hang up/;
+
+/** Whole messages that mean the connection dropped, lowercased, without a trailing stop. */
+const DROPPED_CONNECTION: ReadonlySet<string> = new Set([
+  'terminated',
+  'fetch failed',
+  'connection error',
+  'network error',
+  'premature close',
+]);
 
 /**
  * A request-shape complaint names the field this app sent wrong

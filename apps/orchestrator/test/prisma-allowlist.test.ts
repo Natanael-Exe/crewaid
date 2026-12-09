@@ -2130,6 +2130,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/chat/run-settlement.service.ts',
+    scope: 'RunSettlementService.supersededSince',
+    receiver: 'prisma',
+    model: 'agentTurn',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'lease.userId',
+  },
+  {
+    file: 'apps/orchestrator/src/chat/run-settlement.service.ts',
     scope: 'RunSettlementService.runsForTrigger',
     receiver: 'prisma',
     model: 'agentTurn',
