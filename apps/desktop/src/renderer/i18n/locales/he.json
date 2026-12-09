@@ -190,7 +190,7 @@
   "chat.chatFailure.answerUnreachable": "לא הצלחנו להגיע לשרת, ולכן התשובה שלך לא נשלחה. בדוק את החיבור ונסה שוב.",
   "chat.chatFailure.messageNotSent": "ההודעה שלך לא נשלחה. נסה שוב.",
   "chat.chatFailure.answerNotSent": "התשובה שלך לא נשלחה. נסה שוב.",
-  "chat.retryPrompt": "נסה שוב.",
+  "chat.retryPrompt": "אפשר להמשיך מהמקום שבו עצרת.",
   "chat.chatEndpoint.credentialsNotConfigured": "פרטי הגישה של Orchestrator לא הוגדרו.",
   "chat.chatEndpoint.urlNotValid": "כתובת ה-URL של Orchestrator לא תקינה.",
   "chat.chatEndpoint.urlMustUseHttp": "כתובת ה-URL של Orchestrator חייבת להיות מסוג HTTP או HTTPS.",

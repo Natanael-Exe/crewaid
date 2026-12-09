@@ -190,7 +190,7 @@
   "chat.chatFailure.answerUnreachable": "Não foi possível acessar o servidor, então sua resposta não foi enviada. Verifique sua conexão e tente de novo.",
   "chat.chatFailure.messageNotSent": "Não foi possível enviar sua mensagem. Tente de novo.",
   "chat.chatFailure.answerNotSent": "Não foi possível enviar sua resposta. Tente de novo.",
-  "chat.retryPrompt": "Tente novamente.",
+  "chat.retryPrompt": "Continue de onde parou.",
   "chat.chatEndpoint.credentialsNotConfigured": "As credenciais do orquestrador não estão configuradas.",
   "chat.chatEndpoint.urlNotValid": "A URL do orquestrador não é válida.",
   "chat.chatEndpoint.urlMustUseHttp": "A URL do orquestrador precisa usar HTTP ou HTTPS.",

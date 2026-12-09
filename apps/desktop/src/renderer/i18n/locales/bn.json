@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "সার্ভারে পৌঁছানো যায়নি, তাই আপনার উত্তর পাঠানো হয়নি। সংযোগ দেখে আবার চেষ্টা করুন।",
   "chat.chatFailure.messageNotSent": "আপনার মেসেজ পাঠানো যায়নি। আবার চেষ্টা করুন।",
   "chat.chatFailure.answerNotSent": "আপনার উত্তর পাঠানো যায়নি। আবার চেষ্টা করুন।",
-  "chat.retryPrompt": "আবার চেষ্টা করুন।",
+  "chat.retryPrompt": "যেখানে থেমেছিলেন, সেখান থেকেই চালিয়ে যান।",
   "chat.chatEndpoint.credentialsNotConfigured": "অর্কেস্ট্রেটরের ক্রেডেনশিয়াল কনফিগার করা নেই।",
   "chat.chatEndpoint.urlNotValid": "অর্কেস্ট্রেটরের URL সঠিক নয়।",
   "chat.chatEndpoint.urlMustUseHttp": "অর্কেস্ট্রেটরের URL-এ HTTP বা HTTPS ব্যবহার করতে হবে।",

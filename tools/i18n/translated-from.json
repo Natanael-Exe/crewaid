@@ -318,7 +318,7 @@
   "app:chat.chatFailure.theBotIsWaitingFor": "53f994cdad15",
   "app:chat.chatFailure.thisConversationOrAFile": "e0f2c5363b16",
   "app:chat.chatThread.earlierMessagesCouldNotLoad": "16f1d01e0976",
-  "app:chat.retryPrompt": "3924e6c89f8c",
+  "app:chat.retryPrompt": "7e6a9dd1bcbc",
   "app:chat.useChatEndpoint.orchestratorCredentialsCouldNotBe": "c45fd675d255",
   "app:code.moreLines": "a5f687b1bdd4",
   "app:composer.approval.applies": "b9bc0ce5449b",

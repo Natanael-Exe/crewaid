@@ -191,7 +191,7 @@
   "chat.chatFailure.answerUnreachable": "Nepodařilo se spojit se serverem, odpověď nebyla odeslána. Zkontrolujte připojení a zkuste to znovu.",
   "chat.chatFailure.messageNotSent": "Zprávu se nepodařilo odeslat. Zkuste to znovu.",
   "chat.chatFailure.answerNotSent": "Odpověď se nepodařilo odeslat. Zkuste to znovu.",
-  "chat.retryPrompt": "Zkuste to prosím znovu.",
+  "chat.retryPrompt": "Pokračujte prosím tam, kde jste skončili.",
   "chat.chatEndpoint.credentialsNotConfigured": "Přihlašovací údaje orchestrátoru nejsou nastavené.",
   "chat.chatEndpoint.urlNotValid": "URL orchestrátoru není platná.",
   "chat.chatEndpoint.urlMustUseHttp": "URL orchestrátoru musí používat HTTP nebo HTTPS.",

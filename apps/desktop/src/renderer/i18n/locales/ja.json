@@ -188,7 +188,7 @@
   "chat.chatFailure.answerUnreachable": "サーバーに接続できず、回答は送信されませんでした。接続を確認して、もう一度お試しください。",
   "chat.chatFailure.messageNotSent": "メッセージを送信できませんでした。もう一度お試しください。",
   "chat.chatFailure.answerNotSent": "回答を送信できませんでした。もう一度お試しください。",
-  "chat.retryPrompt": "もう一度お試しください。",
+  "chat.retryPrompt": "前回の続きから続けてください。",
   "chat.chatEndpoint.credentialsNotConfigured": "オーケストレーターの認証情報が設定されていません。",
   "chat.chatEndpoint.urlNotValid": "オーケストレーターのURLが正しくありません。",
   "chat.chatEndpoint.urlMustUseHttp": "オーケストレーターのURLはHTTPまたはHTTPSを使用する必要があります。",

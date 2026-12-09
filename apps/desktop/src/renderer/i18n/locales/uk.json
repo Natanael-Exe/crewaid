@@ -191,7 +191,7 @@
   "chat.chatFailure.answerUnreachable": "Не вдалося зв'язатися із сервером, тому твою відповідь не надіслано. Перевір з'єднання й спробуй ще раз.",
   "chat.chatFailure.messageNotSent": "Не вдалося надіслати твоє повідомлення. Спробуй ще раз.",
   "chat.chatFailure.answerNotSent": "Не вдалося надіслати твою відповідь. Спробуй ще раз.",
-  "chat.retryPrompt": "Спробуй ще раз.",
+  "chat.retryPrompt": "Продовж із того місця, де зупинився.",
   "chat.chatEndpoint.credentialsNotConfigured": "Облікові дані оркестратора не налаштовані.",
   "chat.chatEndpoint.urlNotValid": "URL оркестратора недійсний.",
   "chat.chatEndpoint.urlMustUseHttp": "URL оркестратора має використовувати HTTP або HTTPS.",

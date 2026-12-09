@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Det gick inte att nå servern, så ditt svar skickades inte. Kontrollera din anslutning och försök igen.",
   "chat.chatFailure.messageNotSent": "Ditt meddelande kunde inte skickas. Försök igen.",
   "chat.chatFailure.answerNotSent": "Ditt svar kunde inte skickas. Försök igen.",
-  "chat.retryPrompt": "Försök igen.",
+  "chat.retryPrompt": "Fortsätt där du slutade.",
   "chat.chatEndpoint.credentialsNotConfigured": "Autentiseringsuppgifterna för Orchestrator är inte konfigurerade.",
   "chat.chatEndpoint.urlNotValid": "URL:en för Orchestrator är ogiltig.",
   "chat.chatEndpoint.urlMustUseHttp": "URL:en för Orchestrator måste använda HTTP eller HTTPS.",

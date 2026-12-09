@@ -188,7 +188,7 @@
   "chat.chatFailure.answerUnreachable": "連不上伺服器，回答沒有送出。請檢查連線後再試一次。",
   "chat.chatFailure.messageNotSent": "訊息無法送出，請再試一次。",
   "chat.chatFailure.answerNotSent": "回答無法送出，請再試一次。",
-  "chat.retryPrompt": "請再試一次。",
+  "chat.retryPrompt": "請從上次中斷的地方繼續。",
   "chat.chatEndpoint.credentialsNotConfigured": "尚未設定 Orchestrator 憑證。",
   "chat.chatEndpoint.urlNotValid": "Orchestrator 網址無效。",
   "chat.chatEndpoint.urlMustUseHttp": "Orchestrator 網址必須使用 HTTP 或 HTTPS。",

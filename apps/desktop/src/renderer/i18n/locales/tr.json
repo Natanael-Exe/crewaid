@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Sunucuya ulaşılamadı, yanıtın gönderilmedi. Bağlantını kontrol edip tekrar dene.",
   "chat.chatFailure.messageNotSent": "Mesajın gönderilemedi. Tekrar dene.",
   "chat.chatFailure.answerNotSent": "Yanıtın gönderilemedi. Tekrar dene.",
-  "chat.retryPrompt": "Lütfen tekrar dene.",
+  "chat.retryPrompt": "Kaldığın yerden devam et.",
   "chat.chatEndpoint.credentialsNotConfigured": "Orkestratör kimlik bilgileri yapılandırılmamış.",
   "chat.chatEndpoint.urlNotValid": "Orkestratör URL'si geçerli değil.",
   "chat.chatEndpoint.urlMustUseHttp": "Orkestratör URL'si HTTP veya HTTPS kullanmalı.",

@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "சேவையகத்தை அணுக முடியவில்லை, எனவே உங்கள் பதில் அனுப்பப்படவில்லை. இணைப்பைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.",
   "chat.chatFailure.messageNotSent": "உங்கள் செய்தியை அனுப்ப முடியவில்லை. மீண்டும் முயற்சிக்கவும்.",
   "chat.chatFailure.answerNotSent": "உங்கள் பதிலை அனுப்ப முடியவில்லை. மீண்டும் முயற்சிக்கவும்.",
-  "chat.retryPrompt": "மீண்டும் முயற்சிக்கவும்.",
+  "chat.retryPrompt": "நிறுத்திய இடத்திலிருந்து தொடரவும்.",
   "chat.chatEndpoint.credentialsNotConfigured": "Orchestrator சான்றுகள் அமைக்கப்படவில்லை.",
   "chat.chatEndpoint.urlNotValid": "Orchestrator URL சரியானதல்ல.",
   "chat.chatEndpoint.urlMustUseHttp": "Orchestrator URL HTTP அல்லது HTTPS-ஐப் பயன்படுத்த வேண்டும்.",

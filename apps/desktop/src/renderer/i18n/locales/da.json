@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Serveren kunne ikke nås, så dit svar blev ikke sendt. Tjek din forbindelse, og prøv igen.",
   "chat.chatFailure.messageNotSent": "Din besked kunne ikke sendes. Prøv igen.",
   "chat.chatFailure.answerNotSent": "Dit svar kunne ikke sendes. Prøv igen.",
-  "chat.retryPrompt": "Prøv igen.",
+  "chat.retryPrompt": "Fortsæt, hvor du slap.",
   "chat.chatEndpoint.credentialsNotConfigured": "Orchestrator-legitimationsoplysningerne er ikke konfigureret.",
   "chat.chatEndpoint.urlNotValid": "Orchestrator-URL'en er ugyldig.",
   "chat.chatEndpoint.urlMustUseHttp": "Orchestrator-URL'en skal bruge HTTP eller HTTPS.",

@@ -188,7 +188,7 @@
   "chat.chatFailure.answerUnreachable": "서버에 연결하지 못해 답변을 보내지 못했어요. 연결을 확인하고 다시 시도해 주세요.",
   "chat.chatFailure.messageNotSent": "메시지를 보내지 못했어요. 다시 시도해 주세요.",
   "chat.chatFailure.answerNotSent": "답변을 보내지 못했어요. 다시 시도해 주세요.",
-  "chat.retryPrompt": "다시 시도해 주세요.",
+  "chat.retryPrompt": "멈춘 곳부터 이어서 진행해 주세요.",
   "chat.chatEndpoint.credentialsNotConfigured": "오케스트레이터 자격 증명이 설정되지 않았어요.",
   "chat.chatEndpoint.urlNotValid": "오케스트레이터 URL이 올바르지 않아요.",
   "chat.chatEndpoint.urlMustUseHttp": "오케스트레이터 URL은 HTTP 또는 HTTPS를 사용해야 해요.",

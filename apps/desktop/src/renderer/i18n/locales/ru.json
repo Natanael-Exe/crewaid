@@ -191,7 +191,7 @@
   "chat.chatFailure.answerUnreachable": "Не удалось связаться с сервером, поэтому ответ не отправлен. Проверьте подключение и попробуйте снова.",
   "chat.chatFailure.messageNotSent": "Не удалось отправить сообщение. Попробуйте ещё раз.",
   "chat.chatFailure.answerNotSent": "Не удалось отправить ответ. Попробуйте ещё раз.",
-  "chat.retryPrompt": "Попробуйте ещё раз.",
+  "chat.retryPrompt": "Продолжите с того места, где остановились.",
   "chat.chatEndpoint.credentialsNotConfigured": "Учётные данные оркестратора не настроены.",
   "chat.chatEndpoint.urlNotValid": "Некорректный URL оркестратора.",
   "chat.chatEndpoint.urlMustUseHttp": "URL оркестратора должен использовать HTTP или HTTPS.",

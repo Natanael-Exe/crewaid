@@ -188,7 +188,7 @@
   "chat.chatFailure.answerUnreachable": "Server tidak dapat dijangkau, jadi jawaban Anda tidak terkirim. Periksa koneksi dan coba lagi.",
   "chat.chatFailure.messageNotSent": "Pesan Anda tidak dapat dikirim. Coba lagi.",
   "chat.chatFailure.answerNotSent": "Jawaban Anda tidak dapat dikirim. Coba lagi.",
-  "chat.retryPrompt": "Silakan coba lagi.",
+  "chat.retryPrompt": "Silakan lanjutkan dari tempat Anda berhenti.",
   "chat.chatEndpoint.credentialsNotConfigured": "Kredensial orchestrator belum dikonfigurasi.",
   "chat.chatEndpoint.urlNotValid": "URL orchestrator tidak valid.",
   "chat.chatEndpoint.urlMustUseHttp": "URL orchestrator harus menggunakan HTTP atau HTTPS.",

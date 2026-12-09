@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "Kon nie die bediener bereik nie, so jou antwoord is nie gestuur nie. Kontroleer jou koppeling en probeer weer.",
   "chat.chatFailure.messageNotSent": "Jou boodskap kon nie gestuur word nie. Probeer weer.",
   "chat.chatFailure.answerNotSent": "Jou antwoord kon nie gestuur word nie. Probeer weer.",
-  "chat.retryPrompt": "Probeer asseblief weer.",
+  "chat.retryPrompt": "Gaan asseblief voort waar jy opgehou het.",
   "chat.chatEndpoint.credentialsNotConfigured": "Orchestrator se geloofsbriewe is nie opgestel nie.",
   "chat.chatEndpoint.urlNotValid": "Die Orchestrator-URL is nie geldig nie.",
   "chat.chatEndpoint.urlMustUseHttp": "Die Orchestrator-URL moet HTTP of HTTPS gebruik.",

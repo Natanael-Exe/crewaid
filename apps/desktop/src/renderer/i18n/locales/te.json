@@ -189,7 +189,7 @@
   "chat.chatFailure.answerUnreachable": "సర్వర్‌ను చేరుకోలేకపోయాం, కాబట్టి మీ సమాధానం పంపబడలేదు. మీ కనెక్షన్ చూసి మళ్లీ ప్రయత్నించండి.",
   "chat.chatFailure.messageNotSent": "మీ సందేశం పంపలేకపోయాం. మళ్లీ ప్రయత్నించండి.",
   "chat.chatFailure.answerNotSent": "మీ సమాధానం పంపలేకపోయాం. మళ్లీ ప్రయత్నించండి.",
-  "chat.retryPrompt": "దయచేసి మళ్లీ ప్రయత్నించండి.",
+  "chat.retryPrompt": "మీరు ఆపిన చోటి నుంచి కొనసాగించండి.",
   "chat.chatEndpoint.credentialsNotConfigured": "ఆర్కెస్ట్రేటర్ క్రెడెన్షియల్స్ కాన్ఫిగర్ చేయలేదు.",
   "chat.chatEndpoint.urlNotValid": "ఆర్కెస్ట్రేటర్ URL సరైనది కాదు.",
   "chat.chatEndpoint.urlMustUseHttp": "ఆర్కెస్ట్రేటర్ URL HTTP లేదా HTTPS ఉపయోగించాలి.",

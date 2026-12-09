@@ -188,7 +188,7 @@
   "chat.chatFailure.answerUnreachable": "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ คำตอบของคุณจึงยังไม่ถูกส่ง ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง",
   "chat.chatFailure.messageNotSent": "ส่งข้อความของคุณไม่ได้ ลองอีกครั้ง",
   "chat.chatFailure.answerNotSent": "ส่งคำตอบของคุณไม่ได้ ลองอีกครั้ง",
-  "chat.retryPrompt": "โปรดลองอีกครั้ง",
+  "chat.retryPrompt": "ทำต่อจากจุดที่คุณค้างไว้ได้เลย",
   "chat.chatEndpoint.credentialsNotConfigured": "ยังไม่ได้ตั้งค่าข้อมูลรับรองของ orchestrator",
   "chat.chatEndpoint.urlNotValid": "URL ของ orchestrator ไม่ถูกต้อง",
   "chat.chatEndpoint.urlMustUseHttp": "URL ของ orchestrator ต้องใช้ HTTP หรือ HTTPS",

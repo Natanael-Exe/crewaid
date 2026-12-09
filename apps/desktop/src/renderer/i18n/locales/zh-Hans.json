@@ -188,7 +188,7 @@
   "chat.chatFailure.answerUnreachable": "无法连接服务器，回答未发送。请检查网络连接后重试。",
   "chat.chatFailure.messageNotSent": "消息发送失败，请重试。",
   "chat.chatFailure.answerNotSent": "回答发送失败，请重试。",
-  "chat.retryPrompt": "请重试。",
+  "chat.retryPrompt": "请从上次停下的地方继续。",
   "chat.chatEndpoint.credentialsNotConfigured": "尚未配置 Orchestrator 凭据。",
   "chat.chatEndpoint.urlNotValid": "Orchestrator URL 无效。",
   "chat.chatEndpoint.urlMustUseHttp": "Orchestrator URL 必须使用 HTTP 或 HTTPS。",

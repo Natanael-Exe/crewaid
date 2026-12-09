@@ -188,7 +188,7 @@
   "chat.chatFailure.answerUnreachable": "Không kết nối được với máy chủ nên câu trả lời chưa được gửi. Kiểm tra kết nối và thử lại.",
   "chat.chatFailure.messageNotSent": "Không gửi được tin nhắn. Hãy thử lại.",
   "chat.chatFailure.answerNotSent": "Không gửi được câu trả lời. Hãy thử lại.",
-  "chat.retryPrompt": "Vui lòng thử lại.",
+  "chat.retryPrompt": "Hãy tiếp tục từ chỗ bạn đã dừng.",
   "chat.chatEndpoint.credentialsNotConfigured": "Chưa cấu hình thông tin xác thực của orchestrator.",
   "chat.chatEndpoint.urlNotValid": "URL của orchestrator không hợp lệ.",
   "chat.chatEndpoint.urlMustUseHttp": "URL của orchestrator phải dùng HTTP hoặc HTTPS.",
