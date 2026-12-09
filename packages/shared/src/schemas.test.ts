@@ -1343,6 +1343,28 @@ const pairs: Record<string, Pair> = {
     invalid: { email: 'person@example.com', userId: CUID_2 },
     invalidEach: [{ email: ' ' }, {}],
   },
+  ResetItemSchema: {
+    schema: shared.ResetItemSchema,
+    valid: 'bots',
+    validEach: ['localConnectors'],
+    invalid: 'email',
+  },
+  ResetAccountBodySchema: {
+    schema: shared.ResetAccountBodySchema,
+    valid: { email: 'person@example.com', items: ['bots', 'memories', 'work'] },
+    // Absent `items` is an older desktop asking for the reset it always got.
+    validEach: [
+      { email: 'person@example.com' },
+      { email: 'person@example.com', items: ['telegram'] },
+    ],
+    invalid: { email: 'person@example.com', items: [] },
+    invalidEach: [
+      { email: 'person@example.com', items: ['bots', 'bots'] },
+      { email: 'person@example.com', items: ['email'] },
+      { email: 'person@example.com', items: ['bots'], userId: CUID_2 },
+      { email: ' ', items: ['bots'] },
+    ],
+  },
   UserSettingsResponseSchema: {
     schema: shared.UserSettingsResponseSchema,
     valid: { settings: userSettingsFixture },

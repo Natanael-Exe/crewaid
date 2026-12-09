@@ -61,6 +61,61 @@ export const ConfirmAccountActionBodySchema = z.strictObject({
 export type ConfirmAccountActionBody = z.infer<typeof ConfirmAccountActionBodySchema>;
 
 /**
+ * What a workspace reset can erase, in the order the reset dialog lists them.
+ *
+ * Routines and skills are not items of their own: each belongs to a bot, so
+ * neither can outlive the bots, and they go with `bots`.
+ */
+export const RESET_ITEMS = [
+  'bots',
+  'memories',
+  'work',
+  'models',
+  'plugins',
+  'telegram',
+  'localConnectors',
+] as const;
+export const ResetItemSchema = z.enum(RESET_ITEMS);
+export type ResetItem = z.infer<typeof ResetItemSchema>;
+
+/**
+ * Starting over means a fresh crew. API keys, plugin sign-ins and outside links
+ * are tedious to set up again, and an outside party may depend on them, so they
+ * stay unless the person ticks them.
+ */
+export const DEFAULT_RESET_ITEMS: readonly ResetItem[] = ['bots', 'memories', 'work'];
+
+/**
+ * What a reset request with no `items` erases: what reset erased before it
+ * could be chosen, so an older desktop keeps getting the reset it asked for.
+ *
+ * Written out rather than `RESET_ITEMS`: an item added later must never be
+ * erased by a client that cannot show it as a choice.
+ */
+export const LEGACY_RESET_ITEMS: readonly ResetItem[] = [
+  'bots',
+  'memories',
+  'work',
+  'models',
+  'plugins',
+  'telegram',
+  'localConnectors',
+];
+
+export const ResetAccountBodySchema = z.strictObject({
+  email: z.string().trim().min(1).max(320),
+  items: z
+    .array(ResetItemSchema)
+    .min(1)
+    .max(RESET_ITEMS.length)
+    .refine((items) => new Set(items).size === items.length, {
+      message: 'Each item may appear once.',
+    })
+    .optional(),
+});
+export type ResetAccountBody = z.infer<typeof ResetAccountBodySchema>;
+
+/**
  * Where an authorization server sends the user's browser back to.
  *
  * Named here rather than written twice, because the two readers must agree on

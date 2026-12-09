@@ -1,10 +1,13 @@
 import { Alert, Button, Input, Modal, useOverlayState } from '@heroui/react';
+import { DEFAULT_RESET_ITEMS, type ResetItem } from '@crewaid/shared';
 import { useId, useState } from 'react';
-import { eraseAccount } from '../api/account';
+import { deleteAccount, resetAccount } from '../api/account';
 import { failureOf } from '../api/apiError';
 import { useApiClient } from '../api/useApiClient';
 import { useT } from '../i18n/i18n';
 import { clearSavedShellNavigation } from '../state/useShellNavigation';
+import { ResetChoices } from './ResetChoices';
+import { inResetOrder, resetOutcomeKey } from './resetSelection';
 
 type Props = {
   readonly action: 'reset' | 'delete';
@@ -23,16 +26,22 @@ export function AccountActionButton({ action, email, userId, cloud, onSignOut }:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsSignIn, setNeedsSignIn] = useState(false);
+  const [items, setItems] = useState<readonly ResetItem[]>(DEFAULT_RESET_ITEMS);
   const resetting = action === 'reset';
   const title = t(resetting ? 'settings.account.reset' : 'settings.account.delete');
   const matches = confirmation.trim().toLowerCase() === email.toLowerCase();
+  const chosen = !resetting || items.length > 0;
 
   async function submit(): Promise<void> {
-    if (busy || needsSignIn || !matches) return;
+    if (busy || needsSignIn || !matches || !chosen) return;
     setBusy(true);
     setError(null);
     try {
-      await eraseAccount(client, action, { email: confirmation.trim() });
+      if (resetting) {
+        await resetAccount(client, { email: confirmation.trim(), items: inResetOrder(items) });
+      } else {
+        await deleteAccount(client, { email: confirmation.trim() });
+      }
     } catch (failure: unknown) {
       const { code, message } = failureOf(failure);
       setNeedsSignIn(code === 'UNAUTHORIZED');
@@ -48,7 +57,10 @@ export function AccountActionButton({ action, email, userId, cloud, onSignOut }:
       setBusy(false);
       return;
     }
-    if (userId !== undefined) clearSavedShellNavigation(userId);
+    // Saved navigation can only point at a bot that is gone when the bots went.
+    if (userId !== undefined && (!resetting || items.includes('bots'))) {
+      clearSavedShellNavigation(userId);
+    }
     if (resetting) window.location.reload();
     else onSignOut({ localOnly: true });
   }
@@ -57,6 +69,9 @@ export function AccountActionButton({ action, email, userId, cloud, onSignOut }:
     if (busy) return;
     if (!next) {
       setConfirmation('');
+      // Each opening starts from the defaults: a choice made for one reset is
+      // not a choice for the next.
+      setItems(DEFAULT_RESET_ITEMS);
       setError(null);
       setNeedsSignIn(false);
     }
@@ -73,6 +88,9 @@ export function AccountActionButton({ action, email, userId, cloud, onSignOut }:
         <Modal.Container size="sm" placement="center" scroll="inside">
           <Modal.Dialog>
             <form
+              // The dialog lays its parts out as a column so that only the body
+              // scrolls. The form stands between them, so it has to pass that on.
+              className="flex min-h-0 flex-col"
               onSubmit={(event) => {
                 event.preventDefault();
                 void submit();
@@ -83,13 +101,19 @@ export function AccountActionButton({ action, email, userId, cloud, onSignOut }:
                 <Modal.Heading>{title}</Modal.Heading>
               </Modal.Header>
               <Modal.Body className="flex flex-col gap-3 text-footnote text-muted">
-                <p>{t('settings.account.actionScope')}</p>
+                {resetting ? (
+                  <ResetChoices
+                    selected={items}
+                    onChange={setItems}
+                    isDisabled={busy || needsSignIn}
+                  />
+                ) : (
+                  <p>{t('settings.account.actionScope')}</p>
+                )}
                 <p>
                   {t(
                     resetting
-                      ? cloud
-                        ? 'settings.account.resetCloud'
-                        : 'settings.account.resetLocal'
+                      ? resetOutcomeKey(items, cloud)
                       : cloud
                         ? 'settings.account.deleteCloud'
                         : 'settings.account.deleteLocal',
@@ -136,7 +160,12 @@ export function AccountActionButton({ action, email, userId, cloud, onSignOut }:
                     {t('settings.account.signInAgain')}
                   </Button>
                 ) : (
-                  <Button size="sm" variant="danger" type="submit" isDisabled={!matches || busy}>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    type="submit"
+                    isDisabled={!matches || !chosen || busy}
+                  >
                     {busy ? t('settings.account.actionWorking') : title}
                   </Button>
                 )}

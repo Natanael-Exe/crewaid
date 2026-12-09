@@ -61,7 +61,31 @@ export const settings = {
   'settings.account.data': 'Account data',
   'settings.account.reset': 'Reset account',
   'settings.account.delete': 'Delete account',
-  'settings.account.resetSummary': 'Erase your workspace and go through setup again.',
+  'settings.account.resetSummary': 'Erase the parts of your workspace you choose.',
+  'settings.account.resetChoose': 'Choose what to erase. Everything else stays.',
+  'settings.account.resetItem.bots': 'Bots & chats',
+  'settings.account.resetItem.bots.description':
+    'Bots, their chats and files, routines, webhooks, skills, groups, and computers with the sign-ins saved on them.',
+  'settings.account.resetItem.memories': 'Memories',
+  'settings.account.resetItem.memories.description': 'Everything your bots remember.',
+  'settings.account.resetItem.work': 'Work',
+  'settings.account.resetItem.work.description': 'Projects, goals, tasks, and deliverables.',
+  'settings.account.resetItem.models': 'Model connections',
+  'settings.account.resetItem.models.description': 'Model providers and API keys you added.',
+  'settings.account.resetItem.plugins': 'Plugins',
+  'settings.account.resetItem.plugins.description': 'Connected apps and their sign-ins.',
+  'settings.account.resetItem.telegram': 'Telegram',
+  'settings.account.resetItem.telegram.description': 'Your Telegram link.',
+  'settings.account.resetItem.localConnectors': 'Local folders',
+  'settings.account.resetItem.localConnectors.description':
+    'Unpairs the folders bots can code in. Your files stay where they are.',
+  'settings.account.resetNote.memoriesWithBots':
+    'Memories that belong to a single bot or group are erased with it.',
+  'settings.account.resetNote.workWithBots':
+    'Tasks stay but lose their assignee, and what your bots delivered is erased.',
+  'settings.account.resetNote.modelsWithoutBots':
+    'Bots using these models will switch to your default model. If none is left, they can’t reply until you add one.',
+  'settings.account.resetKeepSignIn': 'You’ll stay signed in.',
   'settings.account.deleteSummary': 'Permanently remove your Crewaid account and workspace.',
   'settings.account.actionScope':
     'This permanently erases your bots, conversations, files, computers and snapshots, work, connections, and settings.',
