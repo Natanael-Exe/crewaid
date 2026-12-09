@@ -273,6 +273,7 @@
   "composer.queue.stopping": "กำลังหยุด…",
   "composer.queue.targetChanged": "บอทเริ่มขั้นตอนใหม่แล้ว กดหยุดแล้วส่งอีกครั้งเพื่อขัดจังหวะ",
   "composer.queue.interruptFailed": "ขัดจังหวะตอนนี้ไม่ได้ ข้อความของคุณยังอยู่ในคิว",
+  "composer.queue.sendFailed": "ส่งข้อความนี้ไม่ได้ ข้อความจะยังอยู่ในคิวจนกว่าคุณจะแก้ไข ส่งเลย หรือกดลองใหม่",
   "composer.queue.sendNowHint": "ส่งเลย — บอทจะตอบหลังจบรอบนี้",
   "composer.queue.sendNow": "ส่ง \"{text}\" เลย",
   "composer.queue.edit": "แก้ไข \"{text}\"",

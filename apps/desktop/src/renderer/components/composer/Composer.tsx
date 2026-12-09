@@ -89,6 +89,8 @@ export function Composer({
   streaming,
   queued,
   interruptingQueuedId,
+  sendingQueuedIds,
+  onEditingQueued,
   onQueue,
   onEditQueued,
   onRemoveQueued,
@@ -124,6 +126,9 @@ export function Composer({
    */
   queued?: readonly QueuedMessage[] | undefined;
   interruptingQueuedId?: string | null | undefined;
+  /** Queued rows on their way to the server, locked until it answers. */
+  sendingQueuedIds?: ReadonlySet<string> | undefined;
+  onEditingQueued?: ((localId: string, open: boolean) => void) | undefined;
   onQueue?: ((text: string, attachmentIds: string[]) => void) | undefined;
   onEditQueued?: ((localId: string, text: string) => void) | undefined;
   onRemoveQueued?: ((localId: string) => void) | undefined;
@@ -444,7 +449,9 @@ export function Composer({
         items={queued ?? []}
         streaming={streaming}
         interruptingId={interruptingQueuedId ?? null}
+        sendingIds={sendingQueuedIds}
         onEdit={(localId, text) => onEditQueued?.(localId, text)}
+        onEditingChange={onEditingQueued}
         onRemove={(localId) => onRemoveQueued?.(localId)}
         onSendNow={(localId) => onSendQueuedNow?.(localId)}
         onMove={(from, to) => onMoveQueued?.(from, to)}

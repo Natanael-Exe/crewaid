@@ -273,6 +273,7 @@
   "composer.queue.stopping": "停止中…",
   "composer.queue.targetChanged": "ボットが新しいステップに進みました。中断するには、もう一度「停止して送信」を押してください。",
   "composer.queue.interruptFailed": "現在は中断できませんでした。メッセージは送信待ちのままです。",
+  "composer.queue.sendFailed": "このメッセージは送信できませんでした。編集するか、今すぐ送信するか、再試行を押すまで、キューに残ります。",
   "composer.queue.sendNowHint": "今すぐ送信 — ボットはこのターンが終わってから返信します",
   "composer.queue.sendNow": "「{text}」を今すぐ送信",
   "composer.queue.edit": "「{text}」を編集",

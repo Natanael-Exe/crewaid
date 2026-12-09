@@ -274,6 +274,7 @@
   "composer.queue.stopping": "Stoppen…",
   "composer.queue.targetChanged": "De bot is naar een nieuwe stap gegaan. Klik nogmaals op Stoppen en versturen om te onderbreken.",
   "composer.queue.interruptFailed": "Kon nu niet onderbreken. Je bericht staat nog in de wachtrij.",
+  "composer.queue.sendFailed": "Dit bericht kon niet worden verzonden. Het blijft in de wachtrij tot je het bewerkt, nu verzendt of op Opnieuw klikt.",
   "composer.queue.sendNowHint": "Nu versturen — de bot beantwoordt het na deze beurt",
   "composer.queue.sendNow": "Nu \"{text}\" versturen",
   "composer.queue.edit": "\"{text}\" bewerken",

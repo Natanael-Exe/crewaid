@@ -274,6 +274,7 @@
   "composer.queue.stopping": "Wird gestoppt…",
   "composer.queue.targetChanged": "Der Bot ist in einen neuen Schritt gewechselt. Klicke erneut auf „Stoppen und senden“, um ihn zu unterbrechen.",
   "composer.queue.interruptFailed": "Unterbrechen war gerade nicht möglich. Deine Nachricht bleibt in der Warteschlange.",
+  "composer.queue.sendFailed": "Nachricht konnte nicht gesendet werden. Sie bleibt in der Warteschlange, bis du sie bearbeitest, jetzt sendest oder auf „Erneut versuchen“ klickst.",
   "composer.queue.sendNowHint": "Jetzt senden – der Bot antwortet darauf nach dieser Runde",
   "composer.queue.sendNow": "„{text}“ jetzt senden",
   "composer.queue.edit": "„{text}“ bearbeiten",

@@ -82,6 +82,8 @@ export type ChatThreadView = {
     readonly attachments?: readonly TranscriptAttachment[] | undefined;
     readonly messageId?: string | undefined;
     readonly interruptRunId?: string | undefined;
+    /** What the chat's Retry does if this send fails: the queue sends the row again. */
+    readonly retry?: (() => void) | undefined;
   }) => Promise<QueuedSendResult>;
   readonly stop: () => void;
   /** Put the `/new` boundary this window just created in the transcript. */
@@ -399,7 +401,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   );
 
   const sendQueued = useCallback<ChatThreadView['sendQueued']>(
-    async ({ text, attachmentIds, attachments, messageId, interruptRunId }) => {
+    async ({ text, attachmentIds, attachments, messageId, interruptRunId, retry }) => {
       try {
         const id = await sendMessage(text, {
           body: {
@@ -409,6 +411,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
           ...(attachments === undefined ? {} : { attachments }),
           ...(messageId === undefined ? {} : { messageId }),
           ...(interruptRunId === undefined ? {} : { quietConflict: true }),
+          ...(retry === undefined ? {} : { retry }),
         });
         return { kind: 'sent', messageId: id };
       } catch (error) {
@@ -430,8 +433,22 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
 
   const project = useMemo(() => createTranscriptProjection(botId), [botId]);
   const messages = useMemo(
-    () => project(chat.messages, chat.sessionGenerating || chat.isLoading, approvals),
-    [chat.messages, project, chat.sessionGenerating, chat.isLoading, approvals, locale],
+    () =>
+      project(
+        chat.messages,
+        chat.sessionGenerating || chat.isLoading,
+        approvals,
+        chat.streamingTrigger,
+      ),
+    [
+      chat.messages,
+      project,
+      chat.sessionGenerating,
+      chat.isLoading,
+      approvals,
+      chat.streamingTrigger,
+      locale,
+    ],
   );
   useEffect(() => {
     if (!hydrated || chat.sessionGenerating || chat.isLoading || chat.error !== undefined) return;

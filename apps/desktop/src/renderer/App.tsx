@@ -861,6 +861,8 @@ function AppShell({ session }: { session: LaunchSession }) {
                     }
                     queued={queue.queuedFor(selected.id)}
                     interruptingQueuedId={queue.interruptingId}
+                    sendingQueuedIds={queue.sendingIds}
+                    onEditingQueued={queue.noteEditing}
                     onQueue={(text, attachmentIds) =>
                       queue.queueMessage(selected.id, text, attachmentIds)
                     }

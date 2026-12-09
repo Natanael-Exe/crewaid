@@ -273,6 +273,7 @@
   "composer.queue.stopping": "Menghentikan…",
   "composer.queue.targetChanged": "Bot beralih ke langkah baru. Tekan Hentikan dan kirim lagi untuk menghentikannya.",
   "composer.queue.interruptFailed": "Tidak dapat menghentikan saat ini. Pesan Anda masih dalam antrean.",
+  "composer.queue.sendFailed": "Pesan ini tidak bisa dikirim. Pesan tetap di antrean sampai Anda mengeditnya, mengirimnya sekarang, atau menekan Coba lagi.",
   "composer.queue.sendNowHint": "Kirim sekarang — bot menjawabnya setelah giliran ini",
   "composer.queue.sendNow": "Kirim \"{text}\" sekarang",
   "composer.queue.edit": "Edit \"{text}\"",

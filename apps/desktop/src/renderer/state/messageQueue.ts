@@ -63,12 +63,19 @@ export function removeQueued(queues: MessageQueues, botId: string, localId: stri
   return { ...queues, [botId]: queueOf(queues, botId).filter((item) => item.localId !== localId) };
 }
 
-/** Edit in place. Remove drafts that have neither text nor attachments. */
+/**
+ * Edit in place. Remove drafts that have neither text nor attachments.
+ *
+ * `messageId` replaces the row's id: an edited message is a new message. The
+ * server keeps the first content it stored under an id, and a send whose
+ * answer was lost may have stored the old text under the old one.
+ */
 export function editQueued(
   queues: MessageQueues,
   botId: string,
   localId: string,
   text: string,
+  messageId?: string,
 ): MessageQueues {
   const emptyText = text.trim() === '';
   return {
@@ -77,7 +84,13 @@ export function editQueued(
       if (item.localId !== localId) return [item];
       if (emptyText && item.attachmentIds.length === 0) return [];
       const { notice: _cleared, ...rest } = item;
-      return [{ ...rest, text: emptyText ? '' : text }];
+      return [
+        {
+          ...rest,
+          text: emptyText ? '' : text,
+          ...(messageId === undefined ? {} : { messageId }),
+        },
+      ];
     }),
   };
 }

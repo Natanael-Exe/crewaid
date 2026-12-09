@@ -274,6 +274,7 @@
   "composer.queue.stopping": "Stopper…",
   "composer.queue.targetChanged": "Botten er gået videre til et nyt trin. Tryk på Stop og send igen for at afbryde den.",
   "composer.queue.interruptFailed": "Kunne ikke afbryde lige nu. Din besked er stadig i kø.",
+  "composer.queue.sendFailed": "Beskeden kunne ikke sendes. Den bliver i køen, indtil du redigerer den, sender den nu eller trykker på Prøv igen.",
   "composer.queue.sendNowHint": "Send nu — botten svarer på den efter denne tur",
   "composer.queue.sendNow": "Send \"{text}\" nu",
   "composer.queue.edit": "Rediger \"{text}\"",

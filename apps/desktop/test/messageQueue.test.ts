@@ -46,6 +46,21 @@ describe('the message queue', () => {
     expect(queueOf(queues, BOT).map((item) => item.text)).toEqual(['a', 'edited', 'c']);
   });
 
+  it('gives an edited message the new id it is handed', () => {
+    // The server keeps the first text it stored under an id; a send whose
+    // answer was lost may have stored the old text under the old one.
+    const queues = enqueue({}, BOT, {
+      localId: 'q1',
+      text: 'old',
+      attachmentIds: [],
+      messageId: 'm-old',
+      notice: 'Could not send this message.',
+    });
+    expect(queueOf(editQueued(queues, BOT, 'q1', 'new', 'm-new'), BOT)).toEqual([
+      { localId: 'q1', text: 'new', attachmentIds: [], messageId: 'm-new' },
+    ]);
+  });
+
   it('treats an emptied edit as a removal', () => {
     // The two readings of "cleared the text of something unsent" are delete
     // and send-nothing, and the send gate refuses the second anyway.

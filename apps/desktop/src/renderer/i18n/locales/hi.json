@@ -274,6 +274,7 @@
   "composer.queue.stopping": "रोका जा रहा है…",
   "composer.queue.targetChanged": "बॉट नए स्टेप पर चला गया है। उसे रोकने के लिए फिर से रोकें और भेजें दबाएँ।",
   "composer.queue.interruptFailed": "अभी रोका नहीं जा सका। आपका संदेश अब भी कतार में है।",
+  "composer.queue.sendFailed": "यह संदेश भेजा नहीं जा सका। जब तक आप इसे संपादित न करें, अभी न भेजें या 'फिर कोशिश करें' न दबाएँ, तब तक यह कतार में रहेगा।",
   "composer.queue.sendNowHint": "अभी भेजें — बॉट इसका जवाब इस टर्न के बाद देगा",
   "composer.queue.sendNow": "\"{text}\" अभी भेजें",
   "composer.queue.edit": "\"{text}\" संपादित करें",

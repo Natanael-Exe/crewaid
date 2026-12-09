@@ -274,6 +274,7 @@
   "composer.queue.stopping": "Pysäytetään…",
   "composer.queue.targetChanged": "Botti siirtyi uuteen vaiheeseen. Keskeytä se painamalla uudelleen Pysäytä ja lähetä.",
   "composer.queue.interruptFailed": "Keskeytys ei onnistunut juuri nyt. Viestisi on edelleen jonossa.",
+  "composer.queue.sendFailed": "Tätä viestiä ei voitu lähettää. Se pysyy jonossa, kunnes muokkaat sitä, lähetät sen heti tai painat Yritä uudelleen.",
   "composer.queue.sendNowHint": "Lähetä nyt — botti vastaa siihen tämän vuoron jälkeen",
   "composer.queue.sendNow": "Lähetä \"{text}\" nyt",
   "composer.queue.edit": "Muokkaa \"{text}\"",

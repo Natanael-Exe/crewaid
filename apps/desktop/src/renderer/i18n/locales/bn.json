@@ -274,6 +274,7 @@
   "composer.queue.stopping": "থামানো হচ্ছে…",
   "composer.queue.targetChanged": "বটটি নতুন ধাপে চলে গেছে। বাধা দিতে আবার ‘থামিয়ে পাঠান’ চাপুন।",
   "composer.queue.interruptFailed": "এখনই বাধা দেওয়া যায়নি। আপনার মেসেজ এখনও সারিতে আছে।",
+  "composer.queue.sendFailed": "এই মেসেজটি পাঠানো যায়নি। যতক্ষণ না আপনি এটি সম্পাদনা করেন, এখনই পাঠান বা পুনরায় চেষ্টা করুন, ততক্ষণ এটি কিউতে থাকবে।",
   "composer.queue.sendNowHint": "এখনই পাঠান — এই ধাপের পর বট উত্তর দেবে",
   "composer.queue.sendNow": "এখনই \"{text}\" পাঠান",
   "composer.queue.edit": "\"{text}\" সম্পাদনা করুন",

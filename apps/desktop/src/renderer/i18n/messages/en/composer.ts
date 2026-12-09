@@ -86,8 +86,9 @@ export const composer = {
   'composer.queue.stopping': 'Stopping…',
   'composer.queue.targetChanged':
     'The bot moved to a new step. Press Stop and send again to interrupt it.',
-  'composer.queue.interruptFailed':
-    'Could not interrupt right now. Your message is still queued.',
+  'composer.queue.interruptFailed': 'Could not interrupt right now. Your message is still queued.',
+  'composer.queue.sendFailed':
+    'Could not send this message. It stays queued until you edit it, send it now, or press Retry.',
   'composer.queue.sendNowHint': 'Send now — the bot answers it after this turn',
   'composer.queue.sendNow': 'Send "{text}" now',
   'composer.queue.edit': 'Edit "{text}"',

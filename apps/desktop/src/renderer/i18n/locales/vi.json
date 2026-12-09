@@ -273,6 +273,7 @@
   "composer.queue.stopping": "Đang dừng…",
   "composer.queue.targetChanged": "Bot đã chuyển sang bước mới. Nhấn Dừng và gửi lần nữa để ngắt.",
   "composer.queue.interruptFailed": "Không thể ngắt lúc này. Tin nhắn của bạn vẫn đang trong hàng đợi.",
+  "composer.queue.sendFailed": "Không gửi được tin nhắn này. Tin nhắn vẫn nằm trong hàng đợi cho đến khi bạn chỉnh sửa, gửi ngay hoặc nhấn Thử lại.",
   "composer.queue.sendNowHint": "Gửi ngay — bot sẽ trả lời sau lượt này",
   "composer.queue.sendNow": "Gửi \"{text}\" ngay",
   "composer.queue.edit": "Sửa \"{text}\"",

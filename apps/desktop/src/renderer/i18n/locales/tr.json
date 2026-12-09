@@ -274,6 +274,7 @@
   "composer.queue.stopping": "Durduruluyor…",
   "composer.queue.targetChanged": "Bot yeni bir adıma geçti. Kesmek için Durdur ve gönder'e tekrar bas.",
   "composer.queue.interruptFailed": "Şu anda kesilemedi. Mesajın hâlâ sırada.",
+  "composer.queue.sendFailed": "Bu mesaj gönderilemedi. Düzenleyene, hemen gönderene ya da Yeniden dene'ye basana kadar kuyrukta bekler.",
   "composer.queue.sendNowHint": "Şimdi gönder — bot buna bu tur bittikten sonra yanıt verir",
   "composer.queue.sendNow": "\"{text}\" mesajını şimdi gönder",
   "composer.queue.edit": "\"{text}\" mesajını düzenle",

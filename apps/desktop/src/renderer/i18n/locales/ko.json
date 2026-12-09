@@ -273,6 +273,7 @@
   "composer.queue.stopping": "중단하는 중…",
   "composer.queue.targetChanged": "봇이 새 단계로 넘어갔어요. 멈추려면 중단하고 보내기를 다시 눌러 주세요.",
   "composer.queue.interruptFailed": "지금은 중단할 수 없어요. 메시지는 계속 대기 중이에요.",
+  "composer.queue.sendFailed": "이 메시지를 보내지 못했어요. 수정하거나 지금 보내거나 재시도를 누를 때까지 대기열에 남아 있어요.",
   "composer.queue.sendNowHint": "지금 보내기 — 이번 턴이 끝나면 봇이 답해요",
   "composer.queue.sendNow": "\"{text}\" 지금 보내기",
   "composer.queue.edit": "\"{text}\" 수정",

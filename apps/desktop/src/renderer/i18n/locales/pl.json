@@ -276,6 +276,7 @@
   "composer.queue.stopping": "Zatrzymywanie…",
   "composer.queue.targetChanged": "Bot przeszedł do nowego kroku. Naciśnij ponownie Zatrzymaj i wyślij, aby go przerwać.",
   "composer.queue.interruptFailed": "Nie udało się teraz przerwać. Twoja wiadomość nadal czeka w kolejce.",
+  "composer.queue.sendFailed": "Nie udało się wysłać tej wiadomości. Zostanie w kolejce, dopóki jej nie edytujesz, nie wyślesz od razu lub nie klikniesz Ponów.",
   "composer.queue.sendNowHint": "Wyślij teraz — bot odpowie na nią po tej turze",
   "composer.queue.sendNow": "Wyślij teraz „{text}”",
   "composer.queue.edit": "Edytuj „{text}”",

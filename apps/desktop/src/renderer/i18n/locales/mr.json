@@ -274,6 +274,7 @@
   "composer.queue.stopping": "थांबवत आहे…",
   "composer.queue.targetChanged": "बॉट नवीन पायरीवर गेला आहे. थांबवण्यासाठी पुन्हा 'थांबवा आणि पाठवा' दाबा.",
   "composer.queue.interruptFailed": "आत्ता थांबवता आले नाही. तुमचा संदेश अजूनही रांगेत आहे.",
+  "composer.queue.sendFailed": "हा संदेश पाठवता आला नाही. तुम्ही त्यात बदल करेपर्यंत, तो आता पाठवेपर्यंत किंवा पुन्हा प्रयत्न करा दाबेपर्यंत तो रांगेतच राहील.",
   "composer.queue.sendNowHint": "आत्ता पाठवा — हा टर्न संपल्यावर बॉट त्याला उत्तर देईल",
   "composer.queue.sendNow": "\"{text}\" आत्ता पाठवा",
   "composer.queue.edit": "\"{text}\" संपादित करा",

@@ -266,6 +266,7 @@ export function createPrismaMessageStore(
           chainId: true,
           hopCount: true,
           startsTopic: true,
+          run: { select: { triggerMessageId: true } },
           attachments: {
             select: {
               id: true,

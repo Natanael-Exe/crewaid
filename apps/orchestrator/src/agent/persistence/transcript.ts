@@ -459,6 +459,10 @@ function toInputJson(value: Json): Prisma.InputJsonValue | null {
  * The attachments are projected whole, not as ids. A card needs a name,
  * a type and a size, there is no route that reads one attachment, and the read
  * that builds this already holds the rows.
+ *
+ * `triggerId` is the one fact read through a relation: the trigger of the run
+ * that wrote the row. A wakeup's trigger is a row the person never sees, so
+ * without it a client cannot tell where the bot's next request starts.
  */
 export function crewaidMetadataOf(
   row: Pick<
@@ -473,13 +477,15 @@ export function crewaidMetadataOf(
     | 'chainId'
     | 'hopCount'
     | 'startsTopic'
-  >,
+  > &
+    RunTrigger,
   attachments: readonly TranscriptAttachment[],
 ): CrewaidMessageMetadata {
   return {
     author: row.author,
     fromBotId: row.fromBotId,
     runId: row.runId,
+    triggerId: row.run?.triggerMessageId ?? null,
     sequence: row.sequence,
     stopReason: row.stopReason,
     taskId: row.taskId,
@@ -491,24 +497,28 @@ export function crewaidMetadataOf(
   };
 }
 
+/** The run that wrote a row, read for its trigger; null for a row no run wrote. */
+export type RunTrigger = { readonly run: { readonly triggerMessageId: string } | null };
+
 /** The columns `fromTranscriptRowForOperator` reads. */
-export type OperatorRow = Pick<
-  Message,
-  | 'id'
-  | 'author'
-  | 'fromBotId'
-  | 'runId'
-  | 'content'
-  | 'parts'
-  | 'createdAt'
-  | 'sequence'
-  | 'stopReason'
-  | 'taskId'
-  | 'routineId'
-  | 'chainId'
-  | 'hopCount'
-  | 'startsTopic'
->;
+export type OperatorRow = RunTrigger &
+  Pick<
+    Message,
+    | 'id'
+    | 'author'
+    | 'fromBotId'
+    | 'runId'
+    | 'content'
+    | 'parts'
+    | 'createdAt'
+    | 'sequence'
+    | 'stopReason'
+    | 'taskId'
+    | 'routineId'
+    | 'chainId'
+    | 'hopCount'
+    | 'startsTopic'
+  >;
 
 /**
  * A stored row as the OPERATOR reads it.

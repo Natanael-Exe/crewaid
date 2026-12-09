@@ -20,6 +20,7 @@ import { parseCodingProgress, type CodingTaskProgress } from './codingProgress';
 import { parseTurnPlan, type TurnPlanStep } from './turnPlan';
 import { parseTurnSteered } from './turnSteered';
 import { parseTextWithdrawn, withdrawText } from './textWithdrawn';
+import { parseRunTrigger, stampRunTriggers } from './runTrigger';
 import { t } from '../i18n/i18n';
 import { crewaidMetadataIn } from './messageMetadata';
 
@@ -121,6 +122,12 @@ export type SendMessageOptions = {
   readonly messageId?: string;
   /** Suppress the global transcript error banner on TARGET_RUN_CHANGED conflicts. */
   readonly quietConflict?: boolean;
+  /**
+   * Who sends this message again when Retry is pressed after it failed. A
+   * queued message goes back through its queue, which sends what its row
+   * shows now; resending the text it failed with would undo an edit.
+   */
+  readonly retry?: () => void;
 };
 
 type FailedSend = {
@@ -139,6 +146,8 @@ export type ChatSnapshot = {
   readonly sessionGenerating: boolean;
   /** Currently streaming or queued run id on this thread, or null when idle. */
   readonly activeRunId: string | null;
+  /** The message that started the request of the run being read, once the run names it. */
+  readonly streamingTrigger: string | undefined;
   readonly startedAt: number | undefined;
   readonly isLoading: boolean;
   readonly resuming: boolean;
@@ -233,6 +242,12 @@ export class CrewaidChat {
   private readonly sentWhileReading: Message[] = [];
   // A later SDK event can overwrite the message holding a newly published file.
   private pendingAttachments: AttachmentOverlay[] = [];
+  // The trigger of each bot step a run streamed, kept for this window's life:
+  // streamed steps carry no metadata, and the transcript reads where the bot's
+  // next request starts from it. Learned from the run's `crewaid.run.trigger`.
+  private readonly streamedTriggers = new Map<string, string>();
+  private readingTrigger: string | undefined;
+  private readingFrom: ReadonlySet<string> = new Set();
   private readonly runStarts = new Map<string, number>();
   private readonly codingProgressByCall = new Map<string, CodingTaskProgress>();
   private activeTurnPlan: readonly TurnPlanStep[] = EMPTY_TURN_PLAN;
@@ -296,13 +311,26 @@ export class CrewaidChat {
     return () => this.listeners.delete(listener);
   };
   readonly getSnapshot = (): ChatSnapshot => this.snapshot;
+  /** Notes the run's trigger on every bot step the current read has streamed so far. */
+  private recordStreamedTriggers(): void {
+    const trigger = this.readingTrigger;
+    if (trigger === undefined) return;
+    for (const message of this.agent.messages) {
+      if (message.role !== 'assistant' || this.readingFrom.has(message.id)) continue;
+      if (!this.streamedTriggers.has(message.id)) this.streamedTriggers.set(message.id, trigger);
+    }
+  }
   private visibleMessages(): Message[] {
+    this.recordStreamedTriggers();
     let messages = this.agent.messages;
     if (this.sentWhileReading.length > 0) {
       const ids = new Set(messages.map((row) => row.id));
       messages = [...messages, ...this.sentWhileReading.filter((row) => !ids.has(row.id))];
     }
-    return applyAttachmentOverlay(messages, this.pendingAttachments).messages;
+    return stampRunTriggers(
+      applyAttachmentOverlay(messages, this.pendingAttachments).messages,
+      this.streamedTriggers,
+    );
   }
   private capture(): ChatSnapshot {
     return {
@@ -322,6 +350,7 @@ export class CrewaidChat {
       }),
       sessionGenerating: this.reading || this.waiting.length > 0,
       activeRunId: this.readingRunId ?? this.waiting[0]?.runId ?? null,
+      streamingTrigger: this.readingTrigger,
       startedAt:
         this.readingRunId === undefined ? undefined : this.runStarts.get(this.readingRunId),
       isLoading: this.admitting > 0,
@@ -607,6 +636,12 @@ export class CrewaidChat {
       if (this.lastFailedSend !== null) {
         const failed = this.lastFailedSend;
         this.lastFailedSend = null;
+        const owner = failed.data?.retry;
+        if (owner !== undefined) {
+          this.error = undefined;
+          owner();
+          return null;
+        }
         try {
           await this.sendMessage(failed.text, failed.data);
           return failed.data?.body.attachmentIds ?? [];
@@ -793,6 +828,8 @@ export class CrewaidChat {
       while (this.waiting.length > 0 && !lifetime.aborted) {
         const next = this.waiting.shift()!;
         this.readingRunId = next.runId;
+        this.readingTrigger = undefined;
+        this.readingFrom = new Set(this.agent.messages.map((message) => message.id));
         const reader = next.controller ?? new AbortController();
         this.reader = reader;
         let response = next.response;
@@ -835,6 +872,11 @@ export class CrewaidChat {
                   for (const id of steered.messageIds) this.steeredIds.add(id);
                   this.changed();
                 }
+                const trigger = parseRunTrigger(custom.name, custom.value);
+                if (trigger !== undefined) {
+                  this.readingTrigger = trigger;
+                  this.changed();
+                }
               }
             }),
             concatWith(
@@ -875,6 +917,8 @@ export class CrewaidChat {
           reader.abort();
           this.reader = undefined;
           this.readingRunId = undefined;
+          this.recordStreamedTriggers();
+          this.readingTrigger = undefined;
           this.activeTurnPlan = EMPTY_TURN_PLAN;
           this.steeredIds.clear();
           // Own sends first: they were typed before any held row could be

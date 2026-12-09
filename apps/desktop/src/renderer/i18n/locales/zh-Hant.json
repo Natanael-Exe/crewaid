@@ -273,6 +273,7 @@
   "composer.queue.stopping": "正在停止…",
   "composer.queue.targetChanged": "機器人已進入新步驟，請再按一次「停止並送出」以中斷。",
   "composer.queue.interruptFailed": "目前無法中斷，你的訊息仍在佇列中。",
+  "composer.queue.sendFailed": "無法傳送這則訊息。它會留在佇列中，直到你編輯、立即傳送或按下「重試」。",
   "composer.queue.sendNowHint": "立即傳送 — 機器人會在這一輪結束後回覆",
   "composer.queue.sendNow": "立即傳送「{text}」",
   "composer.queue.edit": "編輯「{text}」",

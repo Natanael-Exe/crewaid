@@ -273,6 +273,7 @@
   "composer.queue.stopping": "正在停止…",
   "composer.queue.targetChanged": "智能体已进入新步骤。再次点击“停止并发送”即可打断。",
   "composer.queue.interruptFailed": "暂时无法打断。你的消息仍在队列中。",
+  "composer.queue.sendFailed": "这条消息发送失败。它会留在队列中，直到你编辑、立即发送或点击“重试”。",
   "composer.queue.sendNowHint": "立即发送 — 智能体会在本轮结束后回复",
   "composer.queue.sendNow": "立即发送“{text}”",
   "composer.queue.edit": "编辑“{text}”",

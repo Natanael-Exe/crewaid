@@ -274,6 +274,7 @@
   "composer.queue.stopping": "Inasimamisha…",
   "composer.queue.targetChanged": "Boti imeingia hatua mpya. Bonyeza Simamisha na tuma tena ili kuikatiza.",
   "composer.queue.interruptFailed": "Imeshindikana kukatiza kwa sasa. Ujumbe wako bado uko kwenye foleni.",
+  "composer.queue.sendFailed": "Imeshindwa kutuma ujumbe huu. Ujumbe unabaki kwenye foleni hadi uuhariri, uutume sasa, au ubonyeze Jaribu tena.",
   "composer.queue.sendNowHint": "Tuma sasa — boti atajibu baada ya zamu hii",
   "composer.queue.sendNow": "Tuma \"{text}\" sasa",
   "composer.queue.edit": "Hariri \"{text}\"",

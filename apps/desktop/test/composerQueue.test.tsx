@@ -96,6 +96,28 @@ describe('the queue above the composer', () => {
     expect(html).toContain('draggable="true"');
   });
 
+  it('locks a row while its message is on its way, and only that row', () => {
+    // What reaches the server is what the row shows: no edit, removal, drag
+    // or second send until the server answers.
+    const html = render(
+      <QueuedMessageList
+        items={QUEUED}
+        sendingIds={new Set(['q1'])}
+        onEdit={() => {}}
+        onRemove={() => {}}
+        onSendNow={() => {}}
+        onMove={() => {}}
+      />,
+    );
+    const [sending = '', waiting = ''] = html.split('data-queued-message="q2"');
+    expect(sending).toContain('aria-busy="true"');
+    expect(sending).toContain('draggable="false"');
+    expect(sending.match(/<button[^>]*disabled=""/g)).toHaveLength(3);
+    expect(waiting).toContain('aria-busy="false"');
+    expect(waiting).toContain('draggable="true"');
+    expect(waiting).not.toMatch(/<button[^>]*disabled=""/);
+  });
+
   it('labels a queued attachment-only draft even when its text is whitespace', () => {
     const html = composer({ queued: [{ localId: 'q1', text: '', attachmentIds: ['att-1'] }] });
     expect(html).toContain('title="1 attachment"');

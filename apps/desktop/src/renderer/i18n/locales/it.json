@@ -275,6 +275,7 @@
   "composer.queue.stopping": "Interruzione…",
   "composer.queue.targetChanged": "Il bot è passato a un nuovo passo. Premi di nuovo Interrompi e invia per interromperlo.",
   "composer.queue.interruptFailed": "Impossibile interrompere ora. Il tuo messaggio è ancora in coda.",
+  "composer.queue.sendFailed": "Impossibile inviare questo messaggio. Resta in coda finché non lo modifichi, lo invii subito o premi Riprova.",
   "composer.queue.sendNowHint": "Invia ora — il bot risponde dopo questo turno",
   "composer.queue.sendNow": "Invia \"{text}\" ora",
   "composer.queue.edit": "Modifica \"{text}\"",

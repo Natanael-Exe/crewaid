@@ -278,6 +278,7 @@
   "composer.queue.stopping": "جارٍ الإيقاف…",
   "composer.queue.targetChanged": "انتقل البوت إلى خطوة جديدة. اضغط إيقاف وإرسال مرة أخرى لمقاطعته.",
   "composer.queue.interruptFailed": "تعذّرت المقاطعة الآن. رسالتك ما زالت في الانتظار.",
+  "composer.queue.sendFailed": "تعذّر إرسال هذه الرسالة. ستبقى في قائمة الانتظار حتى تعدّلها أو ترسلها الآن أو تضغط إعادة المحاولة.",
   "composer.queue.sendNowHint": "أرسل الآن — يجيب عنها البوت بعد انتهاء الدور الحالي",
   "composer.queue.sendNow": "أرسل «{text}» الآن",
   "composer.queue.edit": "تعديل «{text}»",

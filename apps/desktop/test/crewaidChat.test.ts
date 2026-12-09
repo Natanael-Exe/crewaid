@@ -5,7 +5,11 @@ import {
   type CrewaidChat,
 } from '../src/renderer/chat/crewaidChat';
 import type { Message } from '@ag-ui/core';
-import { toTranscriptMessage } from '../src/renderer/chat/uiMessage';
+import {
+  crewaidMetadataIn,
+  toTranscript,
+  toTranscriptMessage,
+} from '../src/renderer/chat/uiMessage';
 const clients: CrewaidChat[] = [];
 afterEach(() => {
   for (const client of clients.splice(0)) client.dispose();
@@ -694,6 +698,31 @@ describe('what a person reads when the chat fails (D-228)', () => {
     expect(bodies[1]).toMatchObject({ forwardedProps: { attachmentIds: ['att-1'] } });
   });
 
+  it('hands Retry of a failed queued send back to its queue instead of resending the old text', async () => {
+    let posts = 0;
+    const { chat } = await client(
+      vi.fn(async (_url, init) => {
+        if (init?.method !== 'POST') return hydrate();
+        posts += 1;
+        return new Response('', { status: 500 });
+      }),
+    );
+    const retried = vi.fn();
+    await expect(
+      chat.sendMessage('queued text', {
+        body: { attachmentIds: [] },
+        messageId: 'queued-1',
+        retry: retried,
+      }),
+    ).rejects.toThrow();
+    expect(chat.getSnapshot().canRetry).toBe(true);
+
+    expect(await chat.retry()).toBeNull();
+    expect(retried).toHaveBeenCalledTimes(1);
+    expect(posts).toBe(1);
+    expect(chat.getSnapshot().error).toBeUndefined();
+  });
+
   it('marks approval-blocked sends as non-retryable until answered', async () => {
     const { chat } = await client(
       vi.fn(async (_url, init) =>
@@ -750,6 +779,133 @@ describe('what a person reads when the chat fails (D-228)', () => {
       file: 'app.ts',
       filesChangedCount: 1,
     });
+  });
+});
+
+describe('which request a streamed step answers', () => {
+  const at = Date.parse('2026-12-08T10:00:00.000Z');
+  const meta = (author: 'USER' | 'BOT' | 'TOOL', triggerId: string | null) => ({
+    tanstack: { createdAt: at },
+    crewaid: {
+      author,
+      fromBotId: null,
+      runId: author === 'USER' ? null : 'run-ask',
+      triggerId,
+      sequence: 0,
+      stopReason: null,
+      taskId: null,
+      routineId: null,
+      chainId: null,
+      hopCount: 0,
+      startsTopic: false,
+      attachments: [],
+    },
+  });
+  const call = (id: string) => ({
+    id,
+    type: 'function',
+    function: { name: 'read', arguments: '{}' },
+  });
+  // The run parked on an approval: its last words, beside the call, are its reply.
+  const parked = [
+    { id: 'ask', role: 'user', content: 'Export the board', metadata: meta('USER', null) },
+    {
+      id: 'ack',
+      role: 'assistant',
+      content: 'Checking the board.',
+      toolCalls: [call('c1')],
+      metadata: meta('BOT', 'ask'),
+    },
+    {
+      id: 'c1-result',
+      role: 'tool',
+      toolCallId: 'c1',
+      content: 'ok',
+      metadata: meta('TOOL', 'ask'),
+    },
+    {
+      id: 'parked',
+      role: 'assistant',
+      content: 'Approve the send?',
+      toolCalls: [call('c2')],
+      metadata: meta('BOT', 'ask'),
+    },
+  ] as unknown as Message[];
+  const wakeup = (withTrigger: boolean) => [
+    { type: 'RUN_STARTED', runId: 'run-wake', threadId: 'thread' },
+    ...(withTrigger
+      ? [{ type: 'CUSTOM', name: 'crewaid.run.trigger', value: { triggerMessageId: 'wake' } }]
+      : []),
+    { type: 'TEXT_MESSAGE_START', messageId: 'done', role: 'assistant' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'done', delta: 'Export done.' },
+    { type: 'TEXT_MESSAGE_END', messageId: 'done' },
+    { type: 'RUN_FINISHED', runId: 'run-wake', threadId: 'thread', outcome: { type: 'success' } },
+  ];
+  const read = async (withTrigger: boolean) => {
+    const { chat, runs } = await client(
+      vi.fn(async (input) =>
+        new URL(String(input)).searchParams.has('runId')
+          ? sse(wakeup(withTrigger))
+          : hydrate(parked),
+      ),
+    );
+    runs.announce('run-wake');
+    await until(
+      () =>
+        !chat.getSnapshot().sessionGenerating &&
+        chat.getSnapshot().messages.some((m) => m.id === 'done'),
+    );
+    return chat.getSnapshot().messages;
+  };
+
+  it('gives a run’s streamed steps its trigger, so a wakeup leaves the reply before it shown', async () => {
+    const messages = await read(true);
+    expect(crewaidMetadataIn(messages.find((m) => m.id === 'done')!).triggerId).toBe('wake');
+    // Hydrated steps keep the trigger history gave them.
+    expect(crewaidMetadataIn(messages.find((m) => m.id === 'parked')!).triggerId).toBe('ask');
+    const row = toTranscript(messages, 'bot', false).find((r) => r.id === 'parked')!;
+    expect(row.parts.filter((part) => part.type === 'text')).toEqual([
+      expect.objectContaining({ text: 'Approve the send?' }),
+    ]);
+  });
+
+  it('names the run’s trigger before its first step, so the reply before it stays shown', async () => {
+    let finish = () => {};
+    const rows = wakeup(true);
+    const { chat, runs } = await client(
+      vi.fn(async (input) => {
+        if (!new URL(String(input)).searchParams.has('runId')) return hydrate(parked);
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(encode(rows.slice(0, 2))));
+              finish = () => {
+                controller.enqueue(new TextEncoder().encode(encode(rows.slice(2), 3)));
+                controller.close();
+              };
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      }),
+    );
+    runs.announce('run-wake');
+    await until(() => chat.getSnapshot().streamingTrigger === 'wake');
+    const { messages, sessionGenerating, streamingTrigger } = chat.getSnapshot();
+    const row = toTranscript(messages, 'bot', sessionGenerating, streamingTrigger).find(
+      (r) => r.id === 'parked',
+    )!;
+    expect(row.parts.filter((part) => part.type === 'text')).toEqual([
+      expect.objectContaining({ text: 'Approve the send?' }),
+    ]);
+    finish();
+    await until(() => !chat.getSnapshot().sessionGenerating);
+    expect(chat.getSnapshot().streamingTrigger).toBeUndefined();
+  });
+
+  it('stamps nothing when the run names no trigger, as an older server sends it', async () => {
+    const messages = await read(false);
+    expect(crewaidMetadataIn(messages.find((m) => m.id === 'done')!).triggerId).toBeUndefined();
   });
 });
 
