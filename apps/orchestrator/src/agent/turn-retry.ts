@@ -57,7 +57,18 @@ export const MODEL_CALL_MAX_RETRY_AFTER_MS = 30_000;
  * a while: waiting longer gives a real outage time to clear. A person who
  * does not want to wait can send a message, which takes over.
  */
-export const RUN_RETRY_DELAYS_MS: readonly number[] = [5_000, 15_000, 30_000];
+export const RUN_RETRY_DELAYS_MS: readonly number[] = [5_000, 15_000, 30_000, 60_000, 120_000];
+
+/**
+ * Whole-run retries in a row before a message's work stops as failed: one per
+ * wait above, about four minutes of outage in all.
+ *
+ * Counted in a row, not over the message's lifetime, and apart from the
+ * continuations past a step ceiling. A bot working for days meets the odd
+ * dropped connection many times; what should stop it is a provider that
+ * stays down, not the total it has seen since the person last wrote.
+ */
+export const MAX_RUN_RETRIES = RUN_RETRY_DELAYS_MS.length;
 
 /** ±20%, so bots that failed together do not all retry in the same second. */
 function jittered(ms: number, random: () => number): number {

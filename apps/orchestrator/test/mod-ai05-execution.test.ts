@@ -365,6 +365,34 @@ describe('D-176 canonical TanStack execution backend (real library, controlled m
     ).not.toContain('[SYSTEM NOTICE]');
   });
 
+  it('does not tell a run to wrap up when its step stop will be carried on', async () => {
+    // The shipped default: the step ceiling is a checkpoint, and the work
+    // continues in a new run, so finishing early there would cut it short.
+    vi.stubEnv('AGENT_MAX_STEPS', '5');
+    vi.stubEnv('AGENT_MAX_CONTINUATIONS', '');
+    try {
+      const h = fixture();
+      const observed: unknown[] = [];
+      h.effect.mockImplementation(() => `result-${observed.length}`);
+      h.adapter.chatStream = (options) => {
+        observed.push(structuredClone(options.messages));
+        return new ToolScriptAdapter(
+          [{ id: `step-${observed.length}`, name: 'fixture_action', args: {} }],
+          h.request.tools,
+          false,
+        ).chatStream({ ...options, messages: [{ role: 'user', content: 'work' }] });
+      };
+      const { maxSteps: _unset, ...request } = h.request;
+      void _unset;
+      const result = await h.backend.execute(request, h.ports);
+      expect(result).toMatchObject({ status: 'completed', stoppedBy: { kind: 'steps' } });
+      expect(observed.length).toBeGreaterThanOrEqual(5);
+      expect(JSON.stringify(observed)).not.toContain('Wrap up now');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('records one privacy-safe model-call event per model call', async () => {
     const h = fixture();
     await h.start();

@@ -1,18 +1,19 @@
 /**
  * The ceilings a chain of inter-bot messages runs under.
  *
- * On by default (D-250, amending D-047): the premise of an unattended team is
- * that nobody is watching, so a loop between bots has to stop on its own.
+ * Off by default (D-047): a team working for hours or days should not hit a
+ * product-chosen wall mid-task. An identical message to the same teammate is
+ * still refused across the chain (D-254), each bot's stall guard still ends
+ * stuck loops, and the person can stop or wrap up a workflow at any time.
  *
- * - Hops (12) bound cycles made of distinct messages.
- * - Tokens (500,000, input plus output counted once) start a wrap-up rather
- *   than cutting the chain, so work already running still reports back
- *   (D-254).
- * - The per-pair limit ships off (D-254). An identical message to the same
- *   teammate is refused across the chain, which is the loop that limit was
- *   built to catch; counting distinct messages only stopped real delegation.
+ * - `CHAIN_MAX_HOPS` bounds cycles made of distinct messages when configured.
+ * - `CHAIN_MAX_TOKENS` (input plus output counted once) starts a wrap-up
+ *   rather than cutting the chain when configured, so work already running
+ *   still reports back (D-254).
+ * - `CHAIN_MAX_REPEAT_SENDS` caps distinct messages from one bot to the same
+ *   teammate when configured.
  *
- * An operator who wants no ceiling sets it to 0; unset restores the default.
+ * `0` or unset means no ceiling; any positive integer enables it.
  *
  * Read once at construction, and a malformed value throws there — the
  * `auth.guard.ts` pattern, for the reason `agent-loop.config.ts` gives: a
@@ -28,8 +29,8 @@
  */
 export const SPECIFIED_MAX_HOPS = 10;
 
-/** D-250: the shipped hop ceiling across a chain; `CHAIN_MAX_HOPS=0` removes it. */
-export const DEFAULT_MAX_HOPS = 12;
+/** Shipped off (D-047); set `CHAIN_MAX_HOPS` to a positive integer to cap hops. */
+export const DEFAULT_MAX_HOPS = 0;
 
 /**
  * Shared by every chain ceiling; `0` is a legal value and means "no ceiling".
@@ -58,7 +59,7 @@ function readChainCeiling(
   return parsed;
 }
 
-/** `CHAIN_MAX_HOPS` — defaults to `DEFAULT_MAX_HOPS` (12); 0 disables the ceiling. */
+/** `CHAIN_MAX_HOPS` — defaults to `0` (no ceiling); set a positive integer to enable. */
 export function readMaxHops(raw: string | undefined): number {
   return readChainCeiling('CHAIN_MAX_HOPS', raw, 'hops', DEFAULT_MAX_HOPS);
 }
@@ -69,8 +70,8 @@ export function readMaxHops(raw: string | undefined): number {
  */
 export const SPECIFIED_MAX_CHAIN_TOKENS = 200_000;
 
-/** D-250: safe default token ceiling across all participants in one chain; 0 disables it. */
-export const DEFAULT_MAX_CHAIN_TOKENS = 500_000;
+/** Shipped off (D-047); set `CHAIN_MAX_TOKENS` to a positive integer to cap chain tokens. */
+export const DEFAULT_MAX_CHAIN_TOKENS = 0;
 
 /** `CHAIN_MAX_TOKENS` — every token every participant spent on one chain. */
 export function readMaxChainTokens(raw: string | undefined): number {

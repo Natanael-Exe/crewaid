@@ -150,7 +150,7 @@ as `Authorization: Bearer <token>`.
 |---|---|---|
 | `AGENT_MAX_TURN_TOKENS` | Input tokens accumulated over one turn | `150000` |
 | `AGENT_MAX_TURN_MS` | Working time of one turn (approval waits excluded) | `600000` |
-| `AGENT_MAX_CONTINUATIONS` | How often a turn stopped by a ceiling carries on by itself | `3` (shipped); `0` stops and waits for you |
+| `AGENT_MAX_CONTINUATIONS` | How often a turn stopped by a ceiling carries on by itself | Unbounded (shipped); `0` stops and waits for you; any integer `>= 1` caps continuations |
 
 ---
 
@@ -182,10 +182,10 @@ Check these in order:
   turn. A message already queued for the other bot is still delivered.
 - To end it for good, **deny** the next send approval. If that bot's rules
   allow `send_message`, change them back to ask.
-- The workflow defaults are 12 hops and 500,000 input and output tokens
-  across its participants. Cache reads and writes are included once. Identical
-  sends to a teammate are deduplicated across the chain. Set an explicit
-  per-pair limit if you also want to cap distinct messages.
+- Workflow hop, token, and per-pair limits all ship off (`0`) so long-running
+  teams are not cut short mid-task. Identical sends to a teammate are still
+  deduplicated across the chain. Set any of these in `.env` and restart to
+  enforce a cap:
 
   ```bash
   CHAIN_MAX_HOPS=12
@@ -193,9 +193,9 @@ Check these in order:
   CHAIN_MAX_REPEAT_SENDS=0
   ```
 
-  Set a limit to `0` to disable it. Leaving the variable unset restores its
-  default. The token threshold starts wrap-up, so work already underway can
-  take final usage above the threshold.
+  Set a limit to `0` (or leave it unset) to disable it. The token threshold
+  starts wrap-up rather than dropping running work, so work already underway
+  can take final usage above the threshold.
 
 - To stop all bot-to-bot delivery right now, set `BOT_MESSAGE_WORKER=false`
   and restart the orchestrator. Queued deliveries wait in Redis until a worker

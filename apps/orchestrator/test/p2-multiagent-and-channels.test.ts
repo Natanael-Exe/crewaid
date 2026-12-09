@@ -139,14 +139,15 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
     resolveSlowTurn();
   });
 
-  it('enforces safe default chain ceilings (12 / 3 / 500K) and injects model-visible [System Event] waking sender on failure', async () => {
+  it('ships chain ceilings off by default and injects model-visible [System Event] waking sender when an operator ceiling fires', async () => {
     const defaults = readChainLimits({});
     expect(defaults).toEqual({
       maxHops: DEFAULT_MAX_HOPS,
       maxRepeatSends: DEFAULT_MAX_REPEAT_SENDS,
       maxTokens: DEFAULT_MAX_CHAIN_TOKENS,
     });
-    expect(defaults).toEqual({ maxHops: 12, maxRepeatSends: 0, maxTokens: 500_000 });
+    expect(defaults).toEqual({ maxHops: 0, maxRepeatSends: 0, maxTokens: 0 });
+    const configured = readChainLimits({ CHAIN_MAX_HOPS: '12', CHAIN_MAX_TOKENS: '500000' });
 
     const systemEvents: Array<{ botId: string; content: string }> = [];
     const woken: Array<{ userId: string; botId: string; content: string }> = [];
@@ -200,11 +201,11 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
         sendsBetween: vi.fn().mockResolvedValue(0),
         spentTokens: vi.fn().mockResolvedValue(0),
       } as unknown as ChainBudgetService,
-      defaults,
+      configured,
       noopLogger(),
     );
 
-    // Hop 13 exceeds default maxHops = 12 and wakes sender with a model-visible [System Event].
+    // Hop 13 exceeds configured maxHops = 12 and wakes sender with a model-visible [System Event].
     const hopOutcome = await delivery.deliver({
       userId: 'usr_1',
       fromBotId: 'bot_a',

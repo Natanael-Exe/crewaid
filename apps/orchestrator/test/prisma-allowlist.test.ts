@@ -2288,10 +2288,10 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/chat/run-settlement.service.ts',
-    scope: 'RunSettlementService.failedRunsForTrigger',
+    scope: 'RunSettlementService.consecutiveFailedRuns',
     receiver: 'prisma',
     model: 'agentTurn',
-    operation: 'count',
+    operation: 'findMany',
     policy: 'scoped',
     ownershipToken: 'lease.userId',
   },

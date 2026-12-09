@@ -209,8 +209,8 @@ describe('the waits between attempts', () => {
   });
 
   it('waits longer before each whole-run retry, and keeps the last wait after that', () => {
-    expect([1, 2, 3, 4].map((attempt) => runRetryDelayMs(attempt, middle))).toEqual([
-      5_000, 15_000, 30_000, 30_000,
+    expect([1, 2, 3, 4, 5, 6].map((attempt) => runRetryDelayMs(attempt, middle))).toEqual([
+      5_000, 15_000, 30_000, 60_000, 120_000, 120_000,
     ]);
   });
 

@@ -94,34 +94,36 @@ export const SPECIFIED_MAX_TURN_MS = 600_000;
  */
 /** Maximum prior messages seeded into a new turn (40 ≈ 20 exchanges). */
 /**
- * How many times a turn stopped by a ceiling may be continued.
+ * How many times a turn stopped by a ceiling may be continued, or `null` for
+ * no bound.
  *
  * §6/M5 ends a turn that hits a limit with a system message and IDLE, and
  * nothing read that message — so a bot with half a task done stopped until a
- * human arrived. This is the number that lets it carry on, and the reason a
- * 25-step turn that continues is better than a 10,000-step turn: the work is
- * checkpointed per step, cheap to lose, and bounded by something an operator
- * can see.
+ * human arrived. This is what lets it carry on, and the reason a 25-step turn
+ * that continues is better than a 10,000-step turn: the work is checkpointed
+ * per step and cheap to lose.
  *
- * It needs a bound of its OWN rather than relying on the ceilings, because
- * two of the three ship off — "the limits will stop it" is not true
- * here. Three continuations is four turns, so 100 steps at the default step
- * ceiling: enough for real unattended work, and short enough that a model
- * looping on a bad plan stops being expensive before anyone notices it.
- *
- * `0` disables continuation entirely and restores the stop-and-wait.
+ * Unbounded by default. A bot is meant to work unattended for hours or days,
+ * and any fixed count of continuations is a point where it stops mid-task and
+ * waits for someone to type "continue". The person stays in control without
+ * it: Stop ends the work, a new message takes over, and the stall guard ends
+ * a turn that repeats itself without progress — a stall stop is never
+ * continued. Operators who want a hard bound set one; `0` disables
+ * continuation entirely and restores the stop-and-wait.
  */
-export const DEFAULT_MAX_CONTINUATIONS = 3;
+export const DEFAULT_MAX_CONTINUATIONS: number | null = null;
 
-/** `AGENT_MAX_CONTINUATIONS` — 0 means a limit stop ends the work, as before. */
-export function readMaxContinuations(raw: string | undefined): number {
+/**
+ * `AGENT_MAX_CONTINUATIONS` — absent means no bound, 0 means a limit stop ends
+ * the work, any other whole number bounds the continuations per message.
+ */
+export function readMaxContinuations(raw: string | undefined): number | null {
   if (raw === undefined || raw.trim() === '') return DEFAULT_MAX_CONTINUATIONS;
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed < 0) {
     throw new Error(
-      `AGENT_MAX_CONTINUATIONS must be a whole number >= 0 (0 disables continuation), ` +
-        `got ${JSON.stringify(raw)}. There is no "unlimited": a turn that continues ` +
-        'forever is the runaway this bound exists to make visible.',
+      `AGENT_MAX_CONTINUATIONS must be a whole number >= 0 (0 disables continuation; ` +
+        `leave it unset for no bound), got ${JSON.stringify(raw)}.`,
     );
   }
   return parsed;
