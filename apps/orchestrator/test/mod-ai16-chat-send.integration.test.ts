@@ -624,6 +624,139 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
     }
   });
 
+  describe('carrying on after a failed run', () => {
+    const continueBody = (
+      threadId: string,
+      continueRunId: string,
+      extra: Record<string, unknown> = {},
+    ) => ({
+      threadId,
+      runId: `run-${randomUUID().replace(/-/g, '').slice(0, 20)}`,
+      messages: [],
+      tools: [],
+      context: [],
+      state: {},
+      forwardedProps: { continueRunId },
+      ...extra,
+    });
+
+    const runsOf = (threadId: string) =>
+      prisma.agentTurn.findMany({
+        where: { conversationId: threadId },
+        orderBy: { sequence: 'asc' },
+        select: { id: true, status: true, triggerMessageId: true, activeKey: true },
+      });
+
+    /** A thread whose one run failed in a way nothing retries on its own. */
+    async function failedThread() {
+      const f = await thread();
+      const trigger = { id: `u-${randomUUID()}`, content: 'book the table' };
+      const spy = vi.spyOn(adapter, 'chatStream').mockImplementation(() =>
+        (async function* () {
+          throw new Error('invalid api key');
+        })(),
+      );
+      try {
+        await (await send(f.bot.id, body(f.threadId, trigger))).text();
+        const failed = await vi.waitFor(async () => {
+          const runs = await runsOf(f.threadId);
+          expect(runs).toEqual([expect.objectContaining({ status: 'failed', activeKey: null })]);
+          return runs[0]!;
+        });
+        return { ...f, trigger, failedRunId: failed.id };
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    it('answers the same message again, told to continue, with no message made up', async () => {
+      const f = await failedThread();
+      const prompts: string[] = [];
+      const natural = adapter.chatStream.bind(adapter);
+      const spy = vi.spyOn(adapter, 'chatStream').mockImplementation((options) => {
+        // Entries are strings or `{ content }` blocks; either way the words show.
+        prompts.push(JSON.stringify(options.systemPrompts ?? []));
+        return natural(options);
+      });
+      const payload = continueBody(f.threadId, f.failedRunId);
+      try {
+        const response = await send(f.bot.id, payload);
+        expect(response.status).toBe(200);
+        expect(textOf(frames(await response.text()))).toBe('hello from the script');
+      } finally {
+        spy.mockRestore();
+      }
+
+      await vi.waitFor(async () =>
+        expect(await runsOf(f.threadId)).toEqual([
+          expect.objectContaining({ id: f.failedRunId, triggerMessageId: f.trigger.id }),
+          expect.objectContaining({
+            id: payload.runId,
+            status: 'completed',
+            triggerMessageId: f.trigger.id,
+          }),
+        ]),
+      );
+      // The person's words are the only user row: the request was not one.
+      const users = await prisma.message.findMany({
+        where: { conversationId: f.threadId, author: 'USER' },
+        select: { id: true },
+      });
+      expect(users).toEqual([{ id: f.trigger.id }]);
+      expect(prompts.some((prompt) => prompt.includes('the person asked you to continue'))).toBe(
+        true,
+      );
+
+      // The same request again, as after a dropped response, reads that run, not a third.
+      const again = await send(f.bot.id, payload);
+      expect(again.status).toBe(200);
+      await again.text();
+      expect(await runsOf(f.threadId)).toHaveLength(2);
+    });
+
+    it('refuses once a later run has answered, and a request that carries anything else', async () => {
+      const f = await failedThread();
+
+      const withMessage = await send(
+        f.bot.id,
+        continueBody(f.threadId, f.failedRunId, {
+          messages: [{ id: `u-${randomUUID()}`, role: 'user', content: 'and this' }],
+        }),
+      );
+      expect(withMessage.status).toBe(400);
+      expect(await withMessage.json()).toMatchObject({ code: 'CONTINUE_TAKES_NOTHING_ELSE' });
+
+      await (
+        await send(f.bot.id, body(f.threadId, { id: `u-${randomUUID()}`, content: 'never mind' }))
+      ).text();
+      await vi.waitFor(async () =>
+        expect((await runsOf(f.threadId)).map((run) => run.status)).toEqual([
+          'failed',
+          'completed',
+        ]),
+      );
+      const late = await send(f.bot.id, continueBody(f.threadId, f.failedRunId));
+      expect(late.status).toBe(409);
+      expect(await late.json()).toMatchObject({ code: 'RUN_SUPERSEDED' });
+      expect(await runsOf(f.threadId)).toHaveLength(2);
+    });
+
+    it('does not carry on from a run in another thread or of another person', async () => {
+      const f = await failedThread();
+      const other = await thread();
+      const elsewhere = await send(other.bot.id, continueBody(other.threadId, f.failedRunId));
+      expect(elsewhere.status).toBe(404);
+      const strangers = await thread(stranger);
+      const foreign = await send(
+        strangers.bot.id,
+        continueBody(strangers.threadId, f.failedRunId),
+        stranger,
+      );
+      expect(foreign.status).toBe(404);
+      expect(await runsOf(f.threadId)).toHaveLength(1);
+    });
+  });
+
   it('recovers an expired producer while preserving a healthy owner', async () => {
     const abandoned = await ownedThread(prisma, owner.userId);
     const healthy = await ownedThread(prisma, stranger.userId);

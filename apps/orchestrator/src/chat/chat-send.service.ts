@@ -36,6 +36,7 @@ import {
 import { toTranscriptRow } from '../agent/persistence/transcript.js';
 import { InterruptStoreError } from '../agent/persistence/prisma-interrupt-store.js';
 import { RunEventLogError, type RunEventWakeups } from '../agent/persistence/run-event-log.js';
+import { failedRunContinuationInstruction } from '../agent/turn-retry.js';
 import type { AdmittedTurn, ProducedTrigger } from './chat-run.types.js';
 import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import { RunProducerService } from './run-producer.service.js';
@@ -158,6 +159,18 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException({ code: 'CLIENT_STATE_NOT_ACCEPTED' });
 
     const resume = this.resumeBatch(params);
+    const continueRunId = forwarded.data.continueRunId;
+    if (continueRunId !== undefined) {
+      // A continue names the failed run and nothing else rides with it.
+      if (
+        params.messages.length > 0 ||
+        resume !== undefined ||
+        (forwarded.data.attachmentIds?.length ?? 0) > 0 ||
+        forwarded.data.interruptRunId !== undefined
+      )
+        throw new BadRequestException({ code: 'CONTINUE_TAKES_NOTHING_ELSE' });
+      return this.continueFailedRun(userId, bot, threadId, params.runId, continueRunId);
+    }
     const incoming = params.messages.filter((message) => 'role' in message && 'id' in message);
     const storedIds = await this.storedIds(
       threadId,
@@ -848,6 +861,70 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       resume: admitted.batch.resume,
     });
     return { kind: 'started', runId: admitted.lease.runId };
+  }
+
+  /**
+   * Carries on after a failed run when the person asks: a new run for the same
+   * trigger, told to continue, as the automatic retry does. Asking with a
+   * message instead would put words in the transcript the person never wrote,
+   * and "try again" can read to the model as "start over", repeating work the
+   * failed run already finished.
+   *
+   * Only the thread's latest run can be carried on, and only when it failed
+   * answering the same trigger as the run the person saw fail: an automatic
+   * retry of that run may have failed since, and it is the one to carry on.
+   */
+  private async continueFailedRun(
+    userId: string,
+    bot: TurnBot,
+    threadId: string,
+    runId: string,
+    failedRunId: string,
+  ): Promise<AdmittedTurn> {
+    const named = await this.prisma.agentTurn.findFirst({
+      where: { id: failedRunId, botId: bot.id, conversationId: threadId, bot: { userId } },
+      select: { triggerMessageId: true },
+    });
+    if (named === null) throw new NotFoundException();
+    const latest = await this.prisma.agentTurn.findFirst({
+      where: { botId: bot.id, conversationId: threadId, bot: { userId } },
+      orderBy: { sequence: 'desc' },
+      select: { id: true, status: true, errorCode: true, triggerMessageId: true },
+    });
+    if (latest === null) throw new NotFoundException();
+    // The same request again, after a dropped response: it already started this run.
+    if (latest.id === runId) return { kind: 'joined', runId };
+    if (latest.status === 'running' || latest.status === 'interrupted')
+      throw new ConflictException({ code: 'RUN_BUSY' });
+    if (latest.status !== 'failed' || latest.triggerMessageId !== named.triggerMessageId)
+      throw new ConflictException({ code: 'RUN_SUPERSEDED' });
+    const trigger = await this.prisma.message.findFirst({
+      where: {
+        id: latest.triggerMessageId,
+        conversationId: threadId,
+        conversation: { bot: { id: bot.id, userId } },
+      },
+      select: { content: true, chainId: true, hopCount: true },
+    });
+    if (trigger === null) throw new NotFoundException();
+    // A run that started in between holds the bot, and the claim refuses with RUN_BUSY.
+    const claimed = await this.claim(userId, bot.id, threadId, runId, latest.triggerMessageId);
+    if (claimed.kind === 'joined') return { kind: 'joined', runId };
+    this.logger.info('turn.continue.requested', {
+      botId: bot.id,
+      conversationId: threadId,
+      runId: claimed.lease.runId,
+      failedRunId: latest.id,
+      errorCode: latest.errorCode,
+    });
+    void this.start(claimed.lease, bot, {
+      triggerMessageId: latest.triggerMessageId,
+      triggerContent: trigger.content,
+      chainId: trigger.chainId,
+      hopCount: trigger.hopCount,
+      continuation: failedRunContinuationInstruction(latest.errorCode),
+    });
+    return { kind: 'started', runId: claimed.lease.runId };
   }
 
   /** Starts a detached producer registered for immediate in-process cancellation. */

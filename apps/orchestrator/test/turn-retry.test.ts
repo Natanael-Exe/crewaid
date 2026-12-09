@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { retryContinuationInstruction, retryOperatorCopy } from '../src/agent/turn-retry.js';
+import {
+  failedRunContinuationInstruction,
+  retryContinuationInstruction,
+  retryOperatorCopy,
+} from '../src/agent/turn-retry.js';
 import { isRetryableModelCode } from '../src/models/normalize-error.js';
 
 /**
@@ -35,5 +39,22 @@ describe('retry copy', () => {
   it('the operator is told a retry is happening without counters', () => {
     expect(retryOperatorCopy()).toContain('Retrying automatically');
     expect(retryOperatorCopy()).not.toMatch(/\d|left|rounds/);
+  });
+});
+
+describe('failedRunContinuationInstruction', () => {
+  it('tells the model to carry on, naming a server error code', () => {
+    const instruction = failedRunContinuationInstruction('RATE_LIMITED');
+    expect(instruction).toContain('(RATE_LIMITED)');
+    expect(instruction).toContain('the person asked you to continue');
+    expect(instruction).toContain('do not repeat what is already done');
+    // The failure may not have been the provider's.
+    expect(instruction).not.toContain('transient');
+  });
+
+  it('leaves out a code that is missing or not one of the server’s names', () => {
+    for (const code of [null, 'rate limited (key sk-123)', '']) {
+      expect(failedRunContinuationInstruction(code)).toMatch(/stopped partway with an error, /);
+    }
   });
 });

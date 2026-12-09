@@ -16,6 +16,21 @@ export function retryContinuationInstruction(code: ModelErrorCode): string {
   );
 }
 
+/**
+ * The model's half when the person asks the bot to carry on after a failed
+ * run. Unlike the automatic retry, the failure may not have been the
+ * provider's, so it is not called transient.
+ */
+export function failedRunContinuationInstruction(code: string | null): string {
+  // Run error codes are the server's own SCREAMING_SNAKE names; anything else stays out.
+  const named = code !== null && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? ` (${code})` : '';
+  return (
+    `Your previous attempt stopped partway with an error${named}, and the person asked you ` +
+    'to continue. The work above is saved. Continue from where it stopped and finish the ' +
+    'task — do not start over and do not repeat what is already done above.'
+  );
+}
+
 /** The operator's half: what happened, and that the bot is retrying without requiring an action. */
 export function retryOperatorCopy(): string {
   return 'The connection to the model was interrupted. Retrying automatically.';
