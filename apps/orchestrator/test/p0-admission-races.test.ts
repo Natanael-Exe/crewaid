@@ -306,6 +306,94 @@ describe('P0 Commit 3: atomic admission, cross-replica cancel, and settlement ra
     });
   });
 
+  describe('ChatSendService handoff after a run that throws', () => {
+    const lease = {
+      userId: 'user_1',
+      botId: 'bot_1',
+      threadId: 'thread_1',
+      runId: 'run_1',
+      workerId: 'worker_1',
+      epoch: 1,
+    };
+
+    function makeThrowingRun(endsAs: string | null) {
+      const updateMany = vi.fn(async (_args: unknown) => ({ count: 1 }));
+      const settle = vi.fn(async (..._args: unknown[]) => undefined);
+      let stop: () => void = () => undefined;
+      const log = { warn: vi.fn(), info: vi.fn(), error: vi.fn(), child: () => log };
+      const service = new ChatSendService(
+        {
+          agentTurn: {
+            updateMany,
+            findFirst: vi.fn(async () => (endsAs === null ? null : { status: endsAs })),
+          },
+        } as unknown as PrismaService,
+        log as unknown as StructuredLogger,
+        { emitRunStarted: vi.fn() } as unknown as TurnEventBus,
+        new TanStackTurns(),
+        {
+          execute: async (
+            _lease: unknown,
+            _bot: unknown,
+            _trigger: unknown,
+            controller: AbortController,
+          ) => {
+            stop = () => controller.abort();
+            await new Promise((resolve) => setImmediate(resolve));
+            throw new Error('the save was refused');
+          },
+        } as unknown as RunProducerService,
+        { settle, postSystemMessage: vi.fn() } as unknown as RunSettlementService,
+        { stop: vi.fn(async () => undefined) } as unknown as RunRecoveryService,
+      );
+      const run = (
+        service as unknown as {
+          start: (lease: unknown, bot: unknown, trigger: unknown) => Promise<void>;
+        }
+      ).start(
+        lease,
+        { id: 'bot_1' },
+        { triggerMessageId: 'm1', triggerContent: 'hi', chainId: null, hopCount: 0 },
+      );
+      return { run, stop: () => stop(), settle, updateMany, log };
+    }
+
+    it('closes a stopped run and hands the conversation to whatever is waiting', async () => {
+      const h = makeThrowingRun('aborted');
+      h.stop();
+      await h.run;
+      expect(h.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: 'run_1',
+            status: 'running',
+            workerId: 'worker_1',
+            driverEpoch: 1,
+            bot: { userId: 'user_1' },
+          }),
+          data: expect.objectContaining({ status: 'aborted', activeKey: null }),
+        }),
+      );
+      expect(h.settle).toHaveBeenCalledTimes(1);
+      expect(h.settle.mock.calls[0]?.[3]).toEqual({ status: 'aborted' });
+      // The throw is still reported.
+      expect(h.log.error).toHaveBeenCalledWith('chat.producer.failed', expect.anything());
+    });
+
+    it('hands over after a failure too, without closing a run nobody stopped', async () => {
+      const h = makeThrowingRun('failed');
+      await h.run;
+      expect(h.updateMany).not.toHaveBeenCalled();
+      expect(h.settle.mock.calls[0]?.[3]).toEqual({ status: 'failed' });
+    });
+
+    it.each(['running', null])('leaves a run that has not ended (%s) to recovery', async (status) => {
+      const h = makeThrowingRun(status);
+      await h.run;
+      expect(h.settle).not.toHaveBeenCalled();
+    });
+  });
+
   describe('ChatSendService cross-replica cancel subscription', () => {
     it('aborts a local producing controller when a remote replica publishes a cancel signal', () => {
       const wakeups = new RunEventWakeups();

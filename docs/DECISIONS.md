@@ -10736,3 +10736,15 @@ The right rail shows recent active deliverables. Handoffs follow the current top
 **Reconnecting.** A dropped stream resumes from its last event and keeps trying for 60 seconds without progress, instead of three attempts for the whole run. After that the banner offers Retry, which now reads the same run again.
 
 **The fence.** Only those two files may import TanStack in the renderer, and only `@tanstack/ai/client` and `@tanstack/ai-client`. Lint, two guard probes and `mod-02-renderer-bundle.test.ts` hold that.
+
+## D-257 — What a bot says stays on screen (2026-12-09)
+
+**Status:** accepted · **Builds on:** D-215
+
+Text a bot wrote beside a tool call was folded away as working narration unless it was a short opening line or nothing followed it. Nothing tells that text apart from a reply until the call arrives, so the chat took back messages people had already read, and the sidebar still quoted them. Everything a bot writes is now its message, during the run and after it. With "Show thinking and actions" off, the chat still leaves out thinking and tool activity. How much a bot narrates is decided by its instructions, not by the renderer. `transcriptReply.oracle.test.ts` holds the rule.
+
+## D-258 — A stopped run hands over, however it ends (2026-12-09)
+
+**Status:** accepted · **Builds on:** D-206, D-248
+
+A stopped run may save only its own ending. A tool that finished after a Stop failed on its next save, the engine reported that as a failed run, and closing it as failed was refused too. The error skipped settlement, so the message sent with Stop and send was stored and never answered. An error in a stopped run is now the stop itself, and the run closes as stopped. As a second guard, a run that throws is still settled once its row says it ended, so whatever was waiting on it starts; a run still marked running stays with recovery. Recording the stop no longer marks the bot idle once its next run has started.
