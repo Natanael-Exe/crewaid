@@ -57,7 +57,7 @@ async function client(fetchFn: typeof fetch) {
   await until(() => ready);
   return { chat, runs };
 }
-describe('standalone AG-UI chat admission and one-reader delivery', () => {
+describe('chat admission and one-reader delivery', () => {
   it.each([400, 401, 403, 409, 500])(
     'rejects HTTP %s and removes the optimistic turn',
     async (status) => {
@@ -375,7 +375,7 @@ describe('standalone AG-UI chat admission and one-reader delivery', () => {
     runs.announce('paused');
     await until(() => !chat.getSnapshot().sessionGenerating);
     expect(fetchFn).toHaveBeenCalledTimes(2);
-    expect(chat.agent.pendingInterrupts).toEqual([interrupt]);
+    expect(chat.getSnapshot().interrupts).toHaveLength(1);
     expect(chat.getSnapshot().error).toBeUndefined();
   });
   it('preserves interrupt binding and edited args on resume, and permits retry after refusal', async () => {
@@ -574,7 +574,6 @@ describe('standalone AG-UI chat admission and one-reader delivery', () => {
     await until(() => chat.getSnapshot().messages.some((row) => row.content === 'Partial'));
     chat.stop();
     await until(() => !chat.getSnapshot().sessionGenerating);
-    expect(chat.agent.isRunning).toBe(false);
     expect(chat.getSnapshot().messages).toMatchObject([{ content: 'Partial' }]);
     expect(chat.getSnapshot().error).toBeUndefined();
     expect(fetchFn).toHaveBeenCalledTimes(2);
@@ -1076,11 +1075,6 @@ describe('live attachment announcements', () => {
       close();
       await until(() => !chat.getSnapshot().sessionGenerating);
       expect(visibleFiles().map((attachment) => attachment.id)).toEqual([file.id]);
-      expect(
-        chat.agent.messages.flatMap(
-          (message) => toTranscriptMessage(message, 'bot').attachments ?? [],
-        ),
-      ).toEqual([expect.objectContaining({ id: file.id })]);
     },
   );
 });

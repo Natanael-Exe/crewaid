@@ -202,7 +202,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   );
 
   const chat = useAguiChat(connection);
-  const { setMessages, appendStored, sendMessage, retry: retryChat, stop: stopChat } = chat;
+  const { removeMessages, appendStored, sendMessage, retry: retryChat, stop: stopChat } = chat;
 
   /**
    * The WebSocket frames the chat client is told about.
@@ -279,7 +279,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
         },
       };
       appendStored(message);
-      rendered.current = connection.agent.messages;
+      rendered.current = connection.getSnapshot().messages;
     },
     [appended, appendStored, connection],
   );
@@ -301,12 +301,10 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
           return;
         }
         if (frame.type === 'message.deleted') {
-          const removed = new Set(frame.payload.messageIds);
-          rendered.current =
-            frame.payload.cleared === true
-              ? []
-              : rendered.current.filter((message) => !removed.has(message.id));
-          setMessages(rendered.current);
+          removeMessages(
+            frame.payload.cleared === true ? 'all' : new Set(frame.payload.messageIds),
+          );
+          rendered.current = connection.getSnapshot().messages;
           return;
         }
         if (frame.type === 'message.attachments') {
@@ -318,7 +316,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
         if (frame.type === 'message.created' && !isOwnReply(frame.payload, botId))
           appendStoredRow(frame.payload);
       }),
-    [botId, onFrames, announcements, connection, setMessages, appendStoredRow, onStale],
+    [botId, onFrames, announcements, connection, removeMessages, appendStoredRow, onStale],
   );
 
   /** What this window answered, until the thread's interrupts clear. */

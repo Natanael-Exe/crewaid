@@ -259,6 +259,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       limits,
       checkpointer,
       close,
+      signal: controller.signal,
       onComplete: async () => {
         if (
           pendingCompactionCheckpoint === undefined ||

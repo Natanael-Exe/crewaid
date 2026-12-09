@@ -26,7 +26,19 @@ export function prismaClientOptions(): ConstructorParameters<typeof PrismaClient
   // runtime queries on the same schema, including isolated E2E runs.
   const schema = new URL(url).searchParams.get('schema') ?? undefined;
   return {
-    adapter: new PrismaPg({ connectionString: url }, schema === undefined ? undefined : { schema }),
+    adapter: new PrismaPg(
+      {
+        connectionString: url,
+        // Every stored time is UTC without saying so, but SQL that compares one
+        // with the database clock uses the session's time zone, and the driver
+        // adapter drops the offset from a clock it returns. On a server set to
+        // another zone the two differ by hours, so each connection is put in
+        // UTC before its first query. A statement, not a startup option: a
+        // transaction pooler such as Neon's refuses those.
+        verify: (client, done) => client.query("SET TIME ZONE 'UTC'", done),
+      },
+      schema === undefined ? undefined : { schema },
+    ),
   };
 }
 

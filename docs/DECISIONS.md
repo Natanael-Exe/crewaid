@@ -10722,3 +10722,29 @@ The right rail shows recent active deliverables. Handoffs follow the current top
 **Resuming a pause (amends D-248).** 1.x treats an unanswered tool call as pending only until a later user message, which it reads as the person moving on; only the built-in approval, keyed by tool-call id, overrides that, and Crewaid approves through its generic interrupt. A message steered at a paused run sorts straight after the parked call, so the approved call never ran. A continuation now holds such messages back at `init` and puts them at the tail at the first model call, after the call's result (`holdPastParkedCall`). It counts a call as parked only where the library would resume it: not on a turn that failed, was aborted or was cut by the output limit, and not once a later assistant turn has closed the batch. The pause itself now writes the transcript, then the interrupt rows, and marks the run interrupted last; all of it still runs inside the one `close('interrupted')` transaction, so the order does not change what commits. `@tanstack/ai-persistence` added an optional `activities` store; Crewaid provides none, which keeps activity rows off the server as before.
 
 **Not adopted.** MCP lazy tools and TanStack's MCP pool (D-244 keeps Crewaid's). `ai-code-mode`: it would run model-written code, and the orchestrator runs none (PRD §7.3); revisit only with zero network egress. `ai-memory`, `ai-sandbox`, `ai-harness` and `ai-acp`: Crewaid's own memory, sandbox providers and ACP runner cover the same ground. The desktop's `pendingInterrupts` belongs to `@ag-ui/client` and is untouched.
+
+## D-256 — The desktop chat runs on TanStack's message engine (2026-12-09)
+
+**Status:** accepted · **Supersedes:** D-205's choice of `@ag-ui/client` for the renderer · **Builds on:** D-159, D-192, D-255
+
+**Why.** `@ag-ui/client` copies the transcript when a run starts and writes its copy back as events arrive, so what the window changed in between was undone: a deleted message or a cleared chat came back, and an older page that had just loaded disappeared. The workarounds for that held back steered and Telegram messages, which showed late or out of order. It also cloned the whole transcript on every event.
+
+**The client.** `renderer/chat/chatTranscript.ts` keeps one list in TanStack's `StreamProcessor`. Events find their message by id, so the window's own edits and a run's events change the same list in any order. `renderer/chat/crewaidChat.ts` reads runs with TanStack's `fetchServerSentEvents().joinRun()`. It ignores the `MESSAGES_SNAPSHOT` a run sends when it stops for an approval: that is the model's copy of the thread, and taking it removed notices and files from the screen and put old messages at the bottom. The rest of D-205 stands: the routes, admission, the event log and AG-UI on the wire are unchanged. `@ag-ui/core` gives the renderer its message types, now at the version TanStack's core pins. The orchestrator keeps `@ag-ui/client` as a test dependency, so the stream is still checked against AG-UI's own client.
+
+**Not `ChatClient`.** TanStack's ready-made client owns sending, queueing and approvals, which Crewaid's server owns. Setting its messages by hand resets pending approvals, so a prototype had to rebuild the client whenever a message arrived during one, and it kept every workaround above.
+
+**Reconnecting.** A dropped stream resumes from its last event and keeps trying for 60 seconds without progress, instead of three attempts for the whole run. After that the banner offers Retry, which now reads the same run again.
+
+**The fence.** Only those two files may import TanStack in the renderer, and only `@tanstack/ai/client` and `@tanstack/ai-client`. Lint, two guard probes and `mod-02-renderer-bundle.test.ts` hold that.
+
+## D-257 — What a bot says stays on screen (2026-12-09)
+
+**Status:** accepted · **Builds on:** D-215
+
+Text a bot wrote beside a tool call was folded away as working narration unless it was a short opening line or nothing followed it. Nothing tells that text apart from a reply until the call arrives, so the chat took back messages people had already read, and the sidebar still quoted them. Everything a bot writes is now its message, during the run and after it. With "Show thinking and actions" off, the chat still leaves out thinking and tool activity. How much a bot narrates is decided by its instructions, not by the renderer. `transcriptReply.oracle.test.ts` holds the rule.
+
+## D-258 — A stopped run hands over, however it ends (2026-12-09)
+
+**Status:** accepted · **Builds on:** D-206, D-248
+
+A stopped run may save only its own ending. A tool that finished after a Stop failed on its next save, the engine reported that as a failed run, and closing it as failed was refused too. The error skipped settlement, so the message sent with Stop and send was stored and never answered. An error in a stopped run is now the stop itself, and the run closes as stopped. As a second guard, a run that throws is still settled once its row says it ended, so whatever was waiting on it starts; a run still marked running stays with recovery. Recording the stop no longer marks the bot idle once its next run has started.

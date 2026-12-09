@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { EventType, type Message } from '@ag-ui/core';
+import { EventType } from '@tanstack/ai/client';
 import { projectPublicSpeech, TEXT_WITHDRAWN_EVENT } from '@crewaid/shared';
 import { crewaidChat, createRunAnnouncements } from '../src/renderer/chat/crewaidChat';
-import { parseTextWithdrawn, withdrawText } from '../src/renderer/chat/textWithdrawn';
+import { ChatTranscript } from '../src/renderer/chat/chatTranscript';
+import { parseTextWithdrawn } from '../src/renderer/chat/textWithdrawn';
 
 function sse(
   events: Array<{ readonly id: string; readonly event: Record<string, unknown> }>,
@@ -46,30 +47,45 @@ describe('parseTextWithdrawn', () => {
   });
 });
 
-describe('withdrawText', () => {
-  const messages: Message[] = [
-    { id: 'u1', role: 'user', content: 'hi there' },
-    { id: 'a1', role: 'assistant', content: 'Let me plan this.' },
-  ];
+describe('a withdrawal in the transcript', () => {
+  const reply = (content: string) => {
+    const transcript = new ChatTranscript(() => undefined);
+    transcript.load([
+      { id: 'u1', role: 'user', content: 'hi there' },
+      { id: 'a1', role: 'assistant', content },
+    ]);
+    return { transcript, texts: () => transcript.rows().map((row) => row.content ?? '') };
+  };
 
   it('trims the end of the named assistant reply only', () => {
-    expect(withdrawText(messages, { messageId: 'a1', length: 5 })).toEqual([
-      { id: 'u1', role: 'user', content: 'hi there' },
-      { id: 'a1', role: 'assistant', content: 'Let me plan ' },
-    ]);
+    const { transcript, texts } = reply('Let me plan this.');
+    transcript.withdraw({ messageId: 'a1', length: 5 });
+    expect(texts()).toEqual(['hi there', 'Let me plan ']);
   });
 
   it('never trims past the start of the reply', () => {
-    expect(withdrawText(messages, { messageId: 'a1', length: 999 })?.[1]).toEqual({
-      id: 'a1',
-      role: 'assistant',
-      content: '',
-    });
+    const { transcript, texts } = reply('Let me plan this.');
+    transcript.withdraw({ messageId: 'a1', length: 999 });
+    expect(texts()).toEqual(['hi there', '']);
   });
 
   it('changes nothing for an unknown message or a user message', () => {
-    expect(withdrawText(messages, { messageId: 'missing', length: 2 })).toBeUndefined();
-    expect(withdrawText(messages, { messageId: 'u1', length: 2 })).toBeUndefined();
+    const { transcript, texts } = reply('Let me plan this.');
+    transcript.withdraw({ messageId: 'missing', length: 2 });
+    transcript.withdraw({ messageId: 'u1', length: 2 });
+    expect(texts()).toEqual(['hi there', 'Let me plan this.']);
+  });
+
+  it('continues the trimmed reply, and can trim it again', () => {
+    const { transcript, texts } = reply('');
+    const say = (delta: string) =>
+      transcript.apply({ type: EventType.TEXT_MESSAGE_CONTENT, messageId: 'a1', delta });
+    say('Answer. Let me plan');
+    transcript.withdraw({ messageId: 'a1', length: ' Let me plan'.length });
+    say(' More. hmm');
+    transcript.withdraw({ messageId: 'a1', length: ' hmm'.length });
+    say(' Done.');
+    expect(texts()).toEqual(['hi there', 'Answer. More. Done.']);
   });
 });
 

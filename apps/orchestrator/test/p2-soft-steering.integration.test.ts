@@ -5,6 +5,10 @@
  * to the run it resumes.
  */
 import 'reflect-metadata';
+import {
+  crewaidChat,
+  createRunAnnouncements,
+} from '../../desktop/src/renderer/chat/crewaidChat.js';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -196,16 +200,173 @@ describe.skipIf(!DATABASE_URL)('D-248 soft steering (real app, real db)', () => 
     expect(await prisma.agentTurn.count({ where: { conversationId: f.threadId } })).toBe(1);
   });
 
+  it('answers a "Stop and send" message even when the bot was in the middle of a tool', async () => {
+    const f = await thread('FULL');
+    let release: () => void = () => undefined;
+    effect = () =>
+      new Promise<string>((resolve) => {
+        release = () => resolve('sent');
+      });
+    effectCalls.mockClear();
+    const calls = adapter.calls.length;
+
+    const runs = createRunAnnouncements();
+    const started = vi.spyOn(app.get(TurnEventBus), 'emitRunStarted');
+    const statuses: string[] = [];
+    started.mockImplementation((_botId, threadId, runId) => {
+      if (threadId !== f.threadId) return;
+      statuses.length = 0;
+      runs.announce(runId);
+    });
+    const status = vi.spyOn(app.get(TurnEventBus), 'emitBotStatus');
+    status.mockImplementation((botId, next) => {
+      if (botId === f.botId) statuses.push(next);
+    });
+    const chat = crewaidChat({
+      endpoint: { url: `${base}/bots/${f.botId}/chat`, headers: owner.headers },
+      threadId: f.threadId,
+      runs,
+    });
+    chat.start();
+    try {
+      await chat.sendMessage('gated please');
+      await vi.waitFor(() => expect(effectCalls).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      const stopped = chat.getSnapshot().activeRunId;
+      expect(stopped).not.toBeNull();
+
+      const messageId = await chat.sendMessage('do this instead', {
+        body: { attachmentIds: [], interruptRunId: stopped },
+        quietConflict: true,
+      });
+      release();
+
+      // The window shows the answer to the new message, below it.
+      await vi.waitFor(
+        () => {
+          const rows = chat.getSnapshot().messages;
+          const asked = rows.findIndex((row) => row.id === messageId);
+          expect(asked).toBeGreaterThan(-1);
+          expect(rows.slice(asked + 1).map((row) => [row.role, row.content])).toEqual([
+            ['assistant', 'hello from the script'],
+          ]);
+          expect(chat.getSnapshot().sessionGenerating).toBe(false);
+        },
+        { timeout: 10_000 },
+      );
+      expect(chat.getSnapshot().error).toBeUndefined();
+
+      const turns = await prisma.agentTurn.findMany({
+        where: { conversationId: f.threadId },
+        orderBy: { sequence: 'asc' },
+        select: { id: true, status: true, triggerMessageId: true },
+      });
+      expect(turns).toEqual([
+        expect.objectContaining({ id: stopped, status: 'aborted' }),
+        expect.objectContaining({ status: 'completed', triggerMessageId: messageId }),
+      ]);
+      await vi.waitFor(() =>
+        expect(settledFor(f.threadId)).toEqual([
+          expect.objectContaining({ runId: stopped, outcome: 'stopped' }),
+          expect.objectContaining({ runId: turns[1]?.id, outcome: 'completed' }),
+        ]),
+      );
+      // Recording the stop never calls the bot idle once the next run is working.
+      expect(statuses).toEqual(['THINKING', 'IDLE']);
+      // The new run still reads a whole conversation: every call has its result.
+      const seen = adapter.calls.slice(calls).at(-1)?.messages ?? [];
+      expect(textOfMessage(seen.at(-1))).toBe('do this instead');
+      const called = seen.flatMap((row) => (row.toolCalls ?? []).map((call) => call.id));
+      expect(called).toHaveLength(1);
+      expect(seen.flatMap((row) => (row.role === 'tool' ? [row.toolCallId] : []))).toEqual(called);
+    } finally {
+      release();
+      chat.dispose();
+      started.mockRestore();
+      status.mockRestore();
+      effect = async () => 'sent';
+    }
+  });
+
+  it('rejoins a disconnected desktop stream and steers the same run', async () => {
+    const f = await thread('FULL');
+    effectCalls.mockClear();
+    let release = () => {};
+    effect = () =>
+      new Promise((resolve) => {
+        release = () => resolve('sent');
+      });
+    const calls = adapter.calls.length;
+    const joins: string[] = [];
+    let posts = 0;
+    const chat = crewaidChat({
+      endpoint: { url: `${base}/bots/${f.botId}/chat`, headers: owner.headers },
+      threadId: f.threadId,
+      runs: createRunAnnouncements(),
+      fetchFn: async (input, init) => {
+        const url = new URL(String(input));
+        const offset = url.searchParams.get('offset');
+        if (offset !== null) joins.push(offset);
+        const response = await fetch(input, init);
+        if (init?.method !== 'POST' || ++posts !== 1) return response;
+
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let prefix = '';
+        while (!prefix.includes('\n\n')) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error('The stream ended before its first frame.');
+          prefix += decoder.decode(value, { stream: true });
+        }
+        void reader.cancel();
+        return new Response(prefix.slice(0, prefix.indexOf('\n\n') + 2), {
+          headers: response.headers,
+        });
+      },
+    });
+    chat.start();
+    try {
+      await chat.sendMessage('gated please');
+      await vi.waitFor(() => expect(effectCalls).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(joins).toHaveLength(1));
+      const id = await chat.sendMessage('also copy the team');
+      release();
+      await vi.waitFor(() => expect(chat.getSnapshot().sessionGenerating).toBe(false));
+      expect(chat.getSnapshot().error).toBeUndefined();
+      expect(joins[0]).not.toBe('-1');
+      expect(posts).toBe(2);
+      expect(chat.getSnapshot().messages.filter((message) => message.id === id)).toHaveLength(1);
+      expect(textOfMessage(adapter.calls.slice(calls)[1]?.messages.at(-1))).toBe(
+        'also copy the team',
+      );
+      expect(await prisma.agentTurn.count({ where: { conversationId: f.threadId } })).toBe(1);
+    } finally {
+      release();
+      chat.dispose();
+      effect = async () => 'sent';
+    }
+  });
+
   it('redirects a run waiting on an approval when the user writes instead of answering', async () => {
     const f = await thread('AUTO');
     effectCalls.mockClear();
     const { first, interrupt } = await parkOnApproval(f);
     const calls = adapter.calls.length;
 
-    const redirect = body(f.threadId, 'never mind, draft it instead');
-    const response = await send(f.botId, redirect);
-    expect(response.status).toBe(200);
-    await response.text();
+    const chat = crewaidChat({
+      endpoint: { url: `${base}/bots/${f.botId}/chat`, headers: owner.headers },
+      threadId: f.threadId,
+      runs: createRunAnnouncements(),
+    });
+    chat.start();
+    try {
+      await vi.waitFor(() => expect(chat.getSnapshot().interrupts).toHaveLength(1));
+      await chat.sendMessage('never mind, draft it instead');
+      await vi.waitFor(() => expect(chat.getSnapshot().sessionGenerating).toBe(false));
+      expect(chat.getSnapshot().error).toBeUndefined();
+      expect(chat.getSnapshot().interrupts).toHaveLength(0);
+    } finally {
+      chat.dispose();
+    }
 
     // The approval was declined, not run, and its run closed.
     expect(effectCalls).not.toHaveBeenCalled();

@@ -4,8 +4,7 @@
  * R1 says the renderer holds no orchestration logic, and D-159 §3.12 says which
  * TanStack packages it may import. A lint rule fences the renderer's own
  * imports; it cannot see what those packages pull in. This bundles the exact
- * entry points the renderer will use (the React hook, the SSE connection and
- * Streamdown) the way Vite will — browser platform, tree-shaken — and asserts
+ * entry points the renderer will use (the chat adapter and Streamdown) the way Vite will — browser platform, tree-shaken — and asserts
  * on the module graph that comes out.
  */
 import { dirname, join } from 'node:path';
@@ -17,8 +16,7 @@ const DESKTOP = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Packages that must never reach a renderer bundle: providers, server state, MCP, keys. */
 const SERVER_ONLY = [
-  '@tanstack/ai',
-  '@tanstack/ai-client',
+  '@ag-ui/client',
   '@tanstack/ai-react',
   '@copilotkit/react-core',
   '@tanstack/ai-openai',
@@ -80,11 +78,16 @@ describe('MOD-02: the renderer chat stack stays a client', () => {
     );
     for (const name of SERVER_ONLY)
       expect(included.has(name), `${name} reached the renderer`).toBe(false);
-    expect(included.has('@ag-ui/client')).toBe(true);
+    expect(included.has('@tanstack/ai-client')).toBe(true);
+    expect(
+      Object.keys(metafile.inputs).some((path) =>
+        /node_modules\/@tanstack\/ai\/dist\/esm\/index\.js$/.test(path),
+      ),
+    ).toBe(false);
   });
 
   it('stays inside a size a reviewer would notice growing', () => {
-    // 1480 KiB for the actual AG-UI connection, shared contracts and Streamdown; React excluded. The ceiling is loose
+    // The chat adapter, shared contracts and Streamdown; React excluded. The ceiling is loose
     // on purpose: it trips on a bump that drags a new dependency tree in, not
     // on a patch release.
     expect(outputBytes).toBeLessThan(2 * 1024 * 1024);

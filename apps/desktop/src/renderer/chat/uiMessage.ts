@@ -1,5 +1,5 @@
 import { currentLocale } from '../i18n/i18n';
-import { isHiddenOperatorMessage, projectPublicSpeech } from '@crewaid/shared';
+import { isHiddenOperatorMessage } from '@crewaid/shared';
 import { crewaidMetadataIn } from './messageMetadata';
 export { crewaidMetadataIn } from './messageMetadata';
 import type { PendingApproval } from '../state/chatReducer';
@@ -80,7 +80,6 @@ function parts(
   related: readonly Message[],
   live: boolean,
   approvals: readonly PendingApproval[],
-  demotePreTool: boolean,
 ): AnyPart[] {
   const result: AnyPart[] = [];
   for (const item of related) {
@@ -99,29 +98,17 @@ function parts(
     });
   else if (message.role === 'tool') result.push(toolResult(message));
   else {
+    // Everything a bot writes is shown as its message, including the text
+    // beside a tool call: nothing tells that text apart from a reply until the
+    // call arrives, so hiding it then would take back a message already read.
     const author = crewaidMetadataIn(message).author;
-    const textParts =
-      author === 'USER'
+    result.push(
+      ...(author === 'USER'
         ? content(message).map((part) =>
             part.type === 'text' ? { ...part, verbatim: true as const } : part,
           )
-        : content(message);
-    // Assistant text on a tool-calling step is pre-tool working narration, not
-    // the settled reply. Keep it out of permanent speech bubbles (folded into
-    // the work log when "Show thinking and actions" is enabled) — but only
-    // when the run says something after it. `preToolNarration` alone decides
-    // which steps those are; it marks only the bot's own tool-calling steps.
-    if (demotePreTool) {
-      for (const part of textParts) {
-        if (part.type === 'text' && typeof part.text === 'string') {
-          result.push({ type: 'work-note', text: part.text });
-        } else {
-          result.push(part);
-        }
-      }
-    } else {
-      result.push(...textParts);
-    }
+        : content(message)),
+    );
   }
   if (message.role === 'assistant') {
     const calls = object(object(metadata(message)?.['tanstack'])?.['toolCallMetadata']);
@@ -175,7 +162,6 @@ function row(
   live: boolean,
   fallback: number,
   approvals: readonly PendingApproval[] = [],
-  demotePreTool = false,
 ): TranscriptMessage {
   const crewaid = crewaidMetadataIn(message);
   const stamp = object(metadata(message)?.['tanstack'])?.['createdAt'];
@@ -192,7 +178,7 @@ function row(
   return {
     id: message.id,
     author: crewaid.author === 'USER' ? 'USER' : crewaid.author === 'SYSTEM' ? 'SYSTEM' : 'BOT',
-    parts: parts(message, related, live, approvals, demotePreTool),
+    parts: parts(message, related, live, approvals),
     timeLabel: formatTimeLabel(createdAt),
     dateLabel: formatDateLabel(createdAt),
     createdAt: createdAt.getTime(),
@@ -268,8 +254,8 @@ function groups(messages: readonly Message[], streamingTrigger?: string): Group[
     // token-budget notices add no action for the person. Suppress stored rows
     // as well as live ones, without hiding ordinary text.
     if (isHiddenOperatorMessage(crewaidMetadataIn(message).author, rawTextOf(message))) {
-      // A wakeup still starts the bot's next request, though it is never shown:
-      // the reply before it stays a reply, and the request gets its own opening line.
+      // A wakeup still starts the bot's next request, though it is never
+      // shown: the step before it is over, not the one being written.
       if (message.role === 'user') {
         flushReasoning();
         const last = rows.at(-1);
@@ -310,7 +296,7 @@ function groups(messages: readonly Message[], streamingTrigger?: string): Group[
   flushReasoning();
   // A run that answers another trigger has started but streamed nothing
   // yet (a wakeup's run, whose wakeup row the server never sends): the
-  // request before it is over, so its last words are its reply.
+  // request before it is over, so its last step is not being written.
   const last = rows.at(-1);
   if (
     streamingTrigger !== undefined &&
@@ -321,85 +307,6 @@ function groups(messages: readonly Message[], streamingTrigger?: string): Group[
     last.endsRequest = true;
   return rows;
 }
-/** Whether a step of the bot's own carries text a person would see as speech. */
-function speaks(message: Message): boolean {
-  return (
-    message.role === 'assistant' &&
-    !isNotice(message) &&
-    content(message).some(
-      (part) => part.type === 'text' && projectPublicSpeech(String(part.text)).trim() !== '',
-    )
-  );
-}
-
-/**
- * Which tool-calling steps' text is working narration rather than the reply.
- *
- * Text written beside a tool call reads as "let me check…" only when the run
- * goes on to say something after it. When it does not — the run parked on an
- * approval, stopped at a limit, or the model ended on an empty step — that
- * text IS the reply, and hiding it would leave the person nothing to read.
- * While the exchange is still being produced, its steps count as narration;
- * a run that then ends without a later reply shows them again.
- *
- * The one exception is the exchange's opening line. Bots are asked to say in
- * one sentence what they are about to check before their first tool call, so
- * the person hears back within seconds instead of after the whole run; that
- * sentence is the acknowledgement, and folding it away would bring the dead
- * air back. Only a short first line qualifies — a long pre-tool paragraph is
- * still working narration, which older conversations are full of.
- */
-const OPENING_LINE_MAX_CHARS = 300;
-
-function preToolNarration(grouped: readonly Group[], generating: boolean): boolean[] {
-  const demote = new Array<boolean>(grouped.length).fill(false);
-  let saysLater = false;
-  let openExchange = true;
-  for (let index = grouped.length - 1; index >= 0; index -= 1) {
-    const { message, endsRequest } = grouped[index]!;
-    if (endsRequest === true) {
-      saysLater = false;
-      openExchange = false;
-    }
-    if (message.role === 'user') {
-      saysLater = false;
-      openExchange = false;
-      continue;
-    }
-    // A step with no text has nothing to fold, and marking it anyway would
-    // redraw its row each time the exchange opens or closes.
-    if (
-      message.role === 'assistant' &&
-      (message.toolCalls?.length ?? 0) > 0 &&
-      content(message).some((part) => part.type === 'text')
-    ) {
-      demote[index] = saysLater || (generating && openExchange);
-    }
-    if (speaks(message)) saysLater = true;
-  }
-  let awaitingOpener = true;
-  for (let index = 0; index < grouped.length; index += 1) {
-    const { message, endsRequest } = grouped[index]!;
-    if (message.role === 'user') {
-      awaitingOpener = true;
-      continue;
-    }
-    if (awaitingOpener && speaks(message)) {
-      awaitingOpener = false;
-      if (spokenLength(message) <= OPENING_LINE_MAX_CHARS) demote[index] = false;
-    }
-    if (endsRequest === true) awaitingOpener = true;
-  }
-  return demote;
-}
-
-function spokenLength(message: Message): number {
-  return content(message)
-    .map((part) => (part.type === 'text' ? projectPublicSpeech(String(part.text)).trim() : ''))
-    .join(' ')
-    .trim().length;
-}
-
 export function createTranscriptProjection(botId: string) {
   const cached = new Map<string, { signature: string; row: TranscriptMessage }>();
   return (
@@ -409,7 +316,6 @@ export function createTranscriptProjection(botId: string) {
     streamingTrigger?: string,
   ): TranscriptMessage[] => {
     const grouped = groups(messages, generating ? streamingTrigger : undefined);
-    const narration = preToolNarration(grouped, generating);
     const ids = new Set(grouped.map(({ message }) => message.id));
     for (const id of cached.keys()) if (!ids.has(id)) cached.delete(id);
     // "Today" and "Yesterday" change at midnight, so a cached row is reused
@@ -423,14 +329,12 @@ export function createTranscriptProjection(botId: string) {
         index === grouped.length - 1 &&
         endsRequest !== true &&
         ((message.role === 'assistant' && !isNotice(message)) || message.role === 'reasoning');
-      const demotePreTool = narration[index] === true;
       const signature = JSON.stringify([
         currentLocale(),
         today,
         message,
         related,
         live,
-        demotePreTool,
         message.role === 'assistant'
           ? approvals.filter((approval) =>
               message.toolCalls?.some((call) => call.id === approval.toolCallId),
@@ -446,7 +350,6 @@ export function createTranscriptProjection(botId: string) {
         live,
         previous?.row.createdAt ?? Date.now(),
         approvals,
-        demotePreTool,
       );
       cached.set(message.id, { signature, row: projected });
       return projected;

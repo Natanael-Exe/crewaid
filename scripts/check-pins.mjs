@@ -85,8 +85,8 @@ const LOAD_BEARING = {
   // server set, and `mod-02-dependency-drift.test.ts`
   // checks that what is installed is what is written here and that the set
   // still agrees with itself. `@ag-ui/core` is the protocol version the core
-  // pins exactly. D-205 uses the independent `@ag-ui/client` in the renderer
-  // and compatibility suites, with its matching core and RxJS pins.
+  // pins exactly. D-256 runs the desktop chat on the same core and client;
+  // `@ag-ui/client` only checks the stream in the orchestrator's tests.
   '@tanstack/ai': '1.12.0',
   '@tanstack/ai-client': '1.5.0',
   '@tanstack/ai-persistence': '1.2.0',
@@ -165,12 +165,7 @@ for (const manifestPath of findManifests()) {
         );
       }
 
-      // D-205: match the standalone SDK's core and nominal RxJS types; Nest keeps its own pins.
-      const desktopPins = { '@ag-ui/core': '1.0.1', rxjs: '7.8.1' };
-      const required =
-        rel === 'apps/desktop/package.json'
-          ? (desktopPins[name] ?? LOAD_BEARING[name])
-          : LOAD_BEARING[name];
+      const required = LOAD_BEARING[name];
       if (required !== undefined) {
         found.add(name);
         if (range !== required) {

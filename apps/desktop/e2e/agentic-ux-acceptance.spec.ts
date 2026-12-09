@@ -309,7 +309,7 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     'No competitor demonstrates a completed multi-agent handoff with verifiable artifacts or cost-per-task telemetry. ' +
     'All homepage screenshots and innerText captures are stored in evidence and cross-checked against Julian and Kira findings so Gate 1 positioning stands without unverified claims.';
   const openingLine = 'Let me check the folder and inspect the files before summarizing.';
-  const workNarration = 'I’ll read the packet and compare it with the team’s notes.';
+  const laterMessage = 'I’ll read the packet and compare it with the team’s notes.';
 
   const gideonHistory: Record<string, unknown>[] = [
     chatMessage({
@@ -340,7 +340,7 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
           output: 'Gate 1 closeout packet',
         },
       ],
-      workNarration,
+      laterMessage,
     ),
     // Long incoming peer handoff from Diana — collapses to 2-line preview with jump-back link.
     chatMessage({
@@ -417,9 +417,7 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
 
   try {
     app = await launchDesktop(profile);
-    await app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0]!.setSize(1440, 920),
-    );
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1440, 920));
     const page = await app.firstWindow();
 
     await page.route('**/api/v1/bots', (route) => route.fulfill({ json: bots }));
@@ -449,10 +447,14 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
       }),
     );
     await page.route('**/api/v1/deliverables', (route) =>
-      route.fulfill({ json: { items: [deliverableV2, deliverableV1], nextCursor: null, total: 2 } }),
+      route.fulfill({
+        json: { items: [deliverableV2, deliverableV1], nextCursor: null, total: 2 },
+      }),
     );
     await page.route('**/api/v1/deliverables?*', (route) =>
-      route.fulfill({ json: { items: [deliverableV2, deliverableV1], nextCursor: null, total: 2 } }),
+      route.fulfill({
+        json: { items: [deliverableV2, deliverableV1], nextCursor: null, total: 2 },
+      }),
     );
     await page.route('**/api/v1/deliverables/deliv_gate1_v1', (route) =>
       route.fulfill({ json: deliverableV1 }),
@@ -550,18 +552,22 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     await expect(page.locator('[data-pane="sidebar"]')).not.toContainText('Produce. Write.');
     // Legitimate fenced code snippet containing <think> IS preserved.
     await expect(transcript).toContainText('const sampleTag = "<think>";');
-    // The opening acknowledgement stays visible with bot work turned off.
+    // With bot work turned off, what the bot said before each tool call still shows.
     await expect(transcript.getByText(openingLine, { exact: true })).toBeVisible();
-    await expect(transcript).not.toContainText(workNarration);
+    await expect(transcript.getByText(laterMessage, { exact: true })).toBeVisible();
     // Delivery receipts are folded into one activity toggle while failure stays visible.
-    await expect(transcript.getByRole('button', { name: 'Delivered to 2 teammates' })).toBeVisible();
+    await expect(
+      transcript.getByRole('button', { name: 'Delivered to 2 teammates' }),
+    ).toBeVisible();
     await expect(transcript).toContainText('Could not deliver message to Oscar');
     // Long peer handoff from Diana is collapsed by default with masked path.
     const dianaCollapse = transcript.getByRole('button', { name: 'Show full message' }).first();
     await expect(dianaCollapse).toBeVisible();
     await expect(transcript).not.toContainText('/home/bot/groups/cmww0x3x');
     await dianaCollapse.click();
-    await expect(transcript.getByRole('button', { name: 'Hide full message' }).first()).toBeVisible();
+    await expect(
+      transcript.getByRole('button', { name: 'Hide full message' }).first(),
+    ).toBeVisible();
 
     // 2. Structured handoff card + compact Sleeping computer card + right rail Current handoff
     const handoff = transcript.locator('[data-handoff-card]');
@@ -612,9 +618,7 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     expect(sentMessages[0]).toContain('Approve Option B');
 
     // 4. Exact artifact open + superseded v1 -> Open latest -> v2 in right rail
-    await handoff
-      .locator('[data-deliverable-id="deliv_gate1_v1"] [data-handoff-open]')
-      .click();
+    await handoff.locator('[data-deliverable-id="deliv_gate1_v1"] [data-handoff-open]').click();
     await expect(rail.locator('[data-deliverable-publisher]')).toContainText('Gideon');
     await expect(rail.locator('[data-deliverable-superseded="deliv_gate1_v2"]')).toBeVisible();
     await expect(rail).not.toContainText('/home/bot/groups/cmww0x3x');
@@ -634,8 +638,12 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     const iconBox = await readerMore.locator('svg').boundingBox();
     expect(triggerBox).not.toBeNull();
     expect(iconBox).not.toBeNull();
-    expect(Math.abs(iconBox!.x + iconBox!.width / 2 - (triggerBox!.x + triggerBox!.width / 2))).toBeLessThanOrEqual(1);
-    expect(Math.abs(iconBox!.y + iconBox!.height / 2 - (triggerBox!.y + triggerBox!.height / 2))).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(iconBox!.x + iconBox!.width / 2 - (triggerBox!.x + triggerBox!.width / 2)),
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(iconBox!.y + iconBox!.height / 2 - (triggerBox!.y + triggerBox!.height / 2)),
+    ).toBeLessThanOrEqual(1);
     await readerMore.click();
     await expect(page.getByRole('menuitem', { name: 'Copy Markdown' })).toBeVisible();
     await page.screenshot({ path: path.join(screenshotDir, 'agentic-ux-reader-dropdown.png') });
@@ -648,9 +656,15 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     await page.keyboard.press('Escape');
     await expect(rail.locator('[data-rail-handoff]')).toBeVisible();
 
-    await page.getByRole('navigation', { name: 'Work' }).getByRole('tab', { name: /Deliverables/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Work' })
+      .getByRole('tab', { name: /Deliverables/ })
+      .click();
     await expect(page.getByRole('button', { name: /GATE-1-PACKET\.md/ }).first()).toBeVisible();
-    await page.getByRole('button', { name: /GATE-1-PACKET\.md/ }).first().click();
+    await page
+      .getByRole('button', { name: /GATE-1-PACKET\.md/ })
+      .first()
+      .click();
     await expect(page.locator('[data-deliverable-publisher]')).toContainText('Gideon');
     await expect(page.getByRole('complementary', { name: 'Deliverable' })).toContainText(
       'Gate 1 Launch Packet — Revision 2',
@@ -692,9 +706,7 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     await expect(page.locator('[data-workflow-controls]')).toHaveCount(0);
 
     // 6. Compact viewport usability check (1040x720)
-    await app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0]!.setSize(1040, 720),
-    );
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1040, 720));
     await expect(page.locator('[data-handoff-card]')).toBeVisible();
     await page.locator('[data-handoff-card]').scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(screenshotDir, 'agentic-ux-compact.png') });

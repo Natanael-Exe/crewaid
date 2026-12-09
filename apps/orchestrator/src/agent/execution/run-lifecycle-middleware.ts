@@ -219,6 +219,16 @@ export function buildLifecycleMiddleware(input: {
   let stallClosing = false;
   let wrapUpSent = false;
   let heldForResume: ModelMessage[] = [];
+  const noteAbort = () => {
+    if (state.corruptOutput !== undefined) {
+      callRecorder.recordOpen('error', state.failure?.code ?? 'PROVIDER_UNAVAILABLE');
+      state.status = 'failed';
+      return;
+    }
+    callRecorder.recordOpen('interrupted');
+    if (state.status === 'interrupted') return;
+    state.status = limits.stopped() === undefined ? 'aborted' : 'completed';
+  };
 
   return {
     name: 'crewaid-execution-lifecycle',
@@ -392,17 +402,9 @@ export function buildLifecycleMiddleware(input: {
       state.finishReason = info.finishReason;
       state.status = 'completed';
     },
-    onAbort() {
-      if (state.corruptOutput !== undefined) {
-        callRecorder.recordOpen('error', state.failure?.code ?? 'PROVIDER_UNAVAILABLE');
-        state.status = 'failed';
-        return;
-      }
-      callRecorder.recordOpen('interrupted');
-      if (state.status === 'interrupted') return;
-      state.status = limits.stopped() === undefined ? 'aborted' : 'completed';
-    },
+    onAbort: noteAbort,
     onError(_ctx, info) {
+      if (wasStopped(controller.signal, state, limits)) return noteAbort();
       state.status = 'failed';
       const normalized = normalizeModelError(info.error, state.errorContext(resolved.modelId));
       state.failure = { code: normalized.code, message: normalized.message };
@@ -421,6 +423,20 @@ export function buildLifecycleMiddleware(input: {
 }
 
 /**
+ * Whether an error is only how the engine met a Stop. A stopped run may save
+ * nothing but its own ending, so a tool that finishes after the Stop fails on
+ * its next save. Closing the run as failed is refused for the same reason, and
+ * whatever was waiting on the run would never start.
+ */
+function wasStopped(
+  signal: AbortSignal,
+  state: RunExecutionState,
+  limits: TurnLimitAccount,
+): boolean {
+  return signal.aborted && state.corruptOutput === undefined && limits.stopped() === undefined;
+}
+
+/**
  * Wraps persistence terminal hooks inside the owned close boundary so checkpoint
  * validation and terminal commits succeed or fail together in one hook.
  */
@@ -431,10 +447,11 @@ export function buildPersistenceCommitMiddleware(input: {
   readonly limits: TurnLimitAccount;
   readonly checkpointer: RunCheckpointer;
   readonly close: CloseRunBoundary;
+  readonly signal: AbortSignal;
   /** Runs inside the closing `completed` transaction after `saveThread` has persisted the turn. */
   readonly onComplete?: () => Promise<void>;
 }): ChatMiddleware {
-  const { request, persistence, state, limits, checkpointer, close, onComplete } = input;
+  const { request, persistence, state, limits, checkpointer, close, signal, onComplete } = input;
   const persistenceMiddleware = withPersistence(persistence.persistence, {
     snapshotStreaming: false,
   });
@@ -499,6 +516,12 @@ export function buildPersistenceCommitMiddleware(input: {
     },
     async onError(ctx, info) {
       if (state.closedStatus !== undefined) return;
+      if (wasStopped(signal, state, limits)) {
+        await close('aborted', async () =>
+          persistenceMiddleware.onAbort?.(ctx, { duration: info.duration }),
+        );
+        return;
+      }
       await close('failed', async () => persistenceMiddleware.onError?.(ctx, info));
     },
     async onAbort(ctx, info) {

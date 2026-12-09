@@ -41,7 +41,7 @@ import type { AdmittedTurn, ProducedTrigger } from './chat-run.types.js';
 import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import { RunProducerService } from './run-producer.service.js';
 import { RunRecoveryService, type RecoveryHooks } from './run-recovery.service.js';
-import { RunSettlementService } from './run-settlement.service.js';
+import { RunSettlementService, type SettlementOutcome } from './run-settlement.service.js';
 
 export type { AdmittedTurn } from './chat-run.types.js';
 
@@ -756,7 +756,11 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
         },
       });
     });
-    await this.writeStatus(botId, 'IDLE');
+    // After a Stop and send, the next run is already working by now.
+    const working = await this.prisma.agentTurn.count({
+      where: { botId, status: 'running', bot: { userId } },
+    });
+    if (working === 0) await this.writeStatus(botId, 'IDLE');
   }
 
   /** Returns which candidate message ids are already stored on this thread. */
@@ -969,22 +973,77 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     controller: AbortController,
     logger: StructuredLogger,
   ): Promise<void> {
-    const outcome = await this.producer.execute(lease, bot, trigger, controller, logger, {
-      writeStatus: (botId, status) => this.writeStatus(botId, status),
-      postSystemMessage: (botId, content) => this.settlement.postSystemMessage(botId, content),
-    });
+    let outcome: SettlementOutcome | undefined;
+    let failure: { readonly error: unknown } | undefined;
+    try {
+      outcome = await this.producer.execute(lease, bot, trigger, controller, logger, {
+        writeStatus: (botId, status) => this.writeStatus(botId, status),
+        postSystemMessage: (botId, content) => this.settlement.postSystemMessage(botId, content),
+      });
+    } catch (error) {
+      // A run can end and still throw. Whatever was sent while it worked is
+      // waiting on it either way, and only settling it starts the next one.
+      failure = { error };
+      outcome = await this.endOfThrownRun(lease, controller.signal.aborted);
+    }
     // Clear the producing entry before settlement so a handoff starts cleanly as a new run.
     const mine = this.producing.get(bot.id);
     if (mine?.runId === lease.runId) this.producing.delete(bot.id);
-    await this.settlement.settle(
-      lease,
-      bot,
-      trigger,
-      outcome,
-      logger,
-      (userId, nextBot, threadId, nextTrigger) =>
-        this.runStored(userId, nextBot, threadId, nextTrigger),
-    );
+    if (outcome !== undefined) {
+      await this.settlement.settle(
+        lease,
+        bot,
+        trigger,
+        outcome,
+        logger,
+        (userId, nextBot, threadId, nextTrigger) =>
+          this.runStored(userId, nextBot, threadId, nextTrigger),
+      );
+    }
+    if (failure !== undefined) throw failure.error;
+  }
+
+  /**
+   * How a run that threw ended, or undefined while it is still recovery's to
+   * finish. A stopped run is closed here first: it may have lost the right to
+   * save its own ending, and recovery would leave the next message waiting.
+   */
+  private async endOfThrownRun(
+    lease: RunLease,
+    stopped: boolean,
+  ): Promise<SettlementOutcome | undefined> {
+    if (stopped) {
+      await this.prisma.agentTurn.updateMany({
+        where: {
+          id: lease.runId,
+          botId: lease.botId,
+          conversationId: lease.threadId,
+          bot: { userId: lease.userId },
+          status: 'running',
+          workerId: lease.workerId,
+          driverEpoch: lease.epoch,
+        },
+        data: {
+          status: 'aborted',
+          endedAt: new Date(),
+          activeKey: null,
+          workerId: null,
+          leaseExpiresAt: null,
+        },
+      });
+    }
+    const row = await this.prisma.agentTurn.findFirst({
+      where: {
+        id: lease.runId,
+        botId: lease.botId,
+        conversationId: lease.threadId,
+        bot: { userId: lease.userId },
+      },
+      select: { status: true },
+    });
+    return row?.status === 'aborted' || row?.status === 'failed'
+      ? { status: row.status }
+      : undefined;
   }
 
   /** Reads the trigger row's chain position for resumed runs. */

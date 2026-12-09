@@ -67,7 +67,7 @@ const ORCHESTRATOR_SET = [
   '@tanstack/ai-elevenlabs',
 ] as const;
 
-const DESKTOP_SET = ['@ag-ui/core', '@ag-ui/client', 'streamdown'] as const;
+const DESKTOP_SET = ['@ag-ui/core', '@tanstack/ai', '@tanstack/ai-client', 'streamdown'] as const;
 
 describe('MOD-02: the pinned set is the installed set, and it agrees with itself', () => {
   it('the native Playwright driver matches the desktop test pin', () => {
@@ -90,13 +90,13 @@ describe('MOD-02: the pinned set is the installed set, and it agrees with itself
     expect(installed(DESKTOP, name).version).toBe(pin);
   });
 
-  it('the renderer has no TanStack AI or CopilotKit dependency', () => {
+  it('the renderer only installs the TanStack browser client and its core dependency', () => {
     const dependencies = Object.keys(manifestAt(DESKTOP).dependencies ?? {});
     expect(
       dependencies.filter(
         (name) => name.startsWith('@tanstack/ai') || name.startsWith('@copilotkit/'),
       ),
-    ).toEqual([]);
+    ).toEqual(['@tanstack/ai', '@tanstack/ai-client']);
   });
 
   it.each(ORCHESTRATOR_SET.filter((name) => name !== '@tanstack/ai'))(
