@@ -1,11 +1,10 @@
 import { Checkbox } from '@heroui/react';
 import { RESET_ITEMS, type ResetItem } from '@crewaid/shared';
-import { ListView } from '../components/ui';
 import { useT, type PlainKey } from '../i18n/i18n';
 import { inResetOrder, resetNotes, type ResetNote } from './resetSelection';
 
 /**
- * The checklist inside the reset dialog: what will be erased, one row per
+ * The checklist inside the reset dialog: what will be erased, one card per
  * item, and a sentence for anything a kept item loses along the way.
  *
  * Presentational: the dialog owns the selection, so closing it can put the
@@ -63,11 +62,11 @@ export function ResetChoices({ selected, onChange, isDisabled = false }: Props) 
       <legend className="mb-2 text-footnote text-foreground">
         {t('settings.account.resetChoose')}
       </legend>
-      <ListView>
+      <ul className="flex flex-col gap-2">
         {RESET_ITEMS.map((item) => {
           const copy = ITEM_COPY[item];
           return (
-            <li key={item} className="crewaid-list-view-item" data-reset-item={item}>
+            <li key={item} data-reset-item={item}>
               <Checkbox
                 isSelected={selected.includes(item)}
                 isDisabled={isDisabled}
@@ -80,7 +79,7 @@ export function ResetChoices({ selected, onChange, isDisabled = false }: Props) 
                 }
                 className="w-full"
               >
-                <Checkbox.Content className="crewaid-list-view-row cursor-pointer items-start gap-2.5">
+                <Checkbox.Content className="w-full cursor-pointer items-start gap-2.5 rounded-card bg-surface-secondary p-3">
                   <Checkbox.Control className="mt-0.5 shrink-0">
                     <Checkbox.Indicator />
                   </Checkbox.Control>
@@ -97,7 +96,7 @@ export function ResetChoices({ selected, onChange, isDisabled = false }: Props) 
             </li>
           );
         })}
-      </ListView>
+      </ul>
       {notes.map((note) => (
         <p key={note} data-reset-note={note} className="text-caption leading-[17px] text-muted">
           {t(NOTE_COPY[note])}
