@@ -24,8 +24,7 @@
     "icons": "python3 ../../tools/generate-icons.py"
   },
   "dependencies": {
-    "@ag-ui/client": "1.0.1",
-    "@ag-ui/core": "1.0.1",
+    "@ag-ui/core": "1.0.0",
     "@better-auth/electron": "1.7.26",
     "@better-auth/utils": "0.5.1",
     "@crewaid/brand": "workspace:*",
@@ -40,6 +39,8 @@
     "@react-aria/ssr": "3.10.1",
     "@react-aria/utils": "3.34.1",
     "@tabler/icons-react": "3.46.0",
+    "@tanstack/ai": "1.12.0",
+    "@tanstack/ai-client": "1.5.0",
     "better-auth": "1.7.26",
     "electron-updater": "6.8.10",
     "pdfjs-dist": "6.3.289",
@@ -48,7 +49,6 @@
     "react-aria-components": "1.22.1",
     "react-dom": "19.2.8",
     "react-pdf": "11.0.0",
-    "rxjs": "7.8.1",
     "streamdown": "2.7.0",
     "uqr": "0.1.3"
   },

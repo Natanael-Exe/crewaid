@@ -154,7 +154,12 @@
     {
       "file": "tools/guard-probes/r1-tanstack-client.probe.ts",
       "rule": "no-restricted-imports",
-      "guard": "R1 / D-205 \u2014 TanStack AI stays on the server"
+      "guard": "R1 / D-256 \u2014 TanStack's client enters the renderer only through the chat adapter"
+    },
+    {
+      "file": "tools/guard-probes/r1-d256-chat-client-seam.probe.ts",
+      "rule": "no-restricted-imports",
+      "guard": "R1 / D-256 \u2014 chat() remains banned inside the chat adapter"
     },
     {
       "file": "tools/guard-probes/r1-elevenlabs.probe.ts",

@@ -1,13 +1,11 @@
-import {
-  AbstractAgent,
-  buildResumeArray,
-  runHttpRequest,
-  transformHttpEventStream,
-} from '@ag-ui/client';
-import { EventType } from '@ag-ui/core';
-import type { BaseEvent, Interrupt, Message, RunAgentInput, ResumeEntry } from '@ag-ui/core';
+import type { Interrupt, Message, ResumeEntry } from '@ag-ui/core';
 import { InterruptSchema, MessageSchema } from '@ag-ui/core/schemas';
-import { concatWith, defer, EMPTY, retry, tap, throwError, timer, type Observable } from 'rxjs';
+import { EventType, type StreamChunk } from '@tanstack/ai/client';
+import {
+  fetchServerSentEvents,
+  StreamHttpError,
+  StreamReconnectLimitError,
+} from '@tanstack/ai-client';
 import {
   ChatHydrationSchema,
   ToolApprovalAnswerSchema,
@@ -21,7 +19,8 @@ import { admissionFailure, conflictActiveRunId, runFailure } from './chatFailure
 import { parseCodingProgress, type CodingTaskProgress } from './codingProgress';
 import { parseTurnPlan, type TurnPlanStep } from './turnPlan';
 import { parseTurnSteered } from './turnSteered';
-import { parseTextWithdrawn, withdrawText } from './textWithdrawn';
+import { parseTextWithdrawn } from './textWithdrawn';
+import { ChatTranscript, type AttachmentOverlay } from './chatTranscript';
 import { parseRunTrigger, stampRunTriggers } from './runTrigger';
 import { t } from '../i18n/i18n';
 import { crewaidMetadataIn } from './messageMetadata';
@@ -38,7 +37,6 @@ export type CrewaidChatOptions = {
 };
 
 class AdmissionError extends Error {}
-class StreamDisconnected extends Error {}
 /** A send or an answer the server refused, with the sentence the person reads. */
 class RefusedAdmission extends AdmissionError {
   constructor(
@@ -62,43 +60,16 @@ export class TargetRunChangedError extends Error {
   }
 }
 
-/** Track only SSE delivery ids; protocol parsing and application belong to AG-UI. */
-function trackOffsets(response: Response, received: (offset: string) => void): Response {
-  if (response.body === null) return response;
-  const decoder = new TextDecoder();
-  let line = '';
-  let id: string | undefined;
-  const body = response.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(bytes, controller) {
-        for (const character of decoder.decode(bytes, { stream: true })) {
-          if (character === '\n') {
-            const finished = line.replace(/\r$/, '');
-            if (finished.startsWith('id:')) id = finished.slice(3).trim();
-            else if (finished === '' && id !== undefined) {
-              received(id);
-              id = undefined;
-            }
-            line = '';
-          } else if (line.length < 512) line += character;
-        }
-        controller.enqueue(bytes);
-      },
-    }),
-  );
-  return new Response(body, { status: response.status, headers: response.headers });
-}
+/** How long a dropped stream keeps reconnecting before it is called lost. */
+const RECONNECT_BUDGET_MS = 60_000;
+/** What a proxy or a restarting server answers, as opposed to a refusal. */
+const TEMPORARY_STATUSES: ReadonlySet<number> = new Set([408, 429, 502, 503, 504]);
 
-class ChatAgent extends AbstractAgent {
-  source: ((input: RunAgentInput) => Observable<BaseEvent>) | undefined;
-  run(input: RunAgentInput): Observable<BaseEvent> {
-    if (this.source === undefined) return throwError(() => new Error('No run reader'));
-    return this.source(input);
-  }
-  protected override connect(input: RunAgentInput): Observable<BaseEvent> {
-    return this.run(input);
-  }
-}
+type QueuedRun = {
+  readonly runId: string;
+  readonly response?: Response;
+  readonly controller?: AbortController;
+};
 
 export type ChatInterrupt = {
   readonly kind: 'generic';
@@ -176,76 +147,16 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-type AttachmentOverlay = {
-  readonly messageId: string;
-  readonly toolCallId?: string | undefined;
-  readonly attachments: readonly TranscriptAttachment[];
-};
-
-function applyAttachmentOverlay(messages: Message[], entries: readonly AttachmentOverlay[]) {
-  let next = messages;
-  const unmatched: AttachmentOverlay[] = [];
-  for (const entry of entries) {
-    let index = next.findIndex((message) => message.id === entry.messageId);
-    if (index === -1 && entry.toolCallId !== undefined) {
-      index = next.findLastIndex(
-        (message) =>
-          message.role === 'assistant' &&
-          message.toolCalls?.some((call) => call.id === entry.toolCallId) === true,
-      );
-    }
-    const message = next[index];
-    if (message === undefined) {
-      unmatched.push(entry);
-      continue;
-    }
-    const metadata = crewaidMetadataIn(message);
-    const ids = new Set(metadata.attachments.map((file) => file.id));
-    const attachments = [...metadata.attachments];
-    for (const file of entry.attachments) {
-      if (ids.has(file.id)) continue;
-      ids.add(file.id);
-      attachments.push({
-        id: file.id,
-        filename: file.filename,
-        mimeType: file.mimeType,
-        sizeBytes: file.sizeBytes,
-        kind: file.kind,
-        durationMs: file.durationMs,
-      });
-    }
-    if (attachments.length === metadata.attachments.length) continue;
-    if (next === messages) next = [...messages];
-    next[index] = {
-      ...message,
-      metadata: { ...object(message.metadata), crewaid: { ...metadata, attachments } },
-    };
-  }
-  return { messages: next, unmatched };
-}
-
-/** One AG-UI state owner and one sequential run reader per mounted thread. */
+/** One transcript and one sequential run reader per mounted thread. */
 export class CrewaidChat {
-  readonly agent: ChatAgent;
+  private readonly transcript = new ChatTranscript(() => this.changed());
+  private interrupts: readonly Interrupt[] = [];
   private lifetime = new AbortController();
   private reader: AbortController | undefined;
   private readonly opened = new Set<string>();
-  private readonly waiting: Array<{
-    runId: string;
-    response?: Response;
-    resume?: ResumeEntry[];
-    controller?: AbortController;
-  }> = [];
+  private readonly waiting: QueuedRun[] = [];
   private reading = false;
   private readingRunId: string | undefined;
-  // Stored rows announced while a run is read, added once the read ends.
-  private readonly held: Message[] = [];
-  // This window's own sends made while a run is read. Unlike `held` they show
-  // at once, layered over the SDK's list, because the SDK's write-back would
-  // erase them from it; they join that list once the read ends.
-  private readonly sentWhileReading: Message[] = [];
-  // A later SDK event can overwrite the message holding a newly published file.
-  private pendingAttachments: AttachmentOverlay[] = [];
   // The trigger of each bot step a run streamed, kept for this window's life:
   // streamed steps carry no metadata, and the transcript reads where the bot's
   // next request starts from it. Learned from the run's `crewaid.run.trigger`.
@@ -276,43 +187,6 @@ export class CrewaidChat {
   private unsubscribeRuns: (() => void) | undefined;
 
   constructor(private readonly options: CrewaidChatOptions) {
-    this.agent = new ChatAgent({ threadId: options.threadId });
-    this.agent.subscribe({
-      onMessagesChanged: () => this.changed(),
-      onRunInitialized: () => this.changed(true),
-      onRunFinalized: () => {
-        if (this.agent.pendingInterrupts.length === 0)
-          for (const id of Object.keys(this.answers)) delete this.answers[id];
-        this.changed(true);
-      },
-      onRunFinishedEvent: ({ event, input }) => {
-        if (event.outcome?.type === 'interrupt') this.pausedRunId = input.runId;
-      },
-      onRunErrorEvent: ({ event, input }) => {
-        // A stop leaves no banner: the reply's own note says it was stopped.
-        const failure = runFailure(event);
-        if (failure === null) return;
-        this.error = failure;
-        this.failedRun = { runId: input.runId, error: failure };
-      },
-      // Inside the client's own apply step, so the next text delta appends to
-      // the trimmed reply rather than to a copy this class edited on the side.
-      onCustomEvent: ({ event, messages }) => {
-        const withdrawn = parseTextWithdrawn(event.name, event.value);
-        if (withdrawn === undefined) return undefined;
-        const next = withdrawText(messages, withdrawn);
-        return next === undefined ? undefined : { messages: next };
-      },
-      onRunStartedEvent: ({ event, input }) => {
-        if (typeof event.timestamp !== 'number') return;
-        const previous = this.runStarts.get(input.runId);
-        this.runStarts.set(
-          input.runId,
-          previous === undefined ? event.timestamp : Math.min(previous, event.timestamp),
-        );
-        this.changed(true);
-      },
-    });
     this.snapshot = this.capture();
   }
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -324,27 +198,19 @@ export class CrewaidChat {
   private recordStreamedTriggers(): void {
     const trigger = this.readingTrigger;
     if (trigger === undefined) return;
-    for (const message of this.agent.messages) {
+    for (const message of this.transcript.rows()) {
       if (message.role !== 'assistant' || this.readingFrom.has(message.id)) continue;
       if (!this.streamedTriggers.has(message.id)) this.streamedTriggers.set(message.id, trigger);
     }
   }
   private visibleMessages(): Message[] {
     this.recordStreamedTriggers();
-    let messages = this.agent.messages;
-    if (this.sentWhileReading.length > 0) {
-      const ids = new Set(messages.map((row) => row.id));
-      messages = [...messages, ...this.sentWhileReading.filter((row) => !ids.has(row.id))];
-    }
-    return stampRunTriggers(
-      applyAttachmentOverlay(messages, this.pendingAttachments).messages,
-      this.streamedTriggers,
-    );
+    return stampRunTriggers(this.transcript.rows(), this.streamedTriggers);
   }
   private capture(): ChatSnapshot {
     return {
       messages: this.visibleMessages(),
-      interrupts: this.agent.pendingInterrupts.map((interrupt) => {
+      interrupts: this.interrupts.map((interrupt) => {
         const metadata: unknown = interrupt.metadata;
         const fields = object(metadata);
         const binding = object(fields?.['tanstack:interruptBinding']);
@@ -414,7 +280,6 @@ export class CrewaidChat {
   }
   dispose(): void {
     this.unsubscribeRuns?.();
-    void this.agent.detachActiveRun();
     this.lifetime.abort();
     this.reader?.abort();
     clearTimeout(this.notification);
@@ -424,9 +289,6 @@ export class CrewaidChat {
     }
     this.hydrated = false;
     this.waiting.length = 0;
-    this.held.length = 0;
-    this.sentWhileReading.length = 0;
-    this.pendingAttachments.length = 0;
     this.opened.clear();
     this.runStarts.clear();
     this.codingProgressByCall.clear();
@@ -434,61 +296,29 @@ export class CrewaidChat {
     this.steeredIds.clear();
   }
   readonly stop = (): void => {
-    void this.agent.detachActiveRun();
     this.reader?.abort();
   };
-  readonly setMessages = (messages: Message[]): void => {
-    if (this.readingRunId === undefined && this.pendingAttachments.length > 0) {
-      const merged = applyAttachmentOverlay(messages, this.pendingAttachments);
-      this.pendingAttachments = merged.unmatched;
-      messages = merged.messages;
-    }
-    this.agent.setMessages(messages);
+  /** Take rows out of the transcript: some by id, or the whole conversation. */
+  readonly removeMessages = (ids: ReadonlySet<string> | 'all'): void => {
+    this.transcript.remove(ids);
     this.changed(true);
   };
 
   readonly applyAttachments = (payload: AttachmentOverlay): void => {
-    const current = this.pendingAttachments.findIndex(
-      (entry) => entry.messageId === payload.messageId && entry.toolCallId === payload.toolCallId,
-    );
-    const existing = this.pendingAttachments[current];
-    if (existing === undefined) this.pendingAttachments.push(payload);
-    else {
-      const files = new Map(
-        [...existing.attachments, ...payload.attachments].map((file) => [file.id, file]),
-      );
-      this.pendingAttachments[current] = { ...payload, attachments: [...files.values()] };
-    }
-    if (this.readingRunId === undefined) this.setMessages(this.agent.messages);
-    else this.changed(true);
+    this.transcript.attach(payload);
+    this.changed(true);
   };
   /**
    * A stored row this window did not send: a message from Telegram or another
-   * window, a teammate's, a routine's prompt, a notice. While a run is read the
-   * SDK writes back the list it copied when the read began, so a row set then
-   * would vanish with the run's next event; it waits for the read to end.
+   * window, a teammate's, a routine's prompt, a notice.
    */
   readonly appendStored = (message: Message): void => {
-    const attachments = crewaidMetadataIn(message).attachments;
-    if (this.readingRunId !== undefined) {
-      if (
-        attachments.length > 0 &&
-        (this.agent.messages.some((row) => row.id === message.id) ||
-          this.sentWhileReading.some((row) => row.id === message.id))
-      ) {
-        this.applyAttachments({ messageId: message.id, attachments });
-        return;
-      }
-      this.held.push(message);
-      return;
+    if (!this.transcript.has(message.id)) this.transcript.append(message);
+    else {
+      const { attachments } = crewaidMetadataIn(message);
+      if (attachments.length > 0) this.transcript.attach({ messageId: message.id, attachments });
     }
-    if (this.agent.messages.some((row) => row.id === message.id)) {
-      if (attachments.length > 0) {
-        this.applyAttachments({ messageId: message.id, attachments });
-      }
-      return;
-    }
-    this.setMessages([...this.agent.messages, message]);
+    this.changed(true);
   };
   private fetch(url: string, init?: RequestInit): Promise<Response> {
     return (this.options.fetchFn ?? globalThis.fetch)(url, {
@@ -501,7 +331,6 @@ export class CrewaidChat {
     });
   }
   private async hydrate(before?: string): Promise<void> {
-    if (before === undefined) this.pendingAttachments.length = 0;
     const url = new URL(this.options.endpoint.url);
     url.searchParams.set('threadId', this.options.threadId);
     url.searchParams.set('limit', '150');
@@ -514,11 +343,8 @@ export class CrewaidChat {
     const messages = hydration.messages.map((message) => MessageSchema.parse(message) as Message);
     this.cursor = hydration.page?.truncated === true ? hydration.page.cursor : undefined;
     if (before !== undefined) {
-      const ids = new Set(this.agent.messages.map((message) => message.id));
-      this.setMessages([
-        ...messages.filter((message) => !ids.has(message.id)),
-        ...this.agent.messages,
-      ]);
+      this.transcript.prepend(messages);
+      this.changed(true);
       return;
     }
     const active = hydration.activeRun?.runId;
@@ -528,7 +354,7 @@ export class CrewaidChat {
       (hydration.interrupts?.pending.length ?? 0) > 0 &&
       (active === undefined || hydration.interrupts?.runId === active);
     // Replay supplies current-run content. Seeding its partial snapshot would append it twice.
-    this.setMessages(
+    this.transcript.load(
       active !== undefined && !paused
         ? messages.filter((message) => {
             const metadata: unknown = message.metadata;
@@ -537,14 +363,20 @@ export class CrewaidChat {
           })
         : messages,
     );
-    this.pausedRunId = paused ? hydration.interrupts?.runId : undefined;
-    this.agent.pendingInterrupts = paused
-      ? (hydration.interrupts?.pending.map(
-          (interrupt) => InterruptSchema.parse(interrupt) as Interrupt,
-        ) ?? [])
-      : [];
+    this.park(
+      paused
+        ? (hydration.interrupts?.pending.map((interrupt) => InterruptSchema.parse(interrupt)) ?? [])
+        : [],
+      hydration.interrupts?.runId,
+    );
     this.changed(true);
     if (active !== undefined && !paused) this.enqueue(active);
+  }
+  /** The questions this thread waits on, and the run that asked them. */
+  private park(interrupts: readonly unknown[], runId?: string): void {
+    this.interrupts = interrupts as readonly Interrupt[];
+    this.pausedRunId = interrupts.length > 0 ? runId : undefined;
+    for (const id of Object.keys(this.answers)) delete this.answers[id];
   }
   readonly loadOlderMessages = async (): Promise<void> => {
     if (this.cursor !== undefined) await this.hydrate(this.cursor);
@@ -580,17 +412,8 @@ export class CrewaidChat {
           },
         }
       : message;
-    // Mid-run, the server stores the message and answers it after the turn
-    // (202). Set into the SDK's list now, it would vanish with the run's next
-    // event, so it is layered on top until the read ends.
-    if (this.readingRunId !== undefined) {
-      if (!this.sentWhileReading.some((row) => row.id === displayed.id)) {
-        this.sentWhileReading.push(displayed);
-      }
-      this.changed(true);
-    } else if (!this.agent.messages.some((row) => row.id === displayed.id)) {
-      this.setMessages([...this.agent.messages, displayed]);
-    }
+    if (!this.transcript.has(displayed.id)) this.transcript.append(displayed);
+    this.changed(true);
     try {
       await this.admit(
         [message],
@@ -601,9 +424,7 @@ export class CrewaidChat {
       );
       this.lastFailedSend = null;
     } catch (error) {
-      const at = this.sentWhileReading.findIndex((row) => row.id === message.id);
-      if (at !== -1) this.sentWhileReading.splice(at, 1);
-      this.setMessages(this.agent.messages.filter((row) => row.id !== message.id));
+      this.transcript.remove(new Set([message.id]));
       const refusal = error instanceof RefusedAdmission ? error.failure.code : undefined;
       if (error instanceof RefusedAdmission && error.failure.code === 'TARGET_RUN_CHANGED') {
         this.lastFailedSend = null;
@@ -772,18 +593,9 @@ export class CrewaidChat {
       }
       // Approval-text steering (D-248): a plain user message sent while parked on
       // pending approvals resolves those interrupts server-side and immediately
-      // streams the replacement run, so clear local pending interrupts right away.
-      if (resume === undefined && this.agent.pendingInterrupts.length > 0) {
-        this.agent.pendingInterrupts = [];
-        this.pausedRunId = undefined;
-        for (const key of Object.keys(this.answers)) delete this.answers[key];
-      }
-      this.waiting.push({
-        runId,
-        response,
-        controller,
-        ...(resume === undefined ? {} : { resume }),
-      });
+      // streams the replacement run; an answer resolves them the same way.
+      this.park([]);
+      this.waiting.push({ runId, response, controller });
       void this.drain();
     } catch (error) {
       controller.abort();
@@ -809,18 +621,16 @@ export class CrewaidChat {
     const parsed = ToolApprovalAnswerSchema.safeParse(answer);
     if (!parsed.success || this.resuming) return;
     this.answers[interrupt.id] = { status: 'resolved', payload: parsed.data };
-    const pending = this.agent.pendingInterrupts;
+    const pending = this.interrupts;
     if (!pending.every((entry) => this.answers[entry.id] !== undefined)) return;
     this.resuming = true;
     this.resumeError = false;
     this.changed(true);
-    const responses = Object.fromEntries(
-      pending.map((entry) => [
-        entry.id,
-        { ...this.answers[entry.id]!, metadata: entry.metadata ?? {} },
-      ]),
-    );
-    const resume = buildResumeArray(pending, responses);
+    const resume = pending.map((entry): ResumeEntry => ({
+      interruptId: entry.id,
+      ...this.answers[entry.id]!,
+      metadata: entry.metadata ?? {},
+    }));
     const parentRunId = this.pausedRunId;
     void this.admit([], {}, resume, parentRunId)
       .then(() => {
@@ -846,6 +656,86 @@ export class CrewaidChat {
     this.waiting.push({ runId });
     void this.drain();
   }
+  private receive(chunk: StreamChunk, runId: string): void {
+    this.transcript.apply(chunk);
+    if (chunk.type === EventType.RUN_STARTED) {
+      this.park([]);
+      if (typeof chunk.timestamp === 'number')
+        this.runStarts.set(runId, Math.min(this.runStarts.get(runId) ?? Infinity, chunk.timestamp));
+    } else if (chunk.type === EventType.RUN_FINISHED) {
+      if (chunk.outcome?.type === 'interrupt') this.park(chunk.outcome.interrupts, runId);
+    } else if (chunk.type === EventType.RUN_ERROR) {
+      // A stop leaves no banner: the reply's own note says it was stopped.
+      const failure = runFailure(chunk);
+      if (failure !== null) {
+        this.error = failure;
+        this.failedRun = { runId, error: failure };
+      }
+    } else if (chunk.type === EventType.CUSTOM) {
+      const withdrawn = parseTextWithdrawn(chunk.name, chunk.value);
+      if (withdrawn !== undefined) this.transcript.withdraw(withdrawn);
+      const progress = parseCodingProgress(chunk.name, chunk.value);
+      if (progress !== undefined) this.codingProgressByCall.set(progress.toolCallId, progress);
+      const plan = parseTurnPlan(chunk.name, chunk.value);
+      if (plan !== undefined) this.activeTurnPlan = plan;
+      const steered = parseTurnSteered(chunk.name, chunk.value);
+      if (steered !== undefined) for (const id of steered.messageIds) this.steeredIds.add(id);
+      this.readingTrigger = parseRunTrigger(chunk.name, chunk.value) ?? this.readingTrigger;
+    }
+    this.changed();
+  }
+  /** A run's events to its end: from the send that started it, or joined from its log. */
+  private async *read(run: QueuedRun, signal: AbortSignal): AsyncGenerator<StreamChunk> {
+    let admitted = run.response;
+    let offset = '-1';
+    const stream = fetchServerSentEvents(this.options.endpoint.url, {
+      reconnect: { budgetMs: RECONNECT_BUDGET_MS },
+      fetchClient: async (input, init) => {
+        if (admitted !== undefined) {
+          const response = admitted;
+          admitted = undefined;
+          return response;
+        }
+        offset = new Headers(init?.headers).get('Last-Event-ID') ?? offset;
+        const url = new URL(input instanceof Request ? input.url : input);
+        url.searchParams.set('offset', offset);
+        return this.fetch(url.toString(), { signal });
+      },
+    });
+    let ended = false;
+    let failingSince: number | undefined;
+    for (let delayMs = 250; !signal.aborted; delayMs = Math.min(delayMs * 2, 5000)) {
+      try {
+        for await (const chunk of stream.joinRun(run.runId, signal)) {
+          failingSince = undefined;
+          delayMs = 250;
+          if (chunk.type === EventType.RUN_FINISHED || chunk.type === EventType.RUN_ERROR)
+            ended = true;
+          yield chunk;
+        }
+      } catch (error) {
+        const refused = error instanceof StreamHttpError && !TEMPORARY_STATUSES.has(error.status);
+        if (!ended && (refused || error instanceof StreamReconnectLimitError)) throw error;
+      }
+      if (ended || signal.aborted) return;
+      // TanStack reconnects a stream that has delivered something. A run that
+      // has not yet, or whose connection closed with nothing new, is ours.
+      failingSince ??= Date.now();
+      if (Date.now() - failingSince > RECONNECT_BUDGET_MS) throw new Error('The run was lost.');
+      const wait = delayMs;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, wait);
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    }
+  }
   private async drain(): Promise<void> {
     if (this.reading || !this.hydrated || this.lifetime.signal.aborted) return;
     const lifetime = this.lifetime.signal;
@@ -856,90 +746,21 @@ export class CrewaidChat {
         const next = this.waiting.shift()!;
         this.readingRunId = next.runId;
         this.readingTrigger = undefined;
-        this.readingFrom = new Set(this.agent.messages.map((message) => message.id));
+        this.readingFrom = new Set(this.transcript.rows().map((message) => message.id));
         const reader = next.controller ?? new AbortController();
         this.reader = reader;
-        let response = next.response;
-        let offset = '-1';
-        let terminal = false;
-        this.agent.source = () =>
-          defer<Observable<BaseEvent>>(() =>
-            transformHttpEventStream(
-              runHttpRequest(async () => {
-                const url = new URL(this.options.endpoint.url);
-                url.searchParams.set('runId', next.runId);
-                url.searchParams.set('offset', offset);
-                const result =
-                  response ?? (await this.fetch(url.toString(), { signal: reader.signal }));
-                response = undefined;
-                if (!result.ok) throw new AdmissionError('The run could not be read.');
-                return trackOffsets(result, (id) => {
-                  offset = id;
-                });
-              }),
-            ),
-          ).pipe(
-            tap<BaseEvent>((event) => {
-              if (event.type === EventType.RUN_FINISHED || event.type === EventType.RUN_ERROR)
-                terminal = true;
-              if (event.type === EventType.CUSTOM) {
-                const custom = event as { readonly name?: unknown; readonly value?: unknown };
-                const progress = parseCodingProgress(custom.name, custom.value);
-                if (progress !== undefined) {
-                  this.codingProgressByCall.set(progress.toolCallId, progress);
-                  this.changed();
-                }
-                const plan = parseTurnPlan(custom.name, custom.value);
-                if (plan !== undefined) {
-                  this.activeTurnPlan = plan;
-                  this.changed();
-                }
-                const steered = parseTurnSteered(custom.name, custom.value);
-                if (steered !== undefined && steered.messageIds.length > 0) {
-                  for (const id of steered.messageIds) this.steeredIds.add(id);
-                  this.changed();
-                }
-                const trigger = parseRunTrigger(custom.name, custom.value);
-                if (trigger !== undefined) {
-                  this.readingTrigger = trigger;
-                  this.changed();
-                }
-              }
-            }),
-            concatWith(
-              defer<Observable<BaseEvent>>(() =>
-                terminal || reader.signal.aborted
-                  ? EMPTY
-                  : throwError(() => new StreamDisconnected()),
-              ),
-            ),
-            retry<BaseEvent>({
-              count: 3,
-              delay: (error: unknown, attempt) =>
-                error instanceof AdmissionError ||
-                reader.signal.aborted ||
-                this.lifetime.signal.aborted
-                  ? throwError(() => error)
-                  : timer(attempt * 250),
-            }),
-          );
+        this.transcript.beginRun();
         try {
-          const parameters = {
-            runId: next.runId,
-            ...(next.resume === undefined ? {} : { resume: next.resume }),
-          };
-          // Joining a durable run reads history; it must not require answers
-          // to a question the SDK would enforce when starting a new run.
-          if (next.response === undefined) await this.agent.connectAgent(parameters);
-          else await this.agent.runAgent(parameters);
+          for await (const chunk of this.read(next, reader.signal)) this.receive(chunk, next.runId);
         } catch {
-          // A run that reached its own end already said why; only a stream cut
-          // short is a lost connection.
-          if (!terminal && !reader.signal.aborted && !this.lifetime.signal.aborted)
+          if (!reader.signal.aborted && !lifetime.aborted) {
+            // Let Retry read this run again.
+            this.opened.delete(next.runId);
             this.error = {
               code: 'RUN_DISCONNECTED',
               message: t('chat.chatFailure.runDisconnected'),
             };
+          }
         } finally {
           reader.abort();
           this.reader = undefined;
@@ -948,19 +769,7 @@ export class CrewaidChat {
           this.readingTrigger = undefined;
           this.activeTurnPlan = EMPTY_TURN_PLAN;
           this.steeredIds.clear();
-          // Own sends first: they were typed before any held row could be
-          // announced for them, and the held copy of one then dedupes by id.
-          const sent = this.sentWhileReading.splice(0);
-          if (sent.length > 0) {
-            const ids = new Set(this.agent.messages.map((row) => row.id));
-            this.agent.setMessages([
-              ...this.agent.messages,
-              ...sent.filter((row) => !ids.has(row.id)),
-            ]);
-          }
-          for (const message of this.held.splice(0)) this.appendStored(message);
-          if (this.pendingAttachments.length > 0) this.setMessages(this.agent.messages);
-          else this.changed(true);
+          this.changed(true);
         }
       }
     } finally {

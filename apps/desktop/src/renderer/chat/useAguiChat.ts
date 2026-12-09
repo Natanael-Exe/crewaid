@@ -14,7 +14,7 @@ export function useAguiChat(connection: CrewaidChat) {
   }, [connection]);
   return {
     ...state,
-    setMessages: connection.setMessages,
+    removeMessages: connection.removeMessages,
     appendStored: connection.appendStored,
     sendMessage: connection.sendMessage,
     retry: connection.retry,

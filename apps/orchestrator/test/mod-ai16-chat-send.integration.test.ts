@@ -456,7 +456,7 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
     );
   });
 
-  it('hydrates and resumes a parked approval using the actual standalone renderer client', async () => {
+  it('hydrates and resumes a parked approval using the actual desktop chat client', async () => {
     const f = await thread();
     const payload = body(f.threadId, { id: `u-${randomUUID()}`, content: 'gated please' });
     await (await send(f.bot.id, payload)).text();
@@ -483,7 +483,7 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
       );
       expect(recoveredEffect.mock.calls.length).toBe(before + 1);
       expect(recoveredEffect.mock.calls.at(-1)?.[0]).toEqual({ to: 'reviewed@example.test' });
-      expect(chat.agent.messages.some((message) => message.role === 'tool')).toBe(true);
+      expect(chat.getSnapshot().messages.some((message) => message.role === 'tool')).toBe(true);
     } finally {
       chat.dispose();
     }

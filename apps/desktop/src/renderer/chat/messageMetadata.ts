@@ -1,4 +1,3 @@
-import type { Message } from '@ag-ui/core';
 import { CrewaidMessageMetadataSchema, type CrewaidMessageMetadata } from '@crewaid/shared';
 
 // The stream transport and transcript renderer share the same product metadata parser.
@@ -16,8 +15,11 @@ const EMPTY_METADATA: CrewaidMessageMetadata = {
   startsTopic: false,
   attachments: [],
 };
-export function crewaidMetadataIn(message: Message): CrewaidMessageMetadata {
-  const value: unknown = message.metadata;
+export function crewaidMetadataIn(message: {
+  readonly role: string;
+  readonly metadata?: unknown;
+}): CrewaidMessageMetadata {
+  const value = message.metadata;
   const fields =
     typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
   const parsed = CrewaidMessageMetadataSchema.safeParse(fields?.['crewaid']);

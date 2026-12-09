@@ -5,6 +5,10 @@
  * to the run it resumes.
  */
 import 'reflect-metadata';
+import {
+  crewaidChat,
+  createRunAnnouncements,
+} from '../../desktop/src/renderer/chat/crewaidChat.js';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -196,16 +200,86 @@ describe.skipIf(!DATABASE_URL)('D-248 soft steering (real app, real db)', () => 
     expect(await prisma.agentTurn.count({ where: { conversationId: f.threadId } })).toBe(1);
   });
 
+  it('rejoins a disconnected desktop stream and steers the same run', async () => {
+    const f = await thread('FULL');
+    effectCalls.mockClear();
+    let release = () => {};
+    effect = () =>
+      new Promise((resolve) => {
+        release = () => resolve('sent');
+      });
+    const calls = adapter.calls.length;
+    const joins: string[] = [];
+    let posts = 0;
+    const chat = crewaidChat({
+      endpoint: { url: `${base}/bots/${f.botId}/chat`, headers: owner.headers },
+      threadId: f.threadId,
+      runs: createRunAnnouncements(),
+      fetchFn: async (input, init) => {
+        const url = new URL(String(input));
+        const offset = url.searchParams.get('offset');
+        if (offset !== null) joins.push(offset);
+        const response = await fetch(input, init);
+        if (init?.method !== 'POST' || ++posts !== 1) return response;
+
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let prefix = '';
+        while (!prefix.includes('\n\n')) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error('The stream ended before its first frame.');
+          prefix += decoder.decode(value, { stream: true });
+        }
+        void reader.cancel();
+        return new Response(prefix.slice(0, prefix.indexOf('\n\n') + 2), {
+          headers: response.headers,
+        });
+      },
+    });
+    chat.start();
+    try {
+      await chat.sendMessage('gated please');
+      await vi.waitFor(() => expect(effectCalls).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(joins).toHaveLength(1));
+      const id = await chat.sendMessage('also copy the team');
+      release();
+      await vi.waitFor(() => expect(chat.getSnapshot().sessionGenerating).toBe(false));
+      expect(chat.getSnapshot().error).toBeUndefined();
+      expect(joins[0]).not.toBe('-1');
+      expect(posts).toBe(2);
+      expect(chat.getSnapshot().messages.filter((message) => message.id === id)).toHaveLength(1);
+      expect(textOfMessage(adapter.calls.slice(calls)[1]?.messages.at(-1))).toBe(
+        'also copy the team',
+      );
+      expect(await prisma.agentTurn.count({ where: { conversationId: f.threadId } })).toBe(1);
+    } finally {
+      release();
+      chat.dispose();
+      effect = async () => 'sent';
+    }
+  });
+
   it('redirects a run waiting on an approval when the user writes instead of answering', async () => {
     const f = await thread('AUTO');
     effectCalls.mockClear();
     const { first, interrupt } = await parkOnApproval(f);
     const calls = adapter.calls.length;
 
-    const redirect = body(f.threadId, 'never mind, draft it instead');
-    const response = await send(f.botId, redirect);
-    expect(response.status).toBe(200);
-    await response.text();
+    const chat = crewaidChat({
+      endpoint: { url: `${base}/bots/${f.botId}/chat`, headers: owner.headers },
+      threadId: f.threadId,
+      runs: createRunAnnouncements(),
+    });
+    chat.start();
+    try {
+      await vi.waitFor(() => expect(chat.getSnapshot().interrupts).toHaveLength(1));
+      await chat.sendMessage('never mind, draft it instead');
+      await vi.waitFor(() => expect(chat.getSnapshot().sessionGenerating).toBe(false));
+      expect(chat.getSnapshot().error).toBeUndefined();
+      expect(chat.getSnapshot().interrupts).toHaveLength(0);
+    } finally {
+      chat.dispose();
+    }
 
     // The approval was declined, not run, and its run closed.
     expect(effectCalls).not.toHaveBeenCalled();

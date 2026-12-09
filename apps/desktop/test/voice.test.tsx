@@ -264,7 +264,7 @@ describe('D-221 — a spoken reply arriving after its run', () => {
 
   it('joins the message it belongs to, without the storage key', () => {
     const chat = connection();
-    chat.setMessages([reply]);
+    chat.appendStored(reply);
     chat.applyAttachments(payload);
     const merged = chat.getSnapshot().messages[0];
     if (merged === undefined) throw new Error('The reply was not found');
@@ -283,7 +283,7 @@ describe('D-221 — a spoken reply arriving after its run', () => {
   it('lands on a reply streamed in this window, which carries no metadata yet', () => {
     const live = { id: reply.id, role: 'assistant', content: 'Done.' } as Message;
     const chat = connection();
-    chat.setMessages([live]);
+    chat.appendStored(live);
     chat.applyAttachments(payload);
     const merged = chat.getSnapshot().messages[0];
     if (merged === undefined) throw new Error('the reply was not found');

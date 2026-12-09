@@ -265,28 +265,27 @@ const TANSTACK_SEAM_BAN = {
 };
 
 /**
- * D-159 §3.12 / D-160: what the renderer may take from the TanStack stack.
+ * D-159 §3.12 / D-256: what the renderer may take from the TanStack stack.
  *
- * `@tanstack/ai-react` and `@tanstack/ai-client` are the client. From the core
- * the renderer needs types and `defineInterrupt` (it registers the same
- * `crewaid.tool-approval` definition the server emits) and nothing else:
- * `chat()`, the adapters, persistence, locks and BYOK are the orchestrator’s
- * (R1), and an adapter in a renderer is a provider credential in a renderer.
+ * Only the chat adapter takes anything, and only the two browser entry points:
+ * the message list and the stream reader. `chat()`, the adapters, persistence,
+ * locks and BYOK are the orchestrator’s (R1), and an adapter in a renderer is a
+ * provider credential in a renderer.
  */
-function rendererTanstackBans() {
+function rendererTanstackBans({ chatClient = false } = {}) {
   return [
     {
-      group: [
-        '@tanstack/ai',
-        '@tanstack/ai/*',
-        '@tanstack/ai-*',
-        '@tanstack/ai-*/*',
-        '@copilotkit/*',
-        '@ag-ui/encoder',
-        '@ag-ui/proto',
-      ],
+      regex: chatClient
+        ? '^@tanstack/ai(?!/client$|-client$)(?:$|[/-])'
+        : '^@tanstack/ai(?:$|[/-])',
       message:
-        'PRD R1 / D-205: the renderer uses standalone @ag-ui/core and @ag-ui/client; AI orchestration stays on the server.',
+        'PRD R1 / D-256: the renderer takes only @tanstack/ai/client and @tanstack/ai-client, ' +
+        'inside the chat adapter; AI orchestration stays on the server.',
+    },
+    {
+      group: ['@copilotkit/*', '@ag-ui/client', '@ag-ui/encoder', '@ag-ui/proto'],
+      message:
+        'PRD R1 / D-256: the renderer uses @ag-ui/core for its message types; AI orchestration stays on the server.',
     },
   ];
 }
@@ -793,6 +792,28 @@ export default tseslint.config(
               'no Docker access, no database. It speaks HTTP and WebSocket only, even in local dev.',
           },
           ...rendererTanstackBans(),
+        ],
+      }),
+    },
+  },
+
+  // D-256: the chat adapter. TanStack's browser entry points, and nothing else of it.
+  {
+    name: 'crewaid/d256-chat-client-seam',
+    files: [
+      'apps/desktop/src/renderer/chat/crewaidChat.ts',
+      'apps/desktop/src/renderer/chat/chatTranscript.ts',
+      'tools/guard-probes/r1-d256-chat-client-seam.probe.ts',
+    ],
+    rules: {
+      'no-restricted-imports': restrictedImports({
+        paths: DESKTOP_PATH_BANS,
+        patterns: [
+          {
+            group: ['@prisma/client', '@nestjs/*', '@ai-sdk/*', 'bullmq', 'ioredis', 'pg'],
+            message: 'R1: orchestration remains server-side.',
+          },
+          ...rendererTanstackBans({ chatClient: true }),
         ],
       }),
     },
