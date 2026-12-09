@@ -14,7 +14,12 @@ import {
   type TurnLimitStop,
 } from '../agent/turn-limits.js';
 import { stallNoticeCopy, type StallDetail } from '../agent/execution/stall-guard.js';
-import { retryContinuationInstruction, retryOperatorCopy } from '../agent/turn-retry.js';
+import {
+  retryContinuationInstruction,
+  retryOperatorCopy,
+  runRetryDelayMs,
+  waitUnlessAborted,
+} from '../agent/turn-retry.js';
 import { isRetryableModelCode } from '../models/normalize-error.js';
 import type { RunLease } from '../agent/persistence/run-lease.js';
 import type { ProducedTrigger, StoredTriggerStarter } from './chat-run.types.js';
@@ -37,6 +42,8 @@ export type SettlementOutcome = {
 @Injectable()
 export class RunSettlementService {
   private readonly maxContinuations = readMaxContinuations(process.env['AGENT_MAX_CONTINUATIONS']);
+  /** The pause before a whole-run retry; a field so tests can run it on fake timers. */
+  private readonly wait = (ms: number): Promise<unknown> => waitUnlessAborted(ms);
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -474,6 +481,20 @@ export class RunSettlementService {
     return started;
   }
 
+  /** Whether another run of this bot in this thread started after the lease's run. */
+  private async supersededSince(lease: RunLease): Promise<boolean> {
+    const latest = await this.prisma.agentTurn.findFirst({
+      where: {
+        botId: lease.botId,
+        conversationId: lease.threadId,
+        bot: { userId: lease.userId },
+      },
+      orderBy: { startedAt: 'desc' },
+      select: { id: true },
+    });
+    return latest !== null && latest.id !== lease.runId;
+  }
+
   /** Counts durable runs spent on this trigger so every handoff shares one budget. */
   private async runsForTrigger(
     lease: RunLease,
@@ -482,6 +503,17 @@ export class RunSettlementService {
   ): Promise<number> {
     return this.prisma.agentTurn.count({
       where: { triggerMessageId, botId: bot.id, bot: { userId: lease.userId } },
+    });
+  }
+
+  /** The failed runs among them, the one settling now included. */
+  private async failedRunsForTrigger(
+    lease: RunLease,
+    bot: TurnBot,
+    triggerMessageId: string,
+  ): Promise<number> {
+    return this.prisma.agentTurn.count({
+      where: { triggerMessageId, botId: bot.id, status: 'failed', bot: { userId: lease.userId } },
     });
   }
 
@@ -508,6 +540,31 @@ export class RunSettlementService {
       logger.info('turn.retry.exhausted', { code: error.code, continuations: used });
       return false;
     }
+    // The run already retried this call inside itself, so the provider has been
+    // failing for a while; starting again at once would only fail again. The
+    // wait grows with this trigger's failures only: a run that carried on past
+    // a step ceiling shares the budget above, but nothing failed in it.
+    const delayMs = runRetryDelayMs(
+      await this.failedRunsForTrigger(lease, bot, trigger.triggerMessageId),
+    );
+    await this.postSystemMessage(bot.id, retryOperatorCopy());
+    logger.info('turn.retry.scheduled', {
+      code: error.code,
+      attempt: used + 1,
+      of: this.maxContinuations,
+      delayMs,
+    });
+    await this.wait(delayMs);
+    // The failed run released the bot, so a message sent while this waited has
+    // started a run of its own: that run answers now, not this retry.
+    if (await this.supersededSince(lease)) {
+      logger.info('turn.retry.superseded', { code: error.code });
+      return false;
+    }
+    if (await this.isChainHalted(lease.userId, trigger.chainId)) {
+      logger.info('turn.retry.skipped_chain_halted', { chainId: trigger.chainId });
+      return false;
+    }
     const started = await runStored(lease.userId, bot, lease.threadId, {
       id: trigger.triggerMessageId,
       content: trigger.triggerContent,
@@ -516,7 +573,6 @@ export class RunSettlementService {
       continuation: retryContinuationInstruction(error.code),
     });
     if (started === null) return false;
-    await this.postSystemMessage(bot.id, retryOperatorCopy());
     logger.info('turn.retry.started', {
       code: error.code,
       attempt: used + 1,

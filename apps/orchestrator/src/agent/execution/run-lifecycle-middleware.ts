@@ -2,7 +2,11 @@ import { EventType, type ChatMiddleware, type ModelMessage } from '@tanstack/ai'
 import { withPersistence } from '@tanstack/ai-persistence';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
-import { httpStatusOf, normalizeModelError } from '../../models/normalize-error.js';
+import {
+  httpStatusOf,
+  normalizeModelError,
+  providerLogDetail,
+} from '../../models/normalize-error.js';
 import { normalizeUsage, type NormalizedUsage } from '../../models/tanstack/usage.js';
 import { failureCopy } from '../../models/failure-copy.js';
 import {
@@ -409,6 +413,7 @@ export function buildLifecycleMiddleware(input: {
         errorName: info.error instanceof Error ? info.error.name : typeof info.error,
         errorCode: normalized.code,
         httpStatus: httpStatusOf(info.error),
+        providerDetail: providerLogDetail(info.error),
       });
       callRecorder.recordOpen('error', normalized.code);
     },

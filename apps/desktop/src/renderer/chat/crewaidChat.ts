@@ -651,6 +651,9 @@ export class CrewaidChat {
         return null;
       }
       if (!NON_RETRYABLE_ERRORS.has(this.error.code)) {
+        // The failed run's finished tool calls are saved in the thread. Asking
+        // the bot to carry on, not to try again, keeps it from starting over
+        // and repeating what it already did, such as a message it sent.
         try {
           await this.sendMessage(t('chat.retryPrompt'));
         } catch {

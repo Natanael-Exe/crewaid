@@ -1,5 +1,6 @@
-import type { ContentPart, ModelMessage } from '@tanstack/ai';
+import { EventType, type ContentPart, type ModelMessage } from '@tanstack/ai';
 import { OpenRouterTextAdapter } from '@tanstack/ai-openrouter';
+import { httpStatusInBody } from '../normalize-error.js';
 
 /**
  * Model families behind OpenRouter whose caching is driven by explicit
@@ -15,6 +16,46 @@ export function openRouterTakesBreakpoints(upstreamModelId: string): boolean {
 
 type OpenRouterConfig = ConstructorParameters<typeof OpenRouterTextAdapter>[0];
 type OpenRouterModel = ConstructorParameters<typeof OpenRouterTextAdapter>[1];
+type ChatStreamOptions = Parameters<OpenRouterTextAdapter<OpenRouterModel>['chatStream']>[0];
+type AdapterChunk =
+  ReturnType<OpenRouterTextAdapter<OpenRouterModel>['chatStream']> extends AsyncIterable<infer C>
+    ? C
+    : never;
+
+/**
+ * How long the SDK keeps retrying a 5xx before the failure reaches the run.
+ * Its default is backoff for up to an hour, which a person sees as a bot
+ * thinking for an hour. The run's own retry takes over after this, and it
+ * logs each attempt.
+ */
+export const OPENROUTER_SDK_RETRY = {
+  strategy: 'backoff',
+  backoff: { initialInterval: 500, maxInterval: 4_000, exponent: 2, maxElapsedTime: 15_000 },
+  retryConnectionErrors: true,
+} as const;
+
+/**
+ * A `RUN_ERROR` with the HTTP status as its `code`, read from the body when
+ * the adapter left `code` empty.
+ *
+ * The OpenRouter SDK keeps a failed response's status on `statusCode`, and
+ * the adapter's error reader looks only at `code` and `status`, so a 429 from
+ * OpenRouter arrives with no code and the message "Provider returned error".
+ * The engine passes only `message` and `code` on to the run's error hook; the
+ * body, which still says 429, stops at the adapter. Putting the status on
+ * `code` here is what lets every later reader classify the failure.
+ */
+export function withBodyStatus(chunk: AdapterChunk): AdapterChunk {
+  if (chunk.type !== EventType.RUN_ERROR || chunk.code !== undefined) return chunk;
+  const status = httpStatusInBody(chunk.rawEvent);
+  if (status === undefined) return chunk;
+  const code = String(status);
+  return {
+    ...chunk,
+    code,
+    ...(chunk.error === undefined ? {} : { error: { ...chunk.error, code } }),
+  };
+}
 
 /**
  * The OpenRouter adapter, carrying cache breakpoints on messages.
@@ -28,14 +69,21 @@ type OpenRouterModel = ConstructorParameters<typeof OpenRouterTextAdapter>[1];
  * of parts — marked or not — because the row that carries the marker this
  * step is unmarked next step, and the two must serialize alike. The library
  * collapses a lone text part into a plain string, which is a different shape.
- * Every other model goes through the library untouched.
+ * Every other model's messages go through the library untouched.
+ *
+ * For every model it also bounds the SDK's 5xx retries and names a failed
+ * response's status on its `RUN_ERROR` (see `withBodyStatus`).
  */
 export class CacheAwareOpenRouterTextAdapter extends OpenRouterTextAdapter<OpenRouterModel> {
   private readonly breakpoints: boolean;
 
   constructor(config: OpenRouterConfig, model: OpenRouterModel) {
-    super(config, model);
+    super({ retryConfig: OPENROUTER_SDK_RETRY, ...config }, model);
     this.breakpoints = openRouterTakesBreakpoints(model);
+  }
+
+  override async *chatStream(options: ChatStreamOptions): AsyncIterable<AdapterChunk> {
+    for await (const chunk of super.chatStream(options)) yield withBodyStatus(chunk);
   }
 
   protected override convertMessage(

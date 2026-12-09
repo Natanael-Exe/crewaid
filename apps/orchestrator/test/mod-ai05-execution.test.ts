@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventType } from '@tanstack/ai';
+import { withBodyStatus } from '../src/models/tanstack/cache-aware-openrouter.js';
 import { JsonSchema, type Json } from '@crewaid/shared';
 import { z } from 'zod';
 import { AiTelemetryEventSchema, type AiTelemetryEvent } from '../src/telemetry/ai-telemetry.js';
@@ -150,6 +151,126 @@ function fixture(mode: 'AUTO' | 'FULL' = 'FULL', write = false) {
 function types(events: Json[]) {
   return events.map((event) => z.object({ type: z.string() }).parse(event).type);
 }
+
+describe('a transient model failure is retried inside the run', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** What OpenRouter answers when every upstream it tried was rate-limited. */
+  const upstream429 = {
+    type: EventType.RUN_ERROR,
+    message: 'Provider returned error',
+    rawEvent: {
+      code: 429,
+      message: 'Provider returned error',
+      metadata: {
+        provider_name: 'Google',
+        raw: 'muse-ember is temporarily rate-limited upstream. Please retry shortly.',
+      },
+    },
+  };
+
+  /**
+   * Fails the first `failures` model calls before any output, the way the
+   * OpenRouter adapter reports them, then answers as scripted.
+   */
+  function failingFirst(
+    h: ReturnType<typeof fixture>,
+    failures: number,
+    error: Parameters<typeof withBodyStatus>[0] = upstream429,
+  ): () => number {
+    const scripted = h.adapter.chatStream.bind(h.adapter);
+    let calls = 0;
+    h.adapter.chatStream = async function* (options) {
+      calls += 1;
+      if (calls > failures) {
+        yield* scripted(options);
+        return;
+      }
+      yield { type: EventType.RUN_STARTED, runId: options.runId!, threadId: options.threadId! };
+      yield withBodyStatus(error);
+    };
+    return () => calls;
+  }
+
+  async function onFakeClock<T>(run: () => Promise<T>, beforeEnd?: () => void): Promise<T> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = run();
+    await vi.advanceTimersByTimeAsync(500);
+    beforeEnd?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+    return pending;
+  }
+
+  it('calls the model again after a wait, and the person never sees the error', async () => {
+    const h = fixture();
+    const calls = failingFirst(h, 1);
+    const result = await onFakeClock(() => h.start());
+    expect(result.status).toBe('completed');
+    // The failed call, then the scripted tool call and answer.
+    expect(calls()).toBe(3);
+    expect(h.effect).toHaveBeenCalledTimes(1);
+    expect(types(h.events)).not.toContain(EventType.RUN_ERROR);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      'turn.model.error',
+      expect.objectContaining({
+        errorCode: 'RATE_LIMITED',
+        providerCode: '429',
+        httpStatus: 429,
+        attempt: 1,
+        retryInMs: expect.any(Number),
+        providerDetail: expect.stringContaining('rate-limited upstream'),
+      }),
+    );
+    // One step, one recorded call: the failed attempt is in the log line above.
+    expect(h.telemetry.map((event) => event.outcome)).toEqual(['success', 'success']);
+  });
+
+  it('gives up after two retries, and the run fails with the transient code', async () => {
+    const h = fixture();
+    const calls = failingFirst(h, 5);
+    const result = await onFakeClock(() => h.start());
+    expect(result.status).toBe('failed');
+    // RATE_LIMITED, not UNKNOWN, so the slower retry between runs can take over.
+    expect(result.error?.code).toBe('RATE_LIMITED');
+    expect(calls()).toBe(3);
+    expect(h.effect).not.toHaveBeenCalled();
+    expect(h.telemetry.map((event) => event.outcome)).toEqual(['error']);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      'turn.model.error',
+      expect.objectContaining({ attempt: 3, retryInMs: undefined }),
+    );
+  });
+
+  it('does not retry a failure that a fresh call cannot fix', async () => {
+    const h = fixture();
+    const calls = failingFirst(h, 5, {
+      type: EventType.RUN_ERROR,
+      message: '401 Incorrect API key provided.',
+      code: '401',
+    });
+    const result = await onFakeClock(() => h.start());
+    expect(result.error?.code).toBe('AUTH_FAILED');
+    expect(calls()).toBe(1);
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      'turn.model.error',
+      expect.objectContaining({ errorCode: 'AUTH_FAILED', retryInMs: undefined }),
+    );
+  });
+
+  it('a Stop during the wait ends the run as stopped, without calling the model again', async () => {
+    const h = fixture();
+    const calls = failingFirst(h, 5);
+    const stop = new AbortController();
+    const result = await onFakeClock(
+      () => h.start({}, { signal: stop.signal }),
+      () => stop.abort(),
+    );
+    expect(result.status).toBe('aborted');
+    expect(calls()).toBe(1);
+  });
+});
 
 describe('D-176 canonical TanStack execution backend (real library, controlled model)', () => {
   it('loads admitted server history once, uses native events and checkpoints before the second model call', async () => {
