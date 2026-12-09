@@ -189,6 +189,13 @@ export function buildLifecycleMiddleware(input: {
   readonly state: RunExecutionState;
   readonly limits: TurnLimitAccount;
   readonly maxStepsLimit: number;
+  /**
+   * Whether the model is told to wrap up as the step budget runs down. Off
+   * when a step stop is continued automatically: the ceiling is then only a
+   * checkpoint, and telling the model to produce its final answer there
+   * ends long work early on every segment.
+   */
+  readonly wrapUp: boolean;
   readonly checkpointer: RunCheckpointer;
   readonly controller: AbortController;
   readonly logger: Pick<StructuredLogger, 'warn'> & Partial<Pick<StructuredLogger, 'info'>>;
@@ -204,6 +211,7 @@ export function buildLifecycleMiddleware(input: {
     state,
     limits,
     maxStepsLimit,
+    wrapUp,
     checkpointer,
     controller,
     logger,
@@ -250,7 +258,7 @@ export function buildLifecycleMiddleware(input: {
         await checkpointer.persistCarriedResumeStep(ctx);
       }
       const stepsDone = state.completedSteps(persistence.budget.steps);
-      if (!wrapUpSent && wrapUpDue(stepsDone, maxStepsLimit)) {
+      if (wrapUp && !wrapUpSent && wrapUpDue(stepsDone, maxStepsLimit)) {
         wrapUpSent = true;
         state.pendingNotices.push(wrapUpCopy(stepsDone, maxStepsLimit));
       }

@@ -30,6 +30,7 @@ import { compactionBudget } from '../../models/context-budget.js';
 import { createTurnLimitAccount } from '../turn-limits.js';
 import {
   readContextTrimTokens,
+  readMaxContinuations,
   readMaxSteps,
   readMaxTurnMs,
   readMaxTurnTokens,
@@ -239,6 +240,10 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       state,
       limits,
       maxStepsLimit,
+      // Only a run whose step stop is not carried on needs to finish inside it.
+      wrapUp:
+        request.maxSteps !== undefined ||
+        readMaxContinuations(process.env['AGENT_MAX_CONTINUATIONS']) === 0,
       checkpointer,
       controller,
       logger: this.deps.logger,

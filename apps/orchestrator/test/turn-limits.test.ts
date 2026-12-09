@@ -14,10 +14,12 @@ import {
   type TurnLimits,
 } from '../src/agent/turn-limits.js';
 import {
+  DEFAULT_MAX_CONTINUATIONS,
   DEFAULT_MAX_TURN_MS,
   DEFAULT_MAX_TURN_TOKENS,
   SPECIFIED_MAX_TURN_MS,
   SPECIFIED_MAX_TURN_TOKENS,
+  readMaxContinuations,
   readMaxTurnMs,
   readMaxTurnTokens,
 } from '../src/agent/agent-loop.config.js';
@@ -277,6 +279,23 @@ describe('AGENT_MAX_TURN_TOKENS / AGENT_MAX_TURN_MS', () => {
     for (const raw of ['-1', 'abc', '2.5', 'Infinity', '1e400']) {
       expect(() => readMaxTurnTokens(raw), raw).toThrow(/AGENT_MAX_TURN_TOKENS/);
       expect(() => readMaxTurnMs(raw), raw).toThrow(/AGENT_MAX_TURN_MS/);
+    }
+  });
+});
+
+describe('AGENT_MAX_CONTINUATIONS', () => {
+  it('ships unbounded by default, accepts 0 to disable and positive integers to cap', () => {
+    expect(DEFAULT_MAX_CONTINUATIONS).toBeNull();
+    expect(readMaxContinuations(undefined)).toBeNull();
+    expect(readMaxContinuations('')).toBeNull();
+    expect(readMaxContinuations('   ')).toBeNull();
+    expect(readMaxContinuations('0')).toBe(0);
+    expect(readMaxContinuations('3')).toBe(3);
+  });
+
+  it('refuses invalid values', () => {
+    for (const raw of ['-1', 'abc', '2.5', 'Infinity', '1e400']) {
+      expect(() => readMaxContinuations(raw), raw).toThrow(/AGENT_MAX_CONTINUATIONS/);
     }
   });
 });

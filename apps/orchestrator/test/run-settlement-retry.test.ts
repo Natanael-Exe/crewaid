@@ -8,6 +8,8 @@ import type { StructuredLogger } from '../src/logging/structured-logger.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import type { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import type { MessagesService } from '../src/messages/messages.service.js';
+import type { TurnLimitStop } from '../src/agent/turn-limits.js';
+import { MAX_RUN_RETRIES } from '../src/agent/turn-retry.js';
 
 /**
  * The retry between runs comes after the run's own retries failed, so it
@@ -31,14 +33,21 @@ const trigger: ProducedTrigger = {
   hopCount: 0,
 };
 
-function harness(latestRunId: string, runs = { all: 1, failed: 1 }) {
+function harness(runs: readonly string[] = ['failed']) {
   const started: string[] = [];
   const notices: string[] = [];
+  const latestRunId = vi.fn(() => lease.runId);
   const prisma = {
     agentTurn: {
       count: async ({ where }: { where: { status?: string } }) =>
-        where.status === 'failed' ? runs.failed : runs.all,
-      findFirst: async () => ({ id: latestRunId }),
+        runs.filter((status) => where.status === undefined || status === where.status).length,
+      // Newest first, as `consecutiveFailedRuns` asks for them.
+      findMany: async ({ take }: { take: number }) =>
+        runs.slice(0, take).map((status, index) => ({
+          id: index === 0 ? lease.runId : `older_run_${index}`,
+          status,
+        })),
+      findFirst: async () => ({ id: latestRunId() }),
     },
     workflowChainState: { findFirst: async () => null },
   } as unknown as PrismaService;
@@ -68,7 +77,27 @@ function harness(latestRunId: string, runs = { all: 1, failed: 1 }) {
         ) => Promise<boolean>;
       }
     ).continueAfterRetryableFailure(lease, bot, trigger, { code, message: '' }, logger, runStored);
-  return { retry, started, notices, logger };
+  const carryOn = (): Promise<boolean> =>
+    (
+      service as unknown as {
+        continueAfterLimit: (
+          lease: RunLease,
+          bot: TurnBot,
+          trigger: ProducedTrigger,
+          stop: TurnLimitStop,
+          logger: StructuredLogger,
+          runStored: StoredTriggerStarter,
+        ) => Promise<boolean>;
+      }
+    ).continueAfterLimit(
+      lease,
+      bot,
+      trigger,
+      { kind: 'steps', limit: 25, observed: 25 },
+      logger,
+      runStored,
+    );
+  return { retry, carryOn, started, notices, logger, latestRunId };
 }
 
 afterEach(() => {
@@ -78,7 +107,7 @@ afterEach(() => {
 describe('the retry between runs', () => {
   it('tells the person first, then waits before starting the run again', async () => {
     vi.useFakeTimers();
-    const h = harness('run_failed');
+    const h = harness();
     const retried = h.retry('RATE_LIMITED');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.notices).toEqual([
@@ -97,14 +126,14 @@ describe('the retry between runs', () => {
 
   it('waits as for a first failure after runs that only carried on past a ceiling', async () => {
     vi.useFakeTimers();
-    // Two continuations past the step ceiling, then the run that failed.
-    const h = harness('run_failed', { all: 3, failed: 1 });
+    // Many continuations past the step ceiling, then the run that failed.
+    const h = harness(['failed', ...Array.from({ length: 39 }, () => 'completed')]);
     const retried = h.retry('RATE_LIMITED');
     await vi.advanceTimersByTimeAsync(6_000);
     await expect(retried).resolves.toBe(true);
     expect(h.logger.info).toHaveBeenCalledWith(
       'turn.retry.scheduled',
-      expect.objectContaining({ attempt: 3, delayMs: expect.any(Number) }),
+      expect.objectContaining({ attempt: 1, delayMs: expect.any(Number) }),
     );
     const scheduled = vi
       .mocked(h.logger.info)
@@ -112,15 +141,84 @@ describe('the retry between runs', () => {
     expect(scheduled?.['delayMs']).toBeLessThanOrEqual(6_000);
   });
 
+  it('stops once the provider has failed every retry in a row', async () => {
+    const h = harness(Array.from({ length: MAX_RUN_RETRIES + 1 }, () => 'failed'));
+    await expect(h.retry('PROVIDER_UNAVAILABLE')).resolves.toBe(false);
+    expect(h.started).toEqual([]);
+    expect(h.notices).toEqual([]);
+    expect(h.logger.info).toHaveBeenCalledWith('turn.retry.exhausted', {
+      code: 'PROVIDER_UNAVAILABLE',
+      retries: MAX_RUN_RETRIES,
+    });
+  });
+
   it('gives way to a run the person started while it waited', async () => {
     vi.useFakeTimers();
-    const h = harness('run_newer');
+    const h = harness();
     const retried = h.retry('PROVIDER_UNAVAILABLE');
+    await vi.advanceTimersByTimeAsync(1_000);
+    h.latestRunId.mockReturnValue('run_newer');
     await vi.advanceTimersByTimeAsync(10_000);
     await expect(retried).resolves.toBe(false);
     expect(h.started).toEqual([]);
     expect(h.logger.info).toHaveBeenCalledWith('turn.retry.superseded', {
       code: 'PROVIDER_UNAVAILABLE',
     });
+  });
+});
+
+describe('carrying on past a step ceiling', () => {
+  it('keeps going however many times the work has already carried on', async () => {
+    // AGENT_MAX_CONTINUATIONS is unset in tests, which is the shipped default.
+    const h = harness(Array.from({ length: 200 }, () => 'completed'));
+    await expect(h.carryOn()).resolves.toBe(true);
+    expect(h.started).toHaveLength(1);
+    expect(h.started[0]).toContain('Continue the work from where it stopped');
+    expect(h.notices).toEqual([]);
+    expect(h.logger.info).toHaveBeenCalledWith('turn.continuation.started', {
+      limit: 'steps',
+      continuation: 200,
+    });
+  });
+
+  it('still obeys an explicit AGENT_MAX_CONTINUATIONS ceiling when configured', async () => {
+    vi.stubEnv('AGENT_MAX_CONTINUATIONS', '2');
+    try {
+      const h = harness(['completed', 'completed', 'completed']);
+      await expect(h.carryOn()).resolves.toBe(false);
+      expect(h.started).toEqual([]);
+      expect(h.notices).toEqual([
+        'The bot paused before finishing. Anything it finished is above — send a message to carry on from there.',
+      ]);
+      expect(h.logger.info).toHaveBeenCalledWith('turn.continuation.exhausted', {
+        limit: 'steps',
+        continuations: 2,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not spend the ceiling continuation budget on failed or interrupted runs', async () => {
+    vi.stubEnv('AGENT_MAX_CONTINUATIONS', '1');
+    try {
+      const h = harness(['completed', 'failed', 'interrupted']);
+      await expect(h.carryOn()).resolves.toBe(true);
+      expect(h.started).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('stops immediately when AGENT_MAX_CONTINUATIONS=0', async () => {
+    vi.stubEnv('AGENT_MAX_CONTINUATIONS', '0');
+    try {
+      const h = harness(['completed']);
+      await expect(h.carryOn()).resolves.toBe(false);
+      expect(h.started).toEqual([]);
+      expect(h.notices).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

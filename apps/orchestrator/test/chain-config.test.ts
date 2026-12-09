@@ -35,10 +35,10 @@ import {
  */
 
 describe('M7-BE-02 CHAIN_MAX_HOPS', () => {
-  it('defaults to safe non-zero ceiling (D-250) and allows explicit 0 opt-out', () => {
+  it('ships off by default (D-047) and accepts explicit operator ceilings', () => {
     expect(readMaxHops(undefined)).toBe(DEFAULT_MAX_HOPS);
     expect(readMaxHops('')).toBe(DEFAULT_MAX_HOPS);
-    expect(DEFAULT_MAX_HOPS).toBe(12);
+    expect(DEFAULT_MAX_HOPS).toBe(0);
     expect(readMaxHops('0')).toBe(0);
     expect(SPECIFIED_MAX_HOPS).toBe(10);
   });
@@ -96,9 +96,9 @@ describe('M7-BE-02 what the ceiling means', () => {
 });
 
 describe('M7-BE-03 CHAIN_MAX_TOKENS', () => {
-  it('defaults to 500,000 tokens (D-250) and allows explicit 0 opt-out', () => {
+  it('ships off by default (D-047) and accepts explicit operator ceilings', () => {
     expect(readMaxChainTokens(undefined)).toBe(DEFAULT_MAX_CHAIN_TOKENS);
-    expect(DEFAULT_MAX_CHAIN_TOKENS).toBe(500_000);
+    expect(DEFAULT_MAX_CHAIN_TOKENS).toBe(0);
     expect(readMaxChainTokens('0')).toBe(0);
     expect(SPECIFIED_MAX_CHAIN_TOKENS).toBe(200_000);
     expect(readChainLimits({ CHAIN_MAX_TOKENS: '200000' })).toEqual({

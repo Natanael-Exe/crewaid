@@ -134,6 +134,7 @@ describe('PR 2.1 (D-248): Live Soft-Steering Inbox & Approval-Text Steering', ()
         state,
         limits,
         maxStepsLimit: opts.maxSteps ?? 10,
+        wrapUp: true,
         checkpointer,
         controller,
         logger: { warn: vi.fn(), info: vi.fn() },

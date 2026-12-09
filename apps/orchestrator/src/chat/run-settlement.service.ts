@@ -15,6 +15,7 @@ import {
 } from '../agent/turn-limits.js';
 import { stallNoticeCopy, type StallDetail } from '../agent/execution/stall-guard.js';
 import {
+  MAX_RUN_RETRIES,
   retryContinuationInstruction,
   retryOperatorCopy,
   runRetryDelayMs,
@@ -41,9 +42,8 @@ export type SettlementOutcome = {
  */
 @Injectable()
 export class RunSettlementService {
+  /** `null` means a ceiling stop carries on until the work is done. */
   private readonly maxContinuations = readMaxContinuations(process.env['AGENT_MAX_CONTINUATIONS']);
-  /** The pause before a whole-run retry; a field so tests can run it on fake timers. */
-  private readonly wait = (ms: number): Promise<unknown> => waitUnlessAborted(ms);
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -55,8 +55,9 @@ export class RunSettlementService {
 
   /**
    * Decides what follows a settled run: fold any queued trigger into one new
-   * run, carry on past a ceiling or transient provider failure within the
-   * trigger's run budget, or announce the terminal outcome.
+   * run, carry on past a ceiling (until the work is done, unless the operator
+   * bounded it) or a transient provider failure (a few times in a row), or
+   * announce the terminal outcome.
    */
   async settle(
     lease: RunLease,
@@ -65,11 +66,10 @@ export class RunSettlementService {
     outcome: SettlementOutcome,
     logger: StructuredLogger,
     runStored: StoredTriggerStarter,
-    priorityTriggerId?: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     try {
-      const effectivePriorityTriggerId =
-        priorityTriggerId ?? (await this.priorityTriggerForRun(lease));
+      const effectivePriorityTriggerId = await this.priorityTriggerForRun(lease);
       if (outcome.status === 'completed') {
         // Voice synthesis is started detached, so a waiting trigger starts
         // without waiting on TTS.
@@ -122,10 +122,12 @@ export class RunSettlementService {
             outcome.stoppedBy,
             logger,
             runStored,
+            signal,
           ))
         ) {
-          const settledIds = await this.announceSettled(lease, trigger, 'completed', logger);
-          triggerSpoken(settledIds);
+          const status = signal?.aborted ? 'stopped' : 'completed';
+          const settledIds = await this.announceSettled(lease, trigger, status, logger);
+          if (status === 'completed') triggerSpoken(settledIds);
         }
         return;
       }
@@ -151,8 +153,16 @@ export class RunSettlementService {
             outcome.error,
             logger,
             runStored,
+            signal,
           ));
-        if (!retried) await this.announceSettled(lease, trigger, 'failed', logger);
+        if (!retried) {
+          await this.announceSettled(
+            lease,
+            trigger,
+            signal?.aborted ? 'stopped' : 'failed',
+            logger,
+          );
+        }
         return;
       }
       // A paused run is answered by its resume, which settles through here.
@@ -436,8 +446,9 @@ export class RunSettlementService {
   }
 
   /**
-   * Continues work stopped by a turn ceiling, bounded by durable runs for this
-   * trigger so restarts cannot drift or loop past `maxContinuations`.
+   * Continues work stopped by a turn ceiling. Unbounded unless the operator
+   * set `AGENT_MAX_CONTINUATIONS`; then counted over completed runs for this
+   * trigger so provider failures and approval pauses don't use up the cap.
    */
   private async continueAfterLimit(
     lease: RunLease,
@@ -446,7 +457,9 @@ export class RunSettlementService {
     stop: TurnLimitStop,
     logger: StructuredLogger,
     runStored: StoredTriggerStarter,
+    signal?: AbortSignal,
   ): Promise<boolean> {
+    if (signal?.aborted) return false;
     if (this.maxContinuations === 0) {
       await this.announceLimit(bot.id, stop, logger);
       return false;
@@ -455,10 +468,10 @@ export class RunSettlementService {
       logger.info('turn.continuation.skipped_chain_halted', { chainId: trigger.chainId });
       return false;
     }
-    const runs = await this.runsForTrigger(lease, bot, trigger.triggerMessageId);
-    const used = Math.max(0, runs - 1);
-    const remaining = this.maxContinuations - used;
-    if (remaining <= 0) {
+    const completed = await this.completedRunsForTrigger(lease, bot, trigger.triggerMessageId);
+    const used = Math.max(0, completed - 1);
+    if ((await this.supersededSince(lease)) || signal?.aborted) return false;
+    if (this.maxContinuations !== null && used >= this.maxContinuations) {
       logger.info('turn.continuation.exhausted', { limit: stop.kind, continuations: used });
       await this.announceLimit(bot.id, stop, logger);
       return false;
@@ -466,7 +479,7 @@ export class RunSettlementService {
     logger.info('turn.continuation.started', {
       limit: stop.kind,
       continuation: used + 1,
-      of: this.maxContinuations,
+      ...(this.maxContinuations === null ? {} : { of: this.maxContinuations }),
     });
     const started =
       (await runStored(lease.userId, bot, lease.threadId, {
@@ -489,37 +502,59 @@ export class RunSettlementService {
         conversationId: lease.threadId,
         bot: { userId: lease.userId },
       },
-      orderBy: { startedAt: 'desc' },
+      orderBy: { sequence: 'desc' },
       select: { id: true },
     });
     return latest !== null && latest.id !== lease.runId;
   }
 
-  /** Counts durable runs spent on this trigger so every handoff shares one budget. */
-  private async runsForTrigger(
+  /** Includes the run whose ceiling just fired. */
+  private async completedRunsForTrigger(
     lease: RunLease,
     bot: TurnBot,
     triggerMessageId: string,
   ): Promise<number> {
     return this.prisma.agentTurn.count({
-      where: { triggerMessageId, botId: bot.id, bot: { userId: lease.userId } },
-    });
-  }
-
-  /** The failed runs among them, the one settling now included. */
-  private async failedRunsForTrigger(
-    lease: RunLease,
-    bot: TurnBot,
-    triggerMessageId: string,
-  ): Promise<number> {
-    return this.prisma.agentTurn.count({
-      where: { triggerMessageId, botId: bot.id, status: 'failed', bot: { userId: lease.userId } },
+      where: {
+        triggerMessageId,
+        botId: bot.id,
+        conversationId: lease.threadId,
+        status: 'completed',
+        bot: { userId: lease.userId },
+      },
     });
   }
 
   /**
-   * Retries a transient provider failure using the same trigger run budget so
-   * a persistent fault cannot loop indefinitely.
+   * This trigger's failed runs in a row, newest first, the one settling now
+   * included. A run that completed — a continuation past a ceiling included —
+   * ends the streak, so a long job's retry budget is about the current
+   * outage, not every dropped connection since the person last wrote.
+   */
+  private async consecutiveFailedRuns(
+    lease: RunLease,
+    bot: TurnBot,
+    triggerMessageId: string,
+  ): Promise<number> {
+    const recent = await this.prisma.agentTurn.findMany({
+      where: {
+        triggerMessageId,
+        botId: bot.id,
+        conversationId: lease.threadId,
+        bot: { userId: lease.userId },
+      },
+      orderBy: { sequence: 'desc' },
+      take: MAX_RUN_RETRIES + 1,
+      select: { id: true, status: true },
+    });
+    if (recent[0]?.id !== lease.runId) return 0;
+    const streak = recent.findIndex((run) => run.status !== 'failed');
+    return streak === -1 ? recent.length : streak;
+  }
+
+  /**
+   * Retries a transient provider failure, up to `MAX_RUN_RETRIES` failed runs
+   * in a row so a provider that stays down cannot loop indefinitely.
    */
   private async continueAfterRetryableFailure(
     lease: RunLease,
@@ -528,33 +563,33 @@ export class RunSettlementService {
     error: { readonly code: ModelErrorCode; readonly message: string },
     logger: StructuredLogger,
     runStored: StoredTriggerStarter,
+    signal?: AbortSignal,
   ): Promise<boolean> {
+    if (signal?.aborted) return false;
     if (await this.isChainHalted(lease.userId, trigger.chainId)) {
       logger.info('turn.retry.skipped_chain_halted', { chainId: trigger.chainId });
       return false;
     }
-    const runs = await this.runsForTrigger(lease, bot, trigger.triggerMessageId);
-    const used = Math.max(0, runs - 1);
-    const remaining = this.maxContinuations - used;
-    if (remaining <= 0) {
-      logger.info('turn.retry.exhausted', { code: error.code, continuations: used });
+    // The failure settling now is the first of the streak, so it earns retry 1.
+    const attempt = await this.consecutiveFailedRuns(lease, bot, trigger.triggerMessageId);
+    if (attempt === 0 || (await this.supersededSince(lease)) || signal?.aborted) return false;
+    if (attempt > MAX_RUN_RETRIES) {
+      logger.info('turn.retry.exhausted', { code: error.code, retries: attempt - 1 });
       return false;
     }
     // The run already retried this call inside itself, so the provider has been
     // failing for a while; starting again at once would only fail again. The
-    // wait grows with this trigger's failures only: a run that carried on past
-    // a step ceiling shares the budget above, but nothing failed in it.
-    const delayMs = runRetryDelayMs(
-      await this.failedRunsForTrigger(lease, bot, trigger.triggerMessageId),
-    );
+    // wait grows with the failures in a row: a run that carried on past a step
+    // ceiling is not one of them.
+    const delayMs = runRetryDelayMs(attempt);
     await this.postSystemMessage(bot.id, retryOperatorCopy());
     logger.info('turn.retry.scheduled', {
       code: error.code,
-      attempt: used + 1,
-      of: this.maxContinuations,
+      attempt,
+      of: MAX_RUN_RETRIES,
       delayMs,
     });
-    await this.wait(delayMs);
+    if (!(await waitUnlessAborted(delayMs, signal))) return false;
     // The failed run released the bot, so a message sent while this waited has
     // started a run of its own: that run answers now, not this retry.
     if (await this.supersededSince(lease)) {
@@ -565,6 +600,7 @@ export class RunSettlementService {
       logger.info('turn.retry.skipped_chain_halted', { chainId: trigger.chainId });
       return false;
     }
+    if (signal?.aborted) return false;
     const started = await runStored(lease.userId, bot, lease.threadId, {
       id: trigger.triggerMessageId,
       content: trigger.triggerContent,
@@ -575,8 +611,8 @@ export class RunSettlementService {
     if (started === null) return false;
     logger.info('turn.retry.started', {
       code: error.code,
-      attempt: used + 1,
-      of: this.maxContinuations,
+      attempt,
+      of: MAX_RUN_RETRIES,
     });
     return true;
   }
