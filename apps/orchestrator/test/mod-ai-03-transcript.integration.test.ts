@@ -236,6 +236,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         orderBy: { sequence: 'asc' },
         include: {
           attachments: { select: { id: true, filename: true, mimeType: true, sizeBytes: true } },
+          run: { select: { triggerMessageId: true } },
         },
       });
       const messages: ModelMessage[] = [];
@@ -386,18 +387,24 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         author: 'BOT',
         fromBotId: botId,
         runId: r1.id,
+        triggerId: r1.triggerMessageId,
         stopReason: 'stop',
       });
       expect(meta(ibRow.id)).toMatchObject({
         author: 'BOT',
         fromBotId: senderId,
         runId: null,
+        triggerId: null,
         taskId: task.id,
         chainId: 'chain',
         hopCount: 1,
       });
       expect(meta(u2Row.id)).toMatchObject({ author: 'USER', routineId: routine.id });
-      expect(meta(a4Row.id)).toMatchObject({ runId: r3.id, stopReason: 'RATE_LIMITED' });
+      expect(meta(a4Row.id)).toMatchObject({
+        runId: r3.id,
+        triggerId: r3.triggerMessageId,
+        stopReason: 'RATE_LIMITED',
+      });
       // Tool rows are the run's, and nobody's words.
       expect(rows.filter((row) => row.author === 'TOOL').map((row) => row.runId)).toEqual([
         r1.id,

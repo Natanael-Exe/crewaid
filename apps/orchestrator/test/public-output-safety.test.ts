@@ -1,17 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import {
-  EventType,
-  type ModelMessage,
-  type StreamChunk,
-  type TextOptions,
-} from '@tanstack/ai';
+import { EventType, type ModelMessage, type StreamChunk, type TextOptions } from '@tanstack/ai';
 import { BaseTextAdapter } from '@tanstack/ai/adapters';
 import { projectPublicSpeech, TEXT_WITHDRAWN_EVENT, type Json } from '@crewaid/shared';
 import { TanStackExecutionBackend } from '../src/agent/execution/tanstack-execution-backend.js';
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
 import { createPrismaMessageStore } from '../src/agent/persistence/prisma-message-store.js';
-import { fromTranscriptRow, fromTranscriptRowForOperator } from '../src/agent/persistence/transcript.js';
+import {
+  fromTranscriptRow,
+  fromTranscriptRowForOperator,
+} from '../src/agent/persistence/transcript.js';
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { toolFixture } from './mod-ai02-harness.js';
@@ -135,6 +133,7 @@ describe('Phase 0 — server-side public output protection', () => {
       chainId: null,
       hopCount: 0,
       startsTopic: false,
+      run: null,
     };
 
     const forModel = fromTranscriptRow(row, botId);
@@ -173,6 +172,7 @@ describe('Phase 0 — server-side public output protection', () => {
       chainId: null,
       hopCount: 0,
       startsTopic: false,
+      run: null,
     };
 
     const forOperator = fromTranscriptRowForOperator(row, botId, []);
@@ -188,14 +188,12 @@ describe('Phase 0 — server-side public output protection', () => {
     const script = (threadId: string): StreamChunk[] => [
       { type: EventType.RUN_STARTED, runId: 'run-loop-1', threadId, timestamp: 1 },
       { type: EventType.TEXT_MESSAGE_START, messageId, role: 'assistant', timestamp: 2 },
-      ...loopDeltas.map(
-        (delta, idx): StreamChunk => ({
-          type: EventType.TEXT_MESSAGE_CONTENT,
-          messageId,
-          delta,
-          timestamp: 3 + idx,
-        }),
-      ),
+      ...loopDeltas.map((delta, idx): StreamChunk => ({
+        type: EventType.TEXT_MESSAGE_CONTENT,
+        messageId,
+        delta,
+        timestamp: 3 + idx,
+      })),
       { type: EventType.TEXT_MESSAGE_END, messageId, timestamp: 100 },
       {
         type: EventType.RUN_FINISHED,
@@ -211,7 +209,10 @@ describe('Phase 0 — server-side public output protection', () => {
     expect(outcome.error?.code).toBe('PROVIDER_UNAVAILABLE');
     expect(withdrawn).toContain(messageId);
     const errorEvents = events.filter(
-      (event) => typeof event === 'object' && event !== null && (event as { type?: string }).type === EventType.RUN_ERROR,
+      (event) =>
+        typeof event === 'object' &&
+        event !== null &&
+        (event as { type?: string }).type === EventType.RUN_ERROR,
     );
     expect(errorEvents).toHaveLength(1);
     const saved = (await f.persistence.stores.messages.loadThread(f.threadId)) as ModelMessage[];

@@ -430,8 +430,22 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
 
   const project = useMemo(() => createTranscriptProjection(botId), [botId]);
   const messages = useMemo(
-    () => project(chat.messages, chat.sessionGenerating || chat.isLoading, approvals),
-    [chat.messages, project, chat.sessionGenerating, chat.isLoading, approvals, locale],
+    () =>
+      project(
+        chat.messages,
+        chat.sessionGenerating || chat.isLoading,
+        approvals,
+        chat.streamingTrigger,
+      ),
+    [
+      chat.messages,
+      project,
+      chat.sessionGenerating,
+      chat.isLoading,
+      approvals,
+      chat.streamingTrigger,
+      locale,
+    ],
   );
   useEffect(() => {
     if (!hydrated || chat.sessionGenerating || chat.isLoading || chat.error !== undefined) return;

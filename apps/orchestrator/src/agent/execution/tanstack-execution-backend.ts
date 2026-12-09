@@ -10,6 +10,7 @@ import {
   isHiddenOperatorMessage,
   JsonSchema,
   projectPublicSpeech,
+  RUN_TRIGGER_EVENT,
   TEXT_WITHDRAWN_EVENT,
   type PublicOutputGuard,
   type PublicOutputGuardStep,
@@ -110,6 +111,14 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       type: EventType.RUN_STARTED,
       runId: request.runId,
       threadId: request.threadId,
+      timestamp: Date.now(),
+    });
+    // The run's streamed steps carry no metadata, so a client reading it live
+    // learns here which request they answer (`triggerId` on its stored rows).
+    await append({
+      type: EventType.CUSTOM,
+      name: RUN_TRIGGER_EVENT,
+      value: { triggerMessageId: request.triggerMessageId },
       timestamp: Date.now(),
     });
 

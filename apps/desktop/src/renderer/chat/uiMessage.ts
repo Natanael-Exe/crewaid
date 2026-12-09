@@ -109,13 +109,9 @@ function parts(
     // Assistant text on a tool-calling step is pre-tool working narration, not
     // the settled reply. Keep it out of permanent speech bubbles (folded into
     // the work log when "Show thinking and actions" is enabled) — but only
-    // when the run says something after it (see `preToolNarration`).
-    const isPreToolStep =
-      demotePreTool &&
-      message.role === 'assistant' &&
-      (message.toolCalls?.length ?? 0) > 0 &&
-      author === 'BOT';
-    if (isPreToolStep) {
+    // when the run says something after it. `preToolNarration` alone decides
+    // which steps those are; it marks only the bot's own tool-calling steps.
+    if (demotePreTool) {
       for (const part of textParts) {
         if (part.type === 'text' && typeof part.text === 'string') {
           result.push({ type: 'work-note', text: part.text });
@@ -233,11 +229,36 @@ function rawTextOf(message: Message): string {
     .join('');
 }
 
-/** Fold protocol reasoning/result fan-outs into the canonical assistant anchor. */
-function groups(messages: readonly Message[]): Array<{ message: Message; related: Message[] }> {
-  const rows: Array<{ message: Message; related: Message[] }> = [];
-  const calls = new Map<string, { message: Message; related: Message[] }>();
+/**
+ * Crewaid's own notices (limits, stalls, chain reports, "New topic") arrive
+ * as assistant rows authored by SYSTEM. They are neither the bot speaking nor
+ * a step of its run, so they never count as its reply or take its reasoning.
+ */
+function isNotice(message: Message): boolean {
+  return crewaidMetadataIn(message).author === 'SYSTEM';
+}
+
+interface Group {
+  message: Message;
+  related: Message[];
+  /**
+   * The bot's next request starts after this row, though nothing shown says
+   * so: a wakeup follows it, or the next step, or the run still streaming,
+   * answers another trigger.
+   */
+  endsRequest?: true;
+}
+
+/**
+ * Fold protocol reasoning/result fan-outs into the canonical assistant anchor.
+ * `streamingTrigger` is the trigger of the run being read, once it names one.
+ */
+function groups(messages: readonly Message[], streamingTrigger?: string): Group[] {
+  const rows: Group[] = [];
+  const calls = new Map<string, Group>();
   let reasoning: Message[] = [];
+  // The trigger of the last bot step that named one.
+  let trigger: string | undefined;
   const flushReasoning = () => {
     for (const message of reasoning) rows.push({ message, related: [] });
     reasoning = [];
@@ -246,7 +267,16 @@ function groups(messages: readonly Message[]): Array<{ message: Message; related
     // Internal model-only `[System Event]` wakeups and retired continuation or
     // token-budget notices add no action for the person. Suppress stored rows
     // as well as live ones, without hiding ordinary text.
-    if (isHiddenOperatorMessage(crewaidMetadataIn(message).author, rawTextOf(message))) continue;
+    if (isHiddenOperatorMessage(crewaidMetadataIn(message).author, rawTextOf(message))) {
+      // A wakeup still starts the bot's next request, though it is never shown:
+      // the reply before it stays a reply, and the request gets its own opening line.
+      if (message.role === 'user') {
+        flushReasoning();
+        const last = rows.at(-1);
+        if (last !== undefined) last.endsRequest = true;
+      }
+      continue;
+    }
     if (message.role === 'reasoning') {
       reasoning.push(message);
       continue;
@@ -258,20 +288,44 @@ function groups(messages: readonly Message[]): Array<{ message: Message; related
         continue;
       }
     }
-    if (message.role !== 'assistant') flushReasoning();
-    const group = { message, related: message.role === 'assistant' ? reasoning : [] };
+    const step = message.role === 'assistant' && !isNotice(message);
+    // A step answering another trigger than the step before it is the bot's
+    // next request. Today's server sends no row for a wakeup, so this is the
+    // only sign one started; continuations and approval resumes keep the
+    // trigger, so they stay the same request.
+    const triggerId = step ? crewaidMetadataIn(message).triggerId : undefined;
+    if (triggerId !== undefined && triggerId !== null) {
+      const last = rows.at(-1);
+      if (trigger !== undefined && trigger !== triggerId && last !== undefined)
+        last.endsRequest = true;
+      trigger = triggerId;
+    }
+    if (!step) flushReasoning();
+    const group: Group = { message, related: step ? reasoning : [] };
     reasoning = [];
     rows.push(group);
     if (message.role === 'assistant')
       for (const call of message.toolCalls ?? []) calls.set(call.id, group);
   }
   flushReasoning();
+  // A run that answers another trigger has started but streamed nothing
+  // yet (a wakeup's run, whose wakeup row the server never sends): the
+  // request before it is over, so its last words are its reply.
+  const last = rows.at(-1);
+  if (
+    streamingTrigger !== undefined &&
+    trigger !== undefined &&
+    trigger !== streamingTrigger &&
+    last !== undefined
+  )
+    last.endsRequest = true;
   return rows;
 }
-/** Whether an assistant step carries text a person would see as speech. */
+/** Whether a step of the bot's own carries text a person would see as speech. */
 function speaks(message: Message): boolean {
   return (
     message.role === 'assistant' &&
+    !isNotice(message) &&
     content(message).some(
       (part) => part.type === 'text' && projectPublicSpeech(String(part.text)).trim() !== '',
     )
@@ -297,35 +351,44 @@ function speaks(message: Message): boolean {
  */
 const OPENING_LINE_MAX_CHARS = 300;
 
-function preToolNarration(
-  grouped: ReadonlyArray<{ message: Message }>,
-  generating: boolean,
-): boolean[] {
+function preToolNarration(grouped: readonly Group[], generating: boolean): boolean[] {
   const demote = new Array<boolean>(grouped.length).fill(false);
   let saysLater = false;
   let openExchange = true;
   for (let index = grouped.length - 1; index >= 0; index -= 1) {
-    const message = grouped[index]!.message;
+    const { message, endsRequest } = grouped[index]!;
+    if (endsRequest === true) {
+      saysLater = false;
+      openExchange = false;
+    }
     if (message.role === 'user') {
       saysLater = false;
       openExchange = false;
       continue;
     }
-    if (message.role === 'assistant' && (message.toolCalls?.length ?? 0) > 0) {
+    // A step with no text has nothing to fold, and marking it anyway would
+    // redraw its row each time the exchange opens or closes.
+    if (
+      message.role === 'assistant' &&
+      (message.toolCalls?.length ?? 0) > 0 &&
+      content(message).some((part) => part.type === 'text')
+    ) {
       demote[index] = saysLater || (generating && openExchange);
     }
     if (speaks(message)) saysLater = true;
   }
   let awaitingOpener = true;
   for (let index = 0; index < grouped.length; index += 1) {
-    const message = grouped[index]!.message;
+    const { message, endsRequest } = grouped[index]!;
     if (message.role === 'user') {
       awaitingOpener = true;
       continue;
     }
-    if (!awaitingOpener || !speaks(message)) continue;
-    awaitingOpener = false;
-    if (spokenLength(message) <= OPENING_LINE_MAX_CHARS) demote[index] = false;
+    if (awaitingOpener && speaks(message)) {
+      awaitingOpener = false;
+      if (spokenLength(message) <= OPENING_LINE_MAX_CHARS) demote[index] = false;
+    }
+    if (endsRequest === true) awaitingOpener = true;
   }
   return demote;
 }
@@ -343,19 +406,27 @@ export function createTranscriptProjection(botId: string) {
     messages: readonly Message[],
     generating: boolean,
     approvals: readonly PendingApproval[] = [],
+    streamingTrigger?: string,
   ): TranscriptMessage[] => {
-    const grouped = groups(messages);
+    const grouped = groups(messages, generating ? streamingTrigger : undefined);
     const narration = preToolNarration(grouped, generating);
     const ids = new Set(grouped.map(({ message }) => message.id));
     for (const id of cached.keys()) if (!ids.has(id)) cached.delete(id);
-    return grouped.map(({ message, related }, index) => {
+    // "Today" and "Yesterday" change at midnight, so a cached row is reused
+    // only on the day it was drawn.
+    const today = new Date().toDateString();
+    return grouped.map(({ message, related, endsRequest }, index) => {
+      // Only the step streaming now is live: not a notice, and not the last
+      // step of a request that is over while another run starts.
       const live =
         generating &&
         index === grouped.length - 1 &&
-        (message.role === 'assistant' || message.role === 'reasoning');
+        endsRequest !== true &&
+        ((message.role === 'assistant' && !isNotice(message)) || message.role === 'reasoning');
       const demotePreTool = narration[index] === true;
       const signature = JSON.stringify([
         currentLocale(),
+        today,
         message,
         related,
         live,
@@ -386,6 +457,7 @@ export function toTranscript(
   messages: readonly Message[],
   botId: string,
   generating: boolean,
+  streamingTrigger?: string,
 ): TranscriptMessage[] {
-  return createTranscriptProjection(botId)(messages, generating);
+  return createTranscriptProjection(botId)(messages, generating, [], streamingTrigger);
 }

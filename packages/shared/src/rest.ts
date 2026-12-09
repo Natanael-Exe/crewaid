@@ -413,6 +413,13 @@ export const CrewaidMessageMetadataSchema = z.object({
   /** Set when author = BOT: this thread's own bot, or the teammate who sent it. */
   fromBotId: CuidSchema.nullable(),
   runId: z.string().min(1).max(128).nullable(),
+  /**
+   * The message that started the request this row answers: the run's
+   * trigger, which its continuations and approval resumes keep. Read through
+   * `runId`, so it is null for a row no run wrote. Absent from servers that
+   * predate it, which is why it is optional.
+   */
+  triggerId: z.string().min(1).max(128).nullable().optional(),
   sequence: z.number().int(),
   /** Why a reply ended, when it did not end normally. Never a vendor's text. */
   stopReason: z.string().nullable(),
@@ -424,6 +431,19 @@ export const CrewaidMessageMetadataSchema = z.object({
   attachments: z.array(TranscriptAttachmentSchema),
 });
 export type CrewaidMessageMetadata = z.infer<typeof CrewaidMessageMetadataSchema>;
+
+/**
+ * AG-UI CUSTOM event a run's stream opens with, right after `RUN_STARTED`:
+ * the trigger of the request the run answers, which `triggerId` carries on
+ * the run's stored rows. A run's streamed steps carry no metadata, so this is
+ * how a client reading it live tells a wakeup's run from a continuation of
+ * the request before it.
+ */
+export const RUN_TRIGGER_EVENT = 'crewaid.run.trigger';
+export const RunTriggerEventValueSchema = z.object({
+  triggerMessageId: z.string().min(1).max(128),
+});
+export type RunTriggerEventValue = z.infer<typeof RunTriggerEventValueSchema>;
 
 /**
  * `POST /bots/:id/messages`.
