@@ -9,6 +9,7 @@ import {
   type RunLease,
 } from './run-lease.js';
 import { assertLeasedRunWrite } from './prisma-run-store.js';
+import { recordRunDisplay } from './run-display-decision.js';
 
 export type ClosingRunStatus = 'completed' | 'interrupted' | 'failed' | 'aborted';
 type RunPatch = Parameters<RunStore['update']>[1];
@@ -124,6 +125,13 @@ export class OwnedRunBoundary {
           AND r."driverEpoch" = ${lease.epoch} AND r."leaseExpiresAt" > clock_timestamp()
           AND (${next === 'aborted'} OR r."cancelRequested" IS NOT TRUE)`;
       if (changed !== 1) throw stale();
+      // D-259: decided with the status change, so no reader sees a closed run
+      // without its answer.
+      await recordRunDisplay(
+        tx,
+        { userId: lease.userId, botId: lease.botId, threadId: lease.threadId, runId: lease.runId },
+        next,
+      );
       return result;
     });
   };

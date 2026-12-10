@@ -40,6 +40,7 @@ import {
   type RunLeaseService,
 } from './run-lease.js';
 import { steeringTargets } from './steering-targets.js';
+import { recordRunDisplay } from './run-display-decision.js';
 
 type Budget = TanStackExecutionPersistence['budget'];
 
@@ -699,7 +700,10 @@ export async function closeAnsweredParentRun(
     },
     data: { status: parentStatusAfter(next), endedAt: new Date() },
   });
-  return closed.count === 1;
+  if (closed.count !== 1) return false;
+  // D-259: the parent's status changed, so what its rows show is decided again.
+  await recordRunDisplay(tx, { ...scope, runId: parentRunId }, parentStatusAfter(next));
+  return true;
 }
 
 export async function settleUnansweredToolResultsTx(
