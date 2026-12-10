@@ -311,6 +311,13 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'eventsClosedAt',
     // D-250: the coordinator run a delegated specialist run carries out.
     'delegatedByRunId',
+    // D-259: which of the run's rows the chat shows, decided when it closes.
+    'replyMessageId',
+    'askMessageIds',
+    'outputMessageIds',
+    'failedSteps',
+    'displayRule',
+    'displayStatus',
   ],
   // D-159 §3.6, D-165: a durable human-in-the-loop pause (InterruptStore).
   RunInterrupt: [
@@ -1171,6 +1178,18 @@ describe('M0-03 — Prisma schema matches PRD §3 verbatim', () => {
       const turn = blockOf('model', 'AgentTurn');
       expect(turn).toMatch(/cachedInputTokens\s+Int\s+@default\(0\)/);
       expect(turn).toMatch(/cacheCreationTokens\s+Int\s+@default\(0\)/);
+    });
+
+    it('AgentTurn display columns are ids and counts only (D-259)', () => {
+      // The chat's choice of reply is stored beside the run, never inside a
+      // sealed message: ids and counts carry no content to encrypt.
+      const turn = blockOf('model', 'AgentTurn');
+      expect(turn).toMatch(/replyMessageId\s+String\?/);
+      expect(turn).toMatch(/askMessageIds\s+String\[\]\s+@default\(\[\]\)/);
+      expect(turn).toMatch(/outputMessageIds\s+String\[\]\s+@default\(\[\]\)/);
+      expect(turn).toMatch(/failedSteps\s+Int\s+@default\(0\)/);
+      expect(turn).toMatch(/displayRule\s+Int\?/);
+      expect(turn).toMatch(/displayStatus\s+TurnStatus\?/);
     });
 
     it('keeps the turn’s billing identity nullable (CC-12)', () => {

@@ -741,6 +741,19 @@ model AgentTurn {
   // holds the specialist's active key like any run, but has no worker lease:
   // its task closes it, or the delegation sweep does if that process died.
   delegatedByRunId    String?
+  // D-259: which of this run's rows the chat shows, decided when the run
+  // closes. Ids and counts only, so nothing here needs sealing. No foreign key:
+  // a deleted reply leaves a dangling id, which every reader treats as none.
+  replyMessageId      String?
+  askMessageIds       String[]       @default([])
+  outputMessageIds    String[]       @default([])
+  // Tool calls of this run whose result failed, for the receipt's "· 2 failed".
+  failedSteps         Int            @default(0)
+  // The RUN_DISPLAY_RULE and status the four fields above were decided for;
+  // a later status change or rule bump makes them stale, and they are decided
+  // again on the next read. Null for runs closed before the rule existed.
+  displayRule         Int?
+  displayStatus       TurnStatus?
   messages            Message[]      @relation("RunMessages")
   interrupts          RunInterrupt[]
   dispatches          ToolDispatch[]
