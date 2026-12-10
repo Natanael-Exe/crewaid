@@ -151,6 +151,7 @@ as `Authorization: Bearer <token>`.
 | `AGENT_MAX_TURN_TOKENS` | Input tokens accumulated over one turn | `150000` |
 | `AGENT_MAX_TURN_MS` | Working time of one turn (approval waits excluded) | `600000` |
 | `AGENT_MAX_CONTINUATIONS` | How often a turn stopped by a ceiling carries on by itself | Unbounded (shipped); `0` stops and waits for you; any integer `>= 1` caps continuations |
+| `AGENT_MAX_RUN_RETRIES` | Failed runs in a row, after transient provider errors, before the work stops | `5` (shipped, about four minutes of outage); raise it to ride out longer outages, `0` turns automatic retries off |
 
 ---
 

@@ -20,9 +20,11 @@ import {
   SPECIFIED_MAX_TURN_MS,
   SPECIFIED_MAX_TURN_TOKENS,
   readMaxContinuations,
+  readMaxRunRetries,
   readMaxTurnMs,
   readMaxTurnTokens,
 } from '../src/agent/agent-loop.config.js';
+import { MAX_RUN_RETRIES } from '../src/agent/turn-retry.js';
 
 /**
  * M5-BE-11 — §6/M5's loop safety limits.
@@ -161,19 +163,20 @@ describe('M5-BE-11 the limit decision', () => {
     ).toBe('tokens');
   });
 
-  it('explains an actual stop without internal counters or deployment settings', () => {
-    const steps = turnLimitCopy({ kind: 'steps', limit: 25, observed: 25 });
-    expect(steps).toContain('paused before finishing');
-    expect(steps).toContain('send a message to carry on');
-    expect(steps).not.toContain('AGENT_MAX_STEPS');
-
-    const tokens = turnLimitCopy({ kind: 'tokens', limit: 150_000, observed: 151_200 });
-    expect(tokens).not.toMatch(/\d|tokens/);
-    expect(tokens).not.toContain('AGENT_MAX_TURN_TOKENS');
-
-    const duration = turnLimitCopy({ kind: 'duration', limit: 600_000, observed: 603_000 });
-    expect(duration).not.toMatch(/\d/);
-    expect(duration).not.toContain('AGENT_MAX_TURN_MS');
+  it('says why the work stopped in plain words, without server settings', () => {
+    const stop = { kind: 'steps', limit: 25, observed: 25 } as const;
+    const copies = [
+      turnLimitCopy(stop, { kind: 'disabled' }),
+      turnLimitCopy(stop, { kind: 'exhausted', continuations: 3 }),
+      turnLimitCopy(stop, { kind: 'busy' }),
+    ];
+    expect(copies[0]).toContain('set not to keep going on its own');
+    expect(copies[1]).toContain('most times it may keep going');
+    expect(copies[2]).toContain('another task started');
+    for (const copy of copies) {
+      expect(copy).toContain('send a message to carry on');
+      expect(copy).not.toMatch(/AGENT_|\d/);
+    }
   });
 
   it('keeps the key, and the exclusion, in the sentence the MODEL reads', () => {
@@ -629,5 +632,20 @@ describe('the wrap-up notice', () => {
     expect(copy).toContain('25');
     expect(copy).toContain('produce the final answer or deliverable');
     expect(copy).toContain('Do not stop solely because of this notice');
+  });
+});
+
+describe('AGENT_MAX_RUN_RETRIES', () => {
+  it('defaults to one retry per scheduled wait, and accepts 0 and larger counts', () => {
+    expect(readMaxRunRetries(undefined)).toBe(MAX_RUN_RETRIES);
+    expect(readMaxRunRetries('  ')).toBe(MAX_RUN_RETRIES);
+    expect(readMaxRunRetries('0')).toBe(0);
+    expect(readMaxRunRetries('30')).toBe(30);
+  });
+
+  it('refuses invalid values', () => {
+    for (const raw of ['-1', 'abc', '2.5', 'Infinity']) {
+      expect(() => readMaxRunRetries(raw), raw).toThrow(/AGENT_MAX_RUN_RETRIES/);
+    }
   });
 });

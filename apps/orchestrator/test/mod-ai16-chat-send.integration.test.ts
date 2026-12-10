@@ -613,13 +613,22 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
         await (
           await send(f.bot.id, body(f.threadId, { id: `u-${randomUUID()}`, content: 'hello' }))
         ).text();
-        await vi.waitFor(async () => {
-          const runs = await prisma.agentTurn.findMany({ where: { conversationId: f.threadId } });
-          expect(runs).toHaveLength(attempts);
-          expect(runs.every((run) => run.status === 'failed' && run.activeKey === null)).toBe(true);
-          // Only the attempt nothing follows is the last word.
-          expect(settledFor(f.threadId)).toEqual([expect.objectContaining({ outcome: 'failed' })]);
-        });
+        // Six attempts in a row, each a full run start and settle, can outlast
+        // waitFor's one-second default on a loaded CI runner.
+        await vi.waitFor(
+          async () => {
+            const runs = await prisma.agentTurn.findMany({ where: { conversationId: f.threadId } });
+            expect(runs).toHaveLength(attempts);
+            expect(runs.every((run) => run.status === 'failed' && run.activeKey === null)).toBe(
+              true,
+            );
+            // Only the attempt nothing follows is the last word.
+            expect(settledFor(f.threadId)).toEqual([
+              expect.objectContaining({ outcome: 'failed' }),
+            ]);
+          },
+          { timeout: 10_000 },
+        );
       }
     } finally {
       spy.mockImplementation(natural);

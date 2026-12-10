@@ -10,6 +10,7 @@ import {
   readCodingMaxTokens,
   readContextTrimTokens,
   readMaxContinuations,
+  readMaxRunRetries,
   readMaxSteps,
   readMaxTurnMs,
   readMaxTurnTokens,
@@ -97,6 +98,7 @@ export const ENVIRONMENT_VARIABLES = [
   'AGENT_MAX_TURN_TOKENS',
   'AGENT_MAX_TURN_MS',
   'AGENT_MAX_CONTINUATIONS',
+  'AGENT_MAX_RUN_RETRIES',
   'AGENT_CONTEXT_TRIM_TOKENS',
   'AGENT_MEMORY_BUDGET_CHARS',
   'AGENT_MEMORY_DISTILL_INTERVAL_MS',
@@ -233,6 +235,7 @@ const CHECKS: ReadonlyArray<readonly [EnvironmentVariable, (env: Env) => unknown
   ['AGENT_MAX_TURN_TOKENS', (env) => readMaxTurnTokens(env['AGENT_MAX_TURN_TOKENS'])],
   ['AGENT_MAX_TURN_MS', (env) => readMaxTurnMs(env['AGENT_MAX_TURN_MS'])],
   ['AGENT_MAX_CONTINUATIONS', (env) => readMaxContinuations(env['AGENT_MAX_CONTINUATIONS'])],
+  ['AGENT_MAX_RUN_RETRIES', (env) => readMaxRunRetries(env['AGENT_MAX_RUN_RETRIES'])],
   ['AGENT_CONTEXT_TRIM_TOKENS', (env) => readContextTrimTokens(env['AGENT_CONTEXT_TRIM_TOKENS'])],
   ['AGENT_MEMORY_BUDGET_CHARS', (env) => readMemoryBudgetChars(env['AGENT_MEMORY_BUDGET_CHARS'])],
   [
