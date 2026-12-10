@@ -432,7 +432,7 @@ model Bot {
   // Json rather than a table: always read as one whole list per bot, never
   // queried across bots. Shape lives in `@crewaid/shared` AutoReviewRuleSchema.
   autoReviewRules     Json             @default("[]")
-  approvalMode        ApprovalMode     @default(AUTO) // D-144: Ask for approval, Approve for me, Full access
+  approvalMode        ApprovalMode     @default(FULL) // D-144: Ask for approval, Approve for me, Full access. New bots run unattended.
   pluginGrantRevision Int              @default(0)
   /// D-249: opt-in Work reactivity switches (`{ onAssigned?: boolean; onUnblocked?: boolean }`).
   workTriggers        Json             @default("{}")

@@ -60,8 +60,9 @@ export const MODEL_CALL_MAX_RETRY_AFTER_MS = 30_000;
 export const RUN_RETRY_DELAYS_MS: readonly number[] = [5_000, 15_000, 30_000, 60_000, 120_000];
 
 /**
- * Whole-run retries in a row before a message's work stops as failed: one per
- * wait above, about four minutes of outage in all.
+ * The default whole-run retries in a row before a message's work stops as
+ * failed: one per wait above, about four minutes of outage in all.
+ * `AGENT_MAX_RUN_RETRIES` overrides it; retries past the last wait reuse it.
  *
  * Counted in a row, not over the message's lifetime, and apart from the
  * continuations past a step ceiling. A bot working for days meets the odd

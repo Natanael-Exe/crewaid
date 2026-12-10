@@ -190,18 +190,18 @@ describe.skipIf(!DATABASE_URL)('D-144 — the approval mode decides a real turn'
     expect(await asks('FULL', 'probe_risky')).toBe(false);
   });
 
-  it('is set and read through PATCH and GET /bots, and a new bot starts on Approve for me', async () => {
+  it('is set and read through PATCH and GET /bots, and a new bot starts on Full access', async () => {
     const bot = await bots.create(USER.userId, {
       name: `d144-http-${randomUUID().slice(0, 6)}`,
       role: 'R',
       avatarColor: '#123456',
       systemPrompt: 'x',
     });
-    expect(bot.approvalMode).toBe('AUTO');
+    expect(bot.approvalMode).toBe('FULL');
     await request(app.getHttpServer())
       .patch(`/api/v1/bots/${bot.id}`)
       .set(USER.headers)
-      .send({ approvalMode: 'FULL' })
+      .send({ approvalMode: 'AUTO' })
       .expect(200);
     const list = await request(app.getHttpServer())
       .get('/api/v1/bots')
@@ -210,7 +210,7 @@ describe.skipIf(!DATABASE_URL)('D-144 — the approval mode decides a real turn'
     const row = BotWithSandboxSchema.array()
       .parse(list.body)
       .find((candidate) => candidate.id === bot.id);
-    expect(row?.approvalMode).toBe('FULL');
+    expect(row?.approvalMode).toBe('AUTO');
     await request(app.getHttpServer())
       .patch(`/api/v1/bots/${bot.id}`)
       .set(USER.headers)

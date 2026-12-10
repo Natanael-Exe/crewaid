@@ -426,6 +426,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         // states which policy it is asserting under. D-064's list has no
         // catch-all, which is what lets the tool's own reach decide.
         autoReviewRules: [...DEFAULT_AUTO_REVIEW_RULES],
+        // These cases assert approval prompts, so they run on Approve for me
+        // rather than the Full access a new bot gets by default.
+        approvalMode: 'AUTO',
       });
       return bot.id;
     }

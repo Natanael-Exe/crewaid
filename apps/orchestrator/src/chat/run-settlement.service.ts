@@ -7,7 +7,7 @@ import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { SpokenReplyService } from '../voice/spoken-reply.service.js';
 import type { TurnBot } from '../agent/turn-assembly.js';
-import { readMaxContinuations } from '../agent/agent-loop.config.js';
+import { readMaxContinuations, readMaxRunRetries } from '../agent/agent-loop.config.js';
 import {
   continuationInstruction,
   turnLimitCopy,
@@ -15,7 +15,6 @@ import {
 } from '../agent/turn-limits.js';
 import { stallNoticeCopy, type StallDetail } from '../agent/execution/stall-guard.js';
 import {
-  MAX_RUN_RETRIES,
   retryContinuationInstruction,
   retryOperatorCopy,
   runRetryDelayMs,
@@ -44,6 +43,8 @@ export type SettlementOutcome = {
 export class RunSettlementService {
   /** `null` means a ceiling stop carries on until the work is done. */
   private readonly maxContinuations = readMaxContinuations(process.env['AGENT_MAX_CONTINUATIONS']);
+  /** Failed runs in a row, after transient provider errors, before the work stops. */
+  private readonly maxRunRetries = readMaxRunRetries(process.env['AGENT_MAX_RUN_RETRIES']);
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -544,7 +545,7 @@ export class RunSettlementService {
         bot: { userId: lease.userId },
       },
       orderBy: { sequence: 'desc' },
-      take: MAX_RUN_RETRIES + 1,
+      take: this.maxRunRetries + 1,
       select: { id: true, status: true },
     });
     if (recent[0]?.id !== lease.runId) return 0;
@@ -553,7 +554,7 @@ export class RunSettlementService {
   }
 
   /**
-   * Retries a transient provider failure, up to `MAX_RUN_RETRIES` failed runs
+   * Retries a transient provider failure, up to `AGENT_MAX_RUN_RETRIES` failed runs
    * in a row so a provider that stays down cannot loop indefinitely.
    */
   private async continueAfterRetryableFailure(
@@ -573,7 +574,7 @@ export class RunSettlementService {
     // The failure settling now is the first of the streak, so it earns retry 1.
     const attempt = await this.consecutiveFailedRuns(lease, bot, trigger.triggerMessageId);
     if (attempt === 0 || (await this.supersededSince(lease)) || signal?.aborted) return false;
-    if (attempt > MAX_RUN_RETRIES) {
+    if (attempt > this.maxRunRetries) {
       logger.info('turn.retry.exhausted', { code: error.code, retries: attempt - 1 });
       return false;
     }
@@ -586,7 +587,7 @@ export class RunSettlementService {
     logger.info('turn.retry.scheduled', {
       code: error.code,
       attempt,
-      of: MAX_RUN_RETRIES,
+      of: this.maxRunRetries,
       delayMs,
     });
     if (!(await waitUnlessAborted(delayMs, signal))) return false;
@@ -612,7 +613,7 @@ export class RunSettlementService {
     logger.info('turn.retry.started', {
       code: error.code,
       attempt,
-      of: MAX_RUN_RETRIES,
+      of: this.maxRunRetries,
     });
     return true;
   }

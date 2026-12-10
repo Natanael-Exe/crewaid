@@ -20,9 +20,11 @@ import {
   SPECIFIED_MAX_TURN_MS,
   SPECIFIED_MAX_TURN_TOKENS,
   readMaxContinuations,
+  readMaxRunRetries,
   readMaxTurnMs,
   readMaxTurnTokens,
 } from '../src/agent/agent-loop.config.js';
+import { MAX_RUN_RETRIES } from '../src/agent/turn-retry.js';
 
 /**
  * M5-BE-11 — §6/M5's loop safety limits.
@@ -629,5 +631,20 @@ describe('the wrap-up notice', () => {
     expect(copy).toContain('25');
     expect(copy).toContain('produce the final answer or deliverable');
     expect(copy).toContain('Do not stop solely because of this notice');
+  });
+});
+
+describe('AGENT_MAX_RUN_RETRIES', () => {
+  it('defaults to one retry per scheduled wait, and accepts 0 and larger counts', () => {
+    expect(readMaxRunRetries(undefined)).toBe(MAX_RUN_RETRIES);
+    expect(readMaxRunRetries('  ')).toBe(MAX_RUN_RETRIES);
+    expect(readMaxRunRetries('0')).toBe(0);
+    expect(readMaxRunRetries('30')).toBe(30);
+  });
+
+  it('refuses invalid values', () => {
+    for (const raw of ['-1', 'abc', '2.5', 'Infinity']) {
+      expect(() => readMaxRunRetries(raw), raw).toThrow(/AGENT_MAX_RUN_RETRIES/);
+    }
   });
 });

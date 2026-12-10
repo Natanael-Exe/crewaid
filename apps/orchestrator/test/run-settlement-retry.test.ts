@@ -102,6 +102,7 @@ function harness(runs: readonly string[] = ['failed']) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe('the retry between runs', () => {
@@ -150,6 +151,27 @@ describe('the retry between runs', () => {
       code: 'PROVIDER_UNAVAILABLE',
       retries: MAX_RUN_RETRIES,
     });
+  });
+
+  it('keeps retrying past the default when AGENT_MAX_RUN_RETRIES allows more', async () => {
+    vi.stubEnv('AGENT_MAX_RUN_RETRIES', String(MAX_RUN_RETRIES + 3));
+    vi.useFakeTimers();
+    const h = harness(Array.from({ length: MAX_RUN_RETRIES + 1 }, () => 'failed'));
+    const retried = h.retry('PROVIDER_UNAVAILABLE');
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await expect(retried).resolves.toBe(true);
+    expect(h.started).toHaveLength(1);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'turn.retry.started',
+      expect.objectContaining({ attempt: MAX_RUN_RETRIES + 1, of: MAX_RUN_RETRIES + 3 }),
+    );
+  });
+
+  it('does not retry at all when AGENT_MAX_RUN_RETRIES is 0', async () => {
+    vi.stubEnv('AGENT_MAX_RUN_RETRIES', '0');
+    const h = harness(['failed']);
+    await expect(h.retry('PROVIDER_UNAVAILABLE')).resolves.toBe(false);
+    expect(h.started).toEqual([]);
   });
 
   it('gives way to a run the person started while it waited', async () => {

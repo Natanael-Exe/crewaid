@@ -13,6 +13,8 @@
  * beside them rather than in a second copy somewhere else.
  */
 
+import { MAX_RUN_RETRIES } from './turn-retry.js';
+
 /** Default per-turn step ceiling (each step is one model call plus its tool calls). */
 export const DEFAULT_MAX_STEPS = 25;
 
@@ -324,4 +326,30 @@ export function readCodingMaxMs(raw: string | undefined): number {
 /** `AGENT_CODING_MAX_TOKENS` — accumulated input-token ceiling for `code_task` (`0` disables). */
 export function readCodingMaxTokens(raw: string | undefined): number {
   return readOptionalCeiling('AGENT_CODING_MAX_TOKENS', raw, 'input tokens');
+}
+
+/**
+ * Whole-run retries in a row after transient provider failures before a
+ * message's work stops as failed. The default is one retry per wait in
+ * `RUN_RETRY_DELAYS_MS`, about four minutes of outage; past the last wait each
+ * further retry waits as long as the last one did.
+ *
+ * Configurable because a bot left working overnight should ride out a longer
+ * outage than a person watching it would wait for. It stays bounded: a
+ * provider that never comes back would otherwise retry forever, and that
+ * loop is exactly what this ceiling exists to end.
+ */
+export const DEFAULT_MAX_RUN_RETRIES = MAX_RUN_RETRIES;
+
+/** `AGENT_MAX_RUN_RETRIES` — 0 turns automatic retries off. */
+export function readMaxRunRetries(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_MAX_RUN_RETRIES;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(
+      `AGENT_MAX_RUN_RETRIES must be a whole number of retries >= 0 (0 turns automatic ` +
+        `retries off), got ${JSON.stringify(raw)}.`,
+    );
+  }
+  return parsed;
 }
