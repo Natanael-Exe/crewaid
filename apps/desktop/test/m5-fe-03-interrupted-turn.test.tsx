@@ -57,7 +57,12 @@ const toolCall = (name: string, input: Record<string, unknown>): ToolCall => ({
  * run produced, and the §3.4 projection beside them. `stopReason` is the one
  * field under test — `null` for a reply that has not ended.
  */
-function reply(content: string, stopReason: string | null, toolCalls: ToolCall[] = []): Message {
+function reply(
+  content: string,
+  stopReason: string | null,
+  toolCalls: ToolCall[] = [],
+  display?: 'reply' | 'step',
+): Message {
   return {
     id: MSG,
     role: 'assistant',
@@ -80,6 +85,7 @@ function reply(content: string, stopReason: string | null, toolCalls: ToolCall[]
         hopCount: 0,
         startsTopic: false,
         attachments: [],
+        ...(display === undefined ? {} : { display }),
       },
     },
   };
@@ -114,18 +120,20 @@ function transcript(messages: readonly Message[], generating = false): string {
 describe('M5-FE-03 a cancelled turn', () => {
   it('says so once the turn ended, and not while it is still being written', () => {
     // `bot.cancel` deliberately does not drop the text the server already
-    // kept, so the note has to arrive with the reply's own ending rather than
+    // kept, so the note has to arrive with the turn's own ending rather than
     // replace what was said. While the run is live there is no reason on the
-    // message at all, which is what keeps the note off a reply that is merely
+    // message at all, which is what keeps the note off a turn that is merely
     // slow.
     const live = transcript([reply('A partial answ', null)], true);
     expect(live).not.toContain(NOTE);
-    expect(live).toContain('A partial answ');
+    // D-259: what a live run writes is a step, held by its receipt, never a bubble.
+    expect(live).not.toContain('data-message-bubble="bot"');
 
-    const ended = transcript([reply('A partial answ', 'interrupted')]);
+    // A cancelled run has no reply, so the server stores its text as a step.
+    const ended = transcript([reply('A partial answ', 'interrupted', [], 'step')]);
     expect(ended).toContain(NOTE);
-    // M1-BE-08: the partial STAYS. The note explains it, never replaces it.
-    expect(ended).toContain('A partial answ');
+    // M1-BE-08: the partial is kept, in the receipt; the note is never hidden with it.
+    expect(ended).not.toContain('data-message-bubble="bot"');
   });
 
   it('marks a reply that was interrupted before it said anything', () => {

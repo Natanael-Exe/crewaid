@@ -21,7 +21,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModelMessage } from '@tanstack/ai';
 import { toTranscriptRow } from '../src/agent/persistence/transcript.js';
 import type { INestApplication } from '@nestjs/common';
-import { CrewaidMessageMetadataSchema } from '@crewaid/shared';
+import {
+  CrewaidMessageMetadataSchema,
+  ListBotsResponseSchema,
+  RUN_DISPLAY_RULE,
+} from '@crewaid/shared';
+import { findRequestReply } from '../src/agent/persistence/request-reply.js';
+import { recordRunDisplay } from '../src/agent/persistence/run-display-decision.js';
+import { telegramShows } from '../src/telegram/telegram-messaging.service.js';
+import { createPrismaMessageStore } from '../src/agent/persistence/prisma-message-store.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
 
@@ -392,5 +400,448 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-08 operator hydrate (real app, real db)',
       },
     );
     expect(absent.status).toBe(404);
+  });
+
+  describe('D-259 slim history', () => {
+    type Seeded = { readonly trigger: string; readonly runId: string; readonly ids: string[] };
+
+    /** A person's message, then one run whose rows are `steps`, stored as a turn stores them. */
+    async function request(
+      t: { bot: { id: string }; threadId: string },
+      steps: (runId: string) => ModelMessage[],
+      run: {
+        status?: 'completed' | 'failed';
+        trigger?: string;
+        decided?: Partial<{ stepIndex: number; failedSteps: number }>;
+      } = {},
+    ): Promise<Seeded> {
+      const trigger = run.trigger ?? `u_${randomUUID()}`;
+      if (run.trigger === undefined) {
+        const row = toTranscriptRow(
+          { id: trigger, role: 'user', content: 'Keep applying until 100' },
+          { threadBotId: t.bot.id, runId: null },
+        );
+        if (!row.ok) throw new Error('fixture');
+        await prisma.message.create({ data: { conversationId: t.threadId, ...row.value } });
+      }
+      const runId = randomUUID();
+      await prisma.agentTurn.create({
+        data: {
+          id: runId,
+          botId: t.bot.id,
+          conversationId: t.threadId,
+          triggerMessageId: trigger,
+          status: run.status ?? 'completed',
+          endedAt: new Date(),
+          ...(run.decided === undefined
+            ? {}
+            : {
+                ...run.decided,
+                displayRule: RUN_DISPLAY_RULE,
+                displayStatus: run.status ?? 'completed',
+              }),
+        },
+      });
+      const ids: string[] = [];
+      for (const message of steps(runId)) {
+        const row = toTranscriptRow(message, { threadBotId: t.bot.id, runId });
+        if (!row.ok) throw new Error('fixture');
+        await prisma.message.create({ data: { conversationId: t.threadId, ...row.value } });
+        ids.push(message.id!);
+      }
+      return { trigger, runId, ids };
+    }
+
+    const working = (runId: string, n: number): ModelMessage[] => [
+      {
+        id: `a${n}_${runId}`,
+        role: 'assistant',
+        content: `Step ${n}: opening the next form.`,
+        toolCalls: [
+          {
+            id: `c${n}_${runId}`,
+            type: 'function',
+            function: { name: 'browser_click', arguments: '{}' },
+          },
+        ],
+      },
+      { id: `t${n}_${runId}`, role: 'tool', toolCallId: `c${n}_${runId}`, content: 'clicked' },
+    ];
+
+    async function slim(botId: string, threadId: string, query = '') {
+      const response = await fetch(
+        `${base}/bots/${botId}/chat?threadId=${encodeURIComponent(threadId)}&view=slim${query}`,
+        { headers: owner.headers },
+      );
+      expect(response.status).toBe(200);
+      return (await response.json()) as {
+        messages: HydratedMessage[];
+        page?: { truncated: boolean; cursor?: string };
+        receipts: Array<{ triggerId: string; runIds: string[]; steps: number; failed: number }>;
+      };
+    }
+
+    it('slim history sends replies, asks, outputs, notices and the person’s messages, never step rows', async () => {
+      const t = await thread();
+      const seeded = await request(t, (runId) => [
+        ...working(runId, 1),
+        ...working(runId, 2),
+        { id: `a3_${runId}`, role: 'assistant', content: '28 of 100 submitted.' },
+      ]);
+      const notice = `tm_${randomUUID().replaceAll('-', '')}`;
+      await prisma.message.create({
+        data: {
+          id: notice,
+          conversationId: t.threadId,
+          author: 'SYSTEM',
+          fromBotId: null,
+          content: 'The bot stopped.',
+          startsTopic: false,
+        },
+      });
+      const body = await slim(t.bot.id, t.threadId);
+      const reply = `a3_${seeded.runId}`;
+      expect(body.messages.map((message) => message.id)).toEqual([seeded.trigger, reply, notice]);
+      expect(crewaidOf(body.messages.find((message) => message.id === reply)).display).toBe(
+        'reply',
+      );
+    });
+
+    it('slim history never reads step content', async () => {
+      const t = await thread();
+      const seeded = await request(t, (runId) => [
+        ...working(runId, 1),
+        { id: `a2_${runId}`, role: 'assistant', content: 'Done.' },
+      ]);
+      await slim(t.bot.id, t.threadId); // decides the run, which reads it once
+      const reads = vi.spyOn(prisma.message, 'findMany');
+      try {
+        await slim(t.bot.id, t.threadId);
+        const steps = new Set([`a1_${seeded.runId}`, `t1_${seeded.runId}`]);
+        expect(reads.mock.calls.length).toBeGreaterThan(0);
+        for (const [query] of reads.mock.calls) {
+          const where = query?.where as { id?: { in?: string[] } } | undefined;
+          expect(where?.id?.in).toBeDefined();
+          for (const id of where?.id?.in ?? []) expect(steps.has(id)).toBe(false);
+        }
+      } finally {
+        reads.mockRestore();
+      }
+    });
+
+    it('a page counts shown items', async () => {
+      const t = await thread();
+      const requests: Seeded[] = [];
+      for (let index = 0; index < 3; index++)
+        requests.push(
+          await request(t, (runId) => [
+            ...Array.from({ length: 10 }, (_, step) => working(runId, step + 1)).flat(),
+            { id: `r_${runId}`, role: 'assistant', content: `Answer ${index}` },
+          ]),
+        );
+      const first = await slim(t.bot.id, t.threadId, '&limit=2');
+      const newest = requests[2]!;
+      expect(first.messages.map((message) => message.id)).toEqual([
+        newest.trigger,
+        `r_${newest.runId}`,
+      ]);
+      expect(first.page?.truncated).toBe(true);
+      const second = await slim(
+        t.bot.id,
+        t.threadId,
+        `&limit=2&before=${encodeURIComponent(first.page!.cursor!)}`,
+      );
+      const middle = requests[1]!;
+      expect(second.messages.map((message) => message.id)).toEqual([
+        middle.trigger,
+        `r_${middle.runId}`,
+      ]);
+    });
+
+    it("the summary is the request's reply and counts once", async () => {
+      const t = await thread();
+      // The ceiling cut the work mid-step: the run's last text sits beside a tool call.
+      const stopped = await request(t, (runId) => [...working(runId, 1), ...working(runId, 2)]);
+      // The closing run wrote only the summary: text, no tool calls.
+      const summary = await request(
+        t,
+        (runId) => [{ id: `s_${runId}`, role: 'assistant', content: 'Sent 28 of 100. 72 left.' }],
+        { trigger: stopped.trigger },
+      );
+      const scope = { userId: owner.userId, botId: t.bot.id, threadId: t.threadId };
+      await prisma.$transaction(async (tx) => {
+        await recordRunDisplay(tx, { ...scope, runId: stopped.runId }, 'completed');
+        await recordRunDisplay(tx, { ...scope, runId: summary.runId }, 'completed');
+      });
+      const reply = `s_${summary.runId}`;
+
+      expect(await findRequestReply(prisma, scope, stopped.trigger)).toEqual({
+        id: reply,
+        content: 'Sent 28 of 100. 72 left.',
+      });
+
+      const bots = await fetch(`${base}/bots`, { headers: owner.headers });
+      expect(bots.status).toBe(200);
+      const listed = ListBotsResponseSchema.parse(await bots.json());
+      expect(listed.find((bot) => bot.id === t.bot.id)?.unreadCount).toBe(1);
+
+      const body = await slim(t.bot.id, t.threadId);
+      expect(body.messages.map((message) => message.id)).toEqual([stopped.trigger, reply]);
+      expect(body.receipts).toHaveLength(1);
+      expect([...body.receipts[0]!.runIds].sort()).toEqual([stopped.runId, summary.runId].sort());
+
+      const rows = await prisma.message.findMany({
+        where: { conversationId: t.threadId, author: 'BOT' },
+        select: {
+          id: true,
+          runId: true,
+          run: {
+            select: {
+              displayRule: true,
+              replyMessageId: true,
+              askMessageIds: true,
+              outputMessageIds: true,
+            },
+          },
+        },
+      });
+      expect(rows.filter((row) => telegramShows(row) !== 'none').map((row) => row.id)).toEqual([
+        reply,
+      ]);
+    });
+
+    it('receipts summarize every run of a request', async () => {
+      const t = await thread();
+      const firstRun = await request(t, (runId) => working(runId, 1), {
+        decided: { stepIndex: 5, failedSteps: 1 },
+      });
+      const secondRun = await request(
+        t,
+        (runId) => [{ id: `a1_${runId}`, role: 'assistant', content: 'All done.' }],
+        { trigger: firstRun.trigger, decided: { stepIndex: 7, failedSteps: 1 } },
+      );
+      await prisma.agentTurn.update({
+        where: { id: secondRun.runId },
+        data: { replyMessageId: `a1_${secondRun.runId}` },
+      });
+      const body = await slim(t.bot.id, t.threadId);
+      expect(body.receipts).toEqual([
+        expect.objectContaining({
+          triggerId: firstRun.trigger,
+          runIds: [firstRun.runId, secondRun.runId],
+          steps: 12,
+          failed: 2,
+        }),
+      ]);
+    });
+
+    it('a run from before this change falls back to all its rows', async () => {
+      const t = await thread();
+      const seeded = await request(t, (runId) => [
+        ...working(runId, 1),
+        { id: `a2_${runId}`, role: 'assistant', content: 'Old answer.' },
+      ]);
+      // Read without deciding first, as a page beyond the decider's reach is.
+      const store = createPrismaMessageStore(prisma, {
+        userId: owner.userId,
+        runId: null,
+        view: 'operator',
+        page: 'slim',
+      });
+      const page = await store.loadThread(t.threadId, { limit: 50 });
+      const messages = Array.isArray(page) ? page : page.messages;
+      expect(messages.map((message) => message.id)).toEqual([seeded.trigger, ...seeded.ids]);
+      const crewaid = messages.map(
+        (message) =>
+          (message.metadata as { crewaid?: { display?: string } } | undefined)?.crewaid?.display,
+      );
+      expect(crewaid.every((display) => display === undefined)).toBe(true);
+    });
+
+    it('a deleted reply leaves the receipt and no reply bubble', async () => {
+      const t = await thread();
+      const seeded = await request(t, (runId) => [
+        ...working(runId, 1),
+        { id: `a2_${runId}`, role: 'assistant', content: 'Here it is.' },
+      ]);
+      await slim(t.bot.id, t.threadId);
+      const removed = await fetch(`${base}/bots/${t.bot.id}/messages/${`a2_${seeded.runId}`}`, {
+        method: 'DELETE',
+        headers: owner.headers,
+      });
+      expect(removed.status).toBeLessThan(300);
+      const body = await slim(t.bot.id, t.threadId);
+      expect(body.messages.map((message) => message.id)).toEqual([seeded.trigger]);
+      expect(body.receipts.map((receipt) => receipt.triggerId)).toEqual([seeded.trigger]);
+    });
+
+    it('full view is unchanged apart from display and receipts', async () => {
+      const t = await thread();
+      const seeded = await request(t, (runId) => [
+        ...working(runId, 1),
+        { id: `a2_${runId}`, role: 'assistant', content: 'Done.' },
+      ]);
+      const response = await fetch(`${base}/bots/${t.bot.id}/chat?threadId=${t.threadId}`, {
+        headers: owner.headers,
+      });
+      const body = (await response.json()) as { messages: HydratedMessage[]; receipts: unknown[] };
+      expect(body.messages.map((message) => message.id)).toEqual([seeded.trigger, ...seeded.ids]);
+      const step = body.messages.find((message) => message.id === `a1_${seeded.runId}`);
+      expect(crewaidOf(step).display).toBe('step');
+      expect(
+        crewaidOf(body.messages.find((message) => message.id === `a2_${seeded.runId}`)).display,
+      ).toBe('reply');
+      expect(body.receipts).toHaveLength(1);
+    });
+
+    it('slim history keeps step rows carrying attachments and incomplete stopReason notes', async () => {
+      const t = await thread();
+      const seeded = await request(t, (runId) => [
+        ...working(runId, 1),
+        ...working(runId, 2),
+        { id: `a3_${runId}`, role: 'assistant', content: 'Cut short.' },
+      ]);
+      // Step 1's tool result carries a file attachment; step 3 stopped early with 'interrupted'.
+      await prisma.attachment.create({
+        data: {
+          ownerId: owner.userId,
+          messageId: `t1_${seeded.runId}`,
+          filename: 'report.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 128,
+          storageKey: `test/${randomUUID()}.pdf`,
+        },
+      });
+      await prisma.message.update({
+        where: { id: `a3_${seeded.runId}` },
+        data: { stopReason: 'interrupted' },
+      });
+      await prisma.agentTurn.update({
+        where: { id: seeded.runId },
+        data: { status: 'aborted' },
+      });
+      const body = await slim(t.bot.id, t.threadId);
+      const ids = body.messages.map((message) => message.id);
+      // Step 1 and its tool result stay for the attachment; step 2 is hidden; step 3 stays for its stopReason.
+      expect(ids).toContain(seeded.trigger);
+      expect(ids).toContain(`a1_${seeded.runId}`);
+      expect(ids).toContain(`t1_${seeded.runId}`);
+      expect(ids).not.toContain(`a2_${seeded.runId}`);
+      expect(ids).not.toContain(`t2_${seeded.runId}`);
+      expect(ids).toContain(`a3_${seeded.runId}`);
+      expect(
+        crewaidOf(body.messages.find((message) => message.id === `a1_${seeded.runId}`)).display,
+      ).toBe('output');
+      expect(
+        crewaidOf(body.messages.find((message) => message.id === `a3_${seeded.runId}`)).stopReason,
+      ).toBe('interrupted');
+    });
+
+    it('preserves -segment-N ids, display, and attachments across slim and full hydration', async () => {
+      const t = await thread();
+      const seeded = await request(t, (runId) => {
+        const base = `a_${runId}`;
+        return [
+          {
+            id: base,
+            role: 'assistant',
+            content: 'Previewing the draft.',
+            toolCalls: [
+              {
+                id: `c0_${runId}`,
+                type: 'function',
+                function: { name: 'preview_email', arguments: '{"to":"a@b.com"}' },
+              },
+            ],
+          },
+          { id: `t0_${runId}`, role: 'tool', toolCallId: `c0_${runId}`, content: 'shown' },
+          {
+            id: `${base}-segment-1`,
+            role: 'assistant',
+            content: 'Clicking send.',
+            toolCalls: [
+              {
+                id: `c1_${runId}`,
+                type: 'function',
+                function: { name: 'browser_click', arguments: '{}' },
+              },
+            ],
+          },
+          { id: `t1_${runId}`, role: 'tool', toolCallId: `c1_${runId}`, content: 'clicked' },
+          { id: `${base}-segment-2`, role: 'assistant', content: 'Email sent!' },
+        ];
+      });
+      const baseId = `a_${seeded.runId}`;
+      const replyId = `${baseId}-segment-2`;
+      await prisma.attachment.create({
+        data: {
+          ownerId: owner.userId,
+          messageId: replyId,
+          filename: 'spoken-reply.mp3',
+          mimeType: 'audio/mpeg',
+          sizeBytes: 512,
+          kind: 'VOICE_NOTE',
+          durationMs: 2500,
+          storageKey: `test/${randomUUID()}.mp3`,
+        },
+      });
+
+      const slimBody = await slim(t.bot.id, t.threadId);
+      const slimIds = slimBody.messages.map((message) => message.id);
+      expect(slimIds).toEqual([seeded.trigger, baseId, `t0_${seeded.runId}`, replyId]);
+      const slimReply = slimBody.messages.find((message) => message.id === replyId);
+      expect(crewaidOf(slimReply).display).toBe('reply');
+      expect(crewaidOf(slimReply).attachments.map((a) => a.filename)).toEqual(['spoken-reply.mp3']);
+      expect(crewaidOf(slimBody.messages.find((message) => message.id === baseId)).display).toBe(
+        'output',
+      );
+
+      const fullResponse = await fetch(`${base}/bots/${t.bot.id}/chat?threadId=${t.threadId}`, {
+        headers: owner.headers,
+      });
+      const fullBody = (await fullResponse.json()) as { messages: HydratedMessage[] };
+      expect(fullBody.messages.map((message) => message.id)).toEqual([
+        seeded.trigger,
+        baseId,
+        `t0_${seeded.runId}`,
+        `${baseId}-segment-1`,
+        `t1_${seeded.runId}`,
+        replyId,
+      ]);
+      expect(
+        crewaidOf(fullBody.messages.find((message) => message.id === `${baseId}-segment-1`))
+          .display,
+      ).toBe('step');
+      expect(crewaidOf(fullBody.messages.find((message) => message.id === replyId)).display).toBe(
+        'reply',
+      );
+    });
+
+    it('paginated slim page counts shown rows across mixed decided and undecided runs', async () => {
+      const t = await thread();
+      const first = await request(t, (runId) => [
+        ...working(runId, 1),
+        ...working(runId, 2),
+        { id: `r1_${runId}`, role: 'assistant', content: 'First answer.' },
+      ]);
+      const second = await request(t, (runId) => [
+        ...working(runId, 1),
+        { id: `r2_${runId}`, role: 'assistant', content: 'Second answer.' },
+      ]);
+      // Mark the second run undecided as if closed before D-259; hydrate decides it first.
+      await prisma.agentTurn.update({
+        where: { id: second.runId },
+        data: { displayRule: null, displayStatus: null, replyMessageId: null },
+      });
+
+      const page = await slim(t.bot.id, t.threadId, '&limit=4');
+      expect(page.messages.map((message) => message.id)).toEqual([
+        first.trigger,
+        `r1_${first.runId}`,
+        second.trigger,
+        `r2_${second.runId}`,
+      ]);
+      expect(page.page?.truncated).toBe(false);
+    });
   });
 });

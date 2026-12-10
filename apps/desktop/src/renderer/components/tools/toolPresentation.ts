@@ -1,3 +1,4 @@
+import { isOutputToolCall, toolResultFailed } from '@crewaid/shared';
 import type { PartRenderContext } from '../PartRenderer';
 import { languageForPath } from '../markdown/highlight';
 import {
@@ -152,11 +153,7 @@ export function displayStatus(row: FoldedToolPart, context?: PartRenderContext):
   if (row.status !== 'ok') return row.status;
   const value = resultValue(row.output);
   const object = record(value);
-  if (
-    object?.['isError'] === true ||
-    (row.toolName.includes('__') && object?.['successful'] === false)
-  )
-    return 'error';
+  if (object !== undefined && toolResultFailed(row.toolName, object, row.input)) return 'error';
   if (row.toolName === 'local_code_task' && object !== undefined) {
     const outcome = record(object['outcome']);
     const inner = record(object['output']);
@@ -358,38 +355,6 @@ export function editResultCode(
 }
 
 /**
- * The connected-app actions whose result is something the user keeps or
- * reviews — a draft, a sent email, a created or updated Workspace document.
- * One list, because the card, the receipt and the visibility rule must agree
- * about which actions a transcript keeps in front of the operator.
- */
-const USER_OUTPUT_ACTIONS: ReadonlySet<string> = new Set([
-  'GMAIL_CREATE_EMAIL_DRAFT',
-  'GMAIL_UPDATE_DRAFT',
-  'GMAIL_SEND_EMAIL',
-  'GMAIL_SEND_DRAFT',
-  'GMAIL_REPLY_TO_THREAD',
-  'GOOGLEDOCS_CREATE_DOCUMENT',
-  'GOOGLEDOCS_CREATE_DOCUMENT_MARKDOWN',
-  'GOOGLEDOCS_UPDATE_DOCUMENT_MARKDOWN',
-  'GOOGLEDOCS_UPDATE_EXISTING_DOCUMENT',
-  'GOOGLESHEETS_CREATE_GOOGLE_SHEET1',
-  'GOOGLESHEETS_BATCH_UPDATE_SPREADSHEET',
-  'GOOGLESHEETS_UPDATE_VALUES_BATCH',
-  'GOOGLESHEETS_VALUES_UPDATE',
-  'GOOGLESHEETS_SPREADSHEETS_VALUES_APPEND',
-  'GOOGLESLIDES_CREATE_PRESENTATION',
-  'GOOGLESLIDES_CREATE_SLIDES_MARKDOWN',
-  'GOOGLESLIDES_BATCH_UPDATE_PRESENTATION',
-]);
-
-/** Whether this connected-app action produces a user-facing deliverable. */
-export function isResourceAction(name: string): boolean {
-  if (name === 'preview_email') return true;
-  return USER_OUTPUT_ACTIONS.has(name.split('__').at(-1)?.toUpperCase() ?? '');
-}
-
-/**
  * Whether the row is a user-facing deliverable that earns a card, rather than
  * routine work collapsed into a quiet muted line.
  *
@@ -400,16 +365,6 @@ export function isResourceAction(name: string): boolean {
  * so both collapse into quiet muted lines alongside reads, shell, and browser steps.
  */
 export function isUserOutput(row: FoldedToolPart, context?: PartRenderContext): boolean {
-  if (row.toolName === 'read_template') return true;
-  if (row.toolName === 'preview_email') return true;
-  // A rejected visual is a step the bot recovers from: it is told why and
-  // retries or answers in text. The person can do nothing with the reason, so
-  // only a visual that was (or is being) shown is theirs; a refusal joins the
-  // routine work log, hidden unless they asked to see the bot's actions.
-  if (row.toolName === 'present_visual') {
-    const status = displayStatus(row, context);
-    return status !== 'error' && status !== 'denied';
-  }
-  const { kind } = toolPresentation(row.toolName, context);
-  return kind === 'connection' && isResourceAction(row.toolName);
+  const status = displayStatus(row, context);
+  return isOutputToolCall(row.toolName, status === 'error' || status === 'denied', row.input);
 }

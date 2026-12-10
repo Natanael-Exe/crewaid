@@ -1,4 +1,4 @@
-import { projectPublicSpeech, type BotWithSandbox } from '@crewaid/shared';
+import { projectPublicSpeech, type BotWithSandbox, type MessageDisplay } from '@crewaid/shared';
 import type { MessageAttachment } from '../components/attachments/AttachmentCard';
 import { formatPreviewInternalPaths } from '../components/markdown/internalPaths';
 import type { AnyPart } from '../components/PartRenderer';
@@ -90,6 +90,8 @@ export interface TranscriptMessage {
   taskId?: string;
   /** A `/new` boundary, drawn as a divider rather than a note. */
   startsTopic?: true;
+  /** How D-259 classifies this own-bot row (`reply`, `ask`, `output`, `step`). */
+  display?: MessageDisplay;
 }
 
 /**

@@ -18,7 +18,7 @@ import {
 import { writeFailureMessage } from './bots/botProfileForm';
 import { FirstBotWelcome } from './bots/FirstBotWelcome';
 import { ChatThread, type ChatThreadView } from './chat/ChatThread';
-import { ThreadPreviewCache } from './chat/threadPreviewCache';
+import { ThreadStore } from './chat/threadStore';
 import { useChatEndpoint } from './chat/useChatEndpoint';
 import { AppModals } from './components/AppModals';
 import { BotSidebar } from './components/BotSidebar';
@@ -347,28 +347,52 @@ function AppShell({ session }: { session: LaunchSession }) {
 
   const thread = selected?.thread ?? null;
   const endpoint = useChatEndpoint(nav.selectedId ?? '', undefined, credentialRevision);
-  const previewCache = useMemo(() => new ThreadPreviewCache(), []);
+  const threadStore = useMemo(() => new ThreadStore(), []);
   useEffect(() => {
-    if (connection.status !== 'connected') previewCache.clear();
-  }, [connection.status, previewCache]);
-  const previewBotIds = chat.bots.map((bot) => bot.id).join('\0');
+    if (connection.status !== 'connected') threadStore.clear();
+  }, [connection.status, threadStore]);
+  useEffect(() => () => threadStore.clear(), [session.user.id, threadStore]);
+  const botThreadPairs = chat.bots
+    .filter((bot) => bot.thread !== null)
+    .map((bot) => `${bot.id}:${bot.thread!.id}`)
+    .join('\0');
   useEffect(() => {
     const stops =
-      previewBotIds === ''
+      botThreadPairs === ''
         ? []
-        : previewBotIds.split('\0').map((botId) =>
-            onBotFrames(botId, (frame) => {
+        : botThreadPairs.split('\0').map((pair) => {
+            const [botId, threadId] = pair.split(':');
+            return onBotFrames(botId!, (frame) => {
               if (
                 frame.type === 'run.started' ||
                 frame.type === 'message.created' ||
-                frame.type === 'message.deleted'
+                frame.type === 'message.deleted' ||
+                frame.type === 'message.attachments'
               ) {
-                previewCache.invalidate(botId);
+                threadStore.markStale(threadId!);
               }
-            }),
-          );
+            });
+          });
     return () => stops.forEach((stop) => stop());
-  }, [previewBotIds, onBotFrames, previewCache]);
+  }, [botThreadPairs, onBotFrames, threadStore]);
+  const workingThreadIds = chat.bots
+    .filter(
+      (bot) =>
+        bot.thread !== null &&
+        (bot.status === 'THINKING' ||
+          bot.status === 'ACTING' ||
+          chat.activityByBot[bot.id] !== undefined),
+    )
+    .map((bot) => bot.thread!.id)
+    .sort()
+    .join('\0');
+  useEffect(() => {
+    if (workingThreadIds === '') return;
+    const unpins = workingThreadIds
+      .split('\0')
+      .map((threadId) => threadStore.pin(threadId, 'working'));
+    return () => unpins.forEach((unpin) => unpin());
+  }, [workingThreadIds, threadStore]);
 
   const botStatusSignature = chat.bots.map((b) => `${b.id}:${b.status}`).join('|');
   const refreshWorkflows = useCallback(
@@ -587,11 +611,11 @@ function AppShell({ session }: { session: LaunchSession }) {
   });
 
   const handleCredentialsSaved = useCallback(() => {
-    previewCache.clear();
+    threadStore.clear();
     setCredentialRevision((revision) => revision + 1);
     remountThread();
     chatController.applyCredentialChange();
-  }, [previewCache, remountThread, chatController.applyCredentialChange]);
+  }, [threadStore, remountThread, chatController.applyCredentialChange]);
 
   useShellShortcuts({
     botIds: shortcutBotIds,
@@ -752,7 +776,12 @@ function AppShell({ session }: { session: LaunchSession }) {
               botId={selected.id}
               thread={thread}
               endpoint={endpoint.endpoint}
-              previewCache={previewCache}
+              threadStore={threadStore}
+              botWorking={
+                selected.status === 'THINKING' ||
+                selected.status === 'ACTING' ||
+                chat.activityByBot[selected.id] !== undefined
+              }
               onFrames={onBotFrames}
               onCancel={() => chatController.cancel(selected.id)}
               focusMessageId={
@@ -806,6 +835,11 @@ function AppShell({ session }: { session: LaunchSession }) {
                           ? t('app.shell.describeTheTask')
                           : undefined
                     }
+                    initialDraft={view.initialDraft}
+                    onDraftChange={view.onDraftChange}
+                    initialScrollTop={view.initialScrollTop}
+                    onScrollTopChange={view.onScrollTopChange}
+                    lastReadAt={view.lastReadAt}
                     peers={chat.bots}
                     onBotMention={nav.selectBot}
                     onOpenPeerExchange={openPeerExchange}
@@ -822,6 +856,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     onWrapUpWorkflow={handleWrapUpWorkflow}
                     onStopWorkflow={handleStopWorkflow}
                     historyLoaded={view.historyLoaded}
+                    liveHydrated={view.liveHydrated}
                     hasOlderMessages={view.hasOlderMessages}
                     loadingOlder={view.loadingOlder}
                     olderHistoryError={view.olderHistoryError}
@@ -841,6 +876,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     onModelChanged={() => void chatController.reloadBots()}
                     tools={tools}
                     onViewComputer={nav.viewComputer}
+                    receiptSteps={view.receiptSteps}
                     catalogVersion={modals.catalogVersion}
                     onOpenModels={modals.openModels}
                     onSend={(text, attachmentIds) => {
@@ -859,6 +895,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                             ? undefined
                             : { startedAt: queue.threadStartedAt }))
                     }
+                    activeRunId={view.activeRunId}
                     queued={queue.queuedFor(selected.id)}
                     interruptingQueuedId={queue.interruptingId}
                     sendingQueuedIds={queue.sendingIds}
@@ -1047,7 +1084,10 @@ function AppShell({ session }: { session: LaunchSession }) {
             email: session.user.email,
             image: session.user.image,
           },
-          onSignOut: session.signOut,
+          onSignOut: () => {
+            threadStore.clear();
+            session.signOut();
+          },
           connectorsVersion: chat.connectorsVersion,
           onCredentialsSaved: handleCredentialsSaved,
         }}
@@ -1064,7 +1104,7 @@ function AppShell({ session }: { session: LaunchSession }) {
           },
           onCompleted: () => {
             setModelCatalogState({ key: modelCatalogKey, status: 'has_usable' });
-            previewCache.clear();
+            threadStore.clear();
             remountThread();
             modals.bumpCatalog();
             void chatController.reloadBots();

@@ -28,6 +28,7 @@ import {
 import type { ExecutionResume } from '../agent/execution/execution-backend.port.js';
 import { admitOwnedToolResumeBatch } from '../agent/persistence/owned-resume-admission.js';
 import { settleUnansweredToolResultsTx } from '../agent/persistence/owned-tanstack-persistence.js';
+import { recordRunDisplay } from '../agent/persistence/run-display-decision.js';
 import {
   RunLeaseService,
   RunOwnershipError,
@@ -373,6 +374,9 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
               leaseExpiresAt: null,
             },
           });
+          for (const parkedRunId of parkedRunIds) {
+            await recordRunDisplay(tx, { userId, botId, threadId, runId: parkedRunId }, 'aborted');
+          }
           resolvedInterrupts = pendingInterrupts.map((entry) => ({
             runId: entry.runId,
             interruptId: entry.id,
@@ -642,7 +646,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     bot: TurnBot,
     threadId: string,
-    trigger: StoredTrigger & { readonly continuation?: string },
+    trigger: StoredTrigger & { readonly continuation?: string; readonly closing?: true },
   ): Promise<{ readonly settled: Promise<void> } | null> {
     const logger = this.logger.child({
       botId: bot.id,
@@ -674,6 +678,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       chainId: trigger.chainId,
       hopCount: trigger.hopCount,
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
+      ...(trigger.closing === true ? { closing: true } : {}),
     });
     return { settled };
   }
@@ -693,11 +698,12 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       },
       data: { cancelRequested: true },
     });
+    let abortedPreModelRunId: string | undefined;
     if (aborted !== undefined) {
       await aborted.settled.catch(() => undefined);
       // An abort before the first model call can leave this run `running` with no
       // producer left to close it; scope strictly to the aborted run id.
-      await this.prisma.agentTurn.updateMany({
+      const closed = await this.prisma.agentTurn.updateMany({
         where: { id: aborted.runId, botId, status: 'running', bot: { userId } },
         data: {
           status: 'aborted',
@@ -707,6 +713,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
           leaseExpiresAt: null,
         },
       });
+      if (closed.count === 1) abortedPreModelRunId = aborted.runId;
     }
     // Cancel pending interrupts on aborted or parked runs that no longer have a producer.
     const settled = await this.prisma.agentTurn.findMany({
@@ -755,6 +762,15 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
           leaseExpiresAt: null,
         },
       });
+      for (const run of settled) {
+        if (run.status === 'interrupted' || run.id === abortedPreModelRunId) {
+          await recordRunDisplay(
+            tx,
+            { userId, botId, threadId: run.conversationId, runId: run.id },
+            'aborted',
+          );
+        }
+      }
     });
     // After a Stop and send, the next run is already working by now.
     const working = await this.prisma.agentTurn.count({
@@ -1013,23 +1029,28 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     stopped: boolean,
   ): Promise<SettlementOutcome | undefined> {
     if (stopped) {
-      await this.prisma.agentTurn.updateMany({
-        where: {
-          id: lease.runId,
-          botId: lease.botId,
-          conversationId: lease.threadId,
-          bot: { userId: lease.userId },
-          status: 'running',
-          workerId: lease.workerId,
-          driverEpoch: lease.epoch,
-        },
-        data: {
-          status: 'aborted',
-          endedAt: new Date(),
-          activeKey: null,
-          workerId: null,
-          leaseExpiresAt: null,
-        },
+      await this.prisma.$transaction(async (tx) => {
+        const closed = await tx.agentTurn.updateMany({
+          where: {
+            id: lease.runId,
+            botId: lease.botId,
+            conversationId: lease.threadId,
+            bot: { userId: lease.userId },
+            status: 'running',
+            workerId: lease.workerId,
+            driverEpoch: lease.epoch,
+          },
+          data: {
+            status: 'aborted',
+            endedAt: new Date(),
+            activeKey: null,
+            workerId: null,
+            leaseExpiresAt: null,
+          },
+        });
+        if (closed.count === 1) {
+          await recordRunDisplay(tx, lease, 'aborted');
+        }
       });
     }
     const row = await this.prisma.agentTurn.findFirst({

@@ -1,14 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
-import { VISUAL_INLINE_ACK } from '@crewaid/shared';
+import { RUN_DISPLAY_RULE, VISUAL_INLINE_ACK } from '@crewaid/shared';
 import { TelegramMessagingService } from '../src/telegram/telegram-messaging.service.js';
 
 function harness(options: {
   botMessages: Array<{
+    id?: string;
     content: string;
     parts: unknown;
     runId: string | null;
     sequence: number;
-    run: { status: string } | null;
+    run: {
+      status: string;
+      displayRule?: number | null;
+      displayStatus?: string | null;
+      replyMessageId?: string | null;
+      askMessageIds?: string[];
+      outputMessageIds?: string[];
+    } | null;
   }>;
   toolRows?: Array<{ parts: unknown }>;
 }) {
@@ -259,5 +267,126 @@ describe('Telegram visual summary delivery', () => {
     expect(sent[0]).toContain('• Q2: 25');
     expect(sent[0]).not.toContain('SPOOFED');
     expect(sent[0]).not.toContain(VISUAL_INLINE_ACK);
+  });
+
+  describe('D-259: only what was said to the person', () => {
+    /** A decided run's row; `display` says which of its stored ids holds this row. */
+    const row = (
+      id: string,
+      sequence: number,
+      content: string,
+      stored: {
+        replyMessageId?: string | null;
+        askMessageIds?: string[];
+        outputMessageIds?: string[];
+      },
+      toolCalls?: unknown[],
+    ) => ({
+      id,
+      sequence,
+      runId: 'run-9',
+      run: {
+        status: 'completed',
+        displayRule: RUN_DISPLAY_RULE,
+        displayStatus: 'completed',
+        replyMessageId: stored.replyMessageId ?? null,
+        askMessageIds: stored.askMessageIds ?? [],
+        outputMessageIds: stored.outputMessageIds ?? [],
+      },
+      content,
+      parts: { role: 'assistant', content, ...(toolCalls === undefined ? {} : { toolCalls }) },
+    });
+
+    it('telegram sends one message for a run with ten steps and a reply', async () => {
+      const stored = { replyMessageId: 'reply' };
+      const { service, sent, cursorUpdates } = harness({
+        botMessages: [
+          ...Array.from({ length: 10 }, (_, index) =>
+            row(`step-${index}`, index + 1, `Step ${index}: opening the next form.`, stored),
+          ),
+          row('reply', 11, '28 of 100 submitted.', stored),
+        ],
+      });
+      await service.deliver('user-1', 'conn-1');
+      expect(sent).toEqual(['[Analyst]\n\n28 of 100 submitted.']);
+      // Skipped steps do not write a cursor update per row; the final reply persists once.
+      expect(cursorUpdates).toEqual([11]);
+    });
+
+    it("telegram still sends a run's ask text", async () => {
+      const stored = { askMessageIds: ['ask'] };
+      const { service, sent } = harness({
+        botMessages: [
+          row('step', 1, 'Checking the inbox.', stored),
+          row('ask', 2, 'May I delete these 40 drafts?', stored),
+        ],
+      });
+      await service.deliver('user-1', 'conn-1');
+      expect(sent).toEqual(['[Analyst]\n\nMay I delete these 40 drafts?']);
+    });
+
+    it("telegram sends an output card's summary without its step text", async () => {
+      const stored = { outputMessageIds: ['card'], replyMessageId: 'reply' };
+      const visual = {
+        id: 'tc-card',
+        type: 'function',
+        function: {
+          name: 'present_visual',
+          arguments: JSON.stringify({
+            title: 'Quarterly Revenue',
+            blocks: [
+              {
+                kind: 'metrics',
+                items: [{ label: 'Q2', value: '$120k', delta: '+33%', trend: 'up' }],
+              },
+            ],
+          }),
+        },
+      };
+      const { service, sent } = harness({
+        botMessages: [
+          row('card', 1, 'Let me chart this.', stored, [visual]),
+          row('reply', 2, 'Revenue rose 33% in Q2.', stored),
+        ],
+        toolRows: [{ parts: { role: 'tool', toolCallId: 'tc-card', content: VISUAL_INLINE_ACK } }],
+      });
+      await service.deliver('user-1', 'conn-1');
+      expect(sent).toHaveLength(2);
+      expect(sent[0]).not.toContain('Let me chart this.');
+      expect(sent[0]).toContain('── Quarterly Revenue ──');
+      expect(sent[1]).toBe('[Analyst]\n\nRevenue rose 33% in Q2.');
+    });
+
+    it('telegram skips undecided failed/aborted runs and handles a deleted reply cleanly', async () => {
+      const { service: abortedService, sent: abortedSent } = harness({
+        botMessages: [
+          {
+            id: 'step-aborted',
+            sequence: 1,
+            runId: 'run-aborted',
+            run: { status: 'aborted', displayRule: null, displayStatus: null },
+            content: 'Opening the form…',
+            parts: { role: 'assistant', content: 'Opening the form…' },
+          },
+        ],
+      });
+      await abortedService.deliver('user-1', 'conn-1');
+      expect(abortedSent).toEqual([]);
+
+      // replyMessageId points to a row that was deleted; remaining steps are still skipped.
+      const {
+        service: deletedReplyService,
+        sent: deletedReplySent,
+        cursorUpdates,
+      } = harness({
+        botMessages: [
+          row('step-1', 1, 'Step 1 narration.', { replyMessageId: 'deleted-reply-id' }),
+          row('step-2', 2, 'Step 2 narration.', { replyMessageId: 'deleted-reply-id' }),
+        ],
+      });
+      await deletedReplyService.deliver('user-1', 'conn-1');
+      expect(deletedReplySent).toEqual([]);
+      expect(cursorUpdates).toEqual([2]);
+    });
   });
 });

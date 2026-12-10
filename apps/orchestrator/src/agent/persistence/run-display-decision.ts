@@ -1,0 +1,233 @@
+import { Prisma, type TurnStatus } from '@prisma/client';
+import { z } from 'zod';
+import {
+  decideRunDisplay,
+  projectPublicSpeech,
+  RUN_DISPLAY_RULE,
+  toolResultFailed,
+  type RunDisplay,
+  type RunDisplayStatus,
+  type RunStep,
+  type RunToolCall,
+} from '@crewaid/shared';
+import type { PrismaService } from '../../prisma/prisma.service.js';
+import { fromTranscriptRow } from './transcript.js';
+
+export type RunDisplayScope = {
+  readonly userId: string;
+  readonly botId: string;
+  readonly threadId: string;
+  readonly runId: string;
+};
+
+/**
+ * The part of a `crewaid.tool-approval` proposal this needs: which call the
+ * person was asked about. Read loosely so a proposal shape change elsewhere
+ * cannot make a run undecidable; any other interrupt kind is skipped.
+ */
+const ApprovalProposalSchema = z
+  .object({ type: z.literal('crewaid.tool-approval'), toolCallId: z.string().min(1) })
+  .passthrough();
+
+/**
+ * Applies the D-259 rule to one run and stores the answer on it.
+ *
+ * Runs inside the transaction that closes the run, after its last rows are
+ * written, so the stored answer and the run's status change together. This is
+ * the one place that reads a run's step text and tool results to decide what
+ * the chat shows; every reader after it uses the stored ids. The write is
+ * conditional on the run still having the status it was decided for, so a
+ * stale decision can never be stored over a newer one.
+ *
+ * Returns null, writing nothing, when the run is not this user's.
+ */
+export async function recordRunDisplay(
+  tx: Prisma.TransactionClient,
+  scope: RunDisplayScope,
+  status: TurnStatus,
+): Promise<RunDisplay | null> {
+  const owned = await tx.agentTurn.findFirst({
+    where: {
+      id: scope.runId,
+      botId: scope.botId,
+      conversationId: scope.threadId,
+      bot: { userId: scope.userId },
+    },
+    select: { id: true },
+  });
+  if (owned === null) return null;
+  const rows = await tx.message.findMany({
+    where: {
+      runId: scope.runId,
+      conversationId: scope.threadId,
+      author: { in: ['BOT', 'TOOL'] },
+      conversation: { bot: { id: scope.botId, userId: scope.userId } },
+    },
+    orderBy: { sequence: 'asc' },
+    select: {
+      id: true,
+      author: true,
+      fromBotId: true,
+      runId: true,
+      parts: true,
+      content: true,
+      createdAt: true,
+      _count: { select: { attachments: true } },
+    },
+  });
+  const interrupts = await tx.runInterrupt.findMany({
+    where: { runId: scope.runId, userId: scope.userId },
+    select: { payload: true, status: true, response: true },
+  });
+  const asked = new Set<string>();
+  const denied = new Set<string>();
+  for (const interrupt of interrupts) {
+    const proposal = ApprovalProposalSchema.safeParse(interrupt.payload);
+    if (!proposal.success) continue;
+    asked.add(proposal.data.toolCallId);
+    if (
+      interrupt.status === 'resolved' &&
+      typeof interrupt.response === 'object' &&
+      interrupt.response !== null &&
+      !Array.isArray(interrupt.response) &&
+      (interrupt.response as Record<string, unknown>)['approved'] === false
+    ) {
+      denied.add(proposal.data.toolCallId);
+    }
+  }
+  const display = decideRunDisplay(stepsOf(rows, asked, denied, scope.botId), ruleStatus(status));
+  await tx.agentTurn.updateMany({
+    where: {
+      id: scope.runId,
+      botId: scope.botId,
+      conversationId: scope.threadId,
+      status,
+      bot: { userId: scope.userId },
+    },
+    data: {
+      replyMessageId: display.replyMessageId,
+      askMessageIds: [...display.askMessageIds],
+      outputMessageIds: [...display.outputMessageIds],
+      failedSteps: display.failedSteps,
+      displayRule: RUN_DISPLAY_RULE,
+      displayStatus: status,
+    },
+  });
+  return display;
+}
+
+/**
+ * Decides this thread's closed runs whose stored answer is missing or stale:
+ * closed before the rule existed, decided by an older rule, or moved to another
+ * status by a path that does not decide (a recovered or reaped run). Newest
+ * first, so the page a person opens is decided first; each run in its own
+ * short transaction. Returns how many it decided.
+ */
+export async function decideStaleRuns(
+  prisma: PrismaService,
+  scope: Omit<RunDisplayScope, 'runId'>,
+  limit = 100,
+  triggerMessageId?: string,
+): Promise<number> {
+  const stale = await prisma.$queryRaw<Array<{ id: string; status: TurnStatus }>>`
+    SELECT r.id, r.status FROM "AgentTurn" r JOIN "Bot" b ON b.id = r."botId"
+    WHERE r."conversationId" = ${scope.threadId} AND r."botId" = ${scope.botId}
+      AND b."userId" = ${scope.userId} AND r.status <> 'running'
+      ${triggerMessageId === undefined ? Prisma.empty : Prisma.sql`AND r."triggerMessageId" = ${triggerMessageId}`}
+      AND (r."displayRule" IS DISTINCT FROM ${RUN_DISPLAY_RULE}
+        OR r."displayStatus" IS DISTINCT FROM r.status)
+    ORDER BY r.sequence DESC
+    LIMIT ${limit}`;
+  let decided = 0;
+  for (const run of stale) {
+    const display = await prisma.$transaction((tx) =>
+      recordRunDisplay(tx, { ...scope, runId: run.id }, run.status),
+    );
+    if (display !== null) decided += 1;
+  }
+  return decided;
+}
+
+type StoredRow = Parameters<typeof fromTranscriptRow>[0] & {
+  readonly content: string;
+  readonly _count: { readonly attachments: number };
+};
+
+/** One own-bot assistant row is one step; TOOL rows answer its calls. */
+function stepsOf(
+  rows: readonly StoredRow[],
+  asked: ReadonlySet<string>,
+  denied: ReadonlySet<string>,
+  botId: string,
+): RunStep[] {
+  const read = rows.flatMap((row) => {
+    const result = fromTranscriptRow(row, botId);
+    return result.ok && result.value !== null ? [{ row, message: result.value }] : [];
+  });
+  const assistants = read.filter(
+    ({ row, message }) => message.role === 'assistant' && row.fromBotId === botId,
+  );
+  const callsById = new Map<string, { readonly name: string; readonly input: unknown }>();
+  for (const { message } of assistants)
+    for (const toolCall of message.toolCalls ?? [])
+      callsById.set(toolCall.id, {
+        name: toolCall.function.name,
+        input: parseArguments(toolCall.function.arguments),
+      });
+  const results = new Map<
+    string,
+    { readonly id: string; readonly failed: boolean; readonly hasAttachment: boolean }
+  >();
+  for (const { row, message } of read) {
+    if (message.role !== 'tool' || message.toolCallId === undefined) continue;
+    const call = callsById.get(message.toolCallId);
+    const tanstack: unknown = message.metadata?.['tanstack'];
+    const toolResultOutcome =
+      typeof tanstack === 'object' && tanstack !== null && !Array.isArray(tanstack)
+        ? (tanstack as Record<string, unknown>)['toolResultOutcome']
+        : undefined;
+    results.set(message.toolCallId, {
+      id: row.id,
+      failed:
+        message.error !== undefined ||
+        toolResultOutcome !== undefined ||
+        denied.has(message.toolCallId) ||
+        toolResultFailed(call?.name ?? '', row.content, call?.input),
+      hasAttachment: row._count.attachments > 0,
+    });
+  }
+  return assistants.map(({ row, message }) => ({
+    id: row.id,
+    hasText: projectPublicSpeech(row.content).trim() !== '',
+    hasAttachment: row._count.attachments > 0,
+    toolCalls: (message.toolCalls ?? []).map((toolCall): RunToolCall => ({
+      id: toolCall.id,
+      name: toolCall.function.name,
+      input: callsById.get(toolCall.id)?.input,
+      resultMessageId: results.get(toolCall.id)?.id ?? null,
+      failed: (results.get(toolCall.id)?.failed ?? false) || denied.has(toolCall.id),
+      approvalRequested: asked.has(toolCall.id),
+      hasAttachment: results.get(toolCall.id)?.hasAttachment ?? false,
+    })),
+  }));
+}
+
+/** Arguments are model output; unparseable ones are simply not a visual that asks. */
+function parseArguments(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function ruleStatus(status: TurnStatus): RunDisplayStatus {
+  switch (status) {
+    case 'running':
+    case 'interrupted':
+    case 'completed':
+    case 'failed':
+    case 'aborted':
+      return status;
+  }
+}

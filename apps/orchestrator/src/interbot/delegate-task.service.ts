@@ -38,6 +38,7 @@ import { filingIds } from '../work/file-deliverable.js';
 import { createTurnComputer } from '../agent/turn-computer.js';
 import { buildMemoryBlock, type TurnMemory } from '../agent/turn-memory.js';
 import { NO_PLUGIN_TOOLS, TurnPlugins, type BotPluginTools } from '../agent/turn-plugins.js';
+import { recordRunDisplay } from '../agent/persistence/run-display-decision.js';
 import { MACHINE_HOME } from '../agent/workspace-paths.js';
 import { readEdition } from '../common/edition.config.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
@@ -342,6 +343,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         },
       });
       if (terminal.count !== 1) return false;
+      await recordRunDisplay(tx, { userId, botId, threadId: run.conversationId, runId }, status);
       await tx.bot.updateMany({ where: { id: botId, userId }, data: { status: 'IDLE' } });
       return true;
     });

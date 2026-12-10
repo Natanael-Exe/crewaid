@@ -54,7 +54,7 @@ function msg(over: Partial<TranscriptMessage>): TranscriptMessage {
 }
 
 describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and send', () => {
-  it('shows everything the bot said as messages, with or without its work', () => {
+  it('shows only the reply as a message, with or without its work (D-259)', () => {
     const raw: Message[] = [
       { id: 'u1', role: 'user', content: 'Is the audit ready?' },
       {
@@ -62,7 +62,11 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
         role: 'assistant',
         content: 'I’ll check the audit file.',
         toolCalls: [
-          { id: 'c1', type: 'function', function: { name: 'fs_read', arguments: '{"path":"a.md"}' } },
+          {
+            id: 'c1',
+            type: 'function',
+            function: { name: 'fs_read', arguments: '{"path":"a.md"}' },
+          },
         ],
       } as Message,
       { id: 'res-1', role: 'tool', toolCallId: 'c1', content: 'ok' } as Message,
@@ -71,7 +75,11 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
         role: 'assistant',
         content: 'Let me check the second audit file too.',
         toolCalls: [
-          { id: 'c2', type: 'function', function: { name: 'fs_read', arguments: '{"path":"b.md"}' } },
+          {
+            id: 'c2',
+            type: 'function',
+            function: { name: 'fs_read', arguments: '{"path":"b.md"}' },
+          },
         ],
       } as Message,
       { id: 'res-2', role: 'tool', toolCallId: 'c2', content: 'ok' } as Message,
@@ -96,9 +104,9 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
       />,
     );
     expect(calm).toContain('The audit is ready for Gate 1.');
-    expect(calm).toContain('I’ll check the audit file.');
-    expect(calm).toContain('Let me check the second audit file too.');
-    expect(calm.match(/data-message-bubble="bot"/g)).toHaveLength(3);
+    expect(calm).not.toContain('I’ll check the audit file.');
+    expect(calm).not.toContain('Let me check the second audit file too.');
+    expect(calm.match(/data-message-bubble="bot"/g)).toHaveLength(1);
 
     const verbose = renderToStaticMarkup(
       <Transcript
@@ -116,8 +124,9 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
         onRetryPending={() => {}}
       />,
     );
-    expect(verbose).toContain('Let me check the second audit file too.');
-    expect(verbose.match(/data-message-bubble="bot"/g)).toHaveLength(3);
+    // Showing the work never turns a step into a bubble.
+    expect(verbose).toContain('The audit is ready for Gate 1.');
+    expect(verbose.match(/data-message-bubble="bot"/g)).toHaveLength(1);
   });
 
   it('derives trusted live status labels from active tools rather than pre-tool prose', () => {
@@ -196,12 +205,16 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
       msg({
         id: 'r1',
         author: 'SYSTEM',
-        parts: [{ type: 'text', text: 'Your message to Diana was delivered to their conversation.' }],
+        parts: [
+          { type: 'text', text: 'Your message to Diana was delivered to their conversation.' },
+        ],
       }),
       msg({
         id: 'r2',
         author: 'SYSTEM',
-        parts: [{ type: 'text', text: 'Your message to Julian was delivered to their conversation.' }],
+        parts: [
+          { type: 'text', text: 'Your message to Julian was delivered to their conversation.' },
+        ],
       }),
       msg({
         id: 'fail',
@@ -261,7 +274,12 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
           },
         ],
       }),
-      msg({ id: 'later', chainId: 'chain-2', createdAt: 900_000, parts: [{ type: 'text', text: 'Later' }] }),
+      msg({
+        id: 'later',
+        chainId: 'chain-2',
+        createdAt: 900_000,
+        parts: [{ type: 'text', text: 'Later' }],
+      }),
     ];
     expect(
       findExchangeMessageId(senderMsgs, {
@@ -366,5 +384,53 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
     expect(html).toContain('Stop and send');
     expect(html).toContain('data-queued-notice');
     expect(html).toContain('Press Stop and send again');
+  });
+
+  it('renders the "New messages" divider directly above the first unread reply (D-259)', () => {
+    const messages: TranscriptMessage[] = [
+      msg({ id: 'u1', author: 'USER', parts: [{ type: 'text', text: 'First' }], createdAt: 1000 }),
+      msg({
+        id: 'r1',
+        display: 'reply',
+        parts: [{ type: 'text', text: 'Earlier reply' }],
+        createdAt: 2000,
+      }),
+      msg({
+        id: 'notice-1',
+        author: 'SYSTEM',
+        parts: [{ type: 'text', text: 'Paused' }],
+        createdAt: 3000,
+      }),
+      msg({
+        id: 'r2',
+        display: 'reply',
+        parts: [{ type: 'text', text: 'Fresh reply' }],
+        createdAt: 4000,
+      }),
+    ];
+    const html = renderToStaticMarkup(
+      <Transcript
+        bot={BOT}
+        peers={PEERS}
+        historyLoaded
+        showBotWork={false}
+        lastReadAt={new Date(2500)}
+        connection={{ status: 'connected', attempt: 0, retryDelayMs: null }}
+        messages={messages}
+        pending={[]}
+        onSend={() => {}}
+        onStop={() => {}}
+        onFiles={() => {}}
+        onRemovePending={() => {}}
+        onRetryPending={() => {}}
+      />,
+    );
+    expect(html).toContain('data-unread-divider');
+    expect(html).toContain('New messages');
+    const dividerAt = html.indexOf('data-unread-divider');
+    const noticeAt = html.indexOf('Paused');
+    const freshAt = html.indexOf('Fresh reply');
+    expect(dividerAt).toBeGreaterThan(noticeAt);
+    expect(dividerAt).toBeLessThan(freshAt);
   });
 });

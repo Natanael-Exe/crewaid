@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { toTranscriptRow } from '../src/agent/persistence/transcript.js';
 import { HOUSE_VOICE_ID } from '../src/models/voice/elevenlabs-voice.js';
 import {
   VOICE_ENGINE_FACTORY,
@@ -234,25 +236,21 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-221 voice'
           status: 'completed',
         },
       });
-      // Two replies in one run: the spoken one is the last written.
-      await prisma.message.create({
-        data: {
-          conversationId: conversation.id,
-          author: 'BOT',
-          fromBotId: bot.id,
-          content: 'Looking now.',
-          runId: run.id,
-        },
-      });
-      const reply = await prisma.message.create({
-        data: {
-          conversationId: conversation.id,
-          author: 'BOT',
-          fromBotId: bot.id,
-          content: 'Three leads replied. See `sheets/leads.csv`.',
-          runId: run.id,
-        },
-      });
+      // Two texts in one run, stored as a run stores them: the spoken one is
+      // the run's reply, its last text.
+      const stored = async (id: string, content: string) => {
+        const row = toTranscriptRow(
+          { id, role: 'assistant', content },
+          { threadBotId: bot.id, runId: run.id },
+        );
+        if (!row.ok) throw new Error('fixture');
+        return prisma.message.create({ data: { conversationId: conversation.id, ...row.value } });
+      };
+      await stored(`m_${randomUUID()}`, 'Looking now.');
+      const reply = await stored(
+        `m_${randomUUID()}`,
+        'Three leads replied. See `sheets/leads.csv`.',
+      );
       return {
         run: {
           userId,

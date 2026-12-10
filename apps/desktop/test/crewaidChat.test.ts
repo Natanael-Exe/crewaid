@@ -875,7 +875,7 @@ describe('which request a streamed step answers', () => {
     type: 'function',
     function: { name: 'read', arguments: '{}' },
   });
-  // The run parked on an approval: its last words, beside the call, are its reply.
+  // The run parked on an approval: its last words, beside the call, ask the person.
   const parked = [
     { id: 'ask', role: 'user', content: 'Export the board', metadata: meta('USER', null) },
     {
@@ -897,7 +897,11 @@ describe('which request a streamed step answers', () => {
       role: 'assistant',
       content: 'Approve the send?',
       toolCalls: [call('c2')],
-      metadata: meta('BOT', 'ask'),
+      // D-259: the server shows the parked run's approval text as an ask.
+      metadata: {
+        ...meta('BOT', 'ask'),
+        crewaid: { ...meta('BOT', 'ask').crewaid, display: 'ask' },
+      },
     },
   ] as unknown as Message[];
   const wakeup = (withTrigger: boolean) => [
@@ -961,7 +965,7 @@ describe('which request a streamed step answers', () => {
     runs.announce('run-wake');
     await until(() => chat.getSnapshot().streamingTrigger === 'wake');
     const { messages, sessionGenerating, streamingTrigger } = chat.getSnapshot();
-    const row = toTranscript(messages, 'bot', sessionGenerating, streamingTrigger).find(
+    const row = toTranscript(messages, 'bot', sessionGenerating, { streamingTrigger }).find(
       (r) => r.id === 'parked',
     )!;
     expect(row.parts.filter((part) => part.type === 'text')).toEqual([
@@ -1077,4 +1081,493 @@ describe('live attachment announcements', () => {
       expect(visibleFiles().map((attachment) => attachment.id)).toEqual([file.id]);
     },
   );
+});
+
+describe('what the chat asks for and keeps for D-259', () => {
+  it('asks for the slim history by default and the full one when work is shown', async () => {
+    const urls: string[] = [];
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return hydrate();
+    }) as unknown as typeof fetch;
+    await client(fetchFn);
+    expect(new URL(urls[0]!).searchParams.get('view')).toBe('slim');
+    const runs = createRunAnnouncements();
+    let ready = false;
+    const full = crewaidChat({
+      endpoint,
+      threadId: 'thread',
+      runs,
+      fetchFn,
+      view: 'full',
+      onHydrated: () => {
+        ready = true;
+      },
+    });
+    clients.push(full);
+    full.start();
+    await until(() => ready);
+    expect(new URL(urls.at(-1)!).searchParams.get('view')).toBe('full');
+  });
+
+  it('keeps the receipts the history sends', async () => {
+    const receipt = {
+      triggerId: 'you',
+      runIds: ['run-1'],
+      startedAt: '2026-12-08T10:00:00.000Z',
+      endedAt: '2026-12-08T12:04:00.000Z',
+      workingMs: 7_440_000,
+      steps: 40,
+      failed: 2,
+    };
+    const { chat } = await client(vi.fn(async () => hydrate([], { receipts: [receipt] })));
+    expect(chat.getSnapshot().receipts).toEqual([
+      expect.objectContaining({ triggerId: 'you', steps: 40, failed: 2 }),
+    ]);
+  });
+
+  it('names each streamed step’s run, and how the run ended', async () => {
+    const { chat, runs } = await client(
+      vi.fn(async (input) =>
+        new URL(String(input)).searchParams.has('runId')
+          ? sse(events('run-1', 'Done.'))
+          : hydrate(),
+      ),
+    );
+    runs.announce('run-1');
+    await until(
+      () =>
+        !chat.getSnapshot().sessionGenerating &&
+        chat.getSnapshot().messages.some((m) => m.id === 'reply'),
+    );
+    const { messages, runStatuses } = chat.getSnapshot();
+    expect(crewaidMetadataIn(messages.find((m) => m.id === 'reply')!).runId).toBe('run-1');
+    expect(runStatuses.get('run-1')).toBe('completed');
+  });
+
+  it('a failed run’s steps are decided as failed', async () => {
+    const failing = [
+      ...events('run-2', 'Checking.').slice(0, -1),
+      { type: 'RUN_ERROR', message: 'boom', code: 'MODEL_ERROR' },
+    ];
+    const { chat, runs } = await client(
+      vi.fn(async (input) =>
+        new URL(String(input)).searchParams.has('runId') ? sse(failing) : hydrate(),
+      ),
+    );
+    runs.announce('run-2');
+    await until(() => chat.getSnapshot().runStatuses.has('run-2'));
+    expect(chat.getSnapshot().runStatuses.get('run-2')).toBe('failed');
+  });
+});
+
+describe('a reply written on after a tool call (D-259)', () => {
+  it('a continued run never merges a step into the reply', async () => {
+    const meta = (display: string) => ({
+      tanstack: { createdAt: '2026-12-08T10:00:00.000Z' },
+      crewaid: {
+        author: 'BOT',
+        fromBotId: null,
+        runId: 'run-1',
+        triggerId: 'you',
+        sequence: 0,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+        display,
+      },
+    });
+    const stored = [
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 'Checking.',
+        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: '{}' } }],
+        metadata: meta('step'),
+      },
+      { id: 'c1-result', role: 'tool', toolCallId: 'c1', content: 'ok', metadata: meta('step') },
+      // The server stores a run streamed as one message as `<id>-segment-N` rows.
+      { id: 'a1-segment-1', role: 'assistant', content: 'Done.', metadata: meta('reply') },
+    ] as unknown as Message[];
+    const { chat } = await client(vi.fn(async () => hydrate(stored)));
+    const rows = toTranscript(chat.getSnapshot().messages, 'bot', false);
+    const said = rows.flatMap((row) =>
+      row.parts.flatMap((part) => (part.type === 'text' ? [(part as { text: string }).text] : [])),
+    );
+    expect(said).toEqual(['Done.']);
+  });
+});
+
+describe('D-259 — switching cache seed and hydrate merge', () => {
+  it('seed then hydrate merges by id without replacing unchanged messages', async () => {
+    const meta = (author: string, display?: string) => ({
+      tanstack: { createdAt: '2026-12-08T10:00:00.000Z' },
+      crewaid: {
+        author,
+        fromBotId: author === 'BOT' ? 'bot' : null,
+        runId: author === 'BOT' ? 'run-1' : null,
+        triggerId: author === 'BOT' ? 'u1' : null,
+        sequence: 0,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+        ...(display === undefined ? {} : { display }),
+      },
+    });
+    const initial = [
+      { id: 'u1', role: 'user', content: 'Hello', metadata: meta('USER') },
+      { id: 'a1', role: 'assistant', content: 'Hi there!', metadata: meta('BOT', 'reply') },
+    ] as unknown as Message[];
+    const later = [
+      ...initial,
+      { id: 'u2', role: 'user', content: 'Another question', metadata: meta('USER') },
+    ] as unknown as Message[];
+
+    let resolveHydrate!: (res: Response) => void;
+    const fetchFn = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveHydrate = resolve;
+        }),
+    );
+    const chat = crewaidChat({
+      endpoint: endpoint,
+      threadId: 'thread',
+      runs: createRunAnnouncements(),
+      fetchFn,
+      seed: { messages: initial },
+    });
+    // Painted immediately from seed before hydrate resolves.
+    const seeded = chat.getSnapshot().messages;
+    expect(seeded.map((m) => m.id)).toEqual(['u1', 'a1']);
+
+    chat.start();
+    resolveHydrate(hydrate(later));
+    await until(() => chat.getSnapshot().messages.length === 3);
+
+    const merged = chat.getSnapshot().messages;
+    expect(merged.map((m) => m.id)).toEqual(['u1', 'a1', 'u2']);
+    // Unchanged messages keep exact object identity (`===`).
+    expect(merged[0]).toBe(seeded[0]);
+    expect(merged[1]).toBe(seeded[1]);
+    chat.dispose();
+  });
+
+  it('switching away mid-run and back paints the cached copy, then joins without a duplicate reply or a step bubble', async () => {
+    const userMeta = {
+      tanstack: { createdAt: '2026-12-08T10:00:00.000Z' },
+      crewaid: {
+        author: 'USER',
+        fromBotId: null,
+        runId: null,
+        sequence: 0,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+      },
+    };
+    const liveStepMeta = {
+      tanstack: { createdAt: '2026-12-08T10:00:01.000Z' },
+      crewaid: {
+        author: 'BOT',
+        fromBotId: 'bot',
+        runId: 'run-live',
+        triggerId: 'u1',
+        sequence: 1,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+      },
+    };
+    const cached = [
+      { id: 'u1', role: 'user', content: 'Keep applying', metadata: userMeta },
+      {
+        id: 'step-1',
+        role: 'assistant',
+        content: 'Opening the first form…',
+        toolCalls: [
+          { id: 'c1', type: 'function', function: { name: 'browser_click', arguments: '{}' } },
+        ],
+        metadata: liveStepMeta,
+      },
+    ] as unknown as Message[];
+    const streamEvents = [
+      { type: 'RUN_STARTED', runId: 'run-live', threadId: 'thread' },
+      { type: 'CUSTOM', name: 'crewaid.run.trigger', value: { triggerMessageId: 'u1' } },
+      { type: 'TEXT_MESSAGE_START', messageId: 'step-1', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'step-1', delta: 'Opening the first form…' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'step-1' },
+      {
+        type: 'TOOL_CALL_START',
+        toolCallId: 'c1',
+        toolCallName: 'browser_click',
+        parentMessageId: 'step-1',
+      },
+      { type: 'TOOL_CALL_ARGS', toolCallId: 'c1', delta: '{}' },
+      { type: 'TOOL_CALL_END', toolCallId: 'c1' },
+      { type: 'TOOL_CALL_RESULT', messageId: 'tr-1', toolCallId: 'c1', content: 'ok' },
+      { type: 'TEXT_MESSAGE_START', messageId: 'final-reply', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'final-reply', delta: 'Submitted 28 of 100.' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'final-reply' },
+      { type: 'RUN_FINISHED', runId: 'run-live', threadId: 'thread', outcome: { type: 'success' } },
+    ];
+    let hydrated = false;
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.searchParams.has('runId')) return sse(streamEvents);
+      return hydrate([cached[0]!], { activeRun: { runId: 'run-live' } });
+    });
+    const chat = crewaidChat({
+      endpoint: endpoint,
+      threadId: 'thread',
+      runs: createRunAnnouncements(),
+      fetchFn,
+      seed: { messages: cached },
+      onHydrated: () => {
+        hydrated = true;
+      },
+    });
+    // Cached copy paints immediately with zero step bubbles.
+    const beforeRows = toTranscript(chat.getSnapshot().messages, 'bot', true, {
+      liveRunId: 'run-live',
+    });
+    const botBubblesBefore = beforeRows.filter(
+      (row) => row.author === 'BOT' && row.parts.some((p) => p.type === 'text'),
+    );
+    expect(botBubblesBefore).toHaveLength(0);
+
+    chat.start();
+    await until(
+      () =>
+        hydrated &&
+        !chat.getSnapshot().sessionGenerating &&
+        chat.getSnapshot().runStatuses.has('run-live'),
+    );
+
+    const snap = chat.getSnapshot();
+    const afterRows = toTranscript(snap.messages, 'bot', snap.sessionGenerating, {
+      streamingTrigger: snap.streamingTrigger,
+      liveRunId: snap.activeRunId ?? undefined,
+      runStatuses: snap.runStatuses,
+      receipts: snap.receipts,
+    });
+    const botBubbles = afterRows
+      .filter((row) => row.author === 'BOT')
+      .flatMap((row) =>
+        row.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text),
+      );
+    expect(botBubbles).toEqual(['Submitted 28 of 100.']);
+    expect(afterRows.some((row) => row.id === 'receipt:u1')).toBe(true);
+    chat.dispose();
+  });
+
+  it('cached mid-step text without tool calls stays folded until live hydrate confirms status', () => {
+    const stepOnlyCached = [
+      {
+        id: 'u1',
+        role: 'user',
+        content: 'Do the work',
+        metadata: {
+          crewaid: {
+            author: 'USER',
+            fromBotId: null,
+            runId: null,
+            sequence: 0,
+            stopReason: null,
+            taskId: null,
+            routineId: null,
+            chainId: null,
+            hopCount: 0,
+            startsTopic: false,
+            attachments: [],
+          },
+        },
+      },
+      {
+        id: 'step-text-only',
+        role: 'assistant',
+        content: 'Opening the dropdown…',
+        metadata: {
+          crewaid: {
+            author: 'BOT',
+            fromBotId: 'bot',
+            runId: 'run-live',
+            triggerId: 'u1',
+            sequence: 1,
+            stopReason: null,
+            taskId: null,
+            routineId: null,
+            chainId: null,
+            hopCount: 0,
+            startsTopic: false,
+            attachments: [],
+          },
+        },
+      },
+    ] as unknown as Message[];
+    // Even when botWorking flipped false off-screen (`generating: false`, `liveRunId: undefined`),
+    // `unverifiedCache: true` keeps the unconfirmed cached step folded inside the receipt.
+    const rows = toTranscript(stepOnlyCached, 'bot', false, { unverifiedCache: true });
+    const botTextBubbles = rows.filter(
+      (row) => row.author === 'BOT' && row.parts.some((p) => p.type === 'text'),
+    );
+    expect(botTextBubbles).toHaveLength(0);
+    expect(rows.some((row) => row.id === 'receipt:u1')).toBe(true);
+  });
+
+  it('RUN_DISCONNECTED mid-step keeps half-streamed step text folded instead of promoting it to a bubble', async () => {
+    let joinAttempt = 0;
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.searchParams.has('runId')) {
+        joinAttempt += 1;
+        if (joinAttempt === 1) {
+          // First stream emits a partial text delta then ends without RUN_FINISHED.
+          return sse([
+            { type: 'RUN_STARTED', runId: 'run-drop', threadId: 'thread' },
+            { type: 'CUSTOM', name: 'crewaid.run.trigger', value: { triggerMessageId: 'u1' } },
+            { type: 'TEXT_MESSAGE_START', messageId: 'step-drop', role: 'assistant' },
+            {
+              type: 'TEXT_MESSAGE_CONTENT',
+              messageId: 'step-drop',
+              delta: 'Halfway through checking…',
+            },
+          ]);
+        }
+        // Reconnect hits a non-temporary error -> RUN_DISCONNECTED.
+        return new Response('', { status: 500 });
+      }
+      return hydrate([{ id: 'u1', role: 'user', content: 'Check it' }], {
+        activeRun: { runId: 'run-drop' },
+      });
+    });
+    const chat = crewaidChat({
+      endpoint,
+      threadId: 'thread',
+      runs: createRunAnnouncements(),
+      fetchFn,
+    });
+    chat.start();
+    await until(() => chat.getSnapshot().error?.code === 'RUN_DISCONNECTED');
+
+    const snap = chat.getSnapshot();
+    expect(snap.runStatuses.get('run-drop')).toBe('running');
+    const rows = toTranscript(snap.messages, 'bot', snap.sessionGenerating, {
+      streamingTrigger: snap.streamingTrigger,
+      liveRunId: snap.activeRunId ?? undefined,
+      runStatuses: snap.runStatuses,
+      receipts: snap.receipts,
+    });
+    const botTextBubbles = rows.filter(
+      (row) => row.author === 'BOT' && row.parts.some((p) => p.type === 'text'),
+    );
+    expect(botTextBubbles).toHaveLength(0);
+    chat.dispose();
+  });
+
+  it('preserves -segment-N ids, display, and attachments when slim history omits an intermediate segment', async () => {
+    const meta = (author: 'USER' | 'BOT' | 'TOOL', extra: Record<string, unknown> = {}) => ({
+      tanstack: { createdAt: '2026-12-08T10:00:00.000Z' },
+      crewaid: {
+        author,
+        fromBotId: author === 'USER' ? null : 'bot',
+        runId: author === 'USER' ? null : 'run-seg',
+        triggerId: author === 'USER' ? null : 'u1',
+        sequence: 1,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+        ...extra,
+      },
+    });
+    const slimMessages = [
+      {
+        id: 'u1',
+        role: 'user',
+        content: 'Draft and send',
+        metadata: meta('USER', { sequence: 0 }),
+      },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 'Drafting preview…',
+        toolCalls: [
+          {
+            id: 'c1',
+            type: 'function',
+            function: { name: 'preview_email', arguments: '{"to":"a@b.com"}' },
+          },
+        ],
+        metadata: meta('BOT', { display: 'output', sequence: 1 }),
+      },
+      {
+        id: 'tr1',
+        role: 'tool',
+        toolCallId: 'c1',
+        content: 'previewed',
+        metadata: meta('TOOL', { sequence: 2 }),
+      },
+      // a1-segment-1 (display: 'step') omitted by slim view; a1-segment-2 is the final reply.
+      {
+        id: 'a1-segment-2',
+        role: 'assistant',
+        content: 'Email sent!',
+        metadata: meta('BOT', {
+          display: 'reply',
+          sequence: 5,
+          attachments: [
+            {
+              id: 'voice-1',
+              filename: 'spoken-reply.mp3',
+              mimeType: 'audio/mpeg',
+              sizeBytes: 512,
+              kind: 'VOICE_NOTE',
+              durationMs: 2000,
+            },
+          ],
+        }),
+      },
+    ];
+    let hydrated = false;
+    const chat = crewaidChat({
+      endpoint,
+      threadId: 'thread',
+      runs: createRunAnnouncements(),
+      fetchFn: vi.fn(async () => hydrate(slimMessages)),
+      onHydrated: () => {
+        hydrated = true;
+      },
+    });
+    chat.start();
+    await until(() => hydrated);
+
+    const wire = chat.getSnapshot().messages;
+    expect(wire.map((m) => m.id)).toEqual(['u1', 'a1', 'tr1', 'a1-segment-2']);
+    const rows = toTranscript(wire, 'bot', false);
+    const reply = rows.find((row) => row.id === 'a1-segment-2');
+    expect(reply?.display).toBe('reply');
+    expect(reply?.parts).toEqual([{ type: 'text', text: 'Email sent!' }]);
+    expect(reply?.attachments?.map((a) => a.id)).toEqual(['voice-1']);
+    chat.dispose();
+  });
 });

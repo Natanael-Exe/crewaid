@@ -207,8 +207,10 @@ describe('carrying on past a step ceiling', () => {
     vi.stubEnv('AGENT_MAX_CONTINUATIONS', '2');
     try {
       const h = harness(['completed', 'completed', 'completed']);
-      await expect(h.carryOn()).resolves.toBe(false);
-      expect(h.started).toEqual([]);
+      // The ceiling stops the work; the one run that follows only writes the
+      // closing summary, so the person is not left without a reply.
+      await expect(h.carryOn()).resolves.toBe(true);
+      expect(h.started).toEqual([expect.stringContaining('Do not call tools')]);
       expect(h.notices).toEqual([
         expect.stringContaining('the most times it may keep going on its own'),
       ]);
@@ -236,8 +238,8 @@ describe('carrying on past a step ceiling', () => {
     vi.stubEnv('AGENT_MAX_CONTINUATIONS', '0');
     try {
       const h = harness(['completed']);
-      await expect(h.carryOn()).resolves.toBe(false);
-      expect(h.started).toEqual([]);
+      await expect(h.carryOn()).resolves.toBe(true);
+      expect(h.started).toEqual([expect.stringContaining('Do not call tools')]);
       expect(h.notices).toHaveLength(1);
     } finally {
       vi.unstubAllEnvs();

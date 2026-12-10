@@ -122,13 +122,7 @@ describe('P0 Commit 3: atomic admission, cross-replica cancel, and settlement ra
             }
             return null;
           },
-          findMany: async ({
-            where,
-            take,
-          }: {
-            where: Record<string, unknown>;
-            take?: number;
-          }) => {
+          findMany: async ({ where, take }: { where: Record<string, unknown>; take?: number }) => {
             const seqFilter = where['sequence'] as { gt?: number } | undefined;
             const filtered = opts.rows
               .filter((row) => row.runId === null)
@@ -321,12 +315,20 @@ describe('P0 Commit 3: atomic admission, cross-replica cancel, and settlement ra
       const settle = vi.fn(async (..._args: unknown[]) => undefined);
       let stop: () => void = () => undefined;
       const log = { warn: vi.fn(), info: vi.fn(), error: vi.fn(), child: () => log };
+      const tx = {
+        agentTurn: {
+          updateMany,
+          findFirst: vi.fn(async () =>
+            endsAs === null ? null : { id: lease.runId, status: endsAs },
+          ),
+        },
+        message: { findMany: vi.fn(async () => []) },
+        runInterrupt: { findMany: vi.fn(async () => []) },
+      };
       const service = new ChatSendService(
         {
-          agentTurn: {
-            updateMany,
-            findFirst: vi.fn(async () => (endsAs === null ? null : { status: endsAs })),
-          },
+          ...tx,
+          $transaction: vi.fn(async <T>(fn: (client: typeof tx) => Promise<T>) => fn(tx)),
         } as unknown as PrismaService,
         log as unknown as StructuredLogger,
         { emitRunStarted: vi.fn() } as unknown as TurnEventBus,
@@ -374,6 +376,11 @@ describe('P0 Commit 3: atomic admission, cross-replica cancel, and settlement ra
           data: expect.objectContaining({ status: 'aborted', activeKey: null }),
         }),
       );
+      expect(h.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ displayStatus: 'aborted' }),
+        }),
+      );
       expect(h.settle).toHaveBeenCalledTimes(1);
       expect(h.settle.mock.calls[0]?.[3]).toEqual({ status: 'aborted' });
       // The throw is still reported.
@@ -387,11 +394,14 @@ describe('P0 Commit 3: atomic admission, cross-replica cancel, and settlement ra
       expect(h.settle.mock.calls[0]?.[3]).toEqual({ status: 'failed' });
     });
 
-    it.each(['running', null])('leaves a run that has not ended (%s) to recovery', async (status) => {
-      const h = makeThrowingRun(status);
-      await h.run;
-      expect(h.settle).not.toHaveBeenCalled();
-    });
+    it.each(['running', null])(
+      'leaves a run that has not ended (%s) to recovery',
+      async (status) => {
+        const h = makeThrowingRun(status);
+        await h.run;
+        expect(h.settle).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('ChatSendService cross-replica cancel subscription', () => {
@@ -405,8 +415,17 @@ describe('P0 Commit 3: atomic admission, cross-replica cancel, and settlement ra
       } as unknown as PrismaService;
       const service = new ChatSendService(
         prisma,
-        { warn: vi.fn(), info: vi.fn(), error: vi.fn(), child: vi.fn() } as unknown as StructuredLogger,
-        { emitCreated: vi.fn(), emitRunStarted: vi.fn(), emitBotStatus: vi.fn() } as unknown as TurnEventBus,
+        {
+          warn: vi.fn(),
+          info: vi.fn(),
+          error: vi.fn(),
+          child: vi.fn(),
+        } as unknown as StructuredLogger,
+        {
+          emitCreated: vi.fn(),
+          emitRunStarted: vi.fn(),
+          emitBotStatus: vi.fn(),
+        } as unknown as TurnEventBus,
         new TanStackTurns(),
         {} as RunProducerService,
         {} as RunSettlementService,

@@ -2,6 +2,7 @@ import { Inject, Injectable, HttpException } from '@nestjs/common';
 import type { TelegramConnection } from '@prisma/client';
 import {
   PresentVisualInputSchema,
+  RUN_DISPLAY_RULE,
   formatVisualSummary,
   resolveVisualForRender,
 } from '@crewaid/shared';
@@ -9,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { ChatSendService } from '../chat/chat-send.service.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { TurnControlService } from '../agent/turn-control.service.js';
+import { decideStaleRuns } from '../agent/persistence/run-display-decision.js';
 import { TranscriptBodySchema } from '../agent/persistence/transcript.js';
 import { AttachmentsService } from '../attachments/attachments.service.js';
 import { VoiceService, VOICE_MAX_BYTES } from '../voice/voice.service.js';
@@ -726,6 +728,15 @@ export class TelegramMessagingService {
     let cursors = parseBotCursors(connection);
 
     for (const bot of bots) {
+      // D-259: decide runs closed by paths that do not decide before scanning,
+      // so recovered/aborted step rows are never blasted to Telegram.
+      if (typeof this.prisma.$queryRaw === 'function') {
+        await decideStaleRuns(this.prisma, {
+          userId,
+          botId: bot.id,
+          threadId: bot.conversation.id,
+        });
+      }
       const cursor = cursorOrDefault(cursors, bot.id, fallbackSince);
       // A bot this chat has never delivered from starts at the cursor's time,
       // not at sequence 0, which would send its whole history.
@@ -735,51 +746,93 @@ export class TelegramMessagingService {
         ? undefined
         : [[{ text: `Reply to ${bot.name}`.slice(0, 60), callback_data: `b:${bot.id}` }]];
 
-      const messages = await this.prisma.message.findMany({
-        where: {
-          conversationId: bot.conversation.id,
-          sequence: { gt: cursor.lastMessageSequence },
-          ...(cursor.lastMessageSequence === 0 ? { createdAt: { gte: since } } : {}),
-          author: 'BOT',
-          fromBotId: bot.id,
-          conversation: { bot: { userId } },
-        },
-        orderBy: { sequence: 'asc' },
-        take: 20,
-        select: {
-          content: true,
-          parts: true,
-          runId: true,
-          sequence: true,
-          run: { select: { status: true } },
-        },
-      });
-      for (const message of messages) {
-        if (message.run?.status === 'running') break;
-        if (!(await this.accounts.owned(userId, connection.id))) return;
-        const visuals = await this.visualSummariesForMessage(userId, bot.conversation.id, message);
-        const body = [message.content.trim(), ...visuals].filter(Boolean).join('\n\n');
-        if (
-          body &&
-          !(await this.send(() =>
-            api.text(connection.chatId, `[${bot.name}]\n\n${body}`, switchButtons),
-          ))
-        ) {
-          await this.text(
-            connection,
-            `A reply from ${bot.name} couldn’t be sent to Telegram. Open Crewaid to read it.`,
-          );
-        }
+      // D-259: step text is passed, not sent, so a long run's reply can sit many
+      // batches behind its steps. Keep reading while a batch sent nothing.
+      let after = cursor.lastMessageSequence;
+      const persistMessageCursor = async (sequence: number) => {
         cursors = updateBotCursor(cursors, bot.id, fallbackSince, {
-          lastMessageSequence: message.sequence,
+          lastMessageSequence: sequence,
         });
         await this.prisma.telegramConnection.updateMany({
           where: { id: connection.id, userId },
           data: {
             botCursors: cursorsToJson(cursors),
-            ...(isSelected ? { lastMessageSequence: message.sequence } : {}),
+            ...(isSelected ? { lastMessageSequence: sequence } : {}),
           },
         });
+      };
+      for (let batch = 0; batch < STEP_SKIP_BATCHES; batch++) {
+        const messages = await this.prisma.message.findMany({
+          where: {
+            conversationId: bot.conversation.id,
+            sequence: { gt: after },
+            ...(after === 0 ? { createdAt: { gte: since } } : {}),
+            author: 'BOT',
+            fromBotId: bot.id,
+            conversation: { bot: { userId } },
+          },
+          orderBy: { sequence: 'asc' },
+          take: 20,
+          select: {
+            id: true,
+            content: true,
+            parts: true,
+            runId: true,
+            sequence: true,
+            run: {
+              select: {
+                status: true,
+                displayRule: true,
+                displayStatus: true,
+                replyMessageId: true,
+                askMessageIds: true,
+                outputMessageIds: true,
+              },
+            },
+          },
+        });
+        let sent = false;
+        let live = false;
+        let pendingSkipSequence: number | undefined;
+        for (const message of messages) {
+          if (message.run?.status === 'running') {
+            live = true;
+            break;
+          }
+          const shown = telegramShows(message);
+          const visuals =
+            shown === 'none'
+              ? []
+              : await this.visualSummariesForMessage(userId, bot.conversation.id, message);
+          const body = [shown === 'whole' ? message.content.trim() : '', ...visuals]
+            .filter(Boolean)
+            .join('\n\n');
+          if (body) {
+            if (!(await this.accounts.owned(userId, connection.id))) return;
+            sent = true;
+            if (
+              !(await this.send(() =>
+                api.text(connection.chatId, `[${bot.name}]\n\n${body}`, switchButtons),
+              ))
+            ) {
+              await this.text(
+                connection,
+                `A reply from ${bot.name} couldn’t be sent to Telegram. Open Crewaid to read it.`,
+              );
+            }
+            after = message.sequence;
+            pendingSkipSequence = undefined;
+            await persistMessageCursor(message.sequence);
+          } else {
+            after = message.sequence;
+            pendingSkipSequence = message.sequence;
+          }
+        }
+        if (pendingSkipSequence !== undefined) {
+          if (!(await this.accounts.owned(userId, connection.id))) return;
+          await persistMessageCursor(pendingSkipSequence);
+        }
+        if (live || sent || messages.length < 20) break;
       }
 
       // Spoken replies and generated files can attach after text has been delivered.
@@ -969,6 +1022,43 @@ export class TelegramMessagingService {
     }
     return summaries;
   }
+}
+
+/**
+ * D-259: steps skipped in a row before delivery stops for this pass. A run
+ * cut by its ceiling can leave hundreds of step rows between two replies; 50
+ * batches of 20 covers one such run, and the next pass carries on from the
+ * cursor.
+ */
+const STEP_SKIP_BATCHES = 50;
+
+/**
+ * D-259: what of a bot row Telegram sends — the reply, an ask, or a row no
+ * run wrote, whole; an output card's summary without the step text beside
+ * it; nothing of a step. A run with no stored decision is sent whole, as
+ * before D-259, so a run closed by a path that does not decide is never lost.
+ */
+export function telegramShows(message: {
+  readonly id: string;
+  readonly runId: string | null;
+  readonly run: {
+    readonly status: string;
+    readonly displayRule: number | null;
+    readonly displayStatus?: string | null;
+    readonly replyMessageId: string | null;
+    readonly askMessageIds: readonly string[];
+    readonly outputMessageIds: readonly string[];
+  } | null;
+}): 'whole' | 'visuals' | 'none' {
+  const run = message.run;
+  if (message.runId === null || run === null) return 'whole';
+  const fresh = run.displayRule === RUN_DISPLAY_RULE && run.displayStatus === run.status;
+  if (!fresh) {
+    return run.status === 'failed' || run.status === 'aborted' ? 'none' : 'whole';
+  }
+  if (message.id === run.replyMessageId || run.askMessageIds.includes(message.id)) return 'whole';
+  if (run.outputMessageIds.includes(message.id)) return 'visuals';
+  return 'none';
 }
 
 /** `present_visual` reports failure as text; a stored string may also be JSON-encoded. */

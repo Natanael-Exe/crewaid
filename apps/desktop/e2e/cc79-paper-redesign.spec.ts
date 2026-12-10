@@ -259,7 +259,10 @@ test('Paper room follows bot colors, persists Night and preserves keyboard/chat/
     releaseOlder();
     await expect(transcript.locator('[data-history-loading]')).toBeHidden();
     await expect(transcript).toHaveAttribute('aria-busy', 'false');
-    await expect(transcript.locator('[data-motion-message]')).toHaveCount(2);
+    await expect(transcript.locator('[data-motion-message]')).toHaveCount(3);
+    await expect(
+      transcript.locator('[data-work-receipt="user-0"] [data-receipt-step]'),
+    ).toHaveCount(0);
     // A bot with no computer opens with the rail tucked away; expanding it is
     // remembered, so the rest of this walk-through sees it out.
     await expect(page.locator('[data-pane-rail-state="collapsed"]')).toBeVisible();
@@ -461,11 +464,17 @@ test('Paper room follows bot colors, persists Night and preserves keyboard/chat/
     const showWork = settings.getByRole('switch', { name: 'Show thinking and actions' });
     await settings.locator('[data-show-bot-work] .switch__control').click();
     await expect(showWork).toBeChecked();
-    await expect(transcript.locator('[data-motion-message]')).toHaveCount(52);
+    await expect(transcript.locator('[data-motion-message]')).toHaveCount(3);
+    await expect(
+      transcript.locator('[data-work-receipt="user-0"] [data-receipt-step]'),
+    ).toHaveCount(50);
     await showWork.focus();
     await page.keyboard.press('Space');
     await expect(showWork).not.toBeChecked();
-    await expect(transcript.locator('[data-motion-message]')).toHaveCount(2);
+    await expect(transcript.locator('[data-motion-message]')).toHaveCount(3);
+    await expect(
+      transcript.locator('[data-work-receipt="user-0"] [data-receipt-step]'),
+    ).toHaveCount(0);
     await screenshot('settings-general-light');
     await settings.getByRole('button', { name: 'Back to settings' }).click();
     await settings.getByRole('button', { name: 'Models', exact: true }).click();
@@ -478,6 +487,7 @@ test('Paper room follows bot colors, persists Night and preserves keyboard/chat/
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'crewaid-dark');
     await screenshot('settings-night');
     await settings.getByRole('button', { name: 'Close settings' }).click();
+    await expect(settings).toBeHidden();
     await scoutRow.hover();
     await expect(scoutRow).toHaveCSS('background-color', await tokenColor(page, '--crew-hover'));
     await page.mouse.move(700, 90);

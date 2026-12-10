@@ -10,7 +10,7 @@ export function parseRunTrigger(eventName: unknown, value: unknown): string | un
 }
 
 /**
- * Gives each streamed bot step the trigger of the run that streamed it.
+ * Gives each streamed bot step the trigger, and the run, that streamed it.
  *
  * A run's steps arrive with no metadata, while the same steps read back from
  * history carry `triggerId`. Without it a live transcript cannot tell a
@@ -20,21 +20,35 @@ export function parseRunTrigger(eventName: unknown, value: unknown): string | un
 export function stampRunTriggers(
   messages: Message[],
   triggers: ReadonlyMap<string, string>,
+  runs: ReadonlyMap<string, string> = new Map(),
 ): Message[] {
-  if (triggers.size === 0) return messages;
+  if (triggers.size === 0 && runs.size === 0) return messages;
   let stamped: Message[] | undefined;
   messages.forEach((message, index) => {
-    const triggerId = triggers.get(message.id);
-    if (triggerId === undefined || message.role !== 'assistant') return;
+    if (message.role !== 'assistant') return;
     const crewaid = crewaidMetadataIn(message);
-    if (crewaid.triggerId !== undefined && crewaid.triggerId !== null) return;
+    const knownTrigger = crewaid.triggerId !== undefined && crewaid.triggerId !== null;
+    const triggerId = knownTrigger ? undefined : triggers.get(message.id);
+    // D-259: the run a step came from decides what it shows once that run ends.
+    const runId = crewaid.runId !== null ? undefined : runs.get(message.id);
+    if (triggerId === undefined && runId === undefined) return;
     const metadata: unknown = message.metadata;
     const fields =
       typeof metadata === 'object' && metadata !== null
         ? (metadata as Record<string, unknown>)
         : {};
     stamped ??= [...messages];
-    stamped[index] = { ...message, metadata: { ...fields, crewaid: { ...crewaid, triggerId } } };
+    stamped[index] = {
+      ...message,
+      metadata: {
+        ...fields,
+        crewaid: {
+          ...crewaid,
+          ...(triggerId === undefined ? {} : { triggerId }),
+          ...(runId === undefined ? {} : { runId }),
+        },
+      },
+    };
   });
   return stamped ?? messages;
 }

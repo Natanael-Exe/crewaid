@@ -7,7 +7,7 @@ import type {
 } from '@crewaid/shared';
 import { Button, ScrollShadow } from '@heroui/react';
 import { IconArrowLeft } from '@tabler/icons-react';
-import { useEffect, useMemo } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConnectionStatusBadge } from '../connection/ConnectionStatusBadge';
 import type { WsConnectionState } from '../connection/wsClient';
 import { useT } from '../i18n/i18n';
@@ -36,8 +36,13 @@ import {
   ErrorBanner,
   JumpToLatestButton,
   OlderHistoryBanner,
+  UnreadDivider,
 } from './transcript/TranscriptStates';
-import { resolveFocusMessageId, useTranscriptScroll } from './transcript/useTranscriptScroll';
+import {
+  firstUnreadReplyId,
+  resolveFocusMessageId,
+  useTranscriptScroll,
+} from './transcript/useTranscriptScroll';
 import { WorkflowControls } from './transcript/WorkflowControls';
 import {
   answeredHandoffMessageIds,
@@ -45,7 +50,7 @@ import {
   type HandoffActions,
   type LatestHandoffSummary,
 } from './visuals/HandoffBlock';
-import { liveWorkPhase, WorkingIndicator } from './WorkingIndicator';
+import { liveStepLine, liveWorkPhase, WorkingIndicator } from './WorkingIndicator';
 
 export type { TranscriptMessage } from '../state/viewTypes';
 export type { MessageAction, MessageWorkAction, PeerLabel } from './transcript/MessageBubble';
@@ -74,10 +79,18 @@ export interface TranscriptProps {
   handoffActions?: HandoffActions | undefined;
   onLatestHandoffChange?: ((handoff: LatestHandoffSummary | null) => void) | undefined;
   composerPlaceholder?: string | undefined;
+  initialDraft?: string | undefined;
+  onDraftChange?: ((draft: string) => void) | undefined;
+  initialScrollTop?: number | null | undefined;
+  onScrollTopChange?: ((scrollTop: number | null) => void) | undefined;
+  /** Conversation's lastReadAt snapshot at open time for the "New messages" line (D-259). */
+  lastReadAt?: Date | null | undefined;
   voice?: ComposerVoice | undefined;
   spokenReplyId?: string | null;
   /** Gates empty-state rendering so switching to a busy bot never flashes it before hydration. */
   historyLoaded?: boolean;
+  /** True once live hydrate has settled (defaults to `historyLoaded`). */
+  liveHydrated?: boolean;
   hasOlderMessages?: boolean;
   loadingOlder?: boolean;
   olderHistoryError?: string | null;
@@ -128,6 +141,9 @@ export interface TranscriptProps {
   onRemovePending: (localId: string) => void;
   onRetryPending: (localId: string) => void;
   activity?: TurnActivity | undefined;
+  activeRunId?: string | null | undefined;
+  /** Override for tests without IntersectionObserver; in the app observed automatically. */
+  workingInView?: boolean | undefined;
   queued?: readonly QueuedMessage[] | undefined;
   interruptingQueuedId?: string | null | undefined;
   sendingQueuedIds?: ReadonlySet<string> | undefined;
@@ -139,6 +155,7 @@ export interface TranscriptProps {
   onMoveQueued?: ((from: number, to: number) => void) | undefined;
   tools?: readonly ToolInfo[] | undefined;
   onViewComputer?: (() => void) | undefined;
+  receiptSteps?: PartRenderContext['receiptSteps'];
   catalogVersion?: number | undefined;
 }
 
@@ -169,6 +186,8 @@ export function Transcript({
   onRemovePending,
   onRetryPending,
   activity,
+  activeRunId,
+  workingInView: workingInViewProp,
   queued,
   interruptingQueuedId,
   sendingQueuedIds,
@@ -180,6 +199,7 @@ export function Transcript({
   onMoveQueued,
   tools,
   onViewComputer,
+  receiptSteps,
   catalogVersion,
   onBotMention,
   onOpenPeerExchange,
@@ -189,6 +209,7 @@ export function Transcript({
   onWrapUpWorkflow,
   onStopWorkflow,
   historyLoaded = false,
+  liveHydrated,
   hasOlderMessages = false,
   loadingOlder = false,
   olderHistoryError = null,
@@ -202,6 +223,11 @@ export function Transcript({
   handoffActions,
   onLatestHandoffChange,
   composerPlaceholder,
+  initialDraft,
+  onDraftChange,
+  initialScrollTop,
+  onScrollTopChange,
+  lastReadAt = null,
   pendingVoiceNotes,
   onRetryVoiceNote,
   onDiscardVoiceNote,
@@ -220,7 +246,8 @@ export function Transcript({
       onViewComputer === undefined &&
       approvals === undefined &&
       (codingProgress === undefined || codingProgress.size === 0) &&
-      handoffActions === undefined
+      handoffActions === undefined &&
+      receiptSteps === undefined
     )
       return undefined;
     return {
@@ -236,18 +263,63 @@ export function Transcript({
       ...(mentionBots === undefined ? {} : { mentionBots }),
       ...(onBotMention === undefined ? {} : { onBotMention }),
       ...(handoffActions === undefined ? {} : { handoffActions }),
+      ...(receiptSteps === undefined ? {} : { receiptSteps }),
     };
-  }, [onBotMention, peers, tools, onViewComputer, approvals, codingProgress, handoffActions]);
+  }, [
+    onBotMention,
+    peers,
+    tools,
+    onViewComputer,
+    approvals,
+    codingProgress,
+    handoffActions,
+    receiptSteps,
+  ]);
 
   const latestHandoff = useMemo(() => extractLatestHandoff(messages), [messages]);
   useEffect(() => {
     onLatestHandoffChange?.(latestHandoff);
   }, [latestHandoff, onLatestHandoffChange]);
 
+  const answeredHandoffs = useMemo(() => answeredHandoffMessageIds(messages), [messages]);
+  const visibleFocusId =
+    focusMessageId == null ? focusMessageId : resolveFocusMessageId(messages, focusMessageId);
+  const tail = useMemo(() => {
+    const visible = messages.filter((message) => hasVisibleTranscriptContent(message, showBotWork));
+    const groupedReceipts = coalesceDeliveryReceipts(visible, visibleFocusId);
+    return showBotWork ? coalesceRoutineMessages(groupedReceipts, visibleFocusId) : groupedReceipts;
+  }, [messages, showBotWork, visibleFocusId]);
+  const effectiveLiveHydrated = liveHydrated ?? historyLoaded;
+  const unreadKey = `${bot.id}:${lastReadAt?.getTime() ?? 'none'}`;
+  const frozenUnreadRef = useRef<{ key: string; id: string | null; frozen: boolean }>({
+    key: unreadKey,
+    id: null,
+    frozen: false,
+  });
+  const [unreadDismissedFor, setUnreadDismissedFor] = useState<string | null>(null);
+  if (frozenUnreadRef.current.key !== unreadKey) {
+    frozenUnreadRef.current = { key: unreadKey, id: null, frozen: false };
+  }
+  if (!frozenUnreadRef.current.frozen) {
+    const computed = firstUnreadReplyId(tail, lastReadAt);
+    frozenUnreadRef.current.id = computed;
+    if (effectiveLiveHydrated) frozenUnreadRef.current.frozen = true;
+  }
+  const unreadReplyId = unreadDismissedFor === unreadKey ? null : frozenUnreadRef.current.id;
+
+  const handleSend = useCallback(
+    (text: string, attachmentIds: string[]) => {
+      setUnreadDismissedFor(unreadKey);
+      onSend(text, attachmentIds);
+    },
+    [onSend, unreadKey],
+  );
+
   const {
     scrollRef,
     contentRef,
     showJumpButton,
+    newReplies,
     jumpToBottom,
     requestOlder,
     handleScroll,
@@ -256,6 +328,7 @@ export function Transcript({
     botId: bot.id,
     messages,
     historyLoaded,
+    liveHydrated: effectiveLiveHydrated,
     hasOlderMessages,
     loadingOlder,
     olderHistoryError,
@@ -266,18 +339,14 @@ export function Transcript({
     focusMessageId,
     onFocused,
     onReachTop,
+    initialScrollTop,
+    onScrollTopChange,
+    unreadReplyId,
   });
-
-  const answeredHandoffs = useMemo(() => answeredHandoffMessageIds(messages), [messages]);
-  const visibleFocusId =
-    focusMessageId == null ? focusMessageId : resolveFocusMessageId(messages, focusMessageId);
-  const tail = useMemo(() => {
-    const visible = messages.filter((message) => hasVisibleTranscriptContent(message, showBotWork));
-    const groupedReceipts = coalesceDeliveryReceipts(visible, visibleFocusId);
-    return showBotWork ? coalesceRoutineMessages(groupedReceipts, visibleFocusId) : groupedReceipts;
-  }, [messages, showBotWork, visibleFocusId]);
-  const writing = messages.at(-1)?.live === true;
   const hasApprovals = approvals !== undefined && approvals.length > 0;
+  const hasActivity = activity !== undefined;
+  const hasWorkingIndicator = hasActivity && !hasApprovals;
+  const activityStatus = activity?.status;
   const botNameById = useMemo(() => {
     const map = new Map<string, string>();
     map.set(bot.id, bot.name);
@@ -287,11 +356,43 @@ export function Transcript({
 
   const livePhase = useMemo(
     () =>
-      activity === undefined
+      !hasActivity
         ? undefined
-        : liveWorkPhase(messages, activity.status ?? bot.status, tools, codingProgress),
-    [activity, messages, bot.status, tools, codingProgress],
+        : liveWorkPhase(messages, activityStatus ?? bot.status, tools, codingProgress),
+    [hasActivity, activityStatus, messages, bot.status, tools, codingProgress],
   );
+  const liveStep = useMemo(
+    () => (!hasActivity ? undefined : liveStepLine(messages, activeRunId ?? undefined)),
+    [hasActivity, messages, activeRunId],
+  );
+  const writing = messages.at(-1)?.live === true || liveStep !== undefined;
+
+  // The header pill duplicates the typing bubble while the bubble is on screen,
+  // so it shows only when the bubble scrolls out of view (or where no observer exists).
+  const [observedWorkingInView, setObservedWorkingInView] = useState(false);
+  useEffect(() => {
+    if (workingInViewProp !== undefined) return;
+    if (!hasWorkingIndicator || typeof IntersectionObserver === 'undefined') {
+      setObservedWorkingInView(false);
+      return;
+    }
+    const root = scrollRef.current;
+    const target = contentRef.current?.querySelector('[data-working-indicator]');
+    if (root === null || target === null || target === undefined) {
+      setObservedWorkingInView(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries.at(-1);
+        if (entry !== undefined) setObservedWorkingInView(entry.isIntersecting);
+      },
+      { root },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasWorkingIndicator, bot.id, scrollRef, contentRef, workingInViewProp]);
+  const workingInView = workingInViewProp ?? observedWorkingInView;
 
   return (
     <section
@@ -336,8 +437,8 @@ export function Transcript({
               />
             ) : null}
             {/* Rest is the default and says nothing; only work in progress is
-              worth a badge. */}
-            {activity === undefined ? null : (
+              worth a badge, and only when the typing bubble is out of view. */}
+            {activity === undefined || workingInView ? null : (
               <span className="crewaid-working-pill">{livePhase ?? t('transcript.working')}</span>
             )}
             <ConnectionStatusBadge state={connection} />
@@ -388,26 +489,28 @@ export function Transcript({
                 msg.author === 'SYSTEM';
               const startsDay = msg.dateLabel !== undefined && msg.dateLabel !== prev?.dateLabel;
               return (
-                <TranscriptRow
-                  key={msg.id}
-                  msg={msg}
-                  dayLabel={
-                    startsDay && msg.dateLabel !== undefined
-                      ? `${msg.dateLabel} ${msg.timeLabel}`
-                      : null
-                  }
-                  spaced={!startsDay && startsStack}
-                  skippable={i < tail.length - LIVE_TAIL_MESSAGES}
-                  peers={peers}
-                  renderContext={renderContext}
-                  work={work}
-                  settled={msg.live !== true}
-                  showWork={showBotWork}
-                  autoplayVoice={msg.id === spokenReplyId}
-                  focused={visibleFocusId === msg.id}
-                  handoffDecisionsResolved={answeredHandoffs.has(msg.id)}
-                  onOpenPeerExchange={onOpenPeerExchange}
-                />
+                <Fragment key={msg.id}>
+                  {unreadReplyId === msg.id ? <UnreadDivider /> : null}
+                  <TranscriptRow
+                    msg={msg}
+                    dayLabel={
+                      startsDay && msg.dateLabel !== undefined
+                        ? `${msg.dateLabel} ${msg.timeLabel}`
+                        : null
+                    }
+                    spaced={!startsDay && startsStack}
+                    skippable={i < tail.length - LIVE_TAIL_MESSAGES}
+                    peers={peers}
+                    renderContext={renderContext}
+                    work={work}
+                    settled={msg.live !== true}
+                    showWork={showBotWork}
+                    autoplayVoice={msg.id === spokenReplyId}
+                    focused={visibleFocusId === msg.id}
+                    handoffDecisionsResolved={answeredHandoffs.has(msg.id)}
+                    onOpenPeerExchange={onOpenPeerExchange}
+                  />
+                </Fragment>
               );
             })}
 
@@ -484,6 +587,7 @@ export function Transcript({
                 startedAt={activity.startedAt}
                 status={activity.status ?? bot.status}
                 phase={livePhase}
+                stepLine={liveStep}
               />
             ) : null}
 
@@ -497,7 +601,15 @@ export function Transcript({
           </div>
         </ScrollShadow>
 
-        {showJumpButton ? <JumpToLatestButton onClick={() => jumpToBottom('smooth')} /> : null}
+        {showJumpButton ? (
+          <JumpToLatestButton
+            onClick={() => {
+              setUnreadDismissedFor(unreadKey);
+              jumpToBottom('smooth');
+            }}
+            newReplies={newReplies}
+          />
+        ) : null}
       </div>
 
       <footer className="crewaid-transcript-footer shrink-0 pb-4">
@@ -516,6 +628,8 @@ export function Transcript({
           <Composer
             seed={composerSeed}
             placeholder={composerPlaceholder}
+            initialDraft={initialDraft}
+            onDraftChange={onDraftChange}
             botId={bot.id}
             botModelId={bot.modelId}
             botApprovalMode={bot.approvalMode}
@@ -533,7 +647,7 @@ export function Transcript({
             onSendQueuedNow={onSendQueuedNow}
             onMoveQueued={onMoveQueued}
             pending={pending}
-            onSend={onSend}
+            onSend={handleSend}
             onModelChanged={onModelChanged}
             onOpenModels={onOpenModels}
             onStop={onStop}

@@ -53,6 +53,7 @@ function transcript(
   showBotWork: boolean | undefined,
   activity = false,
   messages = [REPLY],
+  workingInView?: boolean,
 ): string {
   return renderToStaticMarkup(
     <Transcript
@@ -68,6 +69,7 @@ function transcript(
       onRetryPending={() => {}}
       {...(showBotWork === undefined ? {} : { showBotWork })}
       {...(activity ? { activity: { startedAt: Date.now(), status: 'THINKING' as const } } : {})}
+      {...(workingInView === undefined ? {} : { workingInView })}
     />,
   );
 }
@@ -174,6 +176,13 @@ describe('the bot’s work in the transcript', () => {
 
   it('still shows that a bot is thinking while it is, with the switch off', () => {
     expect(transcript(false, true)).toContain('Thinking for');
+  });
+
+  it('the header pill is hidden while the typing bubble is in view and shows when scrolled away', () => {
+    expect(transcript(false, true, [REPLY], true)).not.toContain('crewaid-working-pill');
+    expect(transcript(false, true, [REPLY], false)).toContain('crewaid-working-pill');
+    // Without an IntersectionObserver (SSR/default), the header pill still shows.
+    expect(transcript(false, true, [REPLY])).toContain('crewaid-working-pill');
   });
 
   it('knows thinking and actions from speech', () => {

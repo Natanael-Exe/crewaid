@@ -5,11 +5,13 @@ import { steeringTargets } from '../agent/persistence/steering-targets.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { findRequestReply } from '../agent/persistence/request-reply.js';
 import { SpokenReplyService } from '../voice/spoken-reply.service.js';
 import type { TurnBot } from '../agent/turn-assembly.js';
 import { readMaxContinuations, readMaxRunRetries } from '../agent/agent-loop.config.js';
 import {
   continuationInstruction,
+  noReplySummaryInstruction,
   turnLimitCopy,
   type ContinuationRefusal,
   type TurnLimitStop,
@@ -415,17 +417,13 @@ export class RunSettlementService {
       const settledMessageIds = [
         ...new Set([trigger.triggerMessageId, ...folded, ...steered.map((row) => row.id)]),
       ];
-      // Look across all runs for this trigger: a run ending on a tool call may write no text.
-      const reply = await this.prisma.message.findFirst({
-        where: {
-          conversationId: threadId,
-          author: 'BOT',
-          content: { not: '' },
-          run: { triggerMessageId: trigger.triggerMessageId, botId, bot: { userId } },
-        },
-        orderBy: { sequence: 'desc' },
-        select: { content: true },
-      });
+      // D-259: the request's stored reply across all its runs, never its last
+      // step — a run cut by its ceiling ends on step text and has no reply.
+      const reply = await findRequestReply(
+        this.prisma,
+        { userId, botId, threadId },
+        trigger.triggerMessageId,
+      );
       const projectedReply =
         reply?.content === undefined ? null : projectPublicSpeech(reply.content) || null;
       // Not awaited: listeners (the result relay) must never hold a settlement open.
@@ -462,17 +460,20 @@ export class RunSettlementService {
     signal?: AbortSignal,
   ): Promise<boolean> {
     if (signal?.aborted) return false;
+    // The closing summary is the request's last run whatever stopped it.
+    if (trigger.closing === true) return false;
+    if (await this.isChainHalted(lease.userId, trigger.chainId)) {
+      logger.info('turn.continuation.skipped_chain_halted', { chainId: trigger.chainId });
+      return false;
+    }
+    if ((await this.supersededSince(lease)) || signal?.aborted) return false;
     if (this.maxContinuations === 0) {
       logger.info('turn.continuation.disabled', {
         limit: stop.kind,
         setting: 'AGENT_MAX_CONTINUATIONS=0',
       });
       await this.announceLimit(bot.id, stop, { kind: 'disabled' }, logger);
-      return false;
-    }
-    if (await this.isChainHalted(lease.userId, trigger.chainId)) {
-      logger.info('turn.continuation.skipped_chain_halted', { chainId: trigger.chainId });
-      return false;
+      return this.summarizeStoppedWork(lease, bot, trigger, logger, runStored, signal);
     }
     const completed = await this.completedRunsForTrigger(lease, bot, trigger.triggerMessageId);
     const used = Math.max(0, completed - 1);
@@ -480,7 +481,7 @@ export class RunSettlementService {
     if (this.maxContinuations !== null && used >= this.maxContinuations) {
       logger.info('turn.continuation.exhausted', { limit: stop.kind, continuations: used });
       await this.announceLimit(bot.id, stop, { kind: 'exhausted', continuations: used }, logger);
-      return false;
+      return this.summarizeStoppedWork(lease, bot, trigger, logger, runStored, signal);
     }
     logger.info('turn.continuation.started', {
       limit: stop.kind,
@@ -500,6 +501,36 @@ export class RunSettlementService {
       logger.info('turn.continuation.deferred', { limit: stop.kind });
       await this.announceLimit(bot.id, stop, { kind: 'busy' }, logger);
     }
+    return started;
+  }
+
+  /**
+   * D-259: a request that stops for good without a reply — carrying on is
+   * turned off or used up — ends with one run asking the bot, with no tools,
+   * for 1–3 lines on what got done and what is left. It runs under the same
+   * trigger, so it is the request's reply and its settlement announces the
+   * request. False when it could not start; this settlement then announces.
+   * Not on Stop, a stall or a failure: those never reach here.
+   */
+  private async summarizeStoppedWork(
+    lease: RunLease,
+    bot: TurnBot,
+    trigger: ProducedTrigger,
+    logger: StructuredLogger,
+    runStored: StoredTriggerStarter,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (signal?.aborted) return false;
+    const started =
+      (await runStored(lease.userId, bot, lease.threadId, {
+        id: trigger.triggerMessageId,
+        content: trigger.triggerContent,
+        chainId: trigger.chainId,
+        hopCount: trigger.hopCount,
+        continuation: noReplySummaryInstruction(),
+        closing: true,
+      })) !== null;
+    logger.info(started ? 'turn.summary.started' : 'turn.summary.deferred', {});
     return started;
   }
 
@@ -575,6 +606,8 @@ export class RunSettlementService {
     signal?: AbortSignal,
   ): Promise<boolean> {
     if (signal?.aborted) return false;
+    // A failed closing summary never restarts full-tools work after continuations stopped.
+    if (trigger.closing === true) return false;
     if (await this.isChainHalted(lease.userId, trigger.chainId)) {
       logger.info('turn.retry.skipped_chain_halted', { chainId: trigger.chainId });
       return false;

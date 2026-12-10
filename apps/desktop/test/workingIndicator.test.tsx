@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServerFrame } from '@crewaid/shared';
 import { chatReducer, initialChatState, type ChatState } from '../src/renderer/state/chatReducer';
-import { formatElapsed, WorkingIndicator } from '../src/renderer/components/WorkingIndicator';
+import {
+  formatElapsed,
+  liveStepLine,
+  WorkingIndicator,
+} from '../src/renderer/components/WorkingIndicator';
+import type { TranscriptMessage } from '../src/renderer/state/viewTypes';
 
 /**
  * CC-44 — "it is working", while nothing has arrived to prove it.
@@ -193,6 +198,183 @@ describe('WorkingIndicator', () => {
     expect(formatElapsed(12_400)).toBe('12s');
     expect(formatElapsed(60_000)).toBe('1m');
     expect(formatElapsed(64_000)).toBe('1m 4s');
+    expect(formatElapsed(2 * 3_600_000)).toBe('2h');
+    expect(formatElapsed(2 * 3_600_000 + 4 * 60_000)).toBe('2h 4m');
     expect(formatElapsed(-5)).toBe('0s');
+  });
+
+  it("the working bubble shows the bot's latest step line with the elapsed time", () => {
+    const html = renderToStaticMarkup(
+      <WorkingIndicator
+        bot={AVATAR}
+        startedAt={Date.now() - 75_000}
+        status="ACTING"
+        phase="Checking the page"
+        stepLine="Entering the Customer.io security code…"
+      />,
+    );
+    expect(html).toContain('Entering the Customer.io security code…');
+    expect(html).toContain('line-clamp-1');
+    expect(html).toContain('1m 15s');
+    expect(html).not.toContain('Checking the page');
+  });
+
+  it('before any text it shows the phase words', () => {
+    const html = renderToStaticMarkup(
+      <WorkingIndicator
+        bot={AVATAR}
+        startedAt={Date.now() - 5_000}
+        status="ACTING"
+        phase="Checking the page"
+        stepLine={undefined}
+      />,
+    );
+    expect(html).toContain('Checking the page for');
+    expect(html).not.toContain('data-working-step-line');
+  });
+
+  it('liveStepLine extracts the latest single-line public step text from a live receipt', () => {
+    const receiptMessage = (
+      live: boolean,
+      runIds: string[],
+      texts: string[],
+    ): TranscriptMessage => ({
+      id: 'receipt:u1',
+      author: 'BOT',
+      parts: [
+        {
+          type: 'work-receipt',
+          triggerId: 'u1',
+          runIds,
+          startedAt: 1000,
+          workingMs: 0,
+          steps: texts.length,
+          failed: 0,
+          live,
+          stepMessageIds: texts.map((_, i) => `s${i}`),
+          stepRows: texts.map((text, i) => ({
+            id: `s${i}`,
+            author: 'BOT' as const,
+            parts: [{ type: 'text', text }],
+            timeLabel: '10:00 AM',
+            createdAt: 1000 + i,
+            ...(i === texts.length - 1 && live ? { live: true as const } : {}),
+          })),
+        },
+      ],
+      timeLabel: '10:00 AM',
+      createdAt: 1000,
+    });
+
+    expect(
+      liveStepLine(
+        [
+          receiptMessage(
+            true,
+            ['run-1'],
+            ['Opening the form', '<think>internal</think>Filling line 1\nwith details'],
+          ),
+        ],
+        'run-1',
+      ),
+    ).toBe('Filling line 1 with details');
+    // Falls back to the previous step's text when the newest step is tool-only (no text).
+    expect(liveStepLine([receiptMessage(true, ['run-1'], ['Opening the form', ''])], 'run-1')).toBe(
+      'Opening the form',
+    );
+    // Returns undefined when no step has visible text or the receipt is not live.
+    expect(
+      liveStepLine([receiptMessage(true, ['run-1'], ['<think>hidden</think>'])], 'run-1'),
+    ).toBeUndefined();
+    expect(
+      liveStepLine([receiptMessage(false, ['run-1'], ['Finished step'])], 'run-1'),
+    ).toBeUndefined();
+    expect(liveStepLine([receiptMessage(true, ['run-1'], ['Other run'])], 'run-2')).toBeUndefined();
+  });
+
+  it('toTranscript unions server receipt runIds with a resumed live run so liveStepLine finds it and measures duration', async () => {
+    const { toTranscript } = await import('../src/renderer/chat/uiMessage');
+    const userMeta = {
+      tanstack: { createdAt: '2026-12-10T10:00:00.000Z' },
+      crewaid: {
+        author: 'USER',
+        fromBotId: null,
+        runId: null,
+        sequence: 0,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+      },
+    };
+    const liveMeta = {
+      tanstack: { createdAt: '2026-12-10T10:01:00.000Z' },
+      crewaid: {
+        author: 'BOT',
+        fromBotId: 'bot-1',
+        runId: 'run-2',
+        triggerId: 'u1',
+        sequence: 5,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+      },
+    };
+    const wire = [
+      { id: 'u1', role: 'user', content: 'Finish it', metadata: userMeta },
+      { id: 'step-2', role: 'assistant', content: 'Resuming step 2…', metadata: liveMeta },
+    ] as unknown as import('@ag-ui/core').Message[];
+    const rows = toTranscript(wire, 'bot-1', true, {
+      liveRunId: 'run-2',
+      streamingTrigger: 'u1',
+      receipts: [
+        {
+          triggerId: 'u1',
+          runIds: ['run-1'],
+          startedAt: new Date('2026-12-10T10:00:01.000Z'),
+          endedAt: null,
+          workingMs: 12_000,
+          steps: 2,
+          failed: 0,
+        },
+      ],
+    });
+    expect(liveStepLine(rows, 'run-2')).toBe('Resuming step 2…');
+
+    // Once run-2 finishes, measured runDurations adds onto the server receipt's workingMs.
+    const finished = toTranscript(
+      [
+        ...wire,
+        { id: 'reply-2', role: 'assistant', content: 'Done!', metadata: liveMeta },
+      ] as unknown as import('@ag-ui/core').Message[],
+      'bot-1',
+      false,
+      {
+        runStatuses: new Map([['run-2', 'completed']]),
+        runDurations: new Map([['run-2', 8_000]]),
+        receipts: [
+          {
+            triggerId: 'u1',
+            runIds: ['run-1'],
+            startedAt: new Date('2026-12-10T10:00:01.000Z'),
+            endedAt: null,
+            workingMs: 12_000,
+            steps: 2,
+            failed: 0,
+          },
+        ],
+      },
+    );
+    const receipt = finished.find((row) => row.id === 'receipt:u1');
+    const part = receipt?.parts[0] as { workingMs: number; runIds: string[] };
+    expect(part.runIds).toEqual(['run-1', 'run-2']);
+    expect(part.workingMs).toBe(20_000);
   });
 });

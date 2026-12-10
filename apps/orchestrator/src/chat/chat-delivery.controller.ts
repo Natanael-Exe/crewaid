@@ -15,7 +15,18 @@ import {
   Res,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { ChatQuerySchema, WIRE_VERSION, type ChatQuery, type Principal } from '@crewaid/shared';
+import {
+  ChatQuerySchema,
+  ChatStepsQuerySchema,
+  ChatToolResultQuerySchema,
+  WIRE_VERSION,
+  type ChatQuery,
+  type ChatStepsQuery,
+  type ChatStepsResponse,
+  type ChatToolResultQuery,
+  type ChatToolResultResponse,
+  type Principal,
+} from '@crewaid/shared';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { OwnedResource } from '../ownership/owned-resource.decorator.js';
 import { auth } from '../auth/better-auth.js';
@@ -87,6 +98,31 @@ export class ChatDeliveryController implements BeforeApplicationShutdown {
   }
 
   /**
+   * `GET /bots/:id/chat/steps` (D-259): one request's steps, read when its
+   * receipt opens. Declared before `chat` so the longer path is matched first.
+   */
+  @Get('chat/steps')
+  @OwnedResource('bot')
+  steps(
+    @Param('id') botId: string,
+    @Query({ schema: ChatStepsQuerySchema }) query: ChatStepsQuery,
+    @CurrentUser() principal: Principal,
+  ): Promise<ChatStepsResponse> {
+    return this.delivery.steps(principal.userId, botId, query.threadId, query.triggerId);
+  }
+
+  /** `GET /bots/:id/chat/tool-result` (D-259): one tool result the steps route cut, whole. */
+  @Get('chat/tool-result')
+  @OwnedResource('bot')
+  toolResult(
+    @Param('id') botId: string,
+    @Query({ schema: ChatToolResultQuerySchema }) query: ChatToolResultQuery,
+    @CurrentUser() principal: Principal,
+  ): Promise<ChatToolResultResponse> {
+    return this.delivery.toolResult(principal.userId, botId, query.threadId, query.messageId);
+  }
+
+  /**
    * `GET /bots/:id/chat` ( §3.2). With `runId`: replay strictly after the
    * offset, then tail; a closed stream is a disconnect and the run and
    * its log go on. With `threadId`: hydrate the transcript, active run and
@@ -108,6 +144,7 @@ export class ChatDeliveryController implements BeforeApplicationShutdown {
         botId,
         query.threadId,
         new Request(new URL(req.url ?? '/', 'http://orchestrator.internal')),
+        query.view ?? 'full',
       );
       res.statusCode = hydrated.status;
       hydrated.headers.forEach((value, name) => res.setHeader(name, value));

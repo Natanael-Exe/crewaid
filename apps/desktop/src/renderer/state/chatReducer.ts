@@ -415,8 +415,10 @@ export type ChatAction =
   | { type: 'group/removed'; groupId: string }
   /** The transcript on screen changed; that bot's messages are read. */
   | { type: 'selection/changed'; botId: string | null }
-  /** The server's count after a read or unread mark. */
-  | { type: 'unread/set'; botId: string; count: number }
+  /** The server's count (and stored read mark) after a read or unread mark. */
+  | { type: 'unread/set'; botId: string; count: number; lastReadAt?: Date | undefined }
+  /** Updates the bot's stored read cursor once `markBotRead` settles on the server. */
+  | { type: 'thread/read'; botId: string; lastReadAt: Date }
   /**
    * The socket came back. Any `*.changed` frame sent while it was down
    * is lost, so every Work view refetches rather than trusting it saw them all.
@@ -669,7 +671,29 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           };
 
     case 'unread/set':
-      return { ...state, unreadByBot: { ...state.unreadByBot, [action.botId]: action.count } };
+      return {
+        ...state,
+        unreadByBot: { ...state.unreadByBot, [action.botId]: action.count },
+        ...(action.lastReadAt === undefined
+          ? {}
+          : {
+              bots: state.bots.map((bot) =>
+                bot.id === action.botId && bot.thread !== null
+                  ? { ...bot, thread: { ...bot.thread, lastReadAt: action.lastReadAt! } }
+                  : bot,
+              ),
+            }),
+      };
+
+    case 'thread/read':
+      return {
+        ...state,
+        bots: state.bots.map((bot) =>
+          bot.id === action.botId && bot.thread !== null
+            ? { ...bot, thread: { ...bot.thread, lastReadAt: action.lastReadAt } }
+            : bot,
+        ),
+      };
 
     case 'work/resync':
       return bumpWork(state, ALL_WORK_KINDS);

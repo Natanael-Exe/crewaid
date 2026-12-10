@@ -32,6 +32,7 @@ export * from './github-git.js';
 export * from './speakable.js';
 export * from './model-control-tags.js';
 export * from './public-speech.js';
+export * from './run-display.js';
 export * from './telegram.js';
 
 export * from './templates.js';

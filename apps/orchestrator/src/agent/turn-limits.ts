@@ -296,6 +296,20 @@ export function wrapUpCopy(stepsDone: number, maxSteps: number): string {
  * limit stop and a second wording would be a second answer to why the last
  * run ended.
  */
+/**
+ * D-259: the one instruction of the run that closes a request which stopped
+ * for good without a reply — continuations refused or used up. The person gets
+ * the bot's own account of what got done and what is left, in place of the
+ * steps they never see, and it becomes the request's reply. The run that
+ * carries it has no tools and one step, so it can only answer.
+ */
+export function noReplySummaryInstruction(): string {
+  return (
+    'Your work on this request has stopped. In 1–3 short lines tell the person what got ' +
+    'done and what is left. Do not call tools.'
+  );
+}
+
 export function continuationInstruction(stop: TurnLimitStop): string {
   return (
     `Your previous turn was cut short. ${turnLimitSentence(stop)} ` +

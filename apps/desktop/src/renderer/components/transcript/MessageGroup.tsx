@@ -17,6 +17,7 @@ import { partField, renderPart, type PartRenderContext } from '../PartRenderer';
 // Part renderers self-register at import time; load them beside the sole caller.
 import '../ReasoningPart';
 import '../tools/ToolCallPart';
+import './WorkReceipt';
 import {
   Aside,
   Bubble,
@@ -191,8 +192,7 @@ export function MessageGroup({
   }
   if (msg.author === 'SYSTEM') {
     const receiptPart = msg.parts.find((p) => p.type === 'delivery-receipts');
-    const receipts =
-      receiptPart === undefined ? undefined : partField(receiptPart, 'receipts');
+    const receipts = receiptPart === undefined ? undefined : partField(receiptPart, 'receipts');
     if (Array.isArray(receipts) && receipts.length > 0) {
       return <DeliveryReceiptsRow receipts={receipts as readonly DeliveryReceiptEntry[]} />;
     }
@@ -299,9 +299,7 @@ export function MessageGroup({
                 className="-ms-1.5 h-6 min-h-0 gap-1 rounded-full px-2 text-caption font-medium text-muted hover:text-foreground"
               >
                 <span>
-                  {peerExpanded
-                    ? t('transcript.peer.hideFull')
-                    : t('transcript.peer.showFull')}
+                  {peerExpanded ? t('transcript.peer.hideFull') : t('transcript.peer.showFull')}
                 </span>
                 {peerExpanded ? (
                   <IconChevronUp aria-hidden className="size-3.5" stroke={1.8} />
