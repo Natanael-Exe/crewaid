@@ -169,15 +169,20 @@ export function holdPastParkedCall(messages: readonly ModelMessage[]): {
   return { kept, held };
 }
 
-/** First-win hooks that refuse tools on the closing call after a stall block. */
-export function buildStallCloseMiddleware(state: RunExecutionState): ChatMiddleware {
+/**
+ * First-win hooks that refuse tools on the closing call after a stall block,
+ * and on every call of a request's closing summary run (D-259, `closing`).
+ */
+export function buildStallCloseMiddleware(
+  state: RunExecutionState,
+  closing: boolean,
+): ChatMiddleware {
+  const refusing = () => closing || state.stall !== undefined;
   return {
     name: 'crewaid-stall-close',
-    onConfig: () => (state.stall === undefined ? undefined : { tools: [] }),
+    onConfig: () => (refusing() ? { tools: [] } : undefined),
     onBeforeToolCall: () =>
-      state.stall === undefined
-        ? undefined
-        : { type: 'skip', result: 'STALL_STOPPED: no action was dispatched.' },
+      refusing() ? { type: 'skip', result: 'STALL_STOPPED: no action was dispatched.' } : undefined,
   };
 }
 

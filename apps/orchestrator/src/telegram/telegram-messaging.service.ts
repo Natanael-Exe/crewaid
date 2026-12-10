@@ -1014,7 +1014,7 @@ const STEP_SKIP_BATCHES = 50;
  * it; nothing of a step. A run with no stored decision is sent whole, as
  * before D-259, so a run closed by a path that does not decide is never lost.
  */
-function telegramShows(message: {
+export function telegramShows(message: {
   readonly id: string;
   readonly runId: string | null;
   readonly run: {

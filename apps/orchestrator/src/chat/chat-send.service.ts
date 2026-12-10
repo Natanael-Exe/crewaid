@@ -642,7 +642,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     bot: TurnBot,
     threadId: string,
-    trigger: StoredTrigger & { readonly continuation?: string },
+    trigger: StoredTrigger & { readonly continuation?: string; readonly closing?: true },
   ): Promise<{ readonly settled: Promise<void> } | null> {
     const logger = this.logger.child({
       botId: bot.id,
@@ -674,6 +674,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       chainId: trigger.chainId,
       hopCount: trigger.hopCount,
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
+      ...(trigger.closing === true ? { closing: true } : {}),
     });
     return { settled };
   }

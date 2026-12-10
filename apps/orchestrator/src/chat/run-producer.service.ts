@@ -179,6 +179,8 @@ export class RunProducerService {
       ...(trigger.resume === undefined ? {} : { resume: trigger.resume }),
       ...(trigger.parentRunId === undefined ? {} : { parentRunId: trigger.parentRunId }),
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
+      // D-259: the closing summary answers in one step and can call nothing.
+      ...(trigger.closing === true ? { closing: true, maxSteps: 1 } : {}),
       language: assembled.language,
       bindDelegatedUsage: assembled.bindDelegatedUsage,
       readPlan: assembled.readPlan,

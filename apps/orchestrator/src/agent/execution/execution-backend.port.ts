@@ -72,6 +72,11 @@ export type ExecutionRequest = {
    * shares — the instruction belongs to this run, not to what was asked.
    */
   readonly continuation?: string;
+  /**
+   * D-259: this run closes a request that stopped without a reply. Every tool
+   * is refused from its first call, so the model can only write the summary.
+   */
+  readonly closing?: true;
   readonly maxSteps?: number;
   /** the account's language, which a failed run's sentence is worded in. */
   readonly language?: Locale | null;

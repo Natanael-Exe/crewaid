@@ -21,7 +21,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModelMessage } from '@tanstack/ai';
 import { toTranscriptRow } from '../src/agent/persistence/transcript.js';
 import type { INestApplication } from '@nestjs/common';
-import { CrewaidMessageMetadataSchema, RUN_DISPLAY_RULE } from '@crewaid/shared';
+import {
+  CrewaidMessageMetadataSchema,
+  ListBotsResponseSchema,
+  RUN_DISPLAY_RULE,
+} from '@crewaid/shared';
+import { findRequestReply } from '../src/agent/persistence/request-reply.js';
+import { recordRunDisplay } from '../src/agent/persistence/run-display-decision.js';
+import { telegramShows } from '../src/telegram/telegram-messaging.service.js';
 import { createPrismaMessageStore } from '../src/agent/persistence/prisma-message-store.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
@@ -548,6 +555,58 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-08 operator hydrate (real app, real db)',
       expect(second.messages.map((message) => message.id)).toEqual([
         middle.trigger,
         `r_${middle.runId}`,
+      ]);
+    });
+
+    it("the summary is the request's reply and counts once", async () => {
+      const t = await thread();
+      // The ceiling cut the work mid-step: the run's last text sits beside a tool call.
+      const stopped = await request(t, (runId) => [...working(runId, 1), ...working(runId, 2)]);
+      // The closing run wrote only the summary: text, no tool calls.
+      const summary = await request(
+        t,
+        (runId) => [{ id: `s_${runId}`, role: 'assistant', content: 'Sent 28 of 100. 72 left.' }],
+        { trigger: stopped.trigger },
+      );
+      const scope = { userId: owner.userId, botId: t.bot.id, threadId: t.threadId };
+      await prisma.$transaction(async (tx) => {
+        await recordRunDisplay(tx, { ...scope, runId: stopped.runId }, 'completed');
+        await recordRunDisplay(tx, { ...scope, runId: summary.runId }, 'completed');
+      });
+      const reply = `s_${summary.runId}`;
+
+      expect(await findRequestReply(prisma, scope, stopped.trigger)).toEqual({
+        id: reply,
+        content: 'Sent 28 of 100. 72 left.',
+      });
+
+      const bots = await fetch(`${base}/bots`, { headers: owner.headers });
+      expect(bots.status).toBe(200);
+      const listed = ListBotsResponseSchema.parse(await bots.json());
+      expect(listed.find((bot) => bot.id === t.bot.id)?.unreadCount).toBe(1);
+
+      const body = await slim(t.bot.id, t.threadId);
+      expect(body.messages.map((message) => message.id)).toEqual([stopped.trigger, reply]);
+      expect(body.receipts).toHaveLength(1);
+      expect([...body.receipts[0]!.runIds].sort()).toEqual([stopped.runId, summary.runId].sort());
+
+      const rows = await prisma.message.findMany({
+        where: { conversationId: t.threadId, author: 'BOT' },
+        select: {
+          id: true,
+          runId: true,
+          run: {
+            select: {
+              displayRule: true,
+              replyMessageId: true,
+              askMessageIds: true,
+              outputMessageIds: true,
+            },
+          },
+        },
+      });
+      expect(rows.filter((row) => telegramShows(row) !== 'none').map((row) => row.id)).toEqual([
+        reply,
       ]);
     });
 

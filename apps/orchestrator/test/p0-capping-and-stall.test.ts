@@ -5,6 +5,8 @@ import { capToolOutput, MODEL_RESULT_MAX_BYTES } from '../src/agent/tool-result-
 import { projectToolHistory } from '../src/agent/execution/tool-history-projection.js';
 import { scanForStall, STALL_TOOL_FAILURE_BLOCK } from '../src/agent/execution/stall-guard.js';
 import { BuiltInCodingRunner } from '../src/agent/execution/builtin-coding-runner.js';
+import { buildStallCloseMiddleware } from '../src/agent/execution/run-lifecycle-middleware.js';
+import type { RunExecutionState } from '../src/agent/execution/run-execution-state.js';
 
 describe('P0 Commit 6: output capping completeness and stall-guard failure detection', () => {
   describe('capToolOutput on content arrays', () => {
@@ -15,7 +17,8 @@ describe('P0 Commit 6: output capping completeness and stall-guard failure detec
       }));
       const capped = capToolOutput({ type: 'content', value: textItems }, 5_000);
       expect(capped.type).toBe('content');
-      const items = (capped as { type: 'content'; value: Array<{ type: string; text?: string }> }).value;
+      const items = (capped as { type: 'content'; value: Array<{ type: string; text?: string }> })
+        .value;
       const totalBytes = items.reduce(
         (sum, item) => sum + Buffer.byteLength(item.text ?? '', 'utf8'),
         0,
@@ -239,6 +242,19 @@ describe('P0 Commit 6: output capping completeness and stall-guard failure detec
           why: 'same-tool-failures',
         });
       }
+    });
+  });
+
+  describe('D-259: the closing summary run', () => {
+    it('the closing run refuses tools from its first call', async () => {
+      const state = { stall: undefined } as unknown as RunExecutionState;
+      const closing = buildStallCloseMiddleware(state, true);
+      expect(closing.onConfig?.({} as never, {} as never)).toEqual({ tools: [] });
+      expect(await closing.onBeforeToolCall?.({} as never, {} as never)).toEqual(
+        expect.objectContaining({ type: 'skip' }),
+      );
+      const working = buildStallCloseMiddleware(state, false);
+      expect(working.onConfig?.({} as never, {} as never)).toBeUndefined();
     });
   });
 });

@@ -356,7 +356,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           middleware: [
             persistenceCommit,
             // Must precede policy so closing-call tools are refused before approval or transform.
-            buildStallCloseMiddleware(state),
+            buildStallCloseMiddleware(state, request.closing === true),
             tanstackPolicy({
               botId: request.botId,
               tools: request.tools,
