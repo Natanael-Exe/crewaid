@@ -1,83 +1,86 @@
 /**
- * This oracle owns that a bot's words stay in the transcript, and how a
+ * This oracle owns which of a bot's words are its messages, and how a
  * thread's messages fold into transcript rows. It is checked on the
  * rows that `toTranscript` and the projector `ChatThread` keeps
  * (`createTranscriptProjection(botId)`) return, and owns both in
  * `src/renderer/chat/uiMessage.ts`.
  *
  * ```ts
- * toTranscript([you, bot('Checking.', call)], botId, true)
- *   // → 'Checking.' shown, though the step that wrote it went on to a tool
  * toTranscript([you, bot('Checking.', call), result, bot('Done.')], botId, false)
- *   // → 'Checking.' and 'Done.' both shown
- * createTranscriptProjection(botId)(messages, generating, approvals, streamingTrigger) // → the rows a fresh projection returns
+ *   // → 'Done.' is the reply; 'Checking.' waits in the request's receipt
+ * toTranscript([you, bot('Checking.', call)], botId, true)
+ *   // → no bubble: nothing a run writes while it works is its reply yet
+ * createTranscriptProjection(botId)(messages, generating, approvals, { streamingTrigger })
+ *   // → the rows a fresh projection returns
  * ```
  *
  * A request is everything from a trigger (a person's message, a peer bot's
  * message, or a hidden `[System Event]` wakeup) to the next one; a limit
  * continuation adds no row, so it stays in the request it continues, and a
  * notice (a SYSTEM row, which the server sends as `role: 'assistant'`)
- * starts none.
+ * starts none. Each request here is one run.
  *
- * What a bot says stays: for every thread, at every point while it streams
- * and after, all of a bot step's text is shown as its message. It used to be
- * folded away once its step called a tool, unless nothing followed it: but
- * no one can tell that text from a reply until the call arrives, so the
- * chat took back messages a person had already read. Decision by Natanael
- * Exe (GitHub Natanael-Exe), 2026-12-09: hide only thinking and tool use,
- * never a message. Decision by the same, 2026-12-08: a wakeup starts a
- * request of its own, and Crewaid's notices are neither the bot speaking nor
- * a new request; today's server marks each bot row with the message that
- * started its request, and the desktop starts a request where that changes.
- * Exactly once: every message except `[System Event]` wakeups and retired
- * continuation and budget notices appears exactly once, in thread order: as
- * its own row, as a tool result in the row of the step that called it, or as
- * reasoning in the row of the bot step right after it in its request; the
- * hidden ones never appear, and nothing else is hidden (`groups`: "Suppress
- * stored rows as well as live ones, without hiding ordinary text").
- * Reused matches fresh: for every sequence of renders, the reused projector
- * returns what a fresh projection of the same messages returns, on any day
- * and in any language. Unchanged rows are kept: a row a fresh projection
- * draws as it did one render earlier comes back as the same object, and a
- * row with no timestamp shows when the projector first saw it. Only the
- * current step is live: while the bot is generating, the last row is live
- * exactly when it is a step or reasoning of the request still streaming;
- * `live` is what the transcript's writing indicator, its working status and
- * a call's progress line read. No throw: for every thread the server can
- * send, projecting returns.
+ * What a bot ends a request with is its reply (D-259): once a run is no
+ * longer being read, the reply of a run that finished on its own (its last
+ * step calls no tool) is the last of its steps with visible text, and that
+ * text alone is a message; every other step's text is held by the request's
+ * receipt, and a run still being read has no reply yet. A bubble the person
+ * has seen is never taken back. Exactly once: every message except
+ * `[System Event]` wakeups and retired continuation and budget notices
+ * appears exactly once, in thread order: as its own row, as a tool result in
+ * the row of the step that called it, as reasoning in the row of the bot
+ * step right after it in its request, or, for a step and what folds into it,
+ * in its request's receipt, which stands where the request's first step
+ * would; the hidden ones never appear. Reused matches fresh: for every
+ * sequence of renders, the reused projector returns what a fresh projection
+ * of the same messages returns, on any day and in any language. Unchanged
+ * rows are kept: a row a fresh projection draws as it did one render earlier
+ * comes back as the same object, and a row with no timestamp shows when the
+ * projector first saw it. Only the current step is live: while the bot is
+ * generating, the step streaming now (the last row, when it is a step of the
+ * request still streaming) is live inside that request's receipt, which is
+ * marked live; reasoning streaming last is a live row of its own; `live` is
+ * what the working status and a call's progress line read. No throw: for
+ * every thread the server can send, projecting returns.
  *
  * A history is a thread of requests, each a trigger and labelled steps: bot
  * steps (text of a known visible length, none, or no content field, padded or behind a
  * reasoning tag, with up to two tool calls whose results arrive at once, at
  * the end, or never), notices, and reasoning. The model reads those labels
  * and never runs the production classifiers (`projectPublicSpeech`,
- * `isHiddenOperatorMessage`). The driver builds the messages the way the
- * server sends them and projects them; it also replays the thread as it
- * streams, half of each bot step's text first, through one reused projector
- * beside a fresh one.
+ * `isHiddenOperatorMessage`, `decideRunDisplay`). The driver builds the
+ * messages the way the server sends them and projects them; it also replays
+ * the thread as it streams, half of each bot step's text first, through one
+ * reused projector beside a fresh one.
  *
  * A history also says which server sends it. Today's server leaves wakeup
  * rows, retired notices and reasoning out of history, live frames and run
  * snapshots (`prisma-message-store`, `turn-event.bus`,
  * `tanstack-execution-backend`), and names on each row a run wrote the
  * message that started its request (`triggerId`); a streamed step has no
- * metadata, so the desktop gives it the trigger its run announced
- * (`crewaid.run.trigger`). An older server sends all three hidden kinds and
- * no trigger, and the desktop updates itself ahead of a self-hosted server.
+ * metadata, so the desktop gives it the trigger and the run its run
+ * announced. An older server sends all three hidden kinds and no trigger,
+ * and the desktop updates itself ahead of a self-hosted server.
  *
- * Limits. Every streamed step of today's server is taken to arrive after its
- * run's trigger event, which the server sends right after the run starts;
- * how the client stamps it is `crewaidChat`'s own test. Until the run being
- * read names its trigger (queued, or just started) the desktop takes the
- * last request it can see as the one streaming; histories leave it unnamed
- * only where the desktop sees that request start, so a wakeup's run in that
- * moment is not checked. A row with no
- * timestamp keeps the time it was first seen, so reused and fresh renders
- * are compared without those rows' times. A bot step's text is one string.
- * Visible text is plain numbered words, with a reasoning tag only in front:
- * what counts as visible is the public-speech oracle's. Tool call ids are
- * unique, approvals' bindings are never read, and how reasoning renders is
- * the renderer's.
+ * Limits. No history carries the server's stored decision
+ * (`metadata.crewaid.display`) or a run's ending: every run that is not
+ * being read is taken as finished, which is what the desktop assumes when
+ * neither is known; how each wins is `uiMessage.test.ts`'s. A step an older
+ * server streams with no metadata names no run, so it is decided with the
+ * other such steps of its request. Every streamed step of today's server is
+ * taken to arrive after its run's trigger event, which the server sends
+ * right after the run starts; how the client stamps it is `crewaidChat`'s
+ * own test. Until the run being read names its trigger (queued, or just
+ * started) the desktop takes the last request it can see as the one
+ * streaming; histories leave it unnamed only where the desktop sees that
+ * request start, so a wakeup's run in that moment is not checked. A row with
+ * no timestamp keeps the time it was first seen, so reused and fresh renders
+ * are compared without those rows' times, nor those of a receipt holding
+ * one. A bot step's text is one string. Visible text is plain numbered
+ * words, with a reasoning tag only in front: what counts as visible is the
+ * public-speech oracle's. Tool call ids are unique, tool names are neither
+ * output cards nor failures, approvals' bindings are never read, and how
+ * reasoning and receipts render is the renderer's.
  */
 import fc from 'fast-check';
 import {
@@ -91,6 +94,7 @@ import {
 import type { Message } from '@ag-ui/core';
 import { vi } from 'vitest';
 import { createTranscriptProjection, toTranscript } from '../src/renderer/chat/uiMessage';
+import { workReceiptOf } from '../src/renderer/state/transcriptRows';
 import * as i18n from '../src/renderer/i18n/i18n';
 import type { PendingApproval } from '../src/renderer/state/chatReducer';
 
@@ -99,7 +103,7 @@ const PEER = 'clx2b3c4d5e6f7g8h9i0j1k2';
 const T0 = Date.parse('2026-12-08T10:00:00.000Z');
 
 const LAW = {
-  said: 'What a bot says stays',
+  reply: 'What a bot ends a request with is its reply',
   once: 'Exactly once',
   reused: 'Reused matches fresh',
   kept: 'Unchanged rows are kept',
@@ -261,6 +265,7 @@ interface Entry {
   readonly notice: NoticeKind | null;
 }
 interface Plan {
+  readonly server: Server;
   readonly entries: readonly Entry[];
   readonly requests: readonly Request[];
   /** Per request, the trigger its run announces as it starts; none from an older server. */
@@ -332,7 +337,7 @@ function meta(author: string, at: number, extra: Record<string, unknown> = {}) {
     crewaid: {
       author,
       fromBotId: author === 'BOT' ? SELF : null,
-      runId: 'run',
+      runId: null,
       sequence: 0,
       stopReason: null,
       taskId: null,
@@ -345,6 +350,8 @@ function meta(author: string, at: number, extra: Record<string, unknown> = {}) {
     },
   };
 }
+/** Each request is one run. */
+const runOf = (request: number) => `run-${request}`;
 /** What the desktop reads off a step that came with no metadata (`crewaidMetadataIn`). */
 const STREAMED_STAMP = {
   author: 'BOT',
@@ -490,13 +497,13 @@ function resolve(history: History): Plan {
       }
       const calls = Array.from({ length: step.calls }, (_, i) => `${id}c${i}`);
       const content = textOf(step, id);
-      const marked = tag(triggerOf(r));
+      const marked = { ...tag(triggerOf(r)), runId: runOf(r) };
       const metadata =
         step.odd === 'noMeta'
           ? older
             ? {}
             : // A streamed step comes with no metadata; the desktop gives it
-              // the trigger its run announced, and nothing else.
+              // the trigger and the run its run announced, and nothing else.
               { metadata: { crewaid: { ...STREAMED_STAMP, ...marked } } }
           : step.odd === 'noStamp'
             ? { metadata: { crewaid: meta('BOT', at, marked).crewaid } }
@@ -554,6 +561,7 @@ function resolve(history: History): Plan {
     ...(i % 3 === 0 ? {} : { answered: i % 3 === 1 ? 'approved' : 'declined' }),
   }));
   const plan = {
+    server: history.server,
     entries,
     requests,
     runTriggers: requests.map((request, r) =>
@@ -574,17 +582,16 @@ function resolve(history: History): Plan {
 
 // ── The model ────────────────────────────────────────────────────────────────
 
-interface ShownExpectation {
-  readonly id: string;
-  readonly content: string;
-  /** `unseen`: the text has nothing visible, so it may be shown or absent. */
-  readonly want: 'speech' | 'unseen';
-}
 interface Expected {
   readonly rows: ReadonlyArray<{ readonly id: string; readonly folded: readonly string[] }>;
-  readonly shown: readonly ShownExpectation[];
-  /** The one row that is live: the last, while it is a step or reasoning of the request still streaming. */
-  readonly live: string | null;
+  /** The replies, in thread order: the only steps whose text is a message. */
+  readonly replies: ReadonlyArray<{ readonly id: string; readonly speech: readonly string[] }>;
+  /** Reasoning streaming last: the one row that is live. */
+  readonly liveRow: string | null;
+  /** The step streaming now, live inside its request's receipt. */
+  readonly liveStep: string | null;
+  /** The receipt of the request still streaming, which is marked live. */
+  readonly liveReceipt: string | null;
 }
 
 /** A request's bot steps in thread order, and which of them say something a person sees. */
@@ -593,16 +600,44 @@ function botsOf(plan: Pick<Plan, 'entries'>, request: number) {
   return { bots, speaking: bots.filter((entry) => entry.visible > 0) };
 }
 
+/** The request the desktop files a step under: the trigger it names, else the one it follows. */
+function keyOf(plan: Pick<Plan, 'entries' | 'server'>, request: number): string {
+  const trigger = plan.entries.find(
+    (entry) => entry.role === 'trigger' && entry.request === request,
+  );
+  if (trigger !== undefined) return trigger.id;
+  return plan.server === 'older' ? 'request-0' : 'before-page';
+}
+
 /**
- * Rows follow Exactly once: hidden and unsent messages are skipped, a result joins the
- * row of the step that called it wherever it arrives, and reasoning waits
- * for the next bot step of its own request; any other visible message, or a
- * new request, leaves the waiting reasoning as rows of its own.
- *
- * What is shown follows What a bot says stays: every bot step's text, as
- * speech.
+ * Which steps are replies. The request still streaming has none; every other
+ * run is taken as finished, so its reply is its last step with visible text,
+ * unless its last step calls a tool. A step an older server streams with no
+ * metadata names no run: it is decided with the others of its request that
+ * name none.
  */
-function model(plan: Plan): Expected {
+function repliesOf(
+  plan: Pick<Plan, 'entries' | 'server' | 'requests' | 'generating'>,
+): Set<string> {
+  const streaming = plan.generating ? plan.requests.length - 1 : -1;
+  const runs = new Map<string, Entry[]>();
+  for (const entry of plan.entries) {
+    if (entry.role !== 'bot' || entry.request === streaming) continue;
+    const named = !(plan.server === 'older' && entry.step?.odd === 'noMeta');
+    const key = `${entry.request}:${named ? 'run' : 'none'}`;
+    runs.set(key, [...(runs.get(key) ?? []), entry]);
+  }
+  const replies = new Set<string>();
+  for (const steps of runs.values()) {
+    if ((steps.at(-1)?.calls.length ?? 1) > 0) continue;
+    const reply = steps.findLast((entry) => entry.visible > 0);
+    if (reply !== undefined) replies.add(reply.id);
+  }
+  return replies;
+}
+
+/** Pre-receipt rows: hidden and unsent skipped, tool results and reasoning folded into their steps. */
+function preReceiptRows(entries: readonly Entry[]): Array<{ id: string; folded: string[] }> {
   const rows: Array<{ id: string; folded: string[] }> = [];
   const rowOfCall = new Map<string, { id: string; folded: string[] }>();
   let waiting: string[] = [];
@@ -611,7 +646,7 @@ function model(plan: Plan): Expected {
     for (const id of waiting) rows.push({ id, folded: [] });
     waiting = [];
   };
-  for (const entry of plan.entries) {
+  for (const entry of entries) {
     if (entry.role === 'result') {
       const owner = entry.answers === null ? undefined : rowOfCall.get(entry.answers.call);
       if (owner !== undefined) owner.folded.push(entry.id);
@@ -639,27 +674,55 @@ function model(plan: Plan): Expected {
     rows.push({ id: entry.id, folded: [] });
   }
   flush();
+  return rows;
+}
 
-  const shown = plan.entries.flatMap((entry): ShownExpectation[] =>
-    entry.role === 'bot'
-      ? [
-          {
-            id: entry.id,
-            content: entry.content,
-            want: entry.visible === 0 ? 'unseen' : 'speech',
-          },
-        ]
-      : [],
-  );
-  const lastRow = plan.entries.find((entry) => entry.id === rows.at(-1)?.id);
+/**
+ * Rows follow Exactly once: hidden and unsent messages are skipped, a result joins the
+ * row of the step that called it wherever it arrives, and reasoning waits
+ * for the next bot step of its own request; any other visible message, or a
+ * new request, leaves the waiting reasoning as rows of its own. Then every
+ * step that is not a reply moves, with what folded into it, into its
+ * request's receipt, which takes the place of the request's first such step.
+ */
+function model(plan: Plan): Expected {
+  const rows = preReceiptRows(plan.entries);
+
+  const entryOf = new Map(plan.entries.map((entry) => [entry.id, entry]));
+  const replies = repliesOf(plan);
+  const withReceipts: Array<{ id: string; folded: string[] }> = [];
+  const receipts = new Map<string, { id: string; folded: string[] }>();
+  for (const row of rows) {
+    const entry = entryOf.get(row.id);
+    if (entry?.role !== 'bot' || replies.has(entry.id)) {
+      withReceipts.push(row);
+      continue;
+    }
+    const key = keyOf(plan, entry.request);
+    let receipt = receipts.get(key);
+    if (receipt === undefined) {
+      receipt = { id: `receipt:${key}`, folded: [] };
+      receipts.set(key, receipt);
+      withReceipts.push(receipt);
+    }
+    receipt.folded.push(row.id, ...row.folded);
+  }
+
+  const last = plan.requests.length - 1;
+  const lastRow = entryOf.get(rows.at(-1)?.id ?? '');
   const live =
-    plan.generating &&
-    lastRow !== undefined &&
-    (lastRow.role === 'bot' || lastRow.role === 'reasoning') &&
-    lastRow.request === plan.requests.length - 1
-      ? lastRow.id
-      : null;
-  return { rows, shown, live };
+    plan.generating && lastRow !== undefined && lastRow.request === last ? lastRow : undefined;
+  const streamingSteps =
+    plan.generating && plan.entries.some((entry) => entry.role === 'bot' && entry.request === last);
+  return {
+    rows: withReceipts,
+    replies: plan.entries.flatMap((entry) =>
+      replies.has(entry.id) ? [{ id: entry.id, speech: [entry.content] }] : [],
+    ),
+    liveRow: live?.role === 'reasoning' ? live.id : null,
+    liveStep: live?.role === 'bot' ? live.id : null,
+    liveReceipt: streamingSteps ? `receipt:${keyOf(plan, last)}` : null,
+  };
 }
 
 // ── Reach: the states the laws turn on, read from the plan ──────────────────
@@ -670,11 +733,15 @@ const STATE = {
   replyThenNotice: 'reply, then a notice',
   replyThenTopic: 'reply, then a new topic',
   replyThenWakeup: 'reply, then a wakeup run speaks',
-  saysMore: 'a message beside a tool call, then speech',
-  streaming: 'reply still streaming',
+  stepThenReply: 'a step’s text beside a tool call, then the reply',
+  replyBesideCall: 'a reply beside a tool call, then a step with nothing to say',
+  quietLast: 'a reply, then a last step with nothing visible',
+  cut: 'a request that ends on a tool call',
+  streaming: 'a request still streaming says something',
   wakeupSent: 'a wakeup row an older server sends',
-  padded: 'padded text',
-  tagged: 'text behind a reasoning tag',
+  padded: 'a padded reply',
+  tagged: 'a reply behind a reasoning tag',
+  receiptStampless: 'a receipt whose rows have no timestamp',
   reasoningFolds: 'reasoning folds into its step',
   reasoningAlone: 'reasoning with no step after it',
   reasoningNotice: 'reasoning before a notice',
@@ -703,33 +770,38 @@ function statesOf(plan: Omit<Plan, 'states'>, history: History): string[] {
   const states = new Set<string>();
   const { entries, requests } = plan;
   const visibleNotice = (entry: Entry | undefined) => entry?.role === 'notice' && !entry.hidden;
+  const replies = repliesOf(plan);
   requests.forEach((request, r) => {
     const { bots, speaking } = botsOf(plan, r);
-    const streaming = plan.generating && r === requests.length - 1;
-    const following = requests[r + 1];
-    const nextSpeaks = botsOf(plan, r + 1).speaking.length > 0;
-    for (const bot of bots) {
-      if (bot.calls.length === 0 || bot.visible === 0) continue;
-      if (bot.step?.pad === true) states.add(STATE.padded);
-      if (bot.step?.tagged === true) states.add(STATE.tagged);
-      if (speaking.some((other) => bots.indexOf(other) > bots.indexOf(bot))) {
-        states.add(STATE.saysMore);
-        continue;
-      }
-      if (streaming) {
-        states.add(STATE.streaming);
-        continue;
-      }
-      const after = entries.slice(entries.indexOf(bot) + 1).filter((e) => e.request === r);
-      if (after.some((e) => visibleNotice(e) && e.notice !== 'newTopic'))
-        states.add(STATE.replyThenNotice);
-      if (after.some((e) => e.notice === 'newTopic')) states.add(STATE.replyThenTopic);
-      if (following === undefined) continue;
-      if (['you', 'youParts', 'youNearMiss'].includes(following.trigger))
-        states.add(STATE.replyThenYou);
-      if (['peer', 'peerSystemEvent'].includes(following.trigger)) states.add(STATE.replyThenPeer);
-      if (HIDDEN_TRIGGERS.has(following.trigger) && nextSpeaks) states.add(STATE.replyThenWakeup);
+    if (plan.generating && r === requests.length - 1) {
+      if (speaking.length > 0) states.add(STATE.streaming);
+      return;
     }
+    if (speaking.length > 0 && (bots.at(-1)?.calls.length ?? 0) > 0) states.add(STATE.cut);
+    const reply = bots.find((bot) => replies.has(bot.id));
+    if (reply === undefined) return;
+    if (reply.step?.pad === true) states.add(STATE.padded);
+    if (reply.step?.tagged === true) states.add(STATE.tagged);
+    if (reply.calls.length > 0) states.add(STATE.replyBesideCall);
+    if (bots.at(-1) !== reply) states.add(STATE.quietLast);
+    if (speaking.some((bot) => bot.calls.length > 0 && bots.indexOf(bot) < bots.indexOf(reply)))
+      states.add(STATE.stepThenReply);
+    const following = requests[r + 1];
+    const after = entries.slice(entries.indexOf(reply) + 1).filter((e) => e.request === r);
+    if (after.some((e) => visibleNotice(e) && e.notice !== 'newTopic'))
+      states.add(STATE.replyThenNotice);
+    if (after.some((e) => e.notice === 'newTopic')) states.add(STATE.replyThenTopic);
+    if (following === undefined) return;
+    if (['you', 'youParts', 'youNearMiss'].includes(following.trigger))
+      states.add(STATE.replyThenYou);
+    if (['peer', 'peerSystemEvent'].includes(following.trigger)) states.add(STATE.replyThenPeer);
+    if (HIDDEN_TRIGGERS.has(following.trigger) && botsOf(plan, r + 1).speaking.length > 0)
+      states.add(STATE.replyThenWakeup);
+  });
+  requests.forEach((_, r) => {
+    const { bots } = botsOf(plan, r);
+    if (bots.some((bot) => !replies.has(bot.id)) && bots.every((bot) => !bot.stamped))
+      states.add(STATE.receiptStampless);
   });
   entries.forEach((entry, i) => {
     if (entry.role === 'reasoning' && entry.delivered) {
@@ -771,12 +843,15 @@ function statesOf(plan: Omit<Plan, 'states'>, history: History): string[] {
   });
   if (history.drop >= 0 && entries.length > 1) states.add(STATE.dropped);
   const shown = entries.filter((entry) => entry.delivered && !entry.hidden);
-  if (shown.slice(0, -1).some((entry) => !entry.stamped)) states.add(STATE.stamplessAgain);
+  // A row of its own with no timestamp, before the thread's last row.
+  const { rows } = model({ ...plan, states: [] });
+  const preRows = preReceiptRows(entries);
+  const stampless = new Set(entries.filter((entry) => !entry.stamped).map((entry) => entry.id));
+  if (rows.slice(0, -1).some((row) => stampless.has(row.id))) states.add(STATE.stamplessAgain);
   if (shown.length > 0 && history.relocale) states.add(STATE.relocale);
   if (shown.some((entry) => entry.stamped) && history.overnight) states.add(STATE.overnight);
   if (plan.generating) {
-    const { rows } = model({ ...plan, states: [] });
-    const last = entries.find((entry) => entry.id === rows.at(-1)?.id);
+    const last = entries.find((entry) => entry.id === preRows.at(-1)?.id);
     const current = last?.request === requests.length - 1;
     if (last?.role === 'bot' && current) states.add(STATE.liveStep);
     if (last?.role === 'reasoning' && current) states.add(STATE.liveReasoning);
@@ -838,18 +913,26 @@ const fromOlder = { server: 'older' } as const;
 const parked = () => req('you', bot('short', 1), bot('short', 1));
 
 const CONSTRUCTED: Readonly<Record<string, History>> = {
-  [STATE.replyThenYou]: thread(parked(), [req('you', bot('short'))]),
-  [STATE.replyThenPeer]: thread(parked(), [req('peer', bot('short'))]),
-  [STATE.replyThenNotice]: thread(req('you', bot('short', 1), bot('short', 1), notice('limit'))),
-  [STATE.replyThenTopic]: thread(req('you', bot('short', 1), bot('short', 1), notice('newTopic')), [
+  [STATE.replyThenYou]: thread(req('you', bot('short', 1), bot('short')), [
     req('you', bot('short')),
   ]),
-  [STATE.replyThenWakeup]: thread(parked(), [req('wakeup', bot('short'))]),
-  [STATE.saysMore]: thread(req('you', bot('short', 1), bot('short', 1), bot('short'))),
-  [STATE.streaming]: thread(parked(), [], { generating: true }),
+  [STATE.replyThenPeer]: thread(req('you', bot('short')), [req('peer', bot('short'))]),
+  [STATE.replyThenNotice]: thread(req('you', bot('short', 1), bot('short'), notice('limit'))),
+  [STATE.replyThenTopic]: thread(req('you', bot('short'), notice('newTopic')), [
+    req('you', bot('short')),
+  ]),
+  [STATE.replyThenWakeup]: thread(req('you', bot('short')), [req('wakeup', bot('short'))]),
+  [STATE.stepThenReply]: thread(req('you', bot('short', 1), bot('short', 1), bot('short'))),
+  [STATE.replyBesideCall]: thread(req('you', bot('short', 1), bot('none'))),
+  [STATE.quietLast]: thread(req('you', bot('short'), bot('hiddenOnly'))),
+  [STATE.cut]: thread(parked(), [req('you', bot('short'))]),
+  [STATE.streaming]: thread(req('you', bot('short', 1), bot('short')), [], { generating: true }),
   [STATE.wakeupSent]: thread(parked(), [req('wakeup', bot('short', 1), bot('short'))], fromOlder),
-  [STATE.padded]: thread(req('you', bot('short', 1, { pad: true }), bot('short'))),
-  [STATE.tagged]: thread(req('you', bot('short', 1, { tagged: true }), bot('short'))),
+  [STATE.padded]: thread(req('you', bot('short', 1), bot('short', 0, { pad: true }))),
+  [STATE.tagged]: thread(req('you', bot('short', 1), bot('short', 0, { tagged: true }))),
+  [STATE.receiptStampless]: thread(
+    req('you', bot('short', 1, { odd: 'noStamp' }), bot('short', 0, { odd: 'noStamp' })),
+  ),
   [STATE.reasoningFolds]: thread(req('you', thinking, bot('short')), [], fromOlder),
   [STATE.reasoningAlone]: thread(req('you', bot('short'), thinking), [], fromOlder),
   [STATE.reasoningNotice]: thread(
@@ -882,7 +965,9 @@ const CONSTRUCTED: Readonly<Record<string, History>> = {
   [STATE.badArgs]: thread(req('you', bot('short', 1, { odd: 'badArgs' }))),
   [STATE.noMeta]: thread(req('you', bot('short', 1, { odd: 'noMeta' })), [], fromOlder),
   [STATE.noStamp]: thread(req('you', bot('short', 1, { odd: 'noStamp' }))),
-  [STATE.stamplessAgain]: thread(req('you', bot('short', 0, { odd: 'noStamp' }), bot('short'))),
+  [STATE.stamplessAgain]: thread(req('you', bot('short', 0, { odd: 'noStamp' })), [
+    req('you', bot('short')),
+  ]),
   [STATE.relocale]: thread(req('you', bot('short')), [], { relocale: true }),
   [STATE.overnight]: thread(req('you', bot('short')), [], { overnight: true }),
   [STATE.liveStep]: thread(req('you', bot('short', 1)), [], { generating: true }),
@@ -920,9 +1005,9 @@ const histories = (
 });
 
 // Fixed histories: threads that pin one decision each, where a draw rarely lands.
-const SAID_FIXED = [
+const REPLY_FIXED = [
   {
-    name: 'a reply, then a step with nothing visible',
+    name: 'text beside a call, then a step with nothing visible',
     history: thread(req('you', bot('short'), bot('long', 1), bot('hiddenOnly'))),
   },
   {
@@ -930,11 +1015,11 @@ const SAID_FIXED = [
     history: thread(req('none', bot('long', 1), bot('short'))),
   },
   {
-    name: 'a reply with no tool call, then more from the bot',
+    name: 'steps with no tool call, then the reply',
     history: thread(req('you', bot('short'), bot('long'), bot('short'))),
   },
   {
-    name: 'a reply before your next message, still generating',
+    name: 'a cut request before your next message, still generating',
     history: thread(parked(), [req('you', bot('short'))], { generating: true }),
   },
   {
@@ -943,11 +1028,22 @@ const SAID_FIXED = [
   },
   {
     name: 'a reply before a wakeup whose run has streamed nothing yet',
-    history: thread(parked(), [req('wakeup')], { generating: true }),
+    history: thread(req('you', bot('short')), [req('wakeup')], { generating: true }),
   },
   {
     name: 'a reply before a wakeup an older server sends, still generating',
-    history: thread(parked(), [req('wakeup', bot('short'))], { generating: true, server: 'older' }),
+    history: thread(req('you', bot('short')), [req('wakeup', bot('short'))], {
+      generating: true,
+      server: 'older',
+    }),
+  },
+  {
+    name: 'an older server’s step that came with no metadata',
+    history: thread(
+      req('you', bot('short', 1), bot('short', 0, { odd: 'noMeta' })),
+      [req('you', bot('short'))],
+      fromOlder,
+    ),
   },
 ];
 const KEPT_FIXED = [
@@ -971,12 +1067,19 @@ const NO_THROW_FIXED = [
 // row's id, the messages folded into it, and the text shown as speech. The
 // replay records whole rows, reused beside fresh.
 
+interface StepView {
+  readonly id: string;
+  readonly live: boolean;
+}
 interface RowView {
   readonly id: string;
   readonly author: string;
   readonly folded: readonly string[];
   readonly speech: readonly string[];
   readonly live: boolean;
+  /** For a receipt: whether its request is still being read, and the steps it holds. */
+  readonly receiptLive?: boolean;
+  readonly steps?: readonly StepView[];
 }
 type Projected = ReturnType<typeof toTranscript>;
 function view(rows: Projected): RowView[] {
@@ -984,13 +1087,22 @@ function view(rows: Projected): RowView[] {
     row.parts
       .filter((part) => part.type === type)
       .map((part) => String((part as { text?: unknown }).text));
-  return rows.map((row) => ({
-    id: row.id,
-    author: row.author,
-    folded: row.foldedMessageIds ?? [],
-    speech: texts(row, 'text'),
-    live: row.live === true,
-  }));
+  return rows.map((row) => {
+    const receipt = workReceiptOf(row);
+    return {
+      id: row.id,
+      author: row.author,
+      folded: row.foldedMessageIds ?? [],
+      speech: texts(row, 'text'),
+      live: row.live === true,
+      ...(receipt === undefined
+        ? {}
+        : {
+            receiptLive: receipt.live,
+            steps: receipt.stepRows.map((step) => ({ id: step.id, live: step.live === true })),
+          }),
+    };
+  });
 }
 const data = (value: unknown): unknown => JSON.parse(JSON.stringify(value)) as unknown;
 /** What the history's server sends, in order. */
@@ -1002,7 +1114,11 @@ function observeRows(plan: Plan, observe: (checkpoint: string, value: unknown) =
   try {
     observe(
       'rows',
-      view(toTranscript(copies(plan), SELF, plan.generating, plan.runTriggers.at(-1))),
+      view(
+        toTranscript(copies(plan), SELF, plan.generating, {
+          streamingTrigger: plan.runTriggers.at(-1),
+        }),
+      ),
     );
   } catch (error) {
     observe('threw', thrown(error));
@@ -1022,7 +1138,9 @@ function observeArrivals(plan: Plan, observe: (checkpoint: string, value: unknow
         const streaming =
           request === undefined ? plan.runTriggers.at(-1) : plan.runTriggers[request];
         return view(
-          toTranscript(messages.slice(0, i + 1), SELF, more || plan.generating, streaming),
+          toTranscript(messages.slice(0, i + 1), SELF, more || plan.generating, {
+            streamingTrigger: streaming,
+          }),
         );
       }),
     );
@@ -1049,6 +1167,13 @@ interface Render {
     readonly kept: boolean;
     readonly at: number;
   }>;
+  /** Steps held inside receipts: their first-seen time carries over if they promote to a reply. */
+  readonly held: ReadonlyArray<{
+    readonly id: string;
+    readonly at: number;
+  }>;
+  /** Receipts holding a step with no timestamp: their times, and so their labels, come from when it was first seen. */
+  readonly firstSeen: readonly string[];
 }
 /** Renders begin an hour after the thread's first message, one second apart. */
 const CLOCK_START = T0 + 3_600_000;
@@ -1070,12 +1195,33 @@ function observeReplay(plan: Plan, observe: (checkpoint: string, value: unknown)
     const stampless = new Set(
       plan.entries.filter((entry) => !entry.stamped).map((entry) => entry.id),
     );
-    const timeless = (rows: unknown) =>
-      (data(rows) as Array<Record<string, unknown>>).map((row) => {
-        if (!stampless.has(String(row['id']))) return row;
-        const { createdAt: _at, timeLabel: _time, dateLabel: _date, ...rest } = row;
-        return rest;
+    const untimed = (row: Record<string, unknown>) => {
+      const { createdAt: _at, timeLabel: _time, dateLabel: _date, ...rest } = row;
+      return rest;
+    };
+    const firstSeen = (rows: Projected) =>
+      rows.flatMap((row) => {
+        const receipt = workReceiptOf(row);
+        return receipt?.stepRows.some((step) => stampless.has(step.id)) === true ? [row.id] : [];
       });
+    const timeless = (rows: Projected) => {
+      const seen = new Set(firstSeen(rows));
+      return (data(rows) as Array<Record<string, unknown>>).map((row) => {
+        const id = String(row['id']);
+        if (!id.startsWith('receipt:')) return stampless.has(id) ? untimed(row) : row;
+        // A receipt's steps keep their own times; it takes the first's when none has a timestamp.
+        const parts = (row['parts'] as Array<Record<string, unknown>>).map((part) => {
+          const steps = (part['stepRows'] ?? []) as Array<Record<string, unknown>>;
+          const held = steps.map((step) =>
+            stampless.has(String(step['id'])) ? untimed(step) : step,
+          );
+          if (!seen.has(id)) return { ...part, stepRows: held };
+          const { startedAt: _started, ...rest } = part;
+          return { ...rest, stepRows: held };
+        });
+        return seen.has(id) ? { ...untimed(row), parts } : { ...row, parts };
+      });
+    };
     // While a message streams, the run streaming is its request's; at the end, the last request's.
     const last = plan.runTriggers.at(-1);
     const render = (
@@ -1088,10 +1234,15 @@ function observeReplay(plan: Plan, observe: (checkpoint: string, value: unknown)
       clock += 1000 + (final && plan.overnight ? DAY : 0);
       vi.setSystemTime(clock);
       if (final && plan.relocale) locale.mockReturnValue('fr');
-      const reused = project(list, generating, approvals, streaming);
+      const reused = project(list, generating, approvals, { streamingTrigger: streaming });
       renders.push({
         reused: timeless(reused),
-        fresh: timeless(createTranscriptProjection(SELF)(list, generating, approvals, streaming)),
+        fresh: timeless(
+          createTranscriptProjection(SELF)(list, generating, approvals, {
+            streamingTrigger: streaming,
+          }),
+        ),
+        firstSeen: firstSeen(reused),
         clock: clock - T0,
         labels: `${new Date(clock).toDateString()} ${i18n.currentLocale()}`,
         rows: reused.map((row) => ({
@@ -1099,6 +1250,12 @@ function observeReplay(plan: Plan, observe: (checkpoint: string, value: unknown)
           kept: previous.get(row.id) === row,
           at: row.createdAt - T0,
         })),
+        held: reused.flatMap((row) =>
+          (workReceiptOf(row)?.stepRows ?? []).map((step) => ({
+            id: step.id,
+            at: step.createdAt - T0,
+          })),
+        ),
       });
       previous = new Map(reused.map((row) => [row.id, row]));
     };
@@ -1147,29 +1304,48 @@ const find = (trace: ReadonlyArray<Observation>, checkpoint: string) =>
   trace.find((observation) => observation.checkpoint === checkpoint)?.value;
 const rowsIn = (trace: ReadonlyArray<Observation>) => find(trace, 'rows') as RowView[] | undefined;
 
-/** Every bot step's text is shown from the moment it arrives, or has nothing to show. */
-function checkSaid(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+/**
+ * The thread's own steps whose text is a message: in the last arrival exactly
+ * the replies; and a bubble shown after one message stays, as it was, after
+ * every later one.
+ */
+function checkReply(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
   const arrivals = find(trace, 'arrivals') as RowView[][] | undefined;
   if (arrivals === undefined)
-    return violation('arrivals', `the projection threw: ${String(find(trace, 'threw'))}`, LAW.said);
-  const order = sent(plan).map((entry) => entry.id);
-  for (const want of expected.shown) {
-    const arrived = order.indexOf(want.id);
-    if (arrived === -1) continue;
-    for (let i = arrived; i < arrivals.length; i += 1) {
-      const speech = arrivals[i]?.find((row) => row.id === want.id)?.speech ?? [];
-      if (want.want === 'unseen' && speech.length === 0) continue;
+    return violation(
+      'arrivals',
+      `the projection threw: ${String(find(trace, 'threw'))}`,
+      LAW.reply,
+    );
+  const steps = new Set(plan.entries.filter((entry) => entry.role === 'bot').map((e) => e.id));
+  const bubbles = (rows: readonly RowView[]) =>
+    rows.flatMap((row) =>
+      steps.has(row.id) && row.speech.length > 0 ? [{ id: row.id, speech: row.speech }] : [],
+    );
+  let before: Array<{ id: string; speech: readonly string[] }> = [];
+  for (const [i, rows] of arrivals.entries()) {
+    const now = bubbles(rows);
+    for (const shown of before) {
       const verdict = differs(
-        `text of ${want.id} after message ${i + 1}`,
-        LAW.said,
-        speech,
-        [want.content],
-        'the bot’s text is not shown as its message',
+        `text of ${shown.id} after message ${i + 1}`,
+        LAW.reply,
+        now.find((bubble) => bubble.id === shown.id)?.speech ?? [],
+        shown.speech,
+        'a bubble the person saw was taken back',
       );
       if (verdict !== undefined) return verdict;
     }
+    before = now;
   }
-  return pass;
+  return (
+    differs(
+      'bubbles',
+      LAW.reply,
+      bubbles(arrivals.at(-1) ?? []),
+      expected.replies,
+      'the bubbles are not the replies',
+    ) ?? pass
+  );
 }
 
 function checkOnce(_plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
@@ -1227,6 +1403,7 @@ function checkKept(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
     const before = i === 0 ? undefined : byId(renders[i - 1]?.fresh);
     const sameLabels = renders[i - 1]?.labels === render.labels;
     const fresh = byId(render.fresh);
+    const firstSeen = new Set(render.firstSeen);
     for (const row of render.rows) {
       const then = before?.get(row.id);
       if (
@@ -1234,7 +1411,7 @@ function checkKept(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
         !row.kept &&
         // Fresh rows say nothing of a timeless row's time labels, which turn
         // at midnight and with the language.
-        (sameLabels || !stampless.has(row.id)) &&
+        (sameLabels || (!stampless.has(row.id) && !firstSeen.has(row.id))) &&
         differs('', LAW.kept, fresh.get(row.id), then) === undefined
       )
         return violation(
@@ -1256,7 +1433,24 @@ function checkKept(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
         );
       since.set(row.id, row.at);
     }
-    shownBefore = new Set(render.rows.map((row) => row.id));
+    for (const step of render.held) {
+      if (!stampless.has(step.id)) continue;
+      const first = since.get(step.id);
+      const owed =
+        shownBefore.has(step.id) && first !== undefined ? [first] : [first, render.clock];
+      if (!owed.includes(step.at))
+        return violation(
+          `render ${i}`,
+          `the row of ${step.id}, which has no timestamp, does not show when it was first seen`,
+          LAW.kept,
+          { actual: step.at, expected: owed.filter((at) => at !== undefined) },
+        );
+      since.set(step.id, step.at);
+    }
+    shownBefore = new Set([
+      ...render.rows.map((row) => row.id),
+      ...render.held.map((step) => step.id),
+    ]);
   }
   return pass;
 }
@@ -1265,14 +1459,31 @@ function checkLive(_plan: Plan, trace: ReadonlyArray<Observation>, expected: Exp
   const rows = rowsIn(trace);
   if (rows === undefined)
     return violation('rows', `the projection threw: ${String(find(trace, 'threw'))}`, LAW.live);
+  const ids = (list: ReadonlyArray<{ id: string }>) => list.map((item) => item.id);
+  const one = (id: string | null) => (id === null ? [] : [id]);
   return (
     differs(
       'live rows',
       LAW.live,
-      rows.filter((row) => row.live).map((row) => row.id),
-      expected.live === null ? [] : [expected.live],
-      'the rows marked live are not the step streaming now',
-    ) ?? pass
+      ids(rows.filter((row) => row.live)),
+      one(expected.liveRow),
+      'the rows marked live are not the reasoning streaming now',
+    ) ??
+    differs(
+      'live steps',
+      LAW.live,
+      ids(rows.flatMap((row) => (row.steps ?? []).filter((step) => step.live))),
+      one(expected.liveStep),
+      'the steps marked live in the receipts are not the step streaming now',
+    ) ??
+    differs(
+      'live receipts',
+      LAW.live,
+      ids(rows.filter((row) => row.receiptLive === true)),
+      one(expected.liveReceipt),
+      'the receipts marked live are not the request still streaming',
+    ) ??
+    pass
   );
 }
 
@@ -1303,14 +1514,29 @@ function hideLast(trace: ReadonlyArray<Observation>) {
   ]);
 }
 
-const SAID_STATES = [
+/** Shows the text of the first step a receipt holds as a message, in the thread's last rows. */
+function showHeld(trace: ReadonlyArray<Observation>) {
+  const arrivals = find(trace, 'arrivals') as RowView[][] | undefined;
+  const rows = arrivals?.at(-1);
+  const held = rows?.flatMap((row) => row.steps ?? [])[0];
+  if (arrivals === undefined || rows === undefined || held === undefined) return undefined;
+  return replaced(trace, 'arrivals', [
+    ...arrivals.slice(0, -1),
+    [...rows, { id: held.id, author: 'BOT', folded: [], speech: ['Checking.'], live: false }],
+  ]);
+}
+
+const REPLY_STATES = [
   STATE.replyThenYou,
   STATE.replyThenPeer,
   STATE.replyThenNotice,
   STATE.replyThenTopic,
   STATE.replyThenWakeup,
   STATE.wakeupSent,
-  STATE.saysMore,
+  STATE.stepThenReply,
+  STATE.replyBesideCall,
+  STATE.quietLast,
+  STATE.cut,
   STATE.streaming,
   STATE.padded,
   STATE.tagged,
@@ -1325,6 +1551,7 @@ const ONCE_STATES = [
   STATE.lookalike,
 ];
 const REUSED_STATES = [
+  STATE.receiptStampless,
   STATE.streamed,
   STATE.inPlace,
   STATE.dropped,
@@ -1333,6 +1560,7 @@ const REUSED_STATES = [
   STATE.overnight,
 ];
 const KEPT_STATES = [
+  STATE.receiptStampless,
   STATE.streamed,
   STATE.inPlace,
   STATE.dropped,
@@ -1346,30 +1574,36 @@ const DECISION =
   'Decision by Natanael Exe (GitHub Natanael-Exe), 2026-12-08: a wakeup starts a request of its own, and Crewaid’s notices are neither the bot speaking nor a new request. Today’s server marks each bot row with the message that started its request, and the desktop starts a request where that changes.';
 
 oracleProperty({
-  id: 'transcript-reply/what-a-bot-says-stays',
+  id: 'transcript-reply/a-request-ends-with-its-reply',
   law: {
     statement:
-      'For every thread, at every point while it arrives and after, all of a bot step’s text is shown as its message, whatever the bot does or says next; text with nothing visible may be left out.',
+      'For every thread, once a run is no longer being read, the text of its reply, the last of its steps with visible text when its last step calls no tool, is a message, and no other text the thread’s own bot wrote is; a run still being read has no message; and a bubble shown at any point while the thread arrives stays, as it was, at every later point.',
     authority:
-      'uiMessage.ts parts ("Everything a bot writes is shown as its message, including the text beside a tool call"). Decision by Natanael Exe (GitHub Natanael-Exe), 2026-12-09: hide only thinking and tool use, never a bot’s message.',
+      'D-259 (docs/DECISIONS.md) and docs/superpowers/specs/2026-12-10-bot-step-text-design.md, “The Rule”; packages/shared run-display.ts decideRunDisplay; uiMessage.ts placeRows.',
     limits:
-      'Today’s server sends no wakeup row and marks where a request starts with each bot row’s trigger; a streamed step carries the trigger its run announced, as the desktop stamps it. Visible text is plain words with a reasoning tag only in front; what counts as visible is the public-speech oracle’s.',
+      'No history carries the server’s stored decision or a run’s ending, so every run not being read is taken as finished; arrivals carry no approvals, so no step asks the person anything. Visible text is plain words with a reasoning tag only in front; what counts as visible is the public-speech oracle’s.',
   },
   owns: [
     'src/renderer/chat/uiMessage.ts#createTranscriptProjection',
     'src/renderer/chat/uiMessage.ts#toTranscript',
   ],
-  histories: histories(SAID_STATES, 100, SAID_FIXED),
+  histories: histories(REPLY_STATES, 100, REPLY_FIXED),
   resolve,
   model,
   reached: (plan) => plan.states,
   driver: observeArrivals,
-  check: checkSaid,
+  check: checkReply,
   calibrations: [
     {
-      name: 'a message is taken back once the bot says more',
-      law: LAW.said,
-      history: { constructed: STATE.saysMore },
+      name: 'a step’s text is shown as a message',
+      law: LAW.reply,
+      history: { constructed: STATE.stepThenReply },
+      corrupt: showHeld,
+    },
+    {
+      name: 'the reply is taken back',
+      law: LAW.reply,
+      history: { constructed: STATE.stepThenReply },
       corrupt: hideLast,
     },
   ],
@@ -1379,12 +1613,12 @@ oracleProperty({
   id: 'transcript-reply/exactly-once',
   law: {
     statement:
-      'For every thread, every message except [System Event] wakeups and retired continuation and budget notices appears exactly once, in thread order: as its own row, as a tool result in the row of the step that called it, or as reasoning in the row of the bot step right after it in its request; the hidden ones never appear.',
+      'For every thread, every message except [System Event] wakeups and retired continuation and budget notices appears exactly once, in thread order: as its own row, as a tool result in the row of the step that called it, as reasoning in the row of the bot step right after it in its request, or, for a step that is not its run’s reply and what folds into it, in its request’s receipt, which stands where the request’s first such step would; the hidden ones never appear.',
     authority:
       'uiMessage.ts groups doc ("Fold protocol reasoning/result fan-outs into the canonical assistant anchor"; "Suppress stored rows as well as live ones, without hiding ordinary text"); public-speech.ts isHiddenOperatorMessage doc. ' +
       DECISION,
     limits:
-      'Tool call ids are unique within a thread. Rows are compared by id and folded ids; their other fields are other contracts’.',
+      'Tool call ids are unique within a thread. Rows are compared by id and folded ids; their other fields are other contracts’. The server sends no receipts, so a receipt stands only for steps the desktop holds.',
   },
   owns: [
     'src/renderer/chat/uiMessage.ts#createTranscriptProjection',
@@ -1424,7 +1658,7 @@ oracleProperty({
     authority:
       'uiMessage.test.ts "refreshes cached dates after a language change without rewriting the message" (a cached row is reused only while nothing it shows has changed); approved by Natanael Exe (GitHub Natanael-Exe), 2026-12-08.',
     limits:
-      'A row with no timestamp keeps the time it was first seen, so such rows are compared without createdAt, timeLabel and dateLabel (Unchanged rows are kept judges that time). Renders run on a controlled clock, one second apart, that may pass midnight before the last render; the language may change before the last render.',
+      'A row with no timestamp keeps the time it was first seen, so such rows, and the receipts holding one, are compared without createdAt, timeLabel, dateLabel and the receipt’s startedAt (Unchanged rows are kept judges that time). Renders run on a controlled clock, one second apart, that may pass midnight before the last render; the language may change before the last render.',
   },
   owns: [
     'src/renderer/chat/uiMessage.ts#createTranscriptProjection',
@@ -1464,7 +1698,7 @@ oracleProperty({
     authority:
       'uiMessage.test.ts "refreshes cached dates after a language change without rewriting the message" (`expect(project([original], false)[0]).toBe(french)`; `createdAt` kept); createTranscriptProjection keeps the first-seen time (`previous?.row.createdAt ?? Date.now()`); approved by Natanael Exe (GitHub Natanael-Exe), 2026-12-08.',
     limits:
-      'A message that leaves the renders and comes back may keep its first time or take the clock; what the projector remembers about messages it no longer shows is not judged. Rows are compared as data, so a fresh row equal to the one before means nothing shown changed; a row with no timestamp may be redrawn when the day or the language changes, since its labels come from its first-seen time.',
+      'A message that leaves the renders and comes back may keep its first time or take the clock; what the projector remembers about messages it no longer shows is not judged. A receipt is not a message: its time is not judged here, and one holding a step with no timestamp may be redrawn when the day or the language changes. Rows are compared as data, so a fresh row equal to the one before means nothing shown changed; a row with no timestamp may be redrawn when the day or the language changes, since its labels come from its first-seen time.',
   },
   owns: [
     'src/renderer/chat/uiMessage.ts#createTranscriptProjection',
@@ -1520,8 +1754,8 @@ oracleProperty({
   id: 'transcript-reply/only-the-current-step-is-live',
   law: {
     statement:
-      'For every thread, while the bot is generating, the last row is marked live exactly when it is a bot step, or reasoning, of the request still streaming; no other row is live, and nothing is live when the bot is not generating.',
-    authority: `The readers of \`live\` take it for the step streaming now: Transcript.tsx (\`writing\`, \`settled\`), WorkingIndicator.tsx liveWorkPhase, callProgress.ts liveBotProgress ("Only the live reply's narration"); approved by Natanael Exe (GitHub Natanael-Exe), 2026-12-08. ${DECISION}`,
+      'For every thread, while the bot is generating, the last row is marked live exactly when it is reasoning of the request still streaming; the step streaming now, the last row when it is a bot step of that request, is the one step marked live, inside its request’s receipt; that receipt is the one marked live; and nothing is live when the bot is not generating.',
+    authority: `The readers of \`live\` take it for the step streaming now: transcriptRows.ts liveStepOf, read by WorkingIndicator.tsx liveWorkPhase and callProgress.ts liveBotProgress; D-259 holds that step in its request's receipt. ${DECISION}`,
     limits:
       'Judged on the last render. The request still streaming is the last one; under today’s server its run has named its trigger unless the desktop can see that request start.',
   },
@@ -1547,7 +1781,13 @@ oracleProperty({
           : replaced(
               trace,
               'rows',
-              rows.map((row) => ({ ...row, live: false })),
+              rows.map((row) => ({
+                ...row,
+                live: false,
+                ...(row.steps === undefined
+                  ? {}
+                  : { steps: row.steps.map((step) => ({ ...step, live: false })) }),
+              })),
             );
       },
     },

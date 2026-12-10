@@ -1,5 +1,17 @@
 import { currentLocale } from '../i18n/i18n';
-import { isHiddenOperatorMessage } from '@crewaid/shared';
+import {
+  decideRunDisplay,
+  isHiddenOperatorMessage,
+  isOutputToolCall,
+  messageDisplay,
+  projectPublicSpeech,
+  toolResultFailed,
+  visualAsksPerson,
+  type MessageDisplay,
+  type RequestReceipt,
+  type RunDisplayStatus,
+  type RunStep,
+} from '@crewaid/shared';
 import { crewaidMetadataIn } from './messageMetadata';
 export { crewaidMetadataIn } from './messageMetadata';
 import type { PendingApproval } from '../state/chatReducer';
@@ -10,9 +22,11 @@ import { foldToolParts, groupToolActivity } from '../components/tools/toolParts'
 import {
   formatDateLabel,
   formatTimeLabel,
+  incompleteReason,
   toAttachmentViews,
   type TranscriptMessage,
 } from '../state/viewTypes';
+import type { WorkReceiptPart } from '../state/transcriptRows';
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -80,9 +94,22 @@ function parts(
   related: readonly Message[],
   live: boolean,
   approvals: readonly PendingApproval[],
+  display?: MessageDisplay,
 ): AnyPart[] {
+  // An output row is kept for its cards alone (D-215): the text beside them
+  // and the other calls of its step are work, which the receipt holds.
+  const output = display === 'output';
+  const kept =
+    output && message.role === 'assistant'
+      ? new Set(
+          callFacts(message, related, approvals)
+            .filter((call) => call.output || call.asks)
+            .map((call) => call.id),
+        )
+      : undefined;
   const result: AnyPart[] = [];
   for (const item of related) {
+    if (output) break;
     if (item.role === 'reasoning')
       result.push({
         type: 'reasoning',
@@ -97,10 +124,12 @@ function parts(
       ...(live ? { state: 'streaming' } : {}),
     });
   else if (message.role === 'tool') result.push(toolResult(message));
-  else {
-    // Everything a bot writes is shown as its message, including the text
-    // beside a tool call: nothing tells that text apart from a reply until the
-    // call arrives, so hiding it then would take back a message already read.
+  else if (!output) {
+    // D-259: a bot's step text never reaches here as a bubble. The projection
+    // decides first which rows are its reply, its asks and its outputs, and
+    // folds the rest behind the request's receipt, so this text is shown only
+    // when it is something the bot said to the person; nothing shown is ever
+    // taken back.
     const author = crewaidMetadataIn(message).author;
     result.push(
       ...(author === 'USER'
@@ -113,6 +142,7 @@ function parts(
   if (message.role === 'assistant') {
     const calls = object(object(metadata(message)?.['tanstack'])?.['toolCallMetadata']);
     for (const call of message.toolCalls ?? []) {
+      if (kept !== undefined && !kept.has(call.id)) continue;
       let input: unknown;
       try {
         input = JSON.parse(call.function.arguments) as unknown;
@@ -141,7 +171,9 @@ function parts(
       }
     }
   }
-  for (const item of related) if (item.role === 'tool') result.push(toolResult(item));
+  for (const item of related)
+    if (item.role === 'tool' && (kept === undefined || kept.has(item.toolCallId)))
+      result.push(toolResult(item));
   const structured = object(object(metadata(message)?.['tanstack'])?.['structuredOutput']);
   if (structured !== undefined) result.push({ type: 'structured-output', ...structured });
   const resources = object(metadata(message)?.['tanstack'])?.['uiResources'];
@@ -162,6 +194,7 @@ function row(
   live: boolean,
   fallback: number,
   approvals: readonly PendingApproval[] = [],
+  display?: MessageDisplay,
 ): TranscriptMessage {
   const crewaid = crewaidMetadataIn(message);
   const stamp = object(metadata(message)?.['tanstack'])?.['createdAt'];
@@ -178,7 +211,7 @@ function row(
   return {
     id: message.id,
     author: crewaid.author === 'USER' ? 'USER' : crewaid.author === 'SYSTEM' ? 'SYSTEM' : 'BOT',
-    parts: parts(message, related, live, approvals),
+    parts: parts(message, related, live, approvals, display),
     timeLabel: formatTimeLabel(createdAt),
     dateLabel: formatDateLabel(createdAt),
     createdAt: createdAt.getTime(),
@@ -233,6 +266,8 @@ interface Group {
    * answers another trigger.
    */
   endsRequest?: true;
+  /** The id of a hidden wakeup row skipped right before this row. */
+  hiddenTrigger?: string;
 }
 
 /**
@@ -245,8 +280,17 @@ function groups(messages: readonly Message[], streamingTrigger?: string): Group[
   let reasoning: Message[] = [];
   // The trigger of the last bot step that named one.
   let trigger: string | undefined;
+  // A hidden wakeup user row skipped before the next visible group (older server).
+  let pendingHiddenTrigger: string | undefined;
+  const pushRow = (group: Group) => {
+    if (pendingHiddenTrigger !== undefined) {
+      group.hiddenTrigger = pendingHiddenTrigger;
+      pendingHiddenTrigger = undefined;
+    }
+    rows.push(group);
+  };
   const flushReasoning = () => {
-    for (const message of reasoning) rows.push({ message, related: [] });
+    for (const message of reasoning) pushRow({ message, related: [] });
     reasoning = [];
   };
   for (const message of messages) {
@@ -260,6 +304,7 @@ function groups(messages: readonly Message[], streamingTrigger?: string): Group[
         flushReasoning();
         const last = rows.at(-1);
         if (last !== undefined) last.endsRequest = true;
+        pendingHiddenTrigger = message.id;
       }
       continue;
     }
@@ -289,7 +334,7 @@ function groups(messages: readonly Message[], streamingTrigger?: string): Group[
     if (!step) flushReasoning();
     const group: Group = { message, related: step ? reasoning : [] };
     reasoning = [];
-    rows.push(group);
+    pushRow(group);
     if (message.role === 'assistant')
       for (const call of message.toolCalls ?? []) calls.set(call.id, group);
   }
@@ -307,34 +352,243 @@ function groups(messages: readonly Message[], streamingTrigger?: string): Group[
     last.endsRequest = true;
   return rows;
 }
+/** One tool call of a bot step, with what its result and the approvals say. */
+interface CallFact {
+  readonly id: string;
+  readonly name: string;
+  readonly input: unknown;
+  readonly resultMessageId: string | null;
+  readonly failed: boolean;
+  readonly approvalRequested: boolean;
+  /** A card the person keeps (D-215). */
+  readonly output: boolean;
+  /** The person is asked to decide on it. */
+  readonly asks: boolean;
+}
+
+function callFacts(
+  message: Extract<Message, { role: 'assistant' }>,
+  related: readonly Message[],
+  approvals: readonly PendingApproval[],
+): CallFact[] {
+  const calls = object(object(metadata(message)?.['tanstack'])?.['toolCallMetadata']);
+  return (message.toolCalls ?? []).map((call) => {
+    let input: unknown;
+    try {
+      input = JSON.parse(call.function.arguments) as unknown;
+    } catch {
+      input = undefined;
+    }
+    const name = call.function.name;
+    const result = related.find(
+      (item): item is Extract<Message, { role: 'tool' }> =>
+        item.role === 'tool' && item.toolCallId === call.id,
+    );
+    const part = result === undefined ? undefined : toolResult(result);
+    const failed =
+      part?.type === 'tool-error' ||
+      (part?.type === 'tool-result' && toolResultFailed(name, part['output']));
+    const approvalRequested =
+      approvals.some((approval) => approval.toolCallId === call.id) ||
+      object(object(calls?.[call.id])?.['approval'])?.['needsApproval'] === true;
+    return {
+      id: call.id,
+      name,
+      input,
+      resultMessageId: result?.id ?? null,
+      failed,
+      approvalRequested,
+      output: isOutputToolCall(name, failed),
+      asks: approvalRequested || (name === 'present_visual' && visualAsksPerson(input)),
+    };
+  });
+}
+
+/** When the server says a row was written, in epoch ms. */
+function stampOf(message: Message): number | undefined {
+  const stamp = object(metadata(message)?.['tanstack'])?.['createdAt'];
+  if (typeof stamp !== 'string' && typeof stamp !== 'number') return undefined;
+  const at = new Date(stamp).getTime();
+  return Number.isNaN(at) ? undefined : at;
+}
+
+/** The run a row came from: stamped by Crewaid, or tagged by TanStack. */
+function runIdOf(message: Message): string | undefined {
+  const stamped = crewaidMetadataIn(message).runId;
+  if (stamped !== null) return stamped;
+  const tagged = object(object(metadata(message)?.['tanstack'])?.['run'])?.['id'];
+  return typeof tagged === 'string' ? tagged : undefined;
+}
+
+/** A step the thread's own bot wrote: not a notice, and not a teammate's. */
+function isOwnStep(
+  message: Message,
+  botId: string,
+): message is Extract<Message, { role: 'assistant' }> {
+  if (message.role !== 'assistant') return false;
+  const crewaid = crewaidMetadataIn(message);
+  return crewaid.author === 'BOT' && (crewaid.fromBotId === null || crewaid.fromBotId === botId);
+}
+
+/** What the projection knows beyond the rows: the run being read, and the server's receipts. */
+export interface ProjectionContext {
+  /** The trigger of the run being read, once it names one. */
+  readonly streamingTrigger?: string | undefined;
+  /** The run being read, while the bot is generating. */
+  readonly liveRunId?: string | undefined;
+  /** How each run this window read ended. */
+  readonly runStatuses?: ReadonlyMap<string, RunDisplayStatus>;
+  /** Each request's work, summarised by the server (D-259). */
+  readonly receipts?: readonly RequestReceipt[];
+}
+
+interface Placed extends Group {
+  /** The request the row belongs to: the trigger it answers, or its place in the thread. */
+  readonly request: string;
+  readonly requestNo: number;
+  /** Set on the thread's own bot steps. */
+  display?: MessageDisplay;
+  /** The step's run is still being read. */
+  liveRun?: true;
+  /** Failed calls of this step, counted for a receipt the server did not send. */
+  failed?: number;
+  runId?: string | undefined;
+}
+
+/**
+ * D-259: which of the thread's own bot steps are its reply, its asks, its
+ * outputs and its steps. The server's stored answer wins; otherwise the shared
+ * rule decides each run over the rows held here: a run still being read has no
+ * reply yet, so all its text is step text.
+ */
+function placeRows(
+  grouped: readonly Group[],
+  botId: string,
+  generating: boolean,
+  approvals: readonly PendingApproval[],
+  context: ProjectionContext,
+): Placed[] {
+  let requestNo = 0;
+  let visibleTrigger: string | undefined;
+  let ended = false;
+  const placed: Placed[] = grouped.map((group) => {
+    const { message } = group;
+    if (message.role === 'user') {
+      requestNo += 1;
+      visibleTrigger = message.id;
+    } else if (group.hiddenTrigger !== undefined) {
+      requestNo += 1;
+      visibleTrigger = group.hiddenTrigger;
+    } else if (ended) {
+      requestNo += 1;
+      visibleTrigger = undefined;
+    }
+    ended = group.endsRequest === true;
+    const fallback = visibleTrigger ?? `request-${requestNo}`;
+    const triggerId = isOwnStep(message, botId) ? crewaidMetadataIn(message).triggerId : undefined;
+    return { ...group, request: triggerId ?? fallback, requestNo };
+  });
+  const streamingRequestNo = requestNo + (ended ? 1 : 0);
+  const runs = new Map<string, Array<{ at: Placed; step: RunStep }>>();
+  for (const at of placed) {
+    const { message, related } = at;
+    if (!isOwnStep(message, botId)) continue;
+    const facts = callFacts(message, related, approvals);
+    at.failed = facts.filter((call) => call.failed).length;
+    at.runId = runIdOf(message);
+    const stored = crewaidMetadataIn(message).display;
+    if (stored !== undefined) {
+      at.display = stored;
+      continue;
+    }
+    const status = at.runId === undefined ? undefined : context.runStatuses?.get(at.runId);
+    const streaming =
+      context.streamingTrigger !== undefined
+        ? at.request === context.streamingTrigger
+        : at.requestNo === streamingRequestNo;
+    if (
+      status === undefined &&
+      generating &&
+      // Which run is being read, when both sides know; else the request streaming.
+      (at.runId !== undefined && context.liveRunId !== undefined
+        ? at.runId === context.liveRunId
+        : streaming)
+    ) {
+      at.liveRun = true;
+      // A card is the person's the moment it is shown (D-215), and the text
+      // beside a decision is what the person is asked, so neither waits for
+      // the run to end.
+      const asks = facts.some((call) => call.asks);
+      at.display =
+        asks && projectPublicSpeech(rawTextOf(message)).trim() !== ''
+          ? 'ask'
+          : asks || facts.some((call) => call.output)
+            ? 'output'
+            : 'step';
+      continue;
+    }
+    const key = at.runId ?? `request:${at.request}`;
+    const steps = runs.get(key) ?? [];
+    steps.push({
+      at,
+      step: {
+        id: message.id,
+        hasText: projectPublicSpeech(rawTextOf(message)).trim() !== '',
+        toolCalls: facts,
+      },
+    });
+    runs.set(key, steps);
+  }
+  for (const steps of runs.values()) {
+    const runId = steps[0]?.at.runId;
+    const status =
+      (runId === undefined ? undefined : context.runStatuses?.get(runId)) ?? 'completed';
+    const display = decideRunDisplay(
+      steps.map(({ step }) => step),
+      status,
+    );
+    for (const { at, step } of steps) at.display = messageDisplay(step.id, display);
+  }
+  // A file a step attached is the person's, like a card (D-215): its row stays
+  // in the thread for the file, without the step's text.
+  for (const at of placed)
+    if (
+      at.display === 'step' &&
+      [at.message, ...at.related].some((item) => crewaidMetadataIn(item).attachments.length > 0)
+    )
+      at.display = 'output';
+  return placed;
+}
+
+const RECEIPT_PREFIX = 'receipt:';
+
 export function createTranscriptProjection(botId: string) {
   const cached = new Map<string, { signature: string; row: TranscriptMessage }>();
   return (
     messages: readonly Message[],
     generating: boolean,
     approvals: readonly PendingApproval[] = [],
-    streamingTrigger?: string,
+    context: ProjectionContext = {},
   ): TranscriptMessage[] => {
-    const grouped = groups(messages, generating ? streamingTrigger : undefined);
-    const ids = new Set(grouped.map(({ message }) => message.id));
-    for (const id of cached.keys()) if (!ids.has(id)) cached.delete(id);
+    const grouped = groups(messages, generating ? context.streamingTrigger : undefined);
+    const placed = placeRows(grouped, botId, generating, approvals, context);
     // "Today" and "Yesterday" change at midnight, so a cached row is reused
     // only on the day it was drawn.
     const today = new Date().toDateString();
-    return grouped.map(({ message, related, endsRequest }, index) => {
-      // Only the step streaming now is live: not a notice, and not the last
-      // step of a request that is over while another run starts.
-      const live =
-        generating &&
-        index === grouped.length - 1 &&
-        endsRequest !== true &&
-        ((message.role === 'assistant' && !isNotice(message)) || message.role === 'reasoning');
+    const locale = currentLocale();
+    const kept = new Set<string>();
+    const project = (
+      { message, related, display }: Placed,
+      live: boolean,
+    ): { row: TranscriptMessage; signature: string } => {
+      kept.add(message.id);
       const signature = JSON.stringify([
-        currentLocale(),
+        locale,
         today,
         message,
         related,
         live,
+        display ?? null,
         message.role === 'assistant'
           ? approvals.filter((approval) =>
               message.toolCalls?.some((call) => call.id === approval.toolCallId),
@@ -342,25 +596,165 @@ export function createTranscriptProjection(botId: string) {
           : [],
       ]);
       const previous = cached.get(message.id);
-      if (previous?.signature === signature) return previous.row;
-      const projected = row(
-        message,
-        related,
-        botId,
-        live,
-        previous?.row.createdAt ?? Date.now(),
-        approvals,
-      );
-      cached.set(message.id, { signature, row: projected });
+      if (previous?.signature === signature) return previous;
+      const projected = {
+        signature,
+        row: row(
+          message,
+          related,
+          botId,
+          live,
+          previous?.row.createdAt ?? Date.now(),
+          approvals,
+          display,
+        ),
+      };
+      cached.set(message.id, projected);
       return projected;
+    };
+    // Only the step streaming now is live: not a notice, and not the last
+    // step of a request that is over while another run starts.
+    const liveAt = (index: number) => {
+      const at = placed[index];
+      return (
+        at !== undefined &&
+        generating &&
+        index === placed.length - 1 &&
+        at.endsRequest !== true &&
+        ((at.message.role === 'assistant' && !isNotice(at.message)) ||
+          at.message.role === 'reasoning')
+      );
+    };
+
+    // Each request's receipt: the steps it holds, and where it stands.
+    const byTrigger = new Map(
+      (context.receipts ?? []).map((receipt) => [receipt.triggerId, receipt]),
+    );
+    interface Request {
+      held: number[];
+      own: number[];
+      shown: number;
+      first?: number;
+      trigger?: number;
+    }
+    const requests = new Map<string, Request>();
+    const requestOf = (key: string) => {
+      let found = requests.get(key);
+      if (found === undefined) {
+        found = { held: [], own: [], shown: 0 };
+        requests.set(key, found);
+      }
+      return found;
+    };
+    placed.forEach((at, index) => {
+      if (at.message.role === 'user' && byTrigger.has(at.message.id))
+        requestOf(at.message.id).trigger ??= index;
+      if (at.display === undefined) return;
+      const request = requestOf(at.request);
+      request.own.push(index);
+      if (at.display === 'step') request.held.push(index);
+      else request.shown += 1;
+      if (at.display === 'step' || at.display === 'output') request.first ??= index;
     });
+    const receiptBefore = new Map<number, string>();
+    const receiptAfter = new Map<number, string>();
+    for (const [key, request] of requests) {
+      const server = byTrigger.get(key);
+      const hidden =
+        request.held.length > 0 || (server !== undefined && server.steps > request.shown);
+      if (!hidden) continue;
+      const at = request.first ?? request.own[0];
+      if (at !== undefined) receiptBefore.set(at, key);
+      else if (request.trigger !== undefined) receiptAfter.set(request.trigger, key);
+    }
+    const receipt = (key: string, anchor: TranscriptMessage | undefined): TranscriptMessage => {
+      const request = requestOf(key);
+      const server = byTrigger.get(key);
+      const stepRows = request.held.map((index) => project(placed[index]!, liveAt(index)));
+      const own = request.own.map((index) => placed[index]!);
+      const live = own.some((at) => at.liveRun === true);
+      // From the rows' own times, so a reused and a fresh projection agree.
+      const times = request.own.flatMap((index) => {
+        const stamp = stampOf(placed[index]!.message);
+        return stamp === undefined ? [] : [stamp];
+      });
+      const createdAt =
+        times.length > 0
+          ? Math.min(...times)
+          : ((stepRows[0]?.row ?? anchor)?.createdAt ?? Date.now());
+      const part: WorkReceiptPart = {
+        type: 'work-receipt',
+        triggerId: key,
+        runIds: server?.runIds ?? [
+          ...new Set(own.flatMap((at) => (at.runId === undefined ? [] : [at.runId]))),
+        ],
+        startedAt: server?.startedAt.getTime() ?? createdAt,
+        workingMs:
+          server?.workingMs ?? (times.length > 0 ? Math.max(...times) - Math.min(...times) : 0),
+        steps: server?.steps ?? own.length,
+        failed: server?.failed ?? own.reduce((sum, at) => sum + (at.failed ?? 0), 0),
+        live,
+        stepMessageIds: request.held.map((index) => placed[index]!.message.id),
+        stepRows: stepRows.map(({ row: step }) => step),
+      };
+      const id = `${RECEIPT_PREFIX}${key}`;
+      kept.add(id);
+      const signature = JSON.stringify([
+        locale,
+        today,
+        { ...part, stepRows: undefined },
+        stepRows.map((step) => step.signature),
+        createdAt,
+      ]);
+      const previous = cached.get(id);
+      if (previous?.signature === signature) return previous.row;
+      const folded = request.held.flatMap((index) => {
+        const at = placed[index]!;
+        return [at.message.id, ...at.related.map((item) => item.id)];
+      });
+      // A stopped or failed step is hidden, but how it ended is a failure, and
+      // failures are never hidden: its note moves onto the receipt.
+      const ending = stepRows.findLast(
+        ({ row: step }) => incompleteReason(step.stopReason) !== null,
+      )?.row.stopReason;
+      const at = new Date(createdAt);
+      const drawn: TranscriptMessage = {
+        id,
+        author: 'BOT',
+        parts: [part],
+        ...(ending === undefined || ending === null ? {} : { stopReason: ending }),
+        timeLabel: formatTimeLabel(at),
+        dateLabel: formatDateLabel(at),
+        createdAt,
+        ...(folded.length > 0 ? { foldedMessageIds: folded } : {}),
+      };
+      cached.set(id, { signature, row: drawn });
+      return drawn;
+    };
+
+    const rows: TranscriptMessage[] = [];
+    placed.forEach((at, index) => {
+      if (at.display === 'step') {
+        const key = receiptBefore.get(index);
+        if (key !== undefined) rows.push(receipt(key, undefined));
+        return;
+      }
+      const drawn = project(at, at.display === undefined && liveAt(index)).row;
+      const before = receiptBefore.get(index);
+      if (before !== undefined) rows.push(receipt(before, drawn));
+      rows.push(drawn);
+      const after = receiptAfter.get(index);
+      if (after !== undefined) rows.push(receipt(after, drawn));
+    });
+    for (const id of cached.keys()) if (!kept.has(id)) cached.delete(id);
+    return rows;
   };
 }
 export function toTranscript(
   messages: readonly Message[],
   botId: string,
   generating: boolean,
-  streamingTrigger?: string,
+  context: ProjectionContext = {},
 ): TranscriptMessage[] {
-  return createTranscriptProjection(botId)(messages, generating, [], streamingTrigger);
+  return createTranscriptProjection(botId)(messages, generating, [], context);
 }

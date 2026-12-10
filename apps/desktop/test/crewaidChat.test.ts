@@ -875,7 +875,7 @@ describe('which request a streamed step answers', () => {
     type: 'function',
     function: { name: 'read', arguments: '{}' },
   });
-  // The run parked on an approval: its last words, beside the call, are its reply.
+  // The run parked on an approval: its last words, beside the call, ask the person.
   const parked = [
     { id: 'ask', role: 'user', content: 'Export the board', metadata: meta('USER', null) },
     {
@@ -897,7 +897,11 @@ describe('which request a streamed step answers', () => {
       role: 'assistant',
       content: 'Approve the send?',
       toolCalls: [call('c2')],
-      metadata: meta('BOT', 'ask'),
+      // D-259: the server shows the parked run's approval text as an ask.
+      metadata: {
+        ...meta('BOT', 'ask'),
+        crewaid: { ...meta('BOT', 'ask').crewaid, display: 'ask' },
+      },
     },
   ] as unknown as Message[];
   const wakeup = (withTrigger: boolean) => [
@@ -961,7 +965,7 @@ describe('which request a streamed step answers', () => {
     runs.announce('run-wake');
     await until(() => chat.getSnapshot().streamingTrigger === 'wake');
     const { messages, sessionGenerating, streamingTrigger } = chat.getSnapshot();
-    const row = toTranscript(messages, 'bot', sessionGenerating, streamingTrigger).find(
+    const row = toTranscript(messages, 'bot', sessionGenerating, { streamingTrigger }).find(
       (r) => r.id === 'parked',
     )!;
     expect(row.parts.filter((part) => part.type === 'text')).toEqual([
@@ -1077,4 +1081,123 @@ describe('live attachment announcements', () => {
       expect(visibleFiles().map((attachment) => attachment.id)).toEqual([file.id]);
     },
   );
+});
+
+describe('what the chat asks for and keeps for D-259', () => {
+  it('asks for the slim history by default and the full one when work is shown', async () => {
+    const urls: string[] = [];
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return hydrate();
+    }) as unknown as typeof fetch;
+    await client(fetchFn);
+    expect(new URL(urls[0]!).searchParams.get('view')).toBe('slim');
+    const runs = createRunAnnouncements();
+    let ready = false;
+    const full = crewaidChat({
+      endpoint,
+      threadId: 'thread',
+      runs,
+      fetchFn,
+      view: 'full',
+      onHydrated: () => {
+        ready = true;
+      },
+    });
+    clients.push(full);
+    full.start();
+    await until(() => ready);
+    expect(new URL(urls.at(-1)!).searchParams.get('view')).toBe('full');
+  });
+
+  it('keeps the receipts the history sends', async () => {
+    const receipt = {
+      triggerId: 'you',
+      runIds: ['run-1'],
+      startedAt: '2026-12-08T10:00:00.000Z',
+      endedAt: '2026-12-08T12:04:00.000Z',
+      workingMs: 7_440_000,
+      steps: 40,
+      failed: 2,
+    };
+    const { chat } = await client(vi.fn(async () => hydrate([], { receipts: [receipt] })));
+    expect(chat.getSnapshot().receipts).toEqual([
+      expect.objectContaining({ triggerId: 'you', steps: 40, failed: 2 }),
+    ]);
+  });
+
+  it('names each streamed step’s run, and how the run ended', async () => {
+    const { chat, runs } = await client(
+      vi.fn(async (input) =>
+        new URL(String(input)).searchParams.has('runId')
+          ? sse(events('run-1', 'Done.'))
+          : hydrate(),
+      ),
+    );
+    runs.announce('run-1');
+    await until(
+      () =>
+        !chat.getSnapshot().sessionGenerating &&
+        chat.getSnapshot().messages.some((m) => m.id === 'reply'),
+    );
+    const { messages, runStatuses } = chat.getSnapshot();
+    expect(crewaidMetadataIn(messages.find((m) => m.id === 'reply')!).runId).toBe('run-1');
+    expect(runStatuses.get('run-1')).toBe('completed');
+  });
+
+  it('a failed run’s steps are decided as failed', async () => {
+    const failing = [
+      ...events('run-2', 'Checking.').slice(0, -1),
+      { type: 'RUN_ERROR', message: 'boom', code: 'MODEL_ERROR' },
+    ];
+    const { chat, runs } = await client(
+      vi.fn(async (input) =>
+        new URL(String(input)).searchParams.has('runId') ? sse(failing) : hydrate(),
+      ),
+    );
+    runs.announce('run-2');
+    await until(() => chat.getSnapshot().runStatuses.has('run-2'));
+    expect(chat.getSnapshot().runStatuses.get('run-2')).toBe('failed');
+  });
+});
+
+describe('a reply written on after a tool call (D-259)', () => {
+  it('a continued run never merges a step into the reply', async () => {
+    const meta = (display: string) => ({
+      tanstack: { createdAt: '2026-12-08T10:00:00.000Z' },
+      crewaid: {
+        author: 'BOT',
+        fromBotId: null,
+        runId: 'run-1',
+        triggerId: 'you',
+        sequence: 0,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+        display,
+      },
+    });
+    const stored = [
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 'Checking.',
+        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: '{}' } }],
+        metadata: meta('step'),
+      },
+      { id: 'c1-result', role: 'tool', toolCallId: 'c1', content: 'ok', metadata: meta('step') },
+      // The server stores a run streamed as one message as `<id>-segment-N` rows.
+      { id: 'a1-segment-1', role: 'assistant', content: 'Done.', metadata: meta('reply') },
+    ] as unknown as Message[];
+    const { chat } = await client(vi.fn(async () => hydrate(stored)));
+    const rows = toTranscript(chat.getSnapshot().messages, 'bot', false);
+    const said = rows.flatMap((row) =>
+      row.parts.flatMap((part) => (part.type === 'text' ? [(part as { text: string }).text] : [])),
+    );
+    expect(said).toEqual(['Done.']);
+  });
 });

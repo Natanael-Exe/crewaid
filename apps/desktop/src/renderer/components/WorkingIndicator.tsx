@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BotStatus, ToolInfo } from '@crewaid/shared';
 import type { TranscriptMessage } from '../state/viewTypes';
+import { liveStepOf } from '../state/transcriptRows';
 import type { CodingTaskProgress } from '../chat/codingProgress';
 import { BotAvatar, type AvatarBot } from './BotAvatar';
 import { partField } from './PartRenderer';
@@ -151,7 +152,8 @@ export function liveWorkPhase(
   tools?: readonly ToolInfo[],
   codingProgress?: ReadonlyMap<string, CodingTaskProgress>,
 ): string {
-  const latest = messages.at(-1);
+  // The step streaming now sits in its request's receipt (D-259).
+  const latest = liveStepOf(messages);
   if (latest?.live === true) {
     const calls: FoldedToolPart[] = [];
     for (const part of latest.parts) {

@@ -5,6 +5,8 @@ import { Transcript, type TranscriptWork } from '../src/renderer/components/Tran
 import type { TranscriptMessage } from '../src/renderer/state/viewTypes';
 import { taskDraftFromMessage, titleFromMessage } from '../src/renderer/work/fromMessage';
 import { usageText } from '../src/renderer/work/workState';
+import { toTranscript } from '../src/renderer/chat/uiMessage';
+import type { Message } from '@ag-ui/core';
 
 /**
  * M10-FE-08 — the message menu (PRD-WORK §7.4, D-141): a task or a
@@ -83,6 +85,54 @@ describe('the message menu', () => {
     });
     expect(html).toContain('data-copy-message');
     expect(html).not.toContain('data-message-menu');
+  });
+});
+
+describe('copy on a reply (D-259)', () => {
+  it('covers only the reply: the steps behind it have no bubble and no copy', () => {
+    const crewaid = (author: string, over: Record<string, unknown> = {}) => ({
+      tanstack: { createdAt: '2026-09-01T12:00:00.000Z' },
+      crewaid: {
+        author,
+        fromBotId: author === 'USER' ? null : BOT.id,
+        runId: author === 'USER' ? null : 'run',
+        triggerId: author === 'USER' ? null : 'you',
+        sequence: 0,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+        ...over,
+      },
+    });
+    const rows = toTranscript(
+      [
+        { id: 'you', role: 'user', content: 'Check the export.', metadata: crewaid('USER') },
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: 'Opening the export page.',
+          toolCalls: [
+            { id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } },
+          ],
+          metadata: crewaid('BOT'),
+        },
+        { id: 't1', role: 'tool', toolCallId: 'c1', content: 'ok', metadata: crewaid('TOOL') },
+        { id: 'a2', role: 'assistant', content: 'The export is ready.', metadata: crewaid('BOT') },
+      ] as unknown as Message[],
+      BOT.id,
+      false,
+    );
+    const html = transcript(rows, WORK);
+    expect(html).toContain('The export is ready.');
+    expect(html).not.toContain('Opening the export page.');
+    const bubbles = html.split('data-message-bubble').slice(1);
+    // The person's message and the reply; the receipt is not a bubble.
+    expect(bubbles).toHaveLength(2);
+    expect(html.split('data-copy-message').length - 1).toBe(2);
   });
 });
 

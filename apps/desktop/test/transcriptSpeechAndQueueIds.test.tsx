@@ -4,7 +4,7 @@ import type { Bot } from '@crewaid/shared';
 import type { Message } from '@ag-ui/core';
 import { createTranscriptProjection, toTranscript } from '../src/renderer/chat/uiMessage';
 import { Transcript } from '../src/renderer/components/Transcript';
-import { textOfPart } from '../src/renderer/state/transcriptRows';
+import { textOfPart, workReceiptOf } from '../src/renderer/state/transcriptRows';
 import { nextLocalId, readPersistedQueues } from '../src/renderer/state/messageQueue';
 import type { TranscriptMessage } from '../src/renderer/state/viewTypes';
 
@@ -63,11 +63,19 @@ describe('a person’s own words are never run through the bot-speech projection
 
   it('keeps an XML snippet with reasoning-like tags in a user message', () => {
     const projected = toTranscript(
-      [{ id: 'u1', role: 'user', content: 'Wrap the summary in <analysis>like this</analysis> please' }],
+      [
+        {
+          id: 'u1',
+          role: 'user',
+          content: 'Wrap the summary in <analysis>like this</analysis> please',
+        },
+      ],
       SELF,
       false,
     );
-    expect(projected[0]?.parts.map(textOfPart).join('')).toContain('<analysis>like this</analysis>');
+    expect(projected[0]?.parts.map(textOfPart).join('')).toContain(
+      '<analysis>like this</analysis>',
+    );
   });
 
   it('still hides a bot reply that is a runaway repetition loop', () => {
@@ -80,17 +88,19 @@ describe('a person’s own words are never run through the bot-speech projection
   });
 });
 
-describe('what a bot says stays in the chat, whatever it does next', () => {
+describe('what a bot ends a request with is its reply (D-259)', () => {
   const step = (n: number, text: string): Message[] => [
     {
       id: `step-${n}`,
       role: 'assistant',
       content: text,
-      toolCalls: [{ id: `c${n}`, type: 'function', function: { name: 'fs_read', arguments: '{}' } }],
+      toolCalls: [
+        { id: `c${n}`, type: 'function', function: { name: 'fs_read', arguments: '{}' } },
+      ],
     } as Message,
     { id: `r${n}`, role: 'tool', toolCallId: `c${n}`, content: 'ok' } as Message,
   ];
-  // Well past one line: a long message is still a message.
+  // Well past one line: a long step is still a step.
   const LONG = Array.from({ length: 80 }, (_, n) => `finding${n}`).join(' ');
   const run: Message[] = [
     { id: 'u1', role: 'user', content: 'Run the daily check.' },
@@ -105,27 +115,37 @@ describe('what a bot says stays in the chat, whatever it does next', () => {
         ? row.parts.filter((part) => part.type === 'text').map((part) => textOfPart(part).trim())
         : [],
     );
-  const SAID = ['Daily run started.', 'Picking up on Customer.io.', LONG, 'All done.'];
+  const held = (rows: ReturnType<typeof toTranscript>) =>
+    rows.flatMap((row) => {
+      const receipt = workReceiptOf(row);
+      return receipt === undefined ? [] : spoken(receipt.stepRows);
+    });
+  const STEPS = ['Daily run started.', 'Picking up on Customer.io.', LONG];
 
-  it('never takes a message back as the run goes on', () => {
-    const project = createTranscriptProjection(SELF);
-    let before: string[] = [];
-    for (let shown = 1; shown <= run.length; shown += 1) {
-      const now = spoken(project(run.slice(0, shown), true));
-      expect(now.slice(0, before.length)).toEqual(before);
-      before = now;
-    }
-    expect(before).toEqual(SAID);
-    expect(spoken(project(run, false))).toEqual(SAID);
+  it('shows the reply alone and keeps every step in the receipt', () => {
+    const rows = createTranscriptProjection(SELF)(run, false);
+    expect(spoken(rows)).toEqual(['All done.']);
+    expect(held(rows)).toEqual(STEPS);
   });
 
-  it('keeps a message when the step that wrote it goes on to use a tool', () => {
+  it('never shows a bubble and then takes it back as the run goes on', () => {
+    const project = createTranscriptProjection(SELF);
+    for (let shown = 1; shown <= run.length; shown += 1) {
+      // Nothing the bot writes while it works can be called its reply yet.
+      expect(spoken(project(run.slice(0, shown), true))).toEqual([]);
+    }
+    expect(spoken(project(run, false))).toEqual(['All done.']);
+  });
+
+  it('holds a step in the receipt whether or not it goes on to use a tool', () => {
     const project = createTranscriptProjection(SELF);
     const writing = [...run.slice(0, 3), { ...run[3], toolCalls: undefined } as Message];
     const calling = run.slice(0, 4);
-    const said = ['Daily run started.', 'Picking up on Customer.io.'];
-    expect(spoken(project(writing, true))).toEqual(said);
-    expect(spoken(project(calling, true))).toEqual(said);
+    for (const messages of [writing, calling]) {
+      const rows = project(messages, true);
+      expect(spoken(rows)).toEqual([]);
+      expect(held(rows)).toEqual(['Daily run started.', 'Picking up on Customer.io.']);
+    }
   });
 
   it('still keeps thinking and tool use out of the chat', () => {
@@ -135,12 +155,15 @@ describe('what a bot says stays in the chat, whatever it does next', () => {
           run[0]!,
           { id: 'think', role: 'reasoning', content: 'Weighing which page to open.' } as Message,
           ...step(1, 'Daily run started.'),
+          { id: 'final', role: 'assistant', content: 'All done.' } as Message,
         ],
         SELF,
         false,
       ),
     );
     expect(html.match(/data-message-bubble="bot"/g)).toHaveLength(1);
+    expect(html).toContain('All done.');
+    expect(html).not.toContain('Daily run started.');
     expect(html).not.toContain('Weighing which page to open.');
     expect(html).not.toContain('fs_read');
   });

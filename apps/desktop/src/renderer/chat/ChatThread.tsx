@@ -19,6 +19,7 @@ import {
 
 import type { ChatError, PendingApproval } from '../state/chatReducer';
 import { findExchangeMessageId } from '../state/transcriptRows';
+import { useShowBotWork } from '../state/transcriptPrefs';
 import type { ExchangeFocus } from '../state/useShellNavigation';
 import type { TranscriptMessage } from '../state/viewTypes';
 import { createTranscriptProjection } from './uiMessage';
@@ -190,15 +191,20 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   // One per mounted thread, so the adapter and the frame reader agree about
   // which runs belong to it without either knowing the other.
   const announcements = useMemo(() => createRunAnnouncements(), []);
+  // D-259: a person who shows the bot's work gets every step with the history;
+  // anyone else gets what the chat shows, and a request's steps on demand.
+  // Changing it opens the thread again, the way switching threads does.
+  const view = useShowBotWork() ? 'full' : 'slim';
   const connection = useMemo(
     () =>
       crewaidChat({
         endpoint,
         threadId: thread.id,
         runs: announcements,
+        view,
         onHydrated: () => setHydrated(true),
       }),
-    [endpoint, thread.id, announcements],
+    [endpoint, thread.id, announcements, view],
   );
 
   const chat = useAguiChat(connection);
@@ -432,12 +438,12 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   const project = useMemo(() => createTranscriptProjection(botId), [botId]);
   const messages = useMemo(
     () =>
-      project(
-        chat.messages,
-        chat.sessionGenerating || chat.isLoading,
-        approvals,
-        chat.streamingTrigger,
-      ),
+      project(chat.messages, chat.sessionGenerating || chat.isLoading, approvals, {
+        streamingTrigger: chat.streamingTrigger,
+        liveRunId: chat.activeRunId ?? undefined,
+        runStatuses: chat.runStatuses,
+        receipts: chat.receipts,
+      }),
     [
       chat.messages,
       project,
@@ -445,6 +451,9 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
       chat.isLoading,
       approvals,
       chat.streamingTrigger,
+      chat.activeRunId,
+      chat.runStatuses,
+      chat.receipts,
       locale,
     ],
   );

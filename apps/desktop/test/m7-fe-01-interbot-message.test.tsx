@@ -150,10 +150,10 @@ describe('M7-FE-01 a message delivered from another bot', () => {
     expect(html).toContain('the invoice totals are wrong');
     expect(html).not.toContain('This reply did not finish.');
     // And it keeps the place the server gave it while this bot answers it:
-    // only the LAST message can be the one a run is writing into.
+    // what the run is writing now is a step, held by the receipt after it (D-259).
     expect(
       toTranscript([inbound(), ownReply('working on it', null)], SELF, true).map((m) => m.id),
-    ).toEqual([INBOUND, OWN_REPLY]);
+    ).toEqual([INBOUND, `receipt:${INBOUND}`]);
   });
 
   it('does not displace the reply this bot is actually composing', () => {

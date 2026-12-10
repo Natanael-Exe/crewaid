@@ -7,6 +7,7 @@ import {
   toTranscript,
   toTranscriptMessage,
 } from '../src/renderer/chat/uiMessage';
+import { workReceiptOf } from '../src/renderer/state/transcriptRows';
 const SELF = 'clx1a2b3c4d5e6f7g8h9i0j1';
 const PEER = 'clx2b3c4d5e6f7g8h9i0j1k2';
 const TASK = 'clx3c4d5e6f7g8h9i0j1k2l3';
@@ -34,8 +35,11 @@ const call = (args = '{"path":"a.md"}') =>
   message({
     toolCalls: [{ id: 'call', type: 'function', function: { name: 'read_file', arguments: args } }],
   });
+/** The rows as projected, with each receipt opened to the steps it holds (D-259). */
+const held = (rows: ReturnType<typeof toTranscript>) =>
+  rows.flatMap((row) => workReceiptOf(row)?.stepRows ?? [row]);
 const folded = (messages: Message[]) => {
-  const rows = toTranscript(messages, SELF, false);
+  const rows = held(toTranscript(messages, SELF, false));
   const activity = rows[0]?.parts.find((part) => part.type === 'tool-activity') as {
     calls?: unknown[];
   };
@@ -111,13 +115,21 @@ describe('native AG-UI transcript projection', () => {
   });
   it('keeps settled rows stable even when the SDK clones unchanged messages', () => {
     const project = createTranscriptProjection(SELF);
-    const old = message({ id: 'old' });
-    const live = message({ id: 'live', content: 'Writing' });
-    const first = project([old, live], true);
-    const next = project([{ ...old }, { ...live, content: 'Writing more' }], true);
+    const old = message({ id: 'old', metadata: metadata({ runId: 'run-old' }) });
+    const live = message({
+      id: 'live',
+      content: 'Writing',
+      metadata: metadata({ runId: 'run-live' }),
+    });
+    const reading = { liveRunId: 'run-live' };
+    const first = project([old, live], true, [], reading);
+    const next = project([{ ...old }, { ...live, content: 'Writing more' }], true, [], reading);
     expect(next[0]).toBe(first[0]);
+    // The run being read is held by its receipt, which follows its step.
+    expect(next[1]?.id).toBe('receipt:request-0');
     expect(next[1]).not.toBe(first[1]);
     const finished = project([old, live], false);
+    expect(finished.map((row) => row.id)).toEqual(['old', 'live']);
     expect(finished[1]?.live).toBeUndefined();
     expect(project([old, live], false)[1]).toBe(finished[1]);
     expect(project([message({ id: 'old', content: 'Edited' }), live], false)[0]).not.toBe(first[0]);
@@ -201,9 +213,11 @@ describe('native AG-UI transcript projection', () => {
       SELF,
       false,
     );
+    // A run cut on a call has no reply: the step and its thinking sit in the receipt.
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.id).toBe('anchor');
-    expect(JSON.stringify(rows[0]?.parts)).toContain('Checking');
+    expect(rows[0]?.id).toBe('receipt:request-0');
+    expect(held(rows).map((row) => row.id)).toEqual(['anchor']);
+    expect(JSON.stringify(held(rows)[0]?.parts)).toContain('Checking');
     expect(
       folded([call(), { id: 'result', role: 'tool', toolCallId: 'call', content: 'Found' }]),
     ).toMatchObject({ status: 'ok', output: 'Found' });
@@ -332,4 +346,245 @@ it('folds tool file attachments and stored ids onto the assistant row, preservin
   expect(rows[0]?.routineId).toBe(TASK);
   expect(rows[1]?.foldedMessageIds).toEqual(['tr_result']);
   expect(rows[1]?.attachments).toEqual([{ ...file, kind: 'FILE', durationMs: null }]);
+});
+
+/**
+ * D-259: step text is never shown as a message in the first place; what a
+ * bot ends a request with is its reply, and the request's steps sit behind
+ * one receipt.
+ */
+describe('step text stays out of the bubbles', () => {
+  const you = {
+    id: 'you',
+    role: 'user',
+    content: 'Check the export.',
+    metadata: metadata({ author: 'USER', fromBotId: null, runId: null }),
+  } as Message;
+  const step = (
+    id: string,
+    text: string,
+    calls: ReadonlyArray<{ id: string; name?: string; args?: string }> = [],
+    over: Record<string, unknown> = {},
+  ): Message =>
+    message({
+      id,
+      content: text,
+      metadata: metadata({ triggerId: 'you', ...over }),
+      ...(calls.length === 0
+        ? {}
+        : {
+            toolCalls: calls.map((call) => ({
+              id: call.id,
+              type: 'function' as const,
+              function: { name: call.name ?? 'read_file', arguments: call.args ?? '{}' },
+            })),
+          }),
+    });
+  const result = (id: string, toolCallId: string, content = 'ok'): Message =>
+    ({
+      id,
+      role: 'tool',
+      toolCallId,
+      content,
+      metadata: metadata({ author: 'TOOL', triggerId: 'you' }),
+    }) as Message;
+  const speech = (rows: ReturnType<typeof toTranscript>) =>
+    rows
+      .filter((row) => row.author === 'BOT')
+      .flatMap((row) =>
+        row.parts.flatMap((part) =>
+          part.type === 'text' ? [String((part as { text?: unknown }).text)] : [],
+        ),
+      );
+  const receipts = (rows: ReturnType<typeof toTranscript>) =>
+    rows.flatMap((row) => row.parts.filter((part) => part.type === 'work-receipt'));
+
+  it('a finished request shows only its reply, with one receipt for its steps', () => {
+    const rows = toTranscript(
+      [you, step('a1', 'Checking.', [{ id: 'c1' }]), result('t1', 'c1'), step('a2', 'Done.')],
+      SELF,
+      false,
+    );
+    expect(speech(rows)).toEqual(['Done.']);
+    expect(rows.map((row) => row.id)).toEqual(['you', 'receipt:you', 'a2']);
+    expect(receipts(rows)).toEqual([
+      expect.objectContaining({
+        type: 'work-receipt',
+        triggerId: 'you',
+        steps: 2,
+        failed: 0,
+        live: false,
+        stepMessageIds: ['a1'],
+      }),
+    ]);
+  });
+
+  it('while generating, no step text is a bubble', () => {
+    const rows = toTranscript([you, step('a1', 'Checking.', [{ id: 'c1' }])], SELF, true);
+    expect(speech(rows)).toEqual([]);
+    expect(receipts(rows)).toEqual([
+      expect.objectContaining({ live: true, stepMessageIds: ['a1'] }),
+    ]);
+    // The step streaming now is the receipt's last; no row is a reply being written.
+    expect(rows.some((row) => row.live === true)).toBe(false);
+  });
+
+  it('a run cut before it finished has no reply: every text is a step', () => {
+    const rows = toTranscript(
+      [
+        you,
+        step('a1', 'Checking.', [{ id: 'c1' }]),
+        result('t1', 'c1'),
+        step('a2', 'Next.', [{ id: 'c2' }]),
+      ],
+      SELF,
+      false,
+    );
+    expect(speech(rows)).toEqual([]);
+    expect(receipts(rows)).toEqual([expect.objectContaining({ stepMessageIds: ['a1', 'a2'] })]);
+  });
+
+  it('a request the person stopped keeps its “interrupted” note on its receipt', () => {
+    // The partial text is a step, but the note is a failure, which is never hidden.
+    const rows = createTranscriptProjection(SELF)(
+      [
+        you,
+        step('a1', 'Checking.', [{ id: 'c1' }]),
+        result('t1', 'c1'),
+        step('a2', 'Half an ans', [], { stopReason: 'interrupted' }),
+      ],
+      false,
+      [],
+      { runStatuses: new Map([['run', 'interrupted']]) },
+    );
+    expect(speech(rows)).toEqual([]);
+    expect(rows.map((row) => row.id)).toEqual(['you', 'receipt:you']);
+    expect(rows[1]?.stopReason).toBe('interrupted');
+  });
+
+  it('a request that finished leaves its receipt without a note', () => {
+    const rows = toTranscript(
+      [
+        you,
+        step('a1', 'Checking.', [{ id: 'c1' }], { stopReason: 'tool-calls' }),
+        result('t1', 'c1'),
+        step('a2', 'Done.', [], { stopReason: 'stop' }),
+      ],
+      SELF,
+      false,
+    );
+    expect(rows.find((row) => row.id === 'receipt:you')?.stopReason).toBeUndefined();
+  });
+
+  it('an approval step’s text stays a bubble', () => {
+    const approvals = [
+      {
+        toolCallId: 'c1',
+        turnId: 'run',
+        toolName: 'GMAIL__GMAIL_SEND_EMAIL',
+        args: {},
+        binding: {},
+      },
+    ] as unknown as Parameters<ReturnType<typeof createTranscriptProjection>>[2];
+    const rows = createTranscriptProjection(SELF)(
+      [you, step('a1', 'Send this to Dana?', [{ id: 'c1', name: 'GMAIL__GMAIL_SEND_EMAIL' }])],
+      false,
+      approvals,
+    );
+    expect(speech(rows)).toEqual(['Send this to Dana?']);
+  });
+
+  it('an approval step’s text is a bubble while its run is still live', () => {
+    const approvals = [
+      {
+        toolCallId: 'c1',
+        turnId: 'run',
+        toolName: 'GMAIL__GMAIL_SEND_EMAIL',
+        args: {},
+        binding: {},
+      },
+    ] as unknown as Parameters<ReturnType<typeof createTranscriptProjection>>[2];
+    const rows = createTranscriptProjection(SELF)(
+      [you, step('a1', 'Send this to Dana?', [{ id: 'c1', name: 'GMAIL__GMAIL_SEND_EMAIL' }])],
+      true,
+      approvals,
+      { streamingTrigger: 'you' },
+    );
+    expect(speech(rows)).toEqual(['Send this to Dana?']);
+  });
+
+  it('an output row shows its card and not its text', () => {
+    const rows = toTranscript(
+      [
+        you,
+        step('a1', 'Here is the chart.', [{ id: 'c1', name: 'present_visual' }]),
+        result('t1', 'c1'),
+        step('a2', 'Done.'),
+      ],
+      SELF,
+      false,
+    );
+    expect(speech(rows)).toEqual(['Done.']);
+    const output = rows.find((row) => row.id === 'a1');
+    expect(output).toBeDefined();
+    expect(output?.parts.length).toBeGreaterThan(0);
+    expect(output?.parts.some((part) => part.type === 'text')).toBe(false);
+  });
+
+  it('hydrated display wins over the client’s own decision', () => {
+    const rows = toTranscript(
+      [
+        you,
+        step('a1', 'Checking.', [{ id: 'c1' }], { display: 'reply' }),
+        result('t1', 'c1'),
+        step('a2', 'Done.', [], { display: 'step' }),
+      ],
+      SELF,
+      false,
+    );
+    expect(speech(rows)).toEqual(['Checking.']);
+    expect(receipts(rows)).toEqual([expect.objectContaining({ stepMessageIds: ['a2'] })]);
+  });
+
+  it('a request whose run failed keeps its receipt and its notice, and no reply', () => {
+    const notice = message({
+      id: 'stop',
+      content: 'This turn stopped after 25 steps.',
+      metadata: metadata({ author: 'SYSTEM' }),
+    });
+    const rows = createTranscriptProjection(SELF)(
+      [you, step('a1', 'Checking.'), notice],
+      false,
+      [],
+      { runStatuses: new Map([['run', 'failed']]) },
+    );
+    expect(speech(rows)).toEqual([]);
+    expect(rows.map((row) => row.id)).toEqual(['you', 'receipt:you', 'stop']);
+  });
+
+  it('uses the server’s receipt for a request whose steps were not sent', () => {
+    const rows = createTranscriptProjection(SELF)([you, step('a9', 'Done.')], false, [], {
+      receipts: [
+        {
+          triggerId: 'you',
+          runIds: ['run'],
+          startedAt: new Date(AT),
+          endedAt: new Date(Date.parse(AT) + 7_440_000),
+          workingMs: 7_440_000,
+          steps: 40,
+          failed: 2,
+        },
+      ],
+    });
+    expect(speech(rows)).toEqual(['Done.']);
+    expect(rows.map((row) => row.id)).toEqual(['you', 'receipt:you', 'a9']);
+    expect(receipts(rows)).toEqual([
+      expect.objectContaining({ workingMs: 7_440_000, steps: 40, failed: 2, stepMessageIds: [] }),
+    ]);
+  });
+
+  it('a quick answer with nothing behind it gets no receipt', () => {
+    const rows = toTranscript([you, step('a1', 'Hi!')], SELF, false);
+    expect(rows.map((row) => row.id)).toEqual(['you', 'a1']);
+  });
 });

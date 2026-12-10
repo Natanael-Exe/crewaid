@@ -125,6 +125,47 @@ export interface DeliveryReceiptsPart {
   readonly [key: string]: unknown;
 }
 
+/**
+ * D-259: one request's work, folded behind a single row. Step text is never a
+ * bubble; it is read here, in order, with the tool rows between it.
+ */
+export interface WorkReceiptPart {
+  readonly type: 'work-receipt';
+  readonly triggerId: string;
+  readonly runIds: readonly string[];
+  readonly startedAt: number;
+  readonly workingMs: number;
+  readonly steps: number;
+  readonly failed: number;
+  readonly live: boolean;
+  /** Step rows already held (full view, or a live run); empty in slim view until opened. */
+  readonly stepMessageIds: readonly string[];
+  /** Those step rows, projected as they would render; the live step is marked `live`. */
+  readonly stepRows: readonly TranscriptMessage[];
+  readonly [key: string]: unknown;
+}
+
+export function workReceiptOf(message: TranscriptMessage): WorkReceiptPart | undefined {
+  const part = message.parts.find((candidate) => candidate.type === 'work-receipt');
+  return part === undefined ? undefined : (part as unknown as WorkReceiptPart);
+}
+
+/**
+ * The step the bot is writing now: the live step a live receipt holds, or a
+ * row still marked live. Step rows stay out of the thread (D-259), so the
+ * readers of the live step look into the receipt that holds it.
+ */
+export function liveStepOf(messages: readonly TranscriptMessage[]): TranscriptMessage | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined) continue;
+    if (message.live === true) return message;
+    const receipt = workReceiptOf(message);
+    if (receipt?.live === true) return receipt.stepRows.findLast((row) => row.live === true);
+  }
+  return undefined;
+}
+
 const DELIVERY_RECEIPT_RE = /^Your message to (.+?) was delivered to their conversation\.$/;
 
 /**
@@ -202,11 +243,7 @@ export function findExchangeMessageId(
   messages: readonly TranscriptMessage[],
   target: ExchangeMatchTarget,
 ): string | null {
-  const normalizedExcerpt = target.excerpt
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase()
-    .slice(0, 64);
+  const normalizedExcerpt = target.excerpt.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 64);
 
   if (normalizedExcerpt.length >= 12) {
     for (let i = messages.length - 1; i >= 0; i -= 1) {

@@ -10,6 +10,8 @@ import {
   ChatHydrationSchema,
   ToolApprovalAnswerSchema,
   type ChatForwardedProps,
+  type RequestReceipt,
+  type RunDisplayStatus,
   type TranscriptAttachment,
 } from '@crewaid/shared';
 import type { ChatError } from '../state/chatReducer';
@@ -34,6 +36,12 @@ export type CrewaidChatOptions = {
   readonly threadId: string;
   readonly fetchFn?: typeof globalThis.fetch;
   readonly onHydrated?: () => void;
+  /**
+   * D-259: `slim` history holds what the chat shows; a request's steps load
+   * when its receipt opens. `full` keeps every step, for a person who chose to
+   * see the bot's work. Slim when absent.
+   */
+  readonly view?: 'slim' | 'full';
 };
 
 class AdmissionError extends Error {}
@@ -137,6 +145,10 @@ export type ChatSnapshot = {
   readonly steeredMessageIds: ReadonlySet<string>;
   /** Already worded for the person; rendered as given. */
   readonly error: ChatError | undefined;
+  /** Each request's work as the server summarised it (D-259). */
+  readonly receipts: readonly RequestReceipt[];
+  /** How each run this window read ended, which decides its steps' display (D-259). */
+  readonly runStatuses: ReadonlyMap<string, RunDisplayStatus>;
 };
 const EMPTY_CODING_PROGRESS: ReadonlyMap<string, CodingTaskProgress> = new Map();
 const EMPTY_TURN_PLAN: readonly TurnPlanStep[] = [];
@@ -161,6 +173,12 @@ export class CrewaidChat {
   // streamed steps carry no metadata, and the transcript reads where the bot's
   // next request starts from it. Learned from the run's `crewaid.run.trigger`.
   private readonly streamedTriggers = new Map<string, string>();
+  // The run each streamed bot step came from, kept for the same reason: a
+  // streamed step names no run, and its run's end decides what it shows.
+  private readonly streamedRuns = new Map<string, string>();
+  private runStatuses: ReadonlyMap<string, RunDisplayStatus> = new Map();
+  private readonly receiptsByTrigger = new Map<string, RequestReceipt>();
+  private receipts: readonly RequestReceipt[] = [];
   private readingTrigger: string | undefined;
   private readingFrom: ReadonlySet<string> = new Set();
   private readonly runStarts = new Map<string, number>();
@@ -194,18 +212,27 @@ export class CrewaidChat {
     return () => this.listeners.delete(listener);
   };
   readonly getSnapshot = (): ChatSnapshot => this.snapshot;
-  /** Notes the run's trigger on every bot step the current read has streamed so far. */
+  /** Notes the run, and its trigger, on every bot step the current read has streamed so far. */
   private recordStreamedTriggers(): void {
     const trigger = this.readingTrigger;
-    if (trigger === undefined) return;
+    const runId = this.readingRunId;
+    if (trigger === undefined && runId === undefined) return;
     for (const message of this.transcript.rows()) {
       if (message.role !== 'assistant' || this.readingFrom.has(message.id)) continue;
-      if (!this.streamedTriggers.has(message.id)) this.streamedTriggers.set(message.id, trigger);
+      if (trigger !== undefined && !this.streamedTriggers.has(message.id))
+        this.streamedTriggers.set(message.id, trigger);
+      if (runId !== undefined && !this.streamedRuns.has(message.id))
+        this.streamedRuns.set(message.id, runId);
     }
   }
   private visibleMessages(): Message[] {
     this.recordStreamedTriggers();
-    return stampRunTriggers(this.transcript.rows(), this.streamedTriggers);
+    return stampRunTriggers(this.transcript.rows(), this.streamedTriggers, this.streamedRuns);
+  }
+  /** A run this window read has ended: how, decides what its steps show (D-259). */
+  private ended(runId: string, status: RunDisplayStatus): void {
+    if (this.runStatuses.get(runId) === status) return;
+    this.runStatuses = new Map([...this.runStatuses, [runId, status]]);
   }
   private capture(): ChatSnapshot {
     return {
@@ -245,6 +272,8 @@ export class CrewaidChat {
       steeredMessageIds:
         this.steeredIds.size === 0 ? EMPTY_STEERED_MESSAGE_IDS : new Set(this.steeredIds),
       error: this.error,
+      receipts: this.receipts,
+      runStatuses: this.runStatuses,
     };
   }
   private changed(immediate = false): void {
@@ -334,6 +363,7 @@ export class CrewaidChat {
     const url = new URL(this.options.endpoint.url);
     url.searchParams.set('threadId', this.options.threadId);
     url.searchParams.set('limit', '150');
+    url.searchParams.set('view', this.options.view ?? 'slim');
     if (before !== undefined) url.searchParams.set('before', before);
     const lifetime = this.lifetime.signal;
     const response = await this.fetch(url.toString(), { signal: lifetime });
@@ -342,6 +372,11 @@ export class CrewaidChat {
     if (lifetime.aborted) return;
     const messages = hydration.messages.map((message) => MessageSchema.parse(message) as Message);
     this.cursor = hydration.page?.truncated === true ? hydration.page.cursor : undefined;
+    // A request can sit on two pages; its receipt is the same on both.
+    if (before === undefined) this.receiptsByTrigger.clear();
+    for (const receipt of hydration.receipts)
+      this.receiptsByTrigger.set(receipt.triggerId, receipt);
+    this.receipts = [...this.receiptsByTrigger.values()];
     if (before !== undefined) {
       this.transcript.prepend(messages);
       this.changed(true);
@@ -663,7 +698,9 @@ export class CrewaidChat {
       if (typeof chunk.timestamp === 'number')
         this.runStarts.set(runId, Math.min(this.runStarts.get(runId) ?? Infinity, chunk.timestamp));
     } else if (chunk.type === EventType.RUN_FINISHED) {
+      const parked = chunk.outcome?.type === 'interrupt';
       if (chunk.outcome?.type === 'interrupt') this.park(chunk.outcome.interrupts, runId);
+      this.ended(runId, parked ? 'interrupted' : 'completed');
     } else if (chunk.type === EventType.RUN_ERROR) {
       // A stop leaves no banner: the reply's own note says it was stopped.
       const failure = runFailure(chunk);
@@ -671,6 +708,7 @@ export class CrewaidChat {
         this.error = failure;
         this.failedRun = { runId, error: failure };
       }
+      this.ended(runId, failure === null ? 'aborted' : 'failed');
     } else if (chunk.type === EventType.CUSTOM) {
       const withdrawn = parseTextWithdrawn(chunk.name, chunk.value);
       if (withdrawn !== undefined) this.transcript.withdraw(withdrawn);
@@ -762,10 +800,13 @@ export class CrewaidChat {
             };
           }
         } finally {
+          // A read the person stopped ends the run's text where it stood.
+          if (reader.signal.aborted && !lifetime.aborted && !this.runStatuses.has(next.runId))
+            this.ended(next.runId, 'aborted');
           reader.abort();
           this.reader = undefined;
-          this.readingRunId = undefined;
           this.recordStreamedTriggers();
+          this.readingRunId = undefined;
           this.readingTrigger = undefined;
           this.activeTurnPlan = EMPTY_TURN_PLAN;
           this.steeredIds.clear();

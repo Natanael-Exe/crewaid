@@ -1,5 +1,6 @@
 import { speakable } from '@crewaid/shared';
 import type { TranscriptMessage } from '../state/viewTypes';
+import { liveStepOf } from '../state/transcriptRows';
 import { partField } from '../components/PartRenderer';
 import { toolPresentation } from '../components/tools/toolPresentation';
 
@@ -24,7 +25,12 @@ function action(value: unknown): string | null {
  * cost this avoids.
  */
 export function liveBotProgress(messages: readonly TranscriptMessage[]): string | null {
-  const message = messages.findLast((row) => row.author === 'BOT' && row.live && !row.fromBotId);
+  // The step streaming now sits in its request's receipt (D-259).
+  const step = liveStepOf(messages);
+  const message =
+    step?.author === 'BOT' && step.fromBotId === undefined
+      ? step
+      : messages.findLast((row) => row.author === 'BOT' && row.live && !row.fromBotId);
   if (message === undefined) return null;
   let narration: string | null = null;
   let activity: string | null = null;
