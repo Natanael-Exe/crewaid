@@ -7,6 +7,7 @@ import {
   ListBotGroupsResponseSchema,
   ListBotsResponseSchema,
   MarkBotReadResponseSchema,
+  RUN_DISPLAY_RULE,
 } from '@crewaid/shared';
 
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -261,6 +262,75 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         expect(read.unreadCount).toBe(0);
         expect((await listBots()).find((bot) => bot.id === botId)?.unreadCount).toBe(0);
 
+        const unread = MarkBotReadResponseSchema.parse(
+          (
+            await http()
+              .post(api(`/bots/${botId}/read`))
+              .set(ACTOR.headers)
+              .send({ unread: true })
+              .expect(200)
+          ).body,
+        );
+        expect(unread.unreadCount).toBe(1);
+      });
+
+      /** A closed, decided run whose rows were written after `read`; the last is its reply if `replied`. */
+      async function decidedRun(
+        botId: string,
+        conversationId: string,
+        read: Date,
+        offsets: number[],
+        replied: boolean,
+      ) {
+        const run = await prisma.agentTurn.create({
+          data: {
+            botId,
+            conversationId,
+            triggerMessageId: 'trigger',
+            status: 'completed',
+            displayRule: RUN_DISPLAY_RULE,
+            displayStatus: 'completed',
+          },
+        });
+        let last = '';
+        for (const offset of offsets) {
+          const row = await prisma.message.create({
+            data: {
+              conversationId,
+              author: 'BOT',
+              fromBotId: botId,
+              runId: run.id,
+              content: 'step',
+              createdAt: new Date(read.getTime() + offset),
+            },
+          });
+          last = row.id;
+        }
+        if (replied)
+          await prisma.agentTurn.update({ where: { id: run.id }, data: { replyMessageId: last } });
+      }
+
+      // D-259: step text is not something the bot said to the person.
+      it('a run of pure steps is not unread', async () => {
+        const read = new Date(Date.now() - 60_000);
+        const { botId, conversationId } = await makeBot(ACTOR, read);
+        await decidedRun(botId, conversationId, read, [1_000, 2_000, 3_000], false);
+        expect((await listBots()).find((bot) => bot.id === botId)?.unreadCount).toBe(0);
+        await decidedRun(botId, conversationId, read, [4_000, 5_000], true);
+        expect((await listBots()).find((bot) => bot.id === botId)?.unreadCount).toBe(1);
+      });
+
+      it('marking unread puts the newest reply back, not a later step', async () => {
+        const read = new Date(Date.now() - 60_000);
+        const { botId, conversationId } = await makeBot(ACTOR, read);
+        await decidedRun(botId, conversationId, read, [1_000, 2_000], true);
+        // A later run cut by its ceiling: steps only.
+        await decidedRun(botId, conversationId, read, [3_000, 4_000], false);
+        await http()
+          .post(api(`/bots/${botId}/read`))
+          .set(ACTOR.headers)
+          .send({})
+          .expect(200);
         const unread = MarkBotReadResponseSchema.parse(
           (
             await http()

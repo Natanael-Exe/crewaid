@@ -2,9 +2,10 @@ import { SANDBOX_PROVIDER } from '../src/sandbox/sandbox.provider.js';
 import { FakeProvider } from './sandbox-fakes.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DEFAULT_AUTO_REVIEW_RULES } from '@crewaid/shared';
+import { DEFAULT_AUTO_REVIEW_RULES, RUN_DISPLAY_RULE } from '@crewaid/shared';
 import type { INestApplication } from '@nestjs/common';
 import { BotsService } from '../src/bots/bots.service.js';
+import { findRequestReply } from '../src/agent/persistence/request-reply.js';
 import { MessagesService } from '../src/messages/messages.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 
@@ -237,6 +238,122 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
 
       // Same name again → 409 (ConflictException).
       await expect(bots.duplicate(USER_ID, bot.id)).rejects.toThrow('already exists');
+    });
+
+    describe('D-259 the stored reply', () => {
+      const start = Date.now() - 600_000;
+      let clock = 0;
+      /** Rows in a fixed order: `createdAt` breaks no ties between them. */
+      const at = () => new Date(start + ++clock * 1_000);
+
+      async function chat() {
+        const bot = await bots.create(USER_ID, {
+          name: `reply-${randomUUID().slice(0, 8)}`,
+          role: 'R',
+          avatarColor: '#333333',
+          systemPrompt: 'x',
+        });
+        const conversation = await prisma.conversation.findUniqueOrThrow({
+          where: { botId: bot.id },
+        });
+        return { botId: bot.id, threadId: conversation.id };
+      }
+
+      async function say(
+        t: { botId: string; threadId: string },
+        content: string,
+        runId: string | null = null,
+      ) {
+        const row = await prisma.message.create({
+          data: {
+            conversationId: t.threadId,
+            author: runId === null ? 'USER' : 'BOT',
+            fromBotId: runId === null ? null : t.botId,
+            runId,
+            content,
+            createdAt: at(),
+          },
+        });
+        return row.id;
+      }
+
+      /** One closed, decided run of `trigger` whose rows say `steps`, then `reply`. */
+      async function run(
+        t: { botId: string; threadId: string },
+        trigger: string,
+        steps: string[],
+        reply?: string,
+      ) {
+        const turn = await prisma.agentTurn.create({
+          data: {
+            botId: t.botId,
+            conversationId: t.threadId,
+            triggerMessageId: trigger,
+            status: 'completed',
+            endedAt: new Date(),
+            displayRule: RUN_DISPLAY_RULE,
+            displayStatus: 'completed',
+          },
+        });
+        for (const text of steps) await say(t, text, turn.id);
+        if (reply === undefined) return { runId: turn.id, replyId: null };
+        const replyId = await say(t, reply, turn.id);
+        await prisma.agentTurn.update({
+          where: { id: turn.id },
+          data: { replyMessageId: replyId },
+        });
+        return { runId: turn.id, replyId };
+      }
+
+      const preview = async (botId: string) =>
+        (await bots.list(USER_ID)).find((bot) => bot.id === botId)?.thread?.preview?.text;
+
+      it('the sidebar quotes the reply, not the last step', async () => {
+        const t = await chat();
+        const trigger = await say(t, 'Keep applying until 100');
+        await run(t, trigger, ['Opening the form.'], '28 of 100 submitted.');
+        // A later run cut by its ceiling: steps only, no reply.
+        await run(t, trigger, ['Clicking apply on the next job.']);
+        expect(await preview(t.botId)).toBe('28 of 100 submitted.');
+      });
+
+      it("a deleted reply falls back to the person's message", async () => {
+        const t = await chat();
+        const trigger = await say(t, 'Keep applying until 100');
+        const { replyId } = await run(t, trigger, ['Opening the form.'], 'Done.');
+        await prisma.message.delete({ where: { id: replyId! } });
+        expect(await preview(t.botId)).toBe('Keep applying until 100');
+      });
+
+      it('the bot list carries lastReadAt', async () => {
+        const t = await chat();
+        const before = (await bots.list(USER_ID)).find((bot) => bot.id === t.botId);
+        expect(before?.thread?.lastReadAt).toBeNull();
+        await bots.markRead(USER_ID, t.botId, false);
+        const after = (await bots.list(USER_ID)).find((bot) => bot.id === t.botId);
+        expect(after?.thread?.lastReadAt).toBeInstanceOf(Date);
+      });
+
+      it("findRequestReply answers the request's newest reply that still exists", async () => {
+        const t = await chat();
+        const trigger = await say(t, 'Keep applying until 100');
+        const first = await run(t, trigger, ['Opening the form.'], 'Halfway there.');
+        const second = await run(t, trigger, ['Next form.'], 'All 100 submitted.');
+        const scope = { userId: USER_ID, botId: t.botId, threadId: t.threadId };
+        expect(await findRequestReply(prisma, scope, trigger)).toEqual({
+          id: second.replyId,
+          content: 'All 100 submitted.',
+        });
+        await prisma.message.delete({ where: { id: second.replyId! } });
+        expect(await findRequestReply(prisma, scope, trigger)).toEqual({
+          id: first.replyId,
+          content: 'Halfway there.',
+        });
+        // Another user asking for the same request gets nothing.
+        expect(
+          await findRequestReply(prisma, { ...scope, userId: INTRUDER_ID }, trigger),
+        ).toBeNull();
+      });
     });
   },
 );

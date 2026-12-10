@@ -7,7 +7,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import type { Bot, Prisma, SandboxState } from '@prisma/client';
+import { Prisma, type Bot, type SandboxState } from '@prisma/client';
 import {
   DEFAULT_AUTO_REVIEW_RULES,
   isHiddenOperatorMessage,
@@ -38,6 +38,24 @@ import { recordBotDeparture } from '../work/bot-departure.js';
  * even direct-by-id lookups resolve through a scoped findFirst and a 404 that
  * deliberately does not distinguish "absent" from "not yours".
  */
+/**
+ * D-259: a BOT row `m` the bot said to the person, given its thread `c` and
+ * its run `r` (`LEFT JOIN "AgentTurn" r ON r.id = m."runId"`). A row no run
+ * wrote, a teammate's message, a run's stored reply and the text beside an
+ * approval or a handoff are; step text is not. A closed run with no stored
+ * decision yet counts every row, as before D-259. A running run counts none
+ * until it closes, because all of a live run's text is step text.
+ *
+ * Ids and status only: nothing here reads sealed content.
+ */
+const SAID_TO_PERSON = Prisma.sql`(
+  m."runId" IS NULL
+  OR m."fromBotId" IS DISTINCT FROM c."botId"
+  OR m.id = r."replyMessageId"
+  OR m.id = ANY(r."askMessageIds")
+  OR (r."displayRule" IS NULL AND r.status <> 'running'::"TurnStatus")
+)`;
+
 @Injectable()
 export class BotsService {
   // Explicit token: vitest/esbuild does not emit design:paramtypes, so
@@ -103,7 +121,7 @@ export class BotsService {
         // chat routes without a second lookup per bot.
         include: {
           sandbox: true,
-          conversation: { select: { id: true } },
+          conversation: { select: { id: true, lastReadAt: true } },
           voices: this.voiceInclude(),
         },
       }),
@@ -129,9 +147,11 @@ export class BotsService {
    * `content` is what was SAID. A reply's `parts` also carry the model's
    * thinking, and a preview taken from those would put the reasoning
    * that opened a turn under the bot's name in the sidebar. USER and BOT only:
-   * a system notice and a tool result are not conversation. Blank rows are
-   * skipped so a turn that only called tools does not blank the line — the
-   * last thing actually said is still the useful answer.
+   * a system notice and a tool result are not conversation, and of the BOT
+   * rows only what was said to the person (`SAID_TO_PERSON`) — never step text,
+   * so a run cut by its ceiling leaves the request's reply on the line. Blank
+   * rows are skipped so a turn that only called tools does not blank the line —
+   * the last thing actually said is still the useful answer.
    */
   private async previews(userId: string): Promise<Map<string, ThreadPreview>> {
     const rows = await this.prisma.$queryRaw<
@@ -150,8 +170,12 @@ export class BotsService {
         FROM "Message" m
         JOIN "Conversation" c ON c.id = m."conversationId"
         JOIN "Bot" b ON b.id = c."botId"
+        LEFT JOIN "AgentTurn" r ON r.id = m."runId"
         WHERE b."userId" = ${userId}
-          AND m.author IN ('USER'::"MessageAuthor", 'BOT'::"MessageAuthor")
+          AND (
+            m.author = 'USER'::"MessageAuthor"
+            OR (m.author = 'BOT'::"MessageAuthor" AND ${SAID_TO_PERSON})
+          )
           AND btrim(m.content) <> ''
       ) ranked
       WHERE ranked.rn <= 10
@@ -183,6 +207,8 @@ export class BotsService {
    *
    * Only `author = BOT` counts, and a run's several rows count once:
    * the user's own words were read as written; a system or tool row said nothing.
+   * D-259: only what was said to the person (`SAID_TO_PERSON`), so a run of pure
+   * steps is not unread and a request answered after a ceiling stop counts once.
    */
   private async unreadCounts(userId: string, botId?: string): Promise<Map<string, number>> {
     const rows = await this.prisma.$queryRaw<{ botId: string; unreadCount: number }[]>`
@@ -190,9 +216,11 @@ export class BotsService {
       FROM "Message" m
       JOIN "Conversation" c ON c.id = m."conversationId"
       JOIN "Bot" b ON b.id = c."botId"
+      LEFT JOIN "AgentTurn" r ON r.id = m."runId"
       WHERE b."userId" = ${userId}
         AND (${botId ?? null}::text IS NULL OR c."botId" = ${botId ?? null})
         AND m.author = 'BOT'::"MessageAuthor"
+        AND ${SAID_TO_PERSON}
         AND (c."lastReadAt" IS NULL OR m."createdAt" > c."lastReadAt")
       GROUP BY c."botId"
     `;
@@ -203,17 +231,27 @@ export class BotsService {
    * `POST /bots/:id/read` — D-131. Read means every message up to now.
    * Unread puts the newest bot message back, by moving the read mark to just
    * before it; a bot that has never said anything has nothing to put back.
+   * D-259: the newest message said to the person, the same rows the count
+   * counts — a later step would move the mark past the reply and count nothing.
    */
   async markRead(userId: string, botId: string, unread: boolean): Promise<MarkBotReadResponse> {
     await this.findOwned(userId, botId);
     let lastReadAt = new Date();
     if (unread) {
-      const newest = await this.prisma.message.findFirst({
-        where: { author: 'BOT', conversation: { botId, bot: { userId } } },
-        orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
-      });
-      if (newest !== null) lastReadAt = new Date(newest.createdAt.getTime() - 1);
+      const [newest] = await this.prisma.$queryRaw<{ createdAt: Date }[]>`
+        SELECT m."createdAt"
+        FROM "Message" m
+        JOIN "Conversation" c ON c.id = m."conversationId"
+        JOIN "Bot" b ON b.id = c."botId"
+        LEFT JOIN "AgentTurn" r ON r.id = m."runId"
+        WHERE c."botId" = ${botId}
+          AND b."userId" = ${userId}
+          AND m.author = 'BOT'::"MessageAuthor"
+          AND ${SAID_TO_PERSON}
+        ORDER BY m."createdAt" DESC
+        LIMIT 1
+      `;
+      if (newest !== undefined) lastReadAt = new Date(newest.createdAt.getTime() - 1);
     }
     await this.prisma.conversation.updateMany({
       where: { botId, bot: { userId } },
