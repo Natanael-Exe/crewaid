@@ -1,5 +1,5 @@
-import type { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service.js';
+import { decideStaleRuns } from './run-display-decision.js';
 
 /** The bot's own thread, for its owner. */
 export type RequestReplyScope = {
@@ -17,13 +17,17 @@ export type RequestReplyScope = {
  * closes. The answer is the newest of those whose row still exists: a reply the
  * person deleted is not resurrected, and the request's earlier reply stands in
  * for it. Null when no run of the request ended with a reply.
+ *
+ * Runs closed by a path that does not decide (a delegated task, a skill's
+ * policy stop, recovery) are decided here first, so their reply is not lost.
  */
 export async function findRequestReply(
   // Named `prisma` so the call-site ownership audit reads these queries.
-  prisma: PrismaService | Prisma.TransactionClient,
+  prisma: PrismaService,
   scope: RequestReplyScope,
   triggerMessageId: string,
 ): Promise<{ id: string; content: string } | null> {
+  await decideStaleRuns(prisma, scope);
   const runs = await prisma.agentTurn.findMany({
     where: {
       triggerMessageId,

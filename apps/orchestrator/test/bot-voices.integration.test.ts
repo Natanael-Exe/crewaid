@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ import {
   type VoiceEngineFactory,
 } from '../src/models/voice/voice-engine.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { toTranscriptRow } from '../src/agent/persistence/transcript.js';
 import { SANDBOX_PROVIDER } from '../src/sandbox/sandbox.provider.js';
 import { SpokenReplyService } from '../src/voice/spoken-reply.service.js';
 import { VOICE_CONFIG, type VoiceConfig } from '../src/voice/voice.config.js';
@@ -228,15 +230,13 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           status: 'completed',
         },
       });
-      await prisma.message.create({
-        data: {
-          conversationId: conversation.id,
-          author: 'BOT',
-          fromBotId: botId,
-          content: 'Hello from Fish.',
-          runId: run.id,
-        },
-      });
+      // Stored as a run stores its reply.
+      const row = toTranscriptRow(
+        { id: `m_${randomUUID()}`, role: 'assistant', content: 'Hello from Fish.' },
+        { threadBotId: botId, runId: run.id },
+      );
+      if (!row.ok) throw new Error('fixture');
+      await prisma.message.create({ data: { conversationId: conversation.id, ...row.value } });
 
       await fishApp.get(SpokenReplyService).speakReply({
         userId,

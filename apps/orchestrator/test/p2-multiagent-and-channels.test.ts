@@ -875,6 +875,8 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
             return 1;
           }),
         },
+        // No run of the thread waits on a decision.
+        $queryRaw: vi.fn().mockResolvedValue([]),
         agentTurn: {
           findMany: vi.fn(async (args: { where: unknown }) => {
             runWhere = args.where;
@@ -925,6 +927,7 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
     const replyAloudCalls: Array<{ triggerMessageIds?: readonly string[] }> = [];
     const settlement = new RunSettlementService(
       {
+        $queryRaw: vi.fn().mockResolvedValue([]),
         agentTurn: {
           findFirst: vi.fn().mockResolvedValue(null),
           findMany: vi.fn().mockResolvedValue([]),

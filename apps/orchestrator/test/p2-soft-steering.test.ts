@@ -335,6 +335,8 @@ describe('PR 2.1 (D-248): Live Soft-Steering Inbox & Approval-Text Steering', ()
         workflowChainState: { findMany: async () => [] },
         // `steeringTargets` walks the resume chain in a transaction; this run resumes none.
         $transaction: async (work: (tx: unknown) => Promise<unknown>) => work(prisma),
+        // No run of the thread waits on a display decision.
+        $queryRaw: async () => [],
       } as unknown as PrismaService;
 
       const service = new RunSettlementService(
