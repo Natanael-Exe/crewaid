@@ -634,7 +634,7 @@ export function createPrismaMessageStore(
 }
 
 /** Only server-authored, run-owned empty rows can represent a reservation. */
-function reservationRole(
+export function reservationRole(
   row: Pick<Message, 'parts' | 'content' | 'author' | 'fromBotId' | 'runId'>,
   botId: string,
 ): 'assistant' | 'tool' | undefined {

@@ -7543,6 +7543,33 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     policy: 'scoped',
     ownershipToken: 'scope.userId',
   },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/owned-chat-steps.ts',
+    scope: 'loadOwnedSteps',
+    receiver: 'prisma',
+    model: 'agentTurn',
+    operation: 'findMany',
+    policy: 'scoped',
+    ownershipToken: 'scope.userId',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/owned-chat-steps.ts',
+    scope: 'loadOwnedSteps',
+    receiver: 'prisma',
+    model: 'message',
+    operation: 'findMany',
+    policy: 'scoped',
+    ownershipToken: 'scope.userId',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/owned-chat-steps.ts',
+    scope: 'loadOwnedToolResult',
+    receiver: 'prisma',
+    model: 'message',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'scope.userId',
+  },
 ];
 
 const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [

@@ -6,6 +6,7 @@ import {
   RunEventLogError,
 } from '../agent/persistence/run-event-log.js';
 import { hydrateOwnedChat } from '../agent/persistence/owned-chat-hydration.js';
+import { loadOwnedSteps, loadOwnedToolResult } from '../agent/persistence/owned-chat-steps.js';
 import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 
 /** Joins one run's delivery log for its bot's owner. Never starts or bills a producer. */
@@ -36,6 +37,26 @@ export class ChatDeliveryService {
     const thread = await this.thread(userId, botId);
     if (thread.id !== threadId) throw new NotFoundException();
     return hydrateOwnedChat(this.prisma, { userId, botId, threadId: thread.id }, request, view);
+  }
+
+  /** D-259: one request's steps, when its receipt opens. */
+  async steps(userId: string, botId: string, threadId: string, triggerId: string) {
+    const thread = await this.thread(userId, botId);
+    if (thread.id !== threadId) throw new NotFoundException();
+    return loadOwnedSteps(this.prisma, { userId, botId, threadId: thread.id }, triggerId);
+  }
+
+  /** D-259: one tool result whole; anything but this thread's tool row is a 404. */
+  async toolResult(userId: string, botId: string, threadId: string, messageId: string) {
+    const thread = await this.thread(userId, botId);
+    if (thread.id !== threadId) throw new NotFoundException();
+    const result = await loadOwnedToolResult(
+      this.prisma,
+      { userId, botId, threadId: thread.id },
+      messageId,
+    );
+    if (result === null) throw new NotFoundException();
+    return result;
   }
 
   async join(userId: string, botId: string, runId: string, offset: string) {
