@@ -303,4 +303,45 @@ describe.skipIf(!DATABASE_URL)('D-259 run display decision (real db)', () => {
     const row = await prisma.agentTurn.findUniqueOrThrow({ where: { id: done.runId } });
     expect(row.displayRule).toBeNull();
   });
+
+  it('records failed/aborted runs with null reply and counts denied approval interrupts in failedSteps', async () => {
+    const scope = await thread();
+    const aborted = await run(
+      scope,
+      (runId) => [
+        {
+          id: `a1_${runId}`,
+          role: 'assistant',
+          content: 'Deleting files…',
+          toolCalls: [
+            {
+              id: `c1_${runId}`,
+              type: 'function',
+              function: { name: 'fs_delete', arguments: '{}' },
+            },
+          ],
+        },
+        { id: `t1_${runId}`, role: 'tool', toolCallId: `c1_${runId}`, content: 'Declined' },
+      ],
+      'aborted',
+      async (runId) => {
+        await prisma.runInterrupt.create({
+          data: {
+            userId: owner.userId,
+            conversationId: scope.threadId,
+            runId,
+            status: 'resolved',
+            payload: { type: 'crewaid.tool-approval', toolCallId: `c1_${runId}` },
+            response: { approved: false, reason: 'Please skip' },
+          },
+        });
+      },
+    );
+    const row = await prisma.agentTurn.findUniqueOrThrow({ where: { id: aborted.runId } });
+    expect(row.replyMessageId).toBeNull();
+    expect(row.askMessageIds).toEqual([`a1_${aborted.runId}`]);
+    expect(row.failedSteps).toBe(1);
+    expect(row.displayStatus).toBe('aborted');
+    expect(row.displayRule).toBe(RUN_DISPLAY_RULE);
+  });
 });

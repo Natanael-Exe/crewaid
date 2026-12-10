@@ -1,4 +1,4 @@
-import type { Prisma, TurnStatus } from '@prisma/client';
+import { Prisma, type TurnStatus } from '@prisma/client';
 import { z } from 'zod';
 import {
   decideRunDisplay,
@@ -77,14 +77,25 @@ export async function recordRunDisplay(
   });
   const interrupts = await tx.runInterrupt.findMany({
     where: { runId: scope.runId, userId: scope.userId },
-    select: { payload: true },
+    select: { payload: true, status: true, response: true },
   });
   const asked = new Set<string>();
+  const denied = new Set<string>();
   for (const interrupt of interrupts) {
     const proposal = ApprovalProposalSchema.safeParse(interrupt.payload);
-    if (proposal.success) asked.add(proposal.data.toolCallId);
+    if (!proposal.success) continue;
+    asked.add(proposal.data.toolCallId);
+    if (
+      interrupt.status === 'resolved' &&
+      typeof interrupt.response === 'object' &&
+      interrupt.response !== null &&
+      !Array.isArray(interrupt.response) &&
+      (interrupt.response as Record<string, unknown>)['approved'] === false
+    ) {
+      denied.add(proposal.data.toolCallId);
+    }
   }
-  const display = decideRunDisplay(stepsOf(rows, asked, scope.botId), ruleStatus(status));
+  const display = decideRunDisplay(stepsOf(rows, asked, denied, scope.botId), ruleStatus(status));
   await tx.agentTurn.updateMany({
     where: {
       id: scope.runId,
@@ -116,11 +127,13 @@ export async function decideStaleRuns(
   prisma: PrismaService,
   scope: Omit<RunDisplayScope, 'runId'>,
   limit = 100,
+  triggerMessageId?: string,
 ): Promise<number> {
   const stale = await prisma.$queryRaw<Array<{ id: string; status: TurnStatus }>>`
     SELECT r.id, r.status FROM "AgentTurn" r JOIN "Bot" b ON b.id = r."botId"
     WHERE r."conversationId" = ${scope.threadId} AND r."botId" = ${scope.botId}
       AND b."userId" = ${scope.userId} AND r.status <> 'running'
+      ${triggerMessageId === undefined ? Prisma.empty : Prisma.sql`AND r."triggerMessageId" = ${triggerMessageId}`}
       AND (r."displayRule" IS DISTINCT FROM ${RUN_DISPLAY_RULE}
         OR r."displayStatus" IS DISTINCT FROM r.status)
     ORDER BY r.sequence DESC
@@ -141,7 +154,12 @@ type StoredRow = Parameters<typeof fromTranscriptRow>[0] & {
 };
 
 /** One own-bot assistant row is one step; TOOL rows answer its calls. */
-function stepsOf(rows: readonly StoredRow[], asked: ReadonlySet<string>, botId: string): RunStep[] {
+function stepsOf(
+  rows: readonly StoredRow[],
+  asked: ReadonlySet<string>,
+  denied: ReadonlySet<string>,
+  botId: string,
+): RunStep[] {
   const read = rows.flatMap((row) => {
     const result = fromTranscriptRow(row, botId);
     return result.ok && result.value !== null ? [{ row, message: result.value }] : [];
@@ -159,9 +177,18 @@ function stepsOf(rows: readonly StoredRow[], asked: ReadonlySet<string>, botId: 
   for (const { row, message } of read) {
     if (message.role !== 'tool' || message.toolCallId === undefined) continue;
     const name = names.get(message.toolCallId) ?? '';
+    const tanstack: unknown = message.metadata?.['tanstack'];
+    const toolResultOutcome =
+      typeof tanstack === 'object' && tanstack !== null && !Array.isArray(tanstack)
+        ? (tanstack as Record<string, unknown>)['toolResultOutcome']
+        : undefined;
     results.set(message.toolCallId, {
       id: row.id,
-      failed: message.error !== undefined || toolResultFailed(name, row.content),
+      failed:
+        message.error !== undefined ||
+        toolResultOutcome !== undefined ||
+        denied.has(message.toolCallId) ||
+        toolResultFailed(name, row.content),
       hasAttachment: row._count.attachments > 0,
     });
   }
@@ -174,7 +201,7 @@ function stepsOf(rows: readonly StoredRow[], asked: ReadonlySet<string>, botId: 
       name: toolCall.function.name,
       input: parseArguments(toolCall.function.arguments),
       resultMessageId: results.get(toolCall.id)?.id ?? null,
-      failed: results.get(toolCall.id)?.failed ?? false,
+      failed: (results.get(toolCall.id)?.failed ?? false) || denied.has(toolCall.id),
       approvalRequested: asked.has(toolCall.id),
       hasAttachment: results.get(toolCall.id)?.hasAttachment ?? false,
     })),

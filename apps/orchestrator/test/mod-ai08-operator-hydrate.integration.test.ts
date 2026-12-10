@@ -736,5 +736,112 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-08 operator hydrate (real app, real db)',
         crewaidOf(body.messages.find((message) => message.id === `a3_${seeded.runId}`)).stopReason,
       ).toBe('interrupted');
     });
+
+    it('preserves -segment-N ids, display, and attachments across slim and full hydration', async () => {
+      const t = await thread();
+      const seeded = await request(t, (runId) => {
+        const base = `a_${runId}`;
+        return [
+          {
+            id: base,
+            role: 'assistant',
+            content: 'Previewing the draft.',
+            toolCalls: [
+              {
+                id: `c0_${runId}`,
+                type: 'function',
+                function: { name: 'preview_email', arguments: '{"to":"a@b.com"}' },
+              },
+            ],
+          },
+          { id: `t0_${runId}`, role: 'tool', toolCallId: `c0_${runId}`, content: 'shown' },
+          {
+            id: `${base}-segment-1`,
+            role: 'assistant',
+            content: 'Clicking send.',
+            toolCalls: [
+              {
+                id: `c1_${runId}`,
+                type: 'function',
+                function: { name: 'browser_click', arguments: '{}' },
+              },
+            ],
+          },
+          { id: `t1_${runId}`, role: 'tool', toolCallId: `c1_${runId}`, content: 'clicked' },
+          { id: `${base}-segment-2`, role: 'assistant', content: 'Email sent!' },
+        ];
+      });
+      const baseId = `a_${seeded.runId}`;
+      const replyId = `${baseId}-segment-2`;
+      await prisma.attachment.create({
+        data: {
+          ownerId: owner.userId,
+          messageId: replyId,
+          filename: 'spoken-reply.mp3',
+          mimeType: 'audio/mpeg',
+          sizeBytes: 512,
+          kind: 'VOICE_NOTE',
+          durationMs: 2500,
+          storageKey: `test/${randomUUID()}.mp3`,
+        },
+      });
+
+      const slimBody = await slim(t.bot.id, t.threadId);
+      const slimIds = slimBody.messages.map((message) => message.id);
+      expect(slimIds).toEqual([seeded.trigger, baseId, `t0_${seeded.runId}`, replyId]);
+      const slimReply = slimBody.messages.find((message) => message.id === replyId);
+      expect(crewaidOf(slimReply).display).toBe('reply');
+      expect(crewaidOf(slimReply).attachments.map((a) => a.filename)).toEqual(['spoken-reply.mp3']);
+      expect(crewaidOf(slimBody.messages.find((message) => message.id === baseId)).display).toBe(
+        'output',
+      );
+
+      const fullResponse = await fetch(`${base}/bots/${t.bot.id}/chat?threadId=${t.threadId}`, {
+        headers: owner.headers,
+      });
+      const fullBody = (await fullResponse.json()) as { messages: HydratedMessage[] };
+      expect(fullBody.messages.map((message) => message.id)).toEqual([
+        seeded.trigger,
+        baseId,
+        `t0_${seeded.runId}`,
+        `${baseId}-segment-1`,
+        `t1_${seeded.runId}`,
+        replyId,
+      ]);
+      expect(
+        crewaidOf(fullBody.messages.find((message) => message.id === `${baseId}-segment-1`))
+          .display,
+      ).toBe('step');
+      expect(crewaidOf(fullBody.messages.find((message) => message.id === replyId)).display).toBe(
+        'reply',
+      );
+    });
+
+    it('paginated slim page counts shown rows across mixed decided and undecided runs', async () => {
+      const t = await thread();
+      const first = await request(t, (runId) => [
+        ...working(runId, 1),
+        ...working(runId, 2),
+        { id: `r1_${runId}`, role: 'assistant', content: 'First answer.' },
+      ]);
+      const second = await request(t, (runId) => [
+        ...working(runId, 1),
+        { id: `r2_${runId}`, role: 'assistant', content: 'Second answer.' },
+      ]);
+      // Mark the second run undecided as if closed before D-259; hydrate decides it first.
+      await prisma.agentTurn.update({
+        where: { id: second.runId },
+        data: { displayRule: null, displayStatus: null, replyMessageId: null },
+      });
+
+      const page = await slim(t.bot.id, t.threadId, '&limit=4');
+      expect(page.messages.map((message) => message.id)).toEqual([
+        first.trigger,
+        `r1_${first.runId}`,
+        second.trigger,
+        `r2_${second.runId}`,
+      ]);
+      expect(page.page?.truncated).toBe(false);
+    });
   });
 });

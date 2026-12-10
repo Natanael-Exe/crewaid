@@ -107,7 +107,10 @@ function replyOf(steps: readonly RunStep[], status: RunDisplayStatus): string | 
 
 /** The text beside this call is what the person is asked to decide on. */
 function asksPerson(call: RunToolCall): boolean {
-  return call.approvalRequested || (call.name === 'present_visual' && visualAsksPerson(call.input));
+  return (
+    call.approvalRequested ||
+    (call.name === 'present_visual' && !call.failed && visualAsksPerson(call.input))
+  );
 }
 
 export function messageDisplay(messageId: string, display: RunDisplay): MessageDisplay {
@@ -176,29 +179,74 @@ export function isOutputToolCall(name: string, refused: boolean): boolean {
   return name.indexOf('__') > 0 && isResourceAction(name);
 }
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 /**
  * Whether a tool's result reports a failure, from the result alone: the
- * structured error flags, and the failure markers every Crewaid tool writes the
- * same way. Stored results are text, so a JSON object is read first.
+ * structured error flags, and the explicit failure formats emitted by Crewaid's
+ * tool adapters. Stored results may be JSON-encoded objects or strings.
  */
 export function toolResultFailed(name: string, output: unknown): boolean {
-  const value = typeof output === 'string' ? parseObject(output) : output;
-  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-    const object = value as Record<string, unknown>;
-    return object['isError'] === true || (name.includes('__') && object['successful'] === false);
+  const value = typeof output === 'string' ? parseStoredValue(output) : output;
+  const object = asRecord(value);
+  if (object !== undefined) {
+    if (object['isError'] === true || (name.includes('__') && object['successful'] === false)) {
+      return true;
+    }
+    if (name === 'local_code_task') {
+      const outcome = asRecord(object['outcome']);
+      if (outcome?.['status'] === 'refused') return true;
+      const inner = asRecord(object['output']);
+      const innerText = typeof inner?.['text'] === 'string' ? inner['text'] : undefined;
+      if (
+        innerText !== undefined &&
+        (innerText.startsWith('local_code_task · failed') ||
+          innerText.startsWith('local_code_task refused'))
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
   if (typeof value !== 'string') return false;
-  return (
+  if (
     value.startsWith('INVALID_ARGUMENTS: ') ||
+    value.startsWith('POLICY_DENIED: ') ||
+    value.startsWith('POLICY_UNAVAILABLE: ') ||
     value.startsWith(`${name} failed:`) ||
-    value.startsWith(`${name} refused:`) ||
-    (name.includes('__') && value.startsWith('The tool reported an error.\n'))
-  );
+    value.startsWith(`${name} refused:`)
+  ) {
+    return true;
+  }
+  if (name.startsWith('browser_') && value.startsWith(`${name.slice(8)} failed:`)) {
+    return true;
+  }
+  if (
+    name === 'shell' &&
+    (/^exit [1-9]\d*\b/.test(value) ||
+      /^shell: the command was still running/.test(value) ||
+      /^shell ".*" failed:/.test(value))
+  ) {
+    return true;
+  }
+  if (
+    name === 'code_task' &&
+    (value.startsWith('code_task · failed') || value.startsWith('code_task · stalled'))
+  ) {
+    return true;
+  }
+  return name.includes('__') && value.startsWith('The tool reported an error.\n');
 }
 
 /** Large results are page text or files, never an error envelope; leave them as text. */
-function parseObject(text: string): unknown {
-  if (text.length > 16_000 || !text.trimStart().startsWith('{')) return text;
+function parseStoredValue(text: string): unknown {
+  if (text.length > 16_000) return text;
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('"')) return text;
   try {
     return JSON.parse(text) as unknown;
   } catch {

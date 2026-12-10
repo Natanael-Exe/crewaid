@@ -27,7 +27,7 @@ export async function findRequestReply(
   scope: RequestReplyScope,
   triggerMessageId: string,
 ): Promise<{ id: string; content: string } | null> {
-  await decideStaleRuns(prisma, scope);
+  await decideStaleRuns(prisma, scope, 100, triggerMessageId);
   const runs = await prisma.agentTurn.findMany({
     where: {
       triggerMessageId,

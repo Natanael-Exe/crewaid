@@ -2,6 +2,7 @@ import { Inject, Injectable, HttpException } from '@nestjs/common';
 import type { TelegramConnection } from '@prisma/client';
 import {
   PresentVisualInputSchema,
+  RUN_DISPLAY_RULE,
   formatVisualSummary,
   resolveVisualForRender,
 } from '@crewaid/shared';
@@ -9,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { ChatSendService } from '../chat/chat-send.service.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { TurnControlService } from '../agent/turn-control.service.js';
+import { decideStaleRuns } from '../agent/persistence/run-display-decision.js';
 import { TranscriptBodySchema } from '../agent/persistence/transcript.js';
 import { AttachmentsService } from '../attachments/attachments.service.js';
 import { VoiceService, VOICE_MAX_BYTES } from '../voice/voice.service.js';
@@ -726,6 +728,15 @@ export class TelegramMessagingService {
     let cursors = parseBotCursors(connection);
 
     for (const bot of bots) {
+      // D-259: decide runs closed by paths that do not decide before scanning,
+      // so recovered/aborted step rows are never blasted to Telegram.
+      if (typeof this.prisma.$queryRaw === 'function') {
+        await decideStaleRuns(this.prisma, {
+          userId,
+          botId: bot.id,
+          threadId: bot.conversation.id,
+        });
+      }
       const cursor = cursorOrDefault(cursors, bot.id, fallbackSince);
       // A bot this chat has never delivered from starts at the cursor's time,
       // not at sequence 0, which would send its whole history.
@@ -738,6 +749,18 @@ export class TelegramMessagingService {
       // D-259: step text is passed, not sent, so a long run's reply can sit many
       // batches behind its steps. Keep reading while a batch sent nothing.
       let after = cursor.lastMessageSequence;
+      const persistMessageCursor = async (sequence: number) => {
+        cursors = updateBotCursor(cursors, bot.id, fallbackSince, {
+          lastMessageSequence: sequence,
+        });
+        await this.prisma.telegramConnection.updateMany({
+          where: { id: connection.id, userId },
+          data: {
+            botCursors: cursorsToJson(cursors),
+            ...(isSelected ? { lastMessageSequence: sequence } : {}),
+          },
+        });
+      };
       for (let batch = 0; batch < STEP_SKIP_BATCHES; batch++) {
         const messages = await this.prisma.message.findMany({
           where: {
@@ -760,6 +783,7 @@ export class TelegramMessagingService {
               select: {
                 status: true,
                 displayRule: true,
+                displayStatus: true,
                 replyMessageId: true,
                 askMessageIds: true,
                 outputMessageIds: true,
@@ -769,12 +793,12 @@ export class TelegramMessagingService {
         });
         let sent = false;
         let live = false;
+        let pendingSkipSequence: number | undefined;
         for (const message of messages) {
           if (message.run?.status === 'running') {
             live = true;
             break;
           }
-          if (!(await this.accounts.owned(userId, connection.id))) return;
           const shown = telegramShows(message);
           const visuals =
             shown === 'none'
@@ -784,6 +808,7 @@ export class TelegramMessagingService {
             .filter(Boolean)
             .join('\n\n');
           if (body) {
+            if (!(await this.accounts.owned(userId, connection.id))) return;
             sent = true;
             if (
               !(await this.send(() =>
@@ -795,18 +820,17 @@ export class TelegramMessagingService {
                 `A reply from ${bot.name} couldn’t be sent to Telegram. Open Crewaid to read it.`,
               );
             }
+            after = message.sequence;
+            pendingSkipSequence = undefined;
+            await persistMessageCursor(message.sequence);
+          } else {
+            after = message.sequence;
+            pendingSkipSequence = message.sequence;
           }
-          after = message.sequence;
-          cursors = updateBotCursor(cursors, bot.id, fallbackSince, {
-            lastMessageSequence: message.sequence,
-          });
-          await this.prisma.telegramConnection.updateMany({
-            where: { id: connection.id, userId },
-            data: {
-              botCursors: cursorsToJson(cursors),
-              ...(isSelected ? { lastMessageSequence: message.sequence } : {}),
-            },
-          });
+        }
+        if (pendingSkipSequence !== undefined) {
+          if (!(await this.accounts.owned(userId, connection.id))) return;
+          await persistMessageCursor(pendingSkipSequence);
         }
         if (live || sent || messages.length < 20) break;
       }
@@ -1018,14 +1042,20 @@ export function telegramShows(message: {
   readonly id: string;
   readonly runId: string | null;
   readonly run: {
+    readonly status: string;
     readonly displayRule: number | null;
+    readonly displayStatus?: string | null;
     readonly replyMessageId: string | null;
     readonly askMessageIds: readonly string[];
     readonly outputMessageIds: readonly string[];
   } | null;
 }): 'whole' | 'visuals' | 'none' {
   const run = message.run;
-  if (message.runId === null || run === null || run.displayRule == null) return 'whole';
+  if (message.runId === null || run === null) return 'whole';
+  const fresh = run.displayRule === RUN_DISPLAY_RULE && run.displayStatus === run.status;
+  if (!fresh) {
+    return run.status === 'failed' || run.status === 'aborted' ? 'none' : 'whole';
+  }
   if (message.id === run.replyMessageId || run.askMessageIds.includes(message.id)) return 'whole';
   if (run.outputMessageIds.includes(message.id)) return 'visuals';
   return 'none';

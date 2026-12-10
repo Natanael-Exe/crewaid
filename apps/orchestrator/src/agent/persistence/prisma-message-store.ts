@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isHiddenOperatorMessage, messageDisplay } from '@crewaid/shared';
+import { isHiddenOperatorMessage, messageDisplay, RUN_DISPLAY_RULE } from '@crewaid/shared';
 import { Prisma, type Message } from '@prisma/client';
 import { modelMessagesToUIMessages, type ModelMessage } from '@tanstack/ai';
 import { defineMessageStore, type MessagePage, type MessageStore } from '@tanstack/ai-persistence';
@@ -12,10 +12,12 @@ import {
   type PersistedCompactionState,
 } from '../execution/compaction-state.js';
 import {
+  aliasAssistantSegments,
   assignTranscriptIds,
   fromTranscriptRow,
   fromTranscriptRowForOperator,
   toTranscriptRow,
+  unaliasSegmentId,
   type TranscriptViolation,
 } from './transcript.js';
 
@@ -255,7 +257,11 @@ export function createPrismaMessageStore(
           m.author IN ('USER', 'SYSTEM')
           OR m."runId" IS NULL
           OR m."fromBotId" IS DISTINCT FROM ${thread.botId}
-          OR (r."displayRule" IS NULL AND r.status <> 'running')
+          OR (
+            (r."displayRule" IS DISTINCT FROM ${RUN_DISPLAY_RULE}
+              OR r."displayStatus" IS DISTINCT FROM r.status)
+            AND r.status <> 'running'
+          )
           OR m.id = r."replyMessageId"
           OR m.id = ANY(r."askMessageIds")
           OR m.id = ANY(r."outputMessageIds")
@@ -330,7 +336,9 @@ export function createPrismaMessageStore(
           run: {
             select: {
               triggerMessageId: true,
+              status: true,
               displayRule: true,
+              displayStatus: true,
               replyMessageId: true,
               askMessageIds: true,
               outputMessageIds: true,
@@ -357,7 +365,10 @@ export function createPrismaMessageStore(
         // Only the bot's own rows of a decided run say how the chat shows them;
         // an undecided run's rows carry no answer and the client decides.
         const display =
-          row.author === 'BOT' && row.fromBotId === thread.botId && row.run?.displayRule != null
+          row.author === 'BOT' &&
+          row.fromBotId === thread.botId &&
+          row.run?.displayRule === RUN_DISPLAY_RULE &&
+          row.run.displayStatus === row.run.status
             ? messageDisplay(row.id, row.run)
             : undefined;
         const read = fromTranscriptRowForOperator(row, thread.botId, attachments, display);
@@ -367,8 +378,9 @@ export function createPrismaMessageStore(
       messages.unshift(...batch);
       if (limit === undefined) return messages;
       if (rows.length < limit) return { messages, truncated: false };
-      const ui = modelMessagesToUIMessages(messages);
-      if (ui.length >= limit) return { messages, truncated: true, cursor: ui[0]!.id };
+      const ui = modelMessagesToUIMessages(aliasAssistantSegments(messages));
+      if (ui.length >= limit)
+        return { messages, truncated: true, cursor: unaliasSegmentId(ui[0]!.id) };
       before = rows.at(-1)!.sequence;
     }
   };

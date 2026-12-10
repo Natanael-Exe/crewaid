@@ -34,7 +34,14 @@ const stop: TurnLimitStop = { kind: 'steps', limit: 25, observed: 25 };
 
 type Started = Parameters<StoredTriggerStarter>[3];
 
-function harness(options: { runs?: readonly string[]; free?: (next: Started) => boolean } = {}) {
+function harness(
+  options: {
+    runs?: readonly string[];
+    free?: (next: Started) => boolean;
+    halted?: boolean;
+    superseded?: boolean;
+  } = {},
+) {
   const runs = options.runs ?? ['completed'];
   const started: Started[] = [];
   const notices: string[] = [];
@@ -42,9 +49,11 @@ function harness(options: { runs?: readonly string[]; free?: (next: Started) => 
     agentTurn: {
       count: async ({ where }: { where: { status?: string } }) =>
         runs.filter((status) => where.status === undefined || status === where.status).length,
-      findFirst: async () => ({ id: lease.runId }),
+      findFirst: async () => ({ id: options.superseded ? 'run_newer' : lease.runId }),
+      findMany: async () =>
+        runs.map((status, index) => ({ id: index === 0 ? lease.runId : `run_${index}`, status })),
     },
-    workflowChainState: { findFirst: async () => null },
+    workflowChainState: { findFirst: async () => (options.halted ? { chainId: 'chain_1' } : null) },
   } as unknown as PrismaService;
   const messages = {
     createSystemMessage: async ({ content }: { content: string }) => {
@@ -73,7 +82,29 @@ function harness(options: { runs?: readonly string[]; free?: (next: Started) => 
         ) => Promise<boolean>;
       }
     ).continueAfterLimit(lease, bot, from, stop, logger, runStored, signal);
-  return { carryOn, started, notices };
+  const retryFailed = (from: ProducedTrigger = trigger, signal?: AbortSignal): Promise<boolean> =>
+    (
+      service as unknown as {
+        continueAfterRetryableFailure: (
+          lease: RunLease,
+          bot: TurnBot,
+          trigger: ProducedTrigger,
+          error: { readonly code: string; readonly message: string },
+          logger: StructuredLogger,
+          runStored: StoredTriggerStarter,
+          signal?: AbortSignal,
+        ) => Promise<boolean>;
+      }
+    ).continueAfterRetryableFailure(
+      lease,
+      bot,
+      from,
+      { code: 'PROVIDER_UNAVAILABLE', message: 'temporarily unavailable' },
+      logger,
+      runStored,
+      signal,
+    );
+  return { carryOn, retryFailed, started, notices };
 }
 
 afterEach(() => {
@@ -128,12 +159,30 @@ describe('a request that ends without a reply', () => {
     expect(h.started).toEqual([expect.objectContaining({ closing: true })]);
   });
 
-  it('a summary run never asks for another summary', async () => {
+  it('a summary run never asks for another summary or retries after a provider error', async () => {
     vi.stubEnv('AGENT_MAX_CONTINUATIONS', '1');
     const h = harness({ runs: ['completed', 'completed', 'completed'] });
     await expect(h.carryOn({ ...trigger, closing: true })).resolves.toBe(false);
     expect(h.started).toEqual([]);
     expect(h.notices).toEqual([]);
+
+    const failed = harness({ runs: ['failed'] });
+    await expect(failed.retryFailed({ ...trigger, closing: true })).resolves.toBe(false);
+    expect(failed.started).toEqual([]);
+    expect(failed.notices).toEqual([]);
+  });
+
+  it('AGENT_MAX_CONTINUATIONS=0 respects halted chains and superseded runs before summarising', async () => {
+    vi.stubEnv('AGENT_MAX_CONTINUATIONS', '0');
+    const halted = harness({ halted: true });
+    await expect(halted.carryOn({ ...trigger, chainId: 'chain_1' })).resolves.toBe(false);
+    expect(halted.started).toEqual([]);
+    expect(halted.notices).toEqual([]);
+
+    const superseded = harness({ superseded: true });
+    await expect(superseded.carryOn()).resolves.toBe(false);
+    expect(superseded.started).toEqual([]);
+    expect(superseded.notices).toEqual([]);
   });
 
   it('the instruction asks for a short tool-less summary', () => {

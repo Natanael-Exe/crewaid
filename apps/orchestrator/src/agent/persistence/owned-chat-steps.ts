@@ -3,13 +3,19 @@ import {
   ChatStepsResponseSchema,
   ChatToolResultResponseSchema,
   messageDisplay,
+  RUN_DISPLAY_RULE,
   STEP_PREVIEW_CHARS,
   type ChatStepsResponse,
   type ChatToolResultResponse,
 } from '@crewaid/shared';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { reservationRole } from './prisma-message-store.js';
-import { fromTranscriptRowForOperator } from './transcript.js';
+import { decideStaleRuns } from './run-display-decision.js';
+import {
+  aliasAssistantSegments,
+  fromTranscriptRowForOperator,
+  unaliasWireMessages,
+} from './transcript.js';
 
 /** The bot's own thread, for its owner. */
 export type OwnedStepsScope = {
@@ -37,7 +43,9 @@ const OPERATOR_ROW = {
   run: {
     select: {
       triggerMessageId: true,
+      status: true,
       displayRule: true,
+      displayStatus: true,
       replyMessageId: true,
       askMessageIds: true,
       outputMessageIds: true,
@@ -73,6 +81,7 @@ export async function loadOwnedSteps(
   scope: OwnedStepsScope,
   triggerId: string,
 ): Promise<ChatStepsResponse> {
+  await decideStaleRuns(prisma, scope, 100, triggerId);
   const runs = await prisma.agentTurn.findMany({
     where: {
       triggerMessageId: triggerId,
@@ -100,7 +109,9 @@ export async function loadOwnedSteps(
   for (const { attachments, ...row } of rows) {
     if (reservationRole(row, scope.botId) !== undefined) continue;
     const display =
-      row.author === 'BOT' && row.run?.displayRule != null
+      row.author === 'BOT' &&
+      row.run?.displayRule === RUN_DISPLAY_RULE &&
+      row.run.displayStatus === row.run.status
         ? messageDisplay(row.id, row.run)
         : undefined;
     const read = fromTranscriptRowForOperator(row, scope.botId, attachments, display);
@@ -113,15 +124,29 @@ export async function loadOwnedSteps(
       message.content.length > STEP_PREVIEW_CHARS
     ) {
       cut.push({ messageId: row.id, bytes: Buffer.byteLength(message.content, 'utf8') });
-      messages.push({ ...message, content: message.content.slice(0, STEP_PREVIEW_CHARS) });
+      messages.push({
+        ...message,
+        content: safePreviewSlice(message.content, STEP_PREVIEW_CHARS),
+      });
     } else {
       messages.push(message);
     }
   }
-  const wire = uiMessagesToWire(modelMessagesToUIMessages(messages), {
-    includeSnapshotStructuredOutput: true,
-  }).filter((message) => message.role !== 'reasoning');
+  const wire = unaliasWireMessages(
+    uiMessagesToWire(modelMessagesToUIMessages(aliasAssistantSegments(messages)), {
+      includeSnapshotStructuredOutput: true,
+    }),
+  ).filter((message) => message.role !== 'reasoning');
   return ChatStepsResponseSchema.parse({ messages: wire, cut });
+}
+
+/** Slices without splitting a UTF-16 surrogate pair at the preview boundary. */
+function safePreviewSlice(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const lastCode = text.charCodeAt(maxChars - 1);
+  return lastCode >= 0xd800 && lastCode <= 0xdbff
+    ? text.slice(0, maxChars - 1)
+    : text.slice(0, maxChars);
 }
 
 /**
@@ -141,6 +166,7 @@ export async function loadOwnedToolResult(
       author: 'TOOL',
       fromBotId: scope.botId,
       conversation: { botId: scope.botId, bot: { userId: scope.userId } },
+      OR: [{ runId: null }, { run: { status: { not: 'running' } } }],
     },
     select: OPERATOR_ROW,
   });
@@ -149,13 +175,14 @@ export async function loadOwnedToolResult(
   if (reservationRole(stored, scope.botId) !== undefined) return null;
   const read = fromTranscriptRowForOperator(stored, scope.botId, attachments);
   if (!read.ok || read.value.role !== 'tool') return null;
-  const { toolCallId, content } = read.value;
+  const { toolCallId, content, error } = read.value;
   return ChatToolResultResponseSchema.parse({
     message: {
       id: stored.id,
       role: 'tool',
       toolCallId,
       content: typeof content === 'string' ? content : JSON.stringify(content),
+      ...(error === undefined ? {} : { error }),
     },
   });
 }

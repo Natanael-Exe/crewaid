@@ -6,12 +6,13 @@ import {
   type RequestReceipt,
 } from '@crewaid/shared';
 import { Prisma, type TurnStatus } from '@prisma/client';
-import { defineAIPersistence, reconstructChat } from '@tanstack/ai-persistence';
+import { defineAIPersistence, reconstructChat, type MessageStore } from '@tanstack/ai-persistence';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { createPrismaInterruptStore, InterruptStoreError } from './prisma-interrupt-store.js';
 import { createPrismaMessageStore } from './prisma-message-store.js';
 import { createPrismaRunStore, projectRunError, RunStoreError } from './prisma-run-store.js';
 import { decideStaleRuns } from './run-display-decision.js';
+import { aliasAssistantSegments, unaliasSegmentId, unaliasWireMessages } from './transcript.js';
 
 /** The bot's own thread, for its owner. */
 export type OwnedChatScope = {
@@ -44,12 +45,31 @@ export async function hydrateOwnedChat(
   const transaction = <T>(operation: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> =>
     prisma.$transaction(operation);
   // A hydrate reads the thread for the operator, not for the model.
-  const messages = createPrismaMessageStore(prisma, {
+  const baseMessages = createPrismaMessageStore(prisma, {
     userId,
     runId: null,
     view: 'operator',
     page: view,
   });
+  // Keep distinct stored `<id>-segment-<n>` rows from folding into their base
+  // row inside `reconstructChat`'s `modelMessagesToUIMessages` call (D-259).
+  const messages: MessageStore = {
+    ...baseMessages,
+    loadThread: (async (
+      id: string,
+      options?: { limit?: number; before?: string },
+    ): ReturnType<MessageStore['loadThread']> => {
+      const loaded =
+        options === undefined
+          ? await baseMessages.loadThread(id)
+          : await baseMessages.loadThread(id, options);
+      if (Array.isArray(loaded)) return aliasAssistantSegments(loaded);
+      return {
+        ...loaded,
+        messages: aliasAssistantSegments(loaded.messages),
+      };
+    }) as MessageStore['loadThread'],
+  };
   const runs = createPrismaRunStore(
     prisma,
     { userId },
@@ -80,11 +100,16 @@ export async function hydrateOwnedChat(
     interrupts: unknown;
     page?: unknown;
   };
-  const wire = uiMessagesToWire(body.messages, { includeSnapshotStructuredOutput: true });
+  const wire = unaliasWireMessages(
+    uiMessagesToWire(body.messages, { includeSnapshotStructuredOutput: true }),
+  );
   // Provider reasoning stays internal to the execution engine and is excluded
   // from operator hydration payloads.
   const attributed = wire.filter((message) => message.role !== 'reasoning');
   const envelope = ChatHydrationSchema.parse({ ...body, messages: attributed });
+  if (envelope.page?.truncated === true) {
+    envelope.page = { truncated: true, cursor: unaliasSegmentId(envelope.page.cursor) };
+  }
   if (envelope.activeRun !== null) {
     const active = await runs.get(envelope.activeRun.runId);
     if (active?.threadId === threadId) envelope.activeRun.startedAt = active.startedAt;
@@ -136,7 +161,8 @@ async function requestReceipts(
   // A complete page reaches back to the thread's start, so every older trigger
   // is on it too.
   const from = envelope.page?.truncated === true ? oldest : undefined;
-  const cursor = new URL(request.url).searchParams.get('before');
+  const cursor =
+    envelope.page === undefined ? null : new URL(request.url).searchParams.get('before');
   const boundary =
     cursor === null || cursor === ''
       ? null
@@ -158,7 +184,7 @@ async function requestReceipts(
       AND r."botId" = ${scope.botId}
       AND b."userId" = ${scope.userId}
       AND (
-        r."triggerMessageId" = ANY(${[...shown]})
+        ${shown.size === 0 ? Prisma.sql`FALSE` : Prisma.sql`r."triggerMessageId" = ANY(${[...shown]}::text[])`}
         OR (
           t.id IS NOT NULL
           ${from === undefined ? Prisma.empty : Prisma.sql`AND t.sequence >= ${from}`}

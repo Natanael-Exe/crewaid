@@ -13,6 +13,7 @@ import {
   isHiddenOperatorMessage,
   MODEL_REF_DEFAULT,
   projectPublicSpeech,
+  RUN_DISPLAY_RULE,
   type CreateBotBody,
   type MarkBotReadResponse,
   type ThreadPreview,
@@ -51,9 +52,16 @@ import { recordBotDeparture } from '../work/bot-departure.js';
 const SAID_TO_PERSON = Prisma.sql`(
   m."runId" IS NULL
   OR m."fromBotId" IS DISTINCT FROM c."botId"
-  OR m.id = r."replyMessageId"
-  OR m.id = ANY(r."askMessageIds")
-  OR (r."displayRule" IS NULL AND r.status <> 'running'::"TurnStatus")
+  OR (
+    r."displayRule" = ${RUN_DISPLAY_RULE}
+    AND r."displayStatus" = r.status
+    AND (m.id = r."replyMessageId" OR m.id = ANY(r."askMessageIds"))
+  )
+  OR (
+    (r."displayRule" IS DISTINCT FROM ${RUN_DISPLAY_RULE}
+      OR r."displayStatus" IS DISTINCT FROM r.status)
+    AND r.status NOT IN ('running'::"TurnStatus", 'failed'::"TurnStatus", 'aborted'::"TurnStatus")
+  )
 )`;
 
 @Injectable()
@@ -258,7 +266,7 @@ export class BotsService {
       data: { lastReadAt },
     });
     const counts = await this.unreadCounts(userId, botId);
-    return { unreadCount: counts.get(botId) ?? 0 };
+    return { unreadCount: counts.get(botId) ?? 0, lastReadAt };
   }
 
   /**

@@ -462,17 +462,18 @@ export class RunSettlementService {
     if (signal?.aborted) return false;
     // The closing summary is the request's last run whatever stopped it.
     if (trigger.closing === true) return false;
+    if (await this.isChainHalted(lease.userId, trigger.chainId)) {
+      logger.info('turn.continuation.skipped_chain_halted', { chainId: trigger.chainId });
+      return false;
+    }
+    if ((await this.supersededSince(lease)) || signal?.aborted) return false;
     if (this.maxContinuations === 0) {
       logger.info('turn.continuation.disabled', {
         limit: stop.kind,
         setting: 'AGENT_MAX_CONTINUATIONS=0',
       });
       await this.announceLimit(bot.id, stop, { kind: 'disabled' }, logger);
-      return this.summarizeStoppedWork(lease, bot, trigger, logger, runStored);
-    }
-    if (await this.isChainHalted(lease.userId, trigger.chainId)) {
-      logger.info('turn.continuation.skipped_chain_halted', { chainId: trigger.chainId });
-      return false;
+      return this.summarizeStoppedWork(lease, bot, trigger, logger, runStored, signal);
     }
     const completed = await this.completedRunsForTrigger(lease, bot, trigger.triggerMessageId);
     const used = Math.max(0, completed - 1);
@@ -480,7 +481,7 @@ export class RunSettlementService {
     if (this.maxContinuations !== null && used >= this.maxContinuations) {
       logger.info('turn.continuation.exhausted', { limit: stop.kind, continuations: used });
       await this.announceLimit(bot.id, stop, { kind: 'exhausted', continuations: used }, logger);
-      return this.summarizeStoppedWork(lease, bot, trigger, logger, runStored);
+      return this.summarizeStoppedWork(lease, bot, trigger, logger, runStored, signal);
     }
     logger.info('turn.continuation.started', {
       limit: stop.kind,
@@ -517,7 +518,9 @@ export class RunSettlementService {
     trigger: ProducedTrigger,
     logger: StructuredLogger,
     runStored: StoredTriggerStarter,
+    signal?: AbortSignal,
   ): Promise<boolean> {
+    if (signal?.aborted) return false;
     const started =
       (await runStored(lease.userId, bot, lease.threadId, {
         id: trigger.triggerMessageId,
@@ -603,6 +606,8 @@ export class RunSettlementService {
     signal?: AbortSignal,
   ): Promise<boolean> {
     if (signal?.aborted) return false;
+    // A failed closing summary never restarts full-tools work after continuations stopped.
+    if (trigger.closing === true) return false;
     if (await this.isChainHalted(lease.userId, trigger.chainId)) {
       logger.info('turn.retry.skipped_chain_halted', { chainId: trigger.chainId });
       return false;

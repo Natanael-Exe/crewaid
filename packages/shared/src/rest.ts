@@ -261,9 +261,10 @@ export const MarkBotReadBodySchema = z.object({
 });
 export type MarkBotReadBody = z.infer<typeof MarkBotReadBodySchema>;
 
-/** The count after the change, so the client never has to guess it. */
+/** The count and stored read mark after the change, so the client stays in sync. */
 export const MarkBotReadResponseSchema = z.object({
   unreadCount: z.number().int().nonnegative(),
+  lastReadAt: z.coerce.date().optional(),
 });
 export type MarkBotReadResponse = z.infer<typeof MarkBotReadResponseSchema>;
 
@@ -464,9 +465,7 @@ export type ChatStepsQuery = z.infer<typeof ChatStepsQuerySchema>;
 export const ChatStepsResponseSchema = z.object({
   messages: z.array(JsonSchema),
   /** Tool result rows sent cut to `STEP_PREVIEW_CHARS`, with their full size. */
-  cut: z.array(
-    z.object({ messageId: z.string().min(1), bytes: z.number().int().nonnegative() }),
-  ),
+  cut: z.array(z.object({ messageId: z.string().min(1), bytes: z.number().int().nonnegative() })),
 });
 export type ChatStepsResponse = z.infer<typeof ChatStepsResponseSchema>;
 

@@ -75,8 +75,11 @@ it('D-259: an older orchestrator answers without receipts, which reads as none',
 it('D-259: a thread from an older orchestrator has no lastReadAt', () => {
   expect(shared.BotThreadSchema.parse({ id: CUID, preview: null }).lastReadAt).toBeNull();
   expect(
-    shared.BotThreadSchema.parse({ id: CUID, preview: null, lastReadAt: '2026-12-10T08:00:00.000Z' })
-      .lastReadAt,
+    shared.BotThreadSchema.parse({
+      id: CUID,
+      preview: null,
+      lastReadAt: '2026-12-10T08:00:00.000Z',
+    }).lastReadAt,
   ).toEqual(new Date('2026-12-10T08:00:00.000Z'));
 });
 it('rejects an invalid admitted clock in chat hydration', () => {
@@ -2502,7 +2505,10 @@ const pairs: Record<string, Pair> = {
     schema: ChatHydrateQuerySchema,
     valid: { threadId: 'thread_1', limit: '50' },
     // D-259: the desktop asks for only what the chat shows.
-    validEach: [{ threadId: 'thread_1', view: 'slim' }, { threadId: 'thread_1', view: 'full' }],
+    validEach: [
+      { threadId: 'thread_1', view: 'slim' },
+      { threadId: 'thread_1', view: 'full' },
+    ],
     invalid: { threadId: 'thread_1', limit: '501' },
     invalidEach: [{ threadId: 'thread_1', view: 'brief' }],
   },

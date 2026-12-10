@@ -12,6 +12,7 @@ function harness(options: {
     run: {
       status: string;
       displayRule?: number | null;
+      displayStatus?: string | null;
       replyMessageId?: string | null;
       askMessageIds?: string[];
       outputMessageIds?: string[];
@@ -287,6 +288,7 @@ describe('Telegram visual summary delivery', () => {
       run: {
         status: 'completed',
         displayRule: RUN_DISPLAY_RULE,
+        displayStatus: 'completed',
         replyMessageId: stored.replyMessageId ?? null,
         askMessageIds: stored.askMessageIds ?? [],
         outputMessageIds: stored.outputMessageIds ?? [],
@@ -307,8 +309,8 @@ describe('Telegram visual summary delivery', () => {
       });
       await service.deliver('user-1', 'conn-1');
       expect(sent).toEqual(['[Analyst]\n\n28 of 100 submitted.']);
-      // Every step is passed once, so none is read again on the next pass.
-      expect(cursorUpdates.at(-1)).toBe(11);
+      // Skipped steps do not write a cursor update per row; the final reply persists once.
+      expect(cursorUpdates).toEqual([11]);
     });
 
     it("telegram still sends a run's ask text", async () => {
@@ -353,6 +355,38 @@ describe('Telegram visual summary delivery', () => {
       expect(sent[0]).not.toContain('Let me chart this.');
       expect(sent[0]).toContain('── Quarterly Revenue ──');
       expect(sent[1]).toBe('[Analyst]\n\nRevenue rose 33% in Q2.');
+    });
+
+    it('telegram skips undecided failed/aborted runs and handles a deleted reply cleanly', async () => {
+      const { service: abortedService, sent: abortedSent } = harness({
+        botMessages: [
+          {
+            id: 'step-aborted',
+            sequence: 1,
+            runId: 'run-aborted',
+            run: { status: 'aborted', displayRule: null, displayStatus: null },
+            content: 'Opening the form…',
+            parts: { role: 'assistant', content: 'Opening the form…' },
+          },
+        ],
+      });
+      await abortedService.deliver('user-1', 'conn-1');
+      expect(abortedSent).toEqual([]);
+
+      // replyMessageId points to a row that was deleted; remaining steps are still skipped.
+      const {
+        service: deletedReplyService,
+        sent: deletedReplySent,
+        cursorUpdates,
+      } = harness({
+        botMessages: [
+          row('step-1', 1, 'Step 1 narration.', { replyMessageId: 'deleted-reply-id' }),
+          row('step-2', 2, 'Step 2 narration.', { replyMessageId: 'deleted-reply-id' }),
+        ],
+      });
+      await deletedReplyService.deliver('user-1', 'conn-1');
+      expect(deletedReplySent).toEqual([]);
+      expect(cursorUpdates).toEqual([2]);
     });
   });
 });

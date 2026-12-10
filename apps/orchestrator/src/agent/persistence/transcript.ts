@@ -595,6 +595,40 @@ export function fromTranscriptRowForOperator(
   };
 }
 
+const ASSISTANT_SEGMENT_RE = /-segment-[1-9]\d*$/;
+const SEGMENT_ALIAS_PREFIX = '\u0000seg:';
+
+/**
+ * Temporarily aliases stored `<id>-segment-<n>` assistant rows before
+ * `modelMessagesToUIMessages` runs (D-259). TanStack merges matching segment
+ * ids back into their base message under the base message's metadata, which
+ * would clobber a later segment's `display`, `sequence`, `attachments`, and
+ * rename skipped slim segments (e.g., `-segment-2` becoming `-segment-1`).
+ */
+export function aliasAssistantSegments(messages: readonly ModelMessage[]): ModelMessage[] {
+  return messages.map((message) =>
+    message.role === 'assistant' &&
+    message.id !== undefined &&
+    ASSISTANT_SEGMENT_RE.test(message.id)
+      ? { ...message, id: `${SEGMENT_ALIAS_PREFIX}${message.id}` }
+      : message,
+  );
+}
+
+/** Restores an id previously aliased by `aliasAssistantSegments`. */
+export function unaliasSegmentId(id: string): string {
+  return id.startsWith(SEGMENT_ALIAS_PREFIX) ? id.slice(SEGMENT_ALIAS_PREFIX.length) : id;
+}
+
+/** Restores aliased assistant segment ids on wire messages produced by `uiMessagesToWire`. */
+export function unaliasWireMessages<T extends Record<string, unknown>>(wire: readonly T[]): T[] {
+  return wire.map((message) => {
+    const id = message['id'];
+    if (typeof id !== 'string' || !id.startsWith(SEGMENT_ALIAS_PREFIX)) return message;
+    return { ...message, id: unaliasSegmentId(id) };
+  });
+}
+
 // Runs
 
 /**

@@ -109,15 +109,20 @@ describe('D-259 — which bot text is the reply', () => {
   });
 
   it('an output call puts its step and result rows in outputMessageIds; a refused visual does not', () => {
+    const handoffInput = {
+      title: 'Review',
+      blocks: [{ kind: 'handoff', outcome: 'Ready', waitingOnYou: ['Approve send'] }],
+    };
     const d = decideRunDisplay(
       [
         step('a', true, call('preview_email')),
-        step('b', true, call('present_visual', { failed: true })),
+        step('b', true, call('present_visual', { failed: true, input: handoffInput })),
         step('c', true),
       ],
       'completed',
     );
     expect(d.outputMessageIds).toEqual(['a', 'r-preview_email']);
+    expect(d.askMessageIds).toEqual([]);
   });
 
   it('a step or tool result carrying an attachment stays in outputMessageIds', () => {
@@ -183,11 +188,25 @@ describe('D-259 — which bot text is the reply', () => {
     expect(toolResultFailed('browser_click', { successful: false })).toBe(false);
   });
 
-  it('toolResultFailed reads a stored JSON string and the tool-agnostic failure markers', () => {
+  it('toolResultFailed reads stored JSON strings and tool adapter failure markers', () => {
     expect(toolResultFailed('x', '{"isError":true}')).toBe(true);
-    expect(toolResultFailed('browser_click', 'click failed: no element')).toBe(false);
+    expect(toolResultFailed('present_visual', '"present_visual failed: bad chart"')).toBe(true);
+    expect(toolResultFailed('browser_click', 'click failed: no element')).toBe(true);
     expect(toolResultFailed('browser_click', 'browser_click failed: no element')).toBe(true);
+    expect(toolResultFailed('shell', 'exit 1\ncommand not found')).toBe(true);
+    expect(toolResultFailed('shell', 'shell "rm" failed: permission denied')).toBe(true);
+    expect(toolResultFailed('shell', 'shell: the command was still running after 30s')).toBe(true);
+    expect(toolResultFailed('shell', 'shell: the turn was cancelled')).toBe(false);
+    expect(toolResultFailed('code_task', 'code_task · failed: compile error')).toBe(true);
+    expect(toolResultFailed('code_task', 'code_task · stalled: no output')).toBe(true);
+    expect(
+      toolResultFailed('local_code_task', {
+        outcome: { status: 'refused' },
+        output: { text: 'local_code_task refused' },
+      }),
+    ).toBe(true);
     expect(toolResultFailed('fs_read', 'INVALID_ARGUMENTS: path is required')).toBe(true);
+    expect(toolResultFailed('fs_read', 'POLICY_DENIED: blocked by policy')).toBe(true);
     expect(toolResultFailed('fs_read', 'hello')).toBe(false);
   });
 });

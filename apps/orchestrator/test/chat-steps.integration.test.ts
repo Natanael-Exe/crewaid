@@ -223,5 +223,64 @@ describe.skipIf(!DATABASE_URL)('D-259 steps on demand (real app, real db)', () =
       `/bots/${t.botId}/chat/steps?threadId=${elsewhere.threadId}&triggerId=${seeded.trigger}`,
     );
     expect(crossed.status).toBe(404);
+    const crossedTool = await get(
+      `/bots/${t.botId}/chat/tool-result?threadId=${elsewhere.threadId}&messageId=t1_${seeded.first}`,
+    );
+    expect(crossedTool.status).toBe(404);
+  });
+
+  it('preserves -segment-N ids and display metadata, and slices multi-byte results cleanly', async () => {
+    const t = await thread();
+    const trigger = `u_${randomUUID()}`;
+    await store(t, { id: trigger, role: 'user', content: 'Run check' }, null);
+    const runId = await run(t, trigger, 'completed', `seg_${trigger}-segment-1`);
+    // Multi-byte emoji placed right across STEP_PREVIEW_CHARS so a naive slice splits a surrogate pair.
+    const longUtf8 = `${'a'.repeat(STEP_PREVIEW_CHARS - 1)}😀${'b'.repeat(20)}`;
+    await store(
+      t,
+      {
+        id: `seg_${trigger}`,
+        role: 'assistant',
+        content: 'Running browser check.',
+        toolCalls: [
+          {
+            id: `c_${runId}`,
+            type: 'function',
+            function: { name: 'browser_click', arguments: '{}' },
+          },
+        ],
+      },
+      runId,
+    );
+    await store(
+      t,
+      { id: `tr_${runId}`, role: 'tool', toolCallId: `c_${runId}`, content: longUtf8 },
+      runId,
+    );
+    await store(
+      t,
+      { id: `seg_${trigger}-segment-1`, role: 'assistant', content: 'Check passed.' },
+      runId,
+    );
+
+    const response = await get(
+      `/bots/${t.botId}/chat/steps?threadId=${t.threadId}&triggerId=${trigger}`,
+    );
+    expect(response.status).toBe(200);
+    const body = ChatStepsResponseSchema.parse(await response.json());
+    const messages = body.messages as WireMessage[];
+    expect(messages.map((m) => m.id)).toEqual([
+      `seg_${trigger}`,
+      `tr_${runId}`,
+      `seg_${trigger}-segment-1`,
+    ]);
+    expect(display(messages[0])).toBe('step');
+    expect(display(messages[2])).toBe('reply');
+    const preview = messages[1]?.content as string;
+    expect(preview.length).toBe(STEP_PREVIEW_CHARS - 1);
+    expect(preview.isWellFormed()).toBe(true);
+    expect(body.cut).toEqual([
+      { messageId: `tr_${runId}`, bytes: Buffer.byteLength(longUtf8, 'utf8') },
+    ]);
   });
 });

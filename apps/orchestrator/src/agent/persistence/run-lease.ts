@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type AgentTurn } from '@prisma/client';
 import { fromTranscriptRow } from './transcript.js';
+import { recordRunDisplay } from './run-display-decision.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 
 export const RUN_LEASE_MS = 30_000;
@@ -256,6 +257,7 @@ export class RunLeaseService {
         },
       });
       if (changed.count !== 1) throw new RunOwnershipError('STALE_WORKER');
+      await recordRunDisplay(tx, lease, next);
     });
   }
 

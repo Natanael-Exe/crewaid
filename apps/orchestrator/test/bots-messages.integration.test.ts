@@ -283,6 +283,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         trigger: string,
         steps: string[],
         reply?: string,
+        options: { ask?: boolean } = {},
       ) {
         const turn = await prisma.agentTurn.create({
           data: {
@@ -300,13 +301,14 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         const replyId = await say(t, reply, turn.id);
         await prisma.agentTurn.update({
           where: { id: turn.id },
-          data: { replyMessageId: replyId },
+          data: options.ask ? { askMessageIds: [replyId] } : { replyMessageId: replyId },
         });
         return { runId: turn.id, replyId };
       }
 
-      const preview = async (botId: string) =>
-        (await bots.list(USER_ID)).find((bot) => bot.id === botId)?.thread?.preview?.text;
+      const listed = async (botId: string) =>
+        (await bots.list(USER_ID)).find((bot) => bot.id === botId)!;
+      const preview = async (botId: string) => (await listed(botId)).thread?.preview?.text;
 
       it('the sidebar quotes the reply, not the last step', async () => {
         const t = await chat();
@@ -353,6 +355,44 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         expect(
           await findRequestReply(prisma, { ...scope, userId: INTRUDER_ID }, trigger),
         ).toBeNull();
+      });
+
+      it('unread counts include asks, drop when a reply is deleted, ignore undecided aborted runs, and markRead returns lastReadAt', async () => {
+        const t = await chat();
+        const trigger = await say(t, 'Clean up drafts');
+        const asked = await run(t, trigger, ['Checking inbox.'], 'May I delete 40 drafts?', {
+          ask: true,
+        });
+        expect((await listed(t.botId)).unreadCount).toBe(1);
+
+        // Undecided aborted run's step text must not show in sidebar preview or unread count.
+        const abortedTurn = await prisma.agentTurn.create({
+          data: {
+            id: `aborted_${randomUUID()}`,
+            botId: t.botId,
+            conversationId: t.threadId,
+            triggerMessageId: trigger,
+            status: 'aborted',
+            displayRule: null,
+            displayStatus: null,
+          },
+        });
+        await say(t, 'Aborted step narration should stay hidden.', abortedTurn.id);
+        const beforeMark = await listed(t.botId);
+        expect(beforeMark.unreadCount).toBe(1);
+        expect(beforeMark.thread?.preview?.text).toBe('May I delete 40 drafts?');
+
+        const readResult = await bots.markRead(USER_ID, t.botId, false);
+        expect(readResult.unreadCount).toBe(0);
+        expect(readResult.lastReadAt).toBeInstanceOf(Date);
+
+        const unreadResult = await bots.markRead(USER_ID, t.botId, true);
+        expect(unreadResult.unreadCount).toBe(1);
+        expect(unreadResult.lastReadAt).toBeInstanceOf(Date);
+
+        // Deleting the ask row drops unreadCount back to 0.
+        await prisma.message.delete({ where: { id: asked.replyId! } });
+        expect((await listed(t.botId)).unreadCount).toBe(0);
       });
     });
   },
