@@ -37,6 +37,7 @@ Jhon: 28 of 100 submitted. Ashby forms keep blocking automation, so …
 - One rule for "which text is the reply", in `packages/shared`, used by the desktop transcript,
   the sidebar preview, unread counts and Telegram.
 - Old conversations follow the rule too (Jhon's existing thread tidies itself).
+- What is hidden is not downloaded: opening a chat reads, decrypts and sends only what is shown.
 - When a request ends with nothing said, the person still gets a short answer (see "A request that
   ends without a reply").
 
@@ -79,6 +80,44 @@ The rule is a pure function over a run's ordered rows plus its status, living in
 `packages/shared` (no new runtime dependencies), so the renderer and the orchestrator cannot
 disagree.
 
+**The server decides once and stores the answer.** When a run closes, the orchestrator applies the
+rule and writes the result on the run row (`AgentTurn`): the reply's message id (nullable) and
+the number of failed steps. These are ids and counts, never content, so at-rest sealing is
+untouched. Status, step count, working time and start/end are already on the row. A one-time
+backfill applies the rule to old runs; until a run has been backfilled, the server computes it
+on read.
+
+## What the Client Downloads
+
+Today `GET /bots/:id/chat` (`owned-chat-hydration.ts`, `prisma-message-store.ts`
+`loadForOperator`) reads the last 150 rows of every kind, decrypts them, and sends them all:
+step text, every tool call's input and every tool result (page text, command output), which are
+usually the largest part. Only provider reasoning is dropped, after it was read and decrypted.
+With A1 almost none of that is shown, so it stops being sent.
+
+- **History sends what is shown**: USER rows, replies, SYSTEM notices, the text kept by the
+  exceptions above, approval and handoff rows, and output cards (D-215). Each request adds one
+  receipt summary built from its run rows (duration, steps, failures, run ids), with no message
+  content.
+- **The server filters by stored facts, not by content**: author, run, and the run's reply id.
+  It never reads or decrypts a step's text or tool result to build a page.
+- **Pages count shown items.** "150" means 150 things on screen, not 150 raw rows, which also
+  fixes the empty-page problem (a page made only of steps).
+- **Steps load when a receipt is opened**: a new owned route returns one request's steps (step
+  text plus tool activity, with large tool results cut to a preview and a "show all" fetch,
+  as OpenClaw's history projection does). It goes through `@OwnedResource` and the route
+  ownership coverage test.
+- **"Show thinking and actions" on** keeps today's full download, because that person asked to
+  see the work.
+- **The live run is unchanged in this work**: the run's event stream still carries its tool
+  calls, because approvals and output cards are built from them. A slimmer live stream is a
+  later improvement, bounded today by the step ceiling per run.
+- **The switching cache** (the next project) then holds only what is shown, so more chats fit in
+  the same memory.
+- **Output cards move to shared code.** D-215's "is this tool call an output for the person"
+  predicate is registered by desktop part renderers today. The server now needs the same answer,
+  so the predicate moves to `packages/shared` and the renderers read it from there.
+
 ## Live: the Working Bubble
 
 - The streaming step's text renders only in the typing bubble beside the mascot, with the
@@ -116,9 +155,8 @@ disagree.
   Telegram message once the run ends, so a long run sends dozens. Send only the reply (and the
   existing "finished" / "work stopped" lines when there is none).
 - **Copy and read-aloud** on a reply cover that reply only, not its folded steps.
-- **Paging**: one page of history (150 rows) can be all step rows. Loading older history keeps
-  going until something visible arrives or history ends, so the person never sees an empty page
-  with only a receipt.
+- **Sidebar, unread and Telegram read the stored reply id** on the run, so none of them has to
+  read step rows or filter sealed content.
 
 ## A Request That Ends Without a Reply
 
@@ -140,7 +178,11 @@ failed (the retry would fail too). This follows OpenMausBot's room re-ask (`ROOM
   valid/invalid fixture pair in `src/schemas.test.ts`.
 - **At-rest sealing**: never query `Message.content` with a `where` other than `{ not: '' }`; the
   sidebar and Telegram changes classify rows after reading them, not in SQL text filters.
-- **Prisma allowlist and ownership tests** cover any new or changed Prisma call site.
+- **Prisma allowlist and ownership tests** cover any new or changed Prisma call site; the new
+  `AgentTurn` columns come with a migration (CI runs `prisma migrate diff --exit-code`) and an
+  update to `test/schema-contract.test.ts`.
+- **The model's context is unchanged**: the model still reads every step. Only what is sent to
+  the person's app changes.
 - **i18n**: new strings ("Worked for …", "· N failed") go in
   `apps/desktop/src/renderer/i18n/messages/en.ts` (and its `en/` modules).
 - **DESIGN.md** gains the live bubble and receipt behaviour (Motion and Components), in the same
@@ -172,12 +214,17 @@ ignoring the "no play-by-play" instruction.
 - Hide every step line; keep only what the bot ends a request with.
 - Bold or other formatting is not a signal.
 - Approach A1.
+- Hidden steps are not downloaded until asked for (the person's proposal): less data from the
+  database, over the network and in the client cache.
 
 ## Builder's Calls (marked as such, change freely)
 - Keeping or dropping the header status pill.
 - Exact receipt wording, icon and placement within DESIGN.md's rules.
-- How the renderer learns a past run's status if the rows do not carry it today (a field on the
-  run frame or message metadata, through `packages/shared` schemas).
+- The exact shape of the history response and the steps route, through `packages/shared`
+  schemas (each with a valid/invalid fixture pair).
+- Measuring the gain: record bytes and rows read per history page before and after on a long
+  thread, and put the numbers in the decision entry.
+- Whether old runs are backfilled by a migration script or computed on read until touched.
 - Whether the summary request uses the bot's own model or the utility model (D-245); the bot's
   own model has the context, the utility model is cheaper.
 - Telegram for the live work: no live progress message there in this change.
