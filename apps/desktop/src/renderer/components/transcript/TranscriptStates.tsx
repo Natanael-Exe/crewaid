@@ -1,5 +1,5 @@
 import type { Bot, ProviderExplanation } from '@crewaid/shared';
-import { Alert, Button, Spinner } from '@heroui/react';
+import { Alert, Button, Separator, Spinner } from '@heroui/react';
 import { IconArrowDown } from '@tabler/icons-react';
 import { useT } from '../../i18n/i18n';
 import { BotAvatar } from '../BotAvatar';
@@ -94,25 +94,65 @@ export function IncompleteNote({ text }: { text: string }) {
   );
 }
 
-/**
- * Floating control to jump back to the newest message. Exported so static-markup
- * tests can assert its accessibility and attributes without scrolling a DOM.
- */
-export function JumpToLatestButton({ onClick }: { onClick: () => void }) {
+/** Horizontal divider sitting above the first unread reply when a thread opens (D-259). */
+export function UnreadDivider() {
   const t = useT();
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center">
-      <IconButtonTooltip
-        variant="secondary"
-        size="sm"
-        data-transcript-jump
-        label={t('transcript.jump')}
-        placement="top"
-        onPress={onClick}
-        className="pointer-events-auto size-8 min-w-8 rounded-full border border-border bg-surface text-foreground shadow-overlay"
-      >
-        <IconArrowDown aria-hidden="true" className="size-4" stroke={1.8} />
-      </IconButtonTooltip>
+    <div
+      data-unread-divider
+      role="separator"
+      aria-label={t('transcript.newMessages')}
+      className="flex items-center gap-3 px-1 py-2 text-micro font-medium text-accent-soft-foreground"
+    >
+      <Separator className="flex-1 opacity-40" />
+      <span className="rounded-full bg-accent-soft px-2.5 py-0.5">
+        {t('transcript.newMessages')}
+      </span>
+      <Separator className="flex-1 opacity-40" />
+    </div>
+  );
+}
+
+/**
+ * Floating control to jump back to the newest message. Sits at the end edge
+ * of the chat column so it never covers message text, and displays how many
+ * replies arrived while the person was scrolled up (D-259).
+ */
+export function JumpToLatestButton({
+  onClick,
+  newReplies = 0,
+}: {
+  onClick: () => void;
+  newReplies?: number;
+}) {
+  const t = useT();
+  return (
+    <div className="pointer-events-none absolute end-4 bottom-4 z-10 flex items-center">
+      {newReplies > 0 ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          data-transcript-jump
+          aria-label={t('transcript.jump')}
+          onPress={onClick}
+          className="pointer-events-auto h-8 gap-1.5 rounded-full border border-border bg-surface px-3 text-caption font-medium tabular-nums text-foreground shadow-overlay"
+        >
+          <span data-jump-new-count>{t('transcript.jumpWithCount', { count: newReplies })}</span>
+          <IconArrowDown aria-hidden="true" className="size-3.5" stroke={1.8} />
+        </Button>
+      ) : (
+        <IconButtonTooltip
+          variant="secondary"
+          size="sm"
+          data-transcript-jump
+          label={t('transcript.jump')}
+          placement="top"
+          onPress={onClick}
+          className="pointer-events-auto size-8 min-w-8 rounded-full border border-border bg-surface text-foreground shadow-overlay"
+        >
+          <IconArrowDown aria-hidden="true" className="size-4" stroke={1.8} />
+        </IconButtonTooltip>
+      )}
     </div>
   );
 }

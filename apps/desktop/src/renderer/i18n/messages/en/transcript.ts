@@ -108,6 +108,8 @@ export const transcript = {
   'transcript.saveDeliverable': 'Save as deliverable',
   'transcript.deleteMessage': 'Delete message',
   'transcript.jump': 'Jump to the newest message',
+  'transcript.newMessages': 'New messages',
+  'transcript.jumpWithCount': '{count} new',
   'transcript.providerSays': '{source} says: “{text}”',
   'transcript.empty.title': 'What should {bot} work on?',
   'transcript.empty.hint': 'Send a message to get started.',

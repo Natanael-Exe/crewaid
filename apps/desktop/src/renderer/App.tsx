@@ -839,6 +839,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     onDraftChange={view.onDraftChange}
                     initialScrollTop={view.initialScrollTop}
                     onScrollTopChange={view.onScrollTopChange}
+                    lastReadAt={view.lastReadAt}
                     peers={chat.bots}
                     onBotMention={nav.selectBot}
                     onOpenPeerExchange={openPeerExchange}

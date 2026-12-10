@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Bot } from '@crewaid/shared';
 import {
+  firstUnreadReplyId,
   resolveFocusMessageId,
   resolveInitialScroll,
 } from '../src/renderer/components/transcript/useTranscriptScroll';
+import type { TranscriptMessage } from '../src/renderer/state/viewTypes';
 import { JumpToLatestButton, Transcript } from '../src/renderer/components/Transcript';
 import {
   distanceFromBottom,
@@ -222,5 +224,85 @@ describe('D-259 — restoring scroll position on bot switch', () => {
     });
     expect(resolveInitialScroll({ savedScrollTop: null })).toEqual({ kind: 'bottom' });
     expect(resolveInitialScroll({})).toEqual({ kind: 'bottom' });
+  });
+
+  it('no unread replies: opens at the remembered position; unread replies take precedence', () => {
+    expect(resolveInitialScroll({ unreadMessageId: null, savedScrollTop: 420 })).toEqual({
+      kind: 'offset',
+      scrollTop: 420,
+    });
+    expect(resolveInitialScroll({ unreadMessageId: 'reply-2', savedScrollTop: 420 })).toEqual({
+      kind: 'message',
+      messageId: 'reply-2',
+    });
+  });
+});
+
+describe('D-259 — "New messages" line and jump button count', () => {
+  const row = (over: Partial<TranscriptMessage>): TranscriptMessage => ({
+    id: 'm1',
+    author: 'BOT',
+    parts: [{ type: 'text', text: 'Answer' }],
+    timeLabel: '10:00 AM',
+    createdAt: 1000,
+    ...over,
+  });
+
+  it('the divider sits above the first reply newer than lastReadAt', () => {
+    const messages: TranscriptMessage[] = [
+      row({ id: 'u1', author: 'USER', createdAt: 1000 }),
+      row({ id: 'r1', display: 'reply', createdAt: 2000 }),
+      row({ id: 'u2', author: 'USER', createdAt: 3000 }),
+      row({ id: 'r2', display: 'reply', createdAt: 4000 }),
+      row({ id: 'r3', display: 'reply', createdAt: 5000 }),
+    ];
+    expect(firstUnreadReplyId(messages, new Date(2500))).toBe('r2');
+    expect(firstUnreadReplyId(messages, new Date(5000))).toBeNull();
+    expect(firstUnreadReplyId(messages, null)).toBeNull();
+  });
+
+  it('steps, receipts, outputs and notices never place the divider, while asks do', () => {
+    const messages: TranscriptMessage[] = [
+      row({ id: 'step-1', display: 'step', createdAt: 3000 }),
+      row({
+        id: 'receipt:u2',
+        parts: [
+          {
+            type: 'work-receipt',
+            triggerId: 'u2',
+            runIds: ['run-1'],
+            startedAt: 3000,
+            workingMs: 1000,
+            steps: 2,
+            failed: 0,
+            live: false,
+            stepMessageIds: [],
+            stepRows: [],
+          },
+        ],
+        createdAt: 3100,
+      }),
+      row({ id: 'notice-1', author: 'SYSTEM', createdAt: 3200 }),
+      row({ id: 'output-1', display: 'output', parts: [], createdAt: 3300 }),
+      row({ id: 'live-1', display: 'reply', live: true, createdAt: 3400 }),
+    ];
+    expect(firstUnreadReplyId(messages, new Date(2000))).toBeNull();
+
+    const withAsk = [...messages, row({ id: 'ask-1', display: 'ask', createdAt: 3500 })];
+    expect(firstUnreadReplyId(withAsk, new Date(2000))).toBe('ask-1');
+  });
+
+  it('the jump button is at the end edge and shows the new reply count', () => {
+    const withCount = renderToStaticMarkup(
+      <JumpToLatestButton onClick={() => {}} newReplies={3} />,
+    );
+    expect(withCount).toContain('end-4');
+    expect(withCount).toContain('bottom-4');
+    expect(withCount).toContain('3 new');
+    expect(withCount).toContain('data-transcript-jump');
+
+    const plain = renderToStaticMarkup(<JumpToLatestButton onClick={() => {}} newReplies={0} />);
+    expect(plain).toContain('end-4');
+    expect(plain).not.toContain('data-jump-new-count');
   });
 });

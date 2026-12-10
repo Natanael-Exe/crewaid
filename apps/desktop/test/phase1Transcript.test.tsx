@@ -385,4 +385,52 @@ describe('Phase 1 — calm transcript, peer handoffs, receipts, and Stop and sen
     expect(html).toContain('data-queued-notice');
     expect(html).toContain('Press Stop and send again');
   });
+
+  it('renders the "New messages" divider directly above the first unread reply (D-259)', () => {
+    const messages: TranscriptMessage[] = [
+      msg({ id: 'u1', author: 'USER', parts: [{ type: 'text', text: 'First' }], createdAt: 1000 }),
+      msg({
+        id: 'r1',
+        display: 'reply',
+        parts: [{ type: 'text', text: 'Earlier reply' }],
+        createdAt: 2000,
+      }),
+      msg({
+        id: 'notice-1',
+        author: 'SYSTEM',
+        parts: [{ type: 'text', text: 'Paused' }],
+        createdAt: 3000,
+      }),
+      msg({
+        id: 'r2',
+        display: 'reply',
+        parts: [{ type: 'text', text: 'Fresh reply' }],
+        createdAt: 4000,
+      }),
+    ];
+    const html = renderToStaticMarkup(
+      <Transcript
+        bot={BOT}
+        peers={PEERS}
+        historyLoaded
+        showBotWork={false}
+        lastReadAt={new Date(2500)}
+        connection={{ status: 'connected', attempt: 0, retryDelayMs: null }}
+        messages={messages}
+        pending={[]}
+        onSend={() => {}}
+        onStop={() => {}}
+        onFiles={() => {}}
+        onRemovePending={() => {}}
+        onRetryPending={() => {}}
+      />,
+    );
+    expect(html).toContain('data-unread-divider');
+    expect(html).toContain('New messages');
+    const dividerAt = html.indexOf('data-unread-divider');
+    const noticeAt = html.indexOf('Paused');
+    const freshAt = html.indexOf('Fresh reply');
+    expect(dividerAt).toBeGreaterThan(noticeAt);
+    expect(dividerAt).toBeLessThan(freshAt);
+  });
 });

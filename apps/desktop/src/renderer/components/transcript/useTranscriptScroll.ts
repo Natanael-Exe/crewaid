@@ -5,8 +5,10 @@ import {
   followTarget,
   followsAfterScroll,
   nearOlderHistory,
+  REPLY_TOP_GAP_PX,
   showsJumpButton,
 } from '../../state/transcriptScroll';
+import { textOfPart, workReceiptOf } from '../../state/transcriptRows';
 import type { TranscriptMessage } from '../../state/viewTypes';
 import {
   enteringMessageIds,
@@ -21,14 +23,57 @@ const ENTRANCE_ANIMATIONS: ReadonlySet<string> = new Set(['crewaid-message-in', 
 /** How long a jumped-to message stays highlighted before fading. */
 const FOCUS_MARK_MS = 2400;
 
+/**
+ * Whether a transcript row counts as a reply the person reads — matching
+ * unread counts (D-259): only `'reply'` and `'ask'` rows count, never steps,
+ * receipts, output-only rows, notices, or the person's own messages.
+ */
+export function isReplyMessage(message: TranscriptMessage): boolean {
+  if (message.author !== 'BOT' || message.live === true) return false;
+  if (workReceiptOf(message) !== undefined) return false;
+  if (message.display !== undefined) {
+    return message.display === 'reply' || message.display === 'ask';
+  }
+  return message.parts.some((part) => part.type === 'text' && textOfPart(part).trim() !== '');
+}
+
+/**
+ * The first reply or ask newer than `lastReadAt`, for placing the "New messages"
+ * divider and opening the thread there (D-259). Returns null when `lastReadAt`
+ * is null or no reply arrived after it.
+ */
+export function firstUnreadReplyId(
+  messages: readonly TranscriptMessage[],
+  lastReadAt: Date | null,
+): string | null {
+  if (lastReadAt === null) return null;
+  const cutoff = lastReadAt.getTime();
+  if (Number.isNaN(cutoff)) return null;
+  const found = messages.find((message) => isReplyMessage(message) && message.createdAt > cutoff);
+  return found?.id ?? null;
+}
+
 export function resolveFocusMessageId(
   messages: readonly TranscriptMessage[],
   focusMessageId: string,
-): string {
-  return (
-    messages.find((message) => message.foldedMessageIds?.includes(focusMessageId))?.id ??
-    focusMessageId
-  );
+): string;
+export function resolveFocusMessageId(
+  messages: readonly TranscriptMessage[],
+  focusMessageId: string | null | undefined,
+  lastReadAt?: Date | null,
+): string | null;
+export function resolveFocusMessageId(
+  messages: readonly TranscriptMessage[],
+  focusMessageId: string | null | undefined,
+  lastReadAt?: Date | null,
+): string | null {
+  if (focusMessageId != null) {
+    return (
+      messages.find((message) => message.foldedMessageIds?.includes(focusMessageId))?.id ??
+      focusMessageId
+    );
+  }
+  return lastReadAt != null ? firstUnreadReplyId(messages, lastReadAt) : null;
 }
 
 export type InitialScrollPlan =
@@ -71,12 +116,16 @@ export interface UseTranscriptScrollOptions {
   initialScrollTop?: number | null | undefined;
   /** Called as the operator scrolls so switching bots remembers the offset. */
   onScrollTopChange?: ((scrollTop: number | null) => void) | undefined;
+  /** First unread reply id (D-259); takes precedence over saved scrollTop on open. */
+  unreadReplyId?: string | null | undefined;
 }
 
 export interface UseTranscriptScrollResult {
   scrollRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
   showJumpButton: boolean;
+  /** Replies that arrived while the person was scrolled up. */
+  newReplies: number;
   jumpToBottom: (behavior: ScrollBehavior) => void;
   requestOlder: () => void;
   handleScroll: (event: { currentTarget: HTMLDivElement }) => void;
@@ -104,6 +153,7 @@ export function useTranscriptScroll({
   onReachTop,
   initialScrollTop,
   onScrollTopChange,
+  unreadReplyId,
 }: UseTranscriptScrollOptions): UseTranscriptScrollResult {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -111,6 +161,7 @@ export function useTranscriptScroll({
   onScrollTopChangeRef.current = onScrollTopChange;
 
   const [distance, setDistance] = useState(0);
+  const [newReplies, setNewReplies] = useState(0);
   // Kept in a ref rather than state so layout-effect pins never lag behind a re-render.
   const following = useRef(true);
   const lastScrollTop = useRef(0);
@@ -193,6 +244,7 @@ export function useTranscriptScroll({
       el.scrollTo({ top: el.scrollHeight, behavior });
       lastScrollTop.current = el.scrollTop;
       setDistance(0);
+      setNewReplies(0);
       onScrollTopChangeRef.current?.(null);
     },
     [setFollowing],
@@ -210,15 +262,21 @@ export function useTranscriptScroll({
     entranceHistory.current = rememberMessages(botId, messages);
     if (entering.length === 0) return;
     const byId = new Map(messages.map((message) => [message.id, message]));
+    let arrivedWhileAway = 0;
     for (const id of entering) {
-      const author = byId.get(id)?.author;
+      const msg = byId.get(id);
+      const author = msg?.author;
       if (author === 'USER') {
         setFollowing(true);
+        setNewReplies(0);
         readingAnchor.current = null;
       } else if (author === 'BOT' && following.current) {
         readingAnchor.current = id;
+      } else if (msg !== undefined && !following.current && isReplyMessage(msg)) {
+        arrivedWhileAway += 1;
       }
     }
+    if (arrivedWhileAway > 0) setNewReplies((count) => count + arrivedWhileAway);
     if (
       window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
       document.documentElement.dataset['reduceMotion'] === 'true'
@@ -355,14 +413,35 @@ export function useTranscriptScroll({
     return () => observer.disconnect();
   }, [pinToBottom]);
 
-  // Land on the remembered position or the newest message whenever switching
-  // bots; re-land until history arrives.
+  // Land on the unread divider, the remembered position, or the newest message
+  // whenever switching bots; re-land until history arrives.
   const landedFor = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (landedFor.current === botId) return;
     const el = scrollRef.current;
     if (el === null) return;
-    const plan = resolveInitialScroll({ savedScrollTop: initialScrollTop });
+    const plan = resolveInitialScroll({
+      unreadMessageId: unreadReplyId,
+      savedScrollTop: initialScrollTop,
+    });
+    if (plan.kind === 'message') {
+      const target =
+        contentRef.current?.querySelector<HTMLElement>('[data-unread-divider]') ??
+        contentRef.current?.querySelector<HTMLElement>(
+          `[data-message="${CSS.escape(plan.messageId)}"]`,
+        );
+      if (target !== null && target !== undefined) {
+        setFollowing(false);
+        readingAnchor.current = null;
+        const top =
+          target.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+        el.scrollTop = Math.max(0, top - REPLY_TOP_GAP_PX);
+        lastScrollTop.current = el.scrollTop;
+        setDistance(distanceFromBottom(el));
+        landedFor.current = botId;
+        return;
+      }
+    }
     if (plan.kind === 'offset') {
       if (messages.length === 0) return;
       setFollowing(false);
@@ -375,10 +454,11 @@ export function useTranscriptScroll({
       return;
     }
     setFollowing(true);
+    setNewReplies(0);
     readingAnchor.current = null;
     pinToBottom();
     if (messages.length > 0) landedFor.current = botId;
-  }, [botId, messages, initialScrollTop, pinToBottom, setFollowing]);
+  }, [botId, messages, unreadReplyId, initialScrollTop, pinToBottom, setFollowing]);
 
   // Persist the final scroll position when unmounting (switching away).
   useEffect(
@@ -406,6 +486,7 @@ export function useTranscriptScroll({
       lastScrollTop: lastScrollTop.current,
     });
     setFollowing(nextFollowing);
+    if (nextFollowing) setNewReplies(0);
     lastScrollTop.current = el.scrollTop;
     if (landedFor.current === botId) {
       onScrollTopChangeRef.current?.(nextFollowing ? null : el.scrollTop);
@@ -430,6 +511,7 @@ export function useTranscriptScroll({
     scrollRef,
     contentRef,
     showJumpButton: showsJumpButton(distance),
+    newReplies,
     jumpToBottom,
     requestOlder,
     handleScroll,

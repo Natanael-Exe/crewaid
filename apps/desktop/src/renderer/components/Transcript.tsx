@@ -7,7 +7,7 @@ import type {
 } from '@crewaid/shared';
 import { Button, ScrollShadow } from '@heroui/react';
 import { IconArrowLeft } from '@tabler/icons-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { ConnectionStatusBadge } from '../connection/ConnectionStatusBadge';
 import type { WsConnectionState } from '../connection/wsClient';
 import { useT } from '../i18n/i18n';
@@ -36,8 +36,13 @@ import {
   ErrorBanner,
   JumpToLatestButton,
   OlderHistoryBanner,
+  UnreadDivider,
 } from './transcript/TranscriptStates';
-import { resolveFocusMessageId, useTranscriptScroll } from './transcript/useTranscriptScroll';
+import {
+  firstUnreadReplyId,
+  resolveFocusMessageId,
+  useTranscriptScroll,
+} from './transcript/useTranscriptScroll';
 import { WorkflowControls } from './transcript/WorkflowControls';
 import {
   answeredHandoffMessageIds,
@@ -78,6 +83,8 @@ export interface TranscriptProps {
   onDraftChange?: ((draft: string) => void) | undefined;
   initialScrollTop?: number | null | undefined;
   onScrollTopChange?: ((scrollTop: number | null) => void) | undefined;
+  /** Conversation's lastReadAt snapshot at open time for the "New messages" line (D-259). */
+  lastReadAt?: Date | null | undefined;
   voice?: ComposerVoice | undefined;
   spokenReplyId?: string | null;
   /** Gates empty-state rendering so switching to a busy bot never flashes it before hydration. */
@@ -217,6 +224,7 @@ export function Transcript({
   onDraftChange,
   initialScrollTop,
   onScrollTopChange,
+  lastReadAt = null,
   pendingVoiceNotes,
   onRetryVoiceNote,
   onDiscardVoiceNote,
@@ -270,10 +278,21 @@ export function Transcript({
     onLatestHandoffChange?.(latestHandoff);
   }, [latestHandoff, onLatestHandoffChange]);
 
+  const answeredHandoffs = useMemo(() => answeredHandoffMessageIds(messages), [messages]);
+  const visibleFocusId =
+    focusMessageId == null ? focusMessageId : resolveFocusMessageId(messages, focusMessageId);
+  const tail = useMemo(() => {
+    const visible = messages.filter((message) => hasVisibleTranscriptContent(message, showBotWork));
+    const groupedReceipts = coalesceDeliveryReceipts(visible, visibleFocusId);
+    return showBotWork ? coalesceRoutineMessages(groupedReceipts, visibleFocusId) : groupedReceipts;
+  }, [messages, showBotWork, visibleFocusId]);
+  const unreadReplyId = useMemo(() => firstUnreadReplyId(tail, lastReadAt), [tail, lastReadAt]);
+
   const {
     scrollRef,
     contentRef,
     showJumpButton,
+    newReplies,
     jumpToBottom,
     requestOlder,
     handleScroll,
@@ -294,16 +313,8 @@ export function Transcript({
     onReachTop,
     initialScrollTop,
     onScrollTopChange,
+    unreadReplyId,
   });
-
-  const answeredHandoffs = useMemo(() => answeredHandoffMessageIds(messages), [messages]);
-  const visibleFocusId =
-    focusMessageId == null ? focusMessageId : resolveFocusMessageId(messages, focusMessageId);
-  const tail = useMemo(() => {
-    const visible = messages.filter((message) => hasVisibleTranscriptContent(message, showBotWork));
-    const groupedReceipts = coalesceDeliveryReceipts(visible, visibleFocusId);
-    return showBotWork ? coalesceRoutineMessages(groupedReceipts, visibleFocusId) : groupedReceipts;
-  }, [messages, showBotWork, visibleFocusId]);
   const writing = messages.at(-1)?.live === true;
   const hasApprovals = approvals !== undefined && approvals.length > 0;
   const botNameById = useMemo(() => {
@@ -447,26 +458,28 @@ export function Transcript({
                 msg.author === 'SYSTEM';
               const startsDay = msg.dateLabel !== undefined && msg.dateLabel !== prev?.dateLabel;
               return (
-                <TranscriptRow
-                  key={msg.id}
-                  msg={msg}
-                  dayLabel={
-                    startsDay && msg.dateLabel !== undefined
-                      ? `${msg.dateLabel} ${msg.timeLabel}`
-                      : null
-                  }
-                  spaced={!startsDay && startsStack}
-                  skippable={i < tail.length - LIVE_TAIL_MESSAGES}
-                  peers={peers}
-                  renderContext={renderContext}
-                  work={work}
-                  settled={msg.live !== true}
-                  showWork={showBotWork}
-                  autoplayVoice={msg.id === spokenReplyId}
-                  focused={visibleFocusId === msg.id}
-                  handoffDecisionsResolved={answeredHandoffs.has(msg.id)}
-                  onOpenPeerExchange={onOpenPeerExchange}
-                />
+                <Fragment key={msg.id}>
+                  {unreadReplyId === msg.id ? <UnreadDivider /> : null}
+                  <TranscriptRow
+                    msg={msg}
+                    dayLabel={
+                      startsDay && msg.dateLabel !== undefined
+                        ? `${msg.dateLabel} ${msg.timeLabel}`
+                        : null
+                    }
+                    spaced={!startsDay && startsStack}
+                    skippable={i < tail.length - LIVE_TAIL_MESSAGES}
+                    peers={peers}
+                    renderContext={renderContext}
+                    work={work}
+                    settled={msg.live !== true}
+                    showWork={showBotWork}
+                    autoplayVoice={msg.id === spokenReplyId}
+                    focused={visibleFocusId === msg.id}
+                    handoffDecisionsResolved={answeredHandoffs.has(msg.id)}
+                    onOpenPeerExchange={onOpenPeerExchange}
+                  />
+                </Fragment>
               );
             })}
 
@@ -557,7 +570,9 @@ export function Transcript({
           </div>
         </ScrollShadow>
 
-        {showJumpButton ? <JumpToLatestButton onClick={() => jumpToBottom('smooth')} /> : null}
+        {showJumpButton ? (
+          <JumpToLatestButton onClick={() => jumpToBottom('smooth')} newReplies={newReplies} />
+        ) : null}
       </div>
 
       <footer className="crewaid-transcript-footer shrink-0 pb-4">

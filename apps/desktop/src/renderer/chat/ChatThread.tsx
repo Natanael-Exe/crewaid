@@ -103,6 +103,8 @@ export type ChatThreadView = {
   /** Remembered scroll offset from the in-memory store; null = bottom (D-259). */
   readonly initialScrollTop: number | null;
   readonly onScrollTopChange: (scrollTop: number | null) => void;
+  /** Read cursor captured when the thread opened, before markRead moves it forward. */
+  readonly lastReadAt: Date | null;
 };
 
 export type ChatThreadProps = {
@@ -207,6 +209,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   onSendReady.current = props.onSendReady;
   const scope = useMemo(() => threadStoreScope(endpoint), [endpoint]);
   const [initialSnapshot] = useState(() => threadStore.read(scope, thread.id));
+  const [openedLastReadAt] = useState<Date | null>(() => thread.lastReadAt ?? null);
   const lastDraft = useRef(initialSnapshot?.draft ?? '');
   const lastScrollTop = useRef<number | null>(initialSnapshot?.scrollTop ?? null);
 
@@ -708,5 +711,6 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     onDraftChange,
     initialScrollTop: initialSnapshot?.scrollTop ?? null,
     onScrollTopChange,
+    lastReadAt: openedLastReadAt,
   });
 }

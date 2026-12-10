@@ -223,6 +223,7 @@ function row(
     ...(related.length > 0 ? { foldedMessageIds: related.map((item) => item.id) } : {}),
     ...(crewaid.chainId !== null ? { chainId: crewaid.chainId } : {}),
     ...(crewaid.startsTopic ? { startsTopic: true as const } : {}),
+    ...(display === undefined ? {} : { display }),
     ...(crewaid.author === 'BOT' && crewaid.fromBotId !== null && crewaid.fromBotId !== botId
       ? { fromBotId: crewaid.fromBotId }
       : {}),
