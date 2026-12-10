@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BotStatus, ToolInfo } from '@crewaid/shared';
 import type { TranscriptMessage } from '../state/viewTypes';
-import { liveStepOf } from '../state/transcriptRows';
+import { liveStepOf, textOfPart, workReceiptOf } from '../state/transcriptRows';
 import type { CodingTaskProgress } from '../chat/codingProgress';
 import { BotAvatar, type AvatarBot } from './BotAvatar';
 import { partField } from './PartRenderer';
@@ -204,25 +204,66 @@ export function liveWorkPhase(
   return phaseOf(status);
 }
 
+/**
+ * The latest non-empty text of the live run's newest step, as a single line,
+ * else undefined so WorkingIndicator falls back to its phase words (D-259).
+ */
+export function liveStepLine(
+  messages: readonly TranscriptMessage[],
+  runId: string | undefined = undefined,
+): string | undefined {
+  const firstTextOf = (step: TranscriptMessage): string | undefined => {
+    const joined = step.parts
+      .filter((part) => part.type === 'text')
+      .map(textOfPart)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return joined === '' ? undefined : joined;
+  };
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined) continue;
+    const receipt = workReceiptOf(message);
+    if (receipt?.live === true) {
+      if (runId !== undefined && receipt.runIds.length > 0 && !receipt.runIds.includes(runId))
+        continue;
+      for (let s = receipt.stepRows.length - 1; s >= 0; s -= 1) {
+        const step = receipt.stepRows[s];
+        if (step === undefined) continue;
+        const line = firstTextOf(step);
+        if (line !== undefined) return line;
+      }
+      return undefined;
+    }
+    if (message.live === true) return firstTextOf(message);
+  }
+  return undefined;
+}
+
 export function WorkingIndicator({
   bot,
   startedAt,
   status,
   phase,
+  stepLine,
 }: {
   bot: AvatarBot;
   startedAt: number;
   status?: BotStatus | undefined;
   /** Optional trusted live status label derived from the active tool. */
   phase?: string | undefined;
+  /** Latest step line written by the live run; replaces the phase words while elapsed stays. */
+  stepLine?: string | undefined;
 }) {
   const t = useT();
   const elapsed = useElapsed(startedAt);
+  const line = stepLine?.trim() ?? '';
   return (
     <div
       role="status"
       data-working-indicator
-      className="crewaid-typing flex items-center gap-2.5 px-1 py-1 text-caption text-muted"
+      className="crewaid-typing flex min-w-0 items-center gap-2.5 px-1 py-1 text-caption text-muted"
     >
       {/* `detail` forced on: this avatar is alone on its line with nothing to
           collide with, so it gets the work ring and the thought dots that a
@@ -230,10 +271,24 @@ export function WorkingIndicator({
       <span className="block size-8 shrink-0">
         <BotAvatar bot={bot} size="xs" status={status ?? 'THINKING'} detail />
       </span>
-      <span data-typing-bubble className="crewaid-typing-bubble">
-        <TextShimmer className="tabular-nums">
-          {t('working.for', { phase: phase ?? phaseOf(status), elapsed: formatElapsed(elapsed) })}
-        </TextShimmer>
+      <span data-typing-bubble className="crewaid-typing-bubble min-w-0 max-w-full gap-1.5">
+        {line !== '' ? (
+          <>
+            <TextShimmer data-working-step-line className="line-clamp-1 min-w-0">
+              {line}
+            </TextShimmer>
+            <span aria-hidden className="shrink-0 opacity-60">
+              ·
+            </span>
+            <span data-working-elapsed className="shrink-0 tabular-nums">
+              {formatElapsed(elapsed)}
+            </span>
+          </>
+        ) : (
+          <TextShimmer className="tabular-nums">
+            {t('working.for', { phase: phase ?? phaseOf(status), elapsed: formatElapsed(elapsed) })}
+          </TextShimmer>
+        )}
       </span>
     </div>
   );

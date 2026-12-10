@@ -7,7 +7,7 @@ import type {
 } from '@crewaid/shared';
 import { Button, ScrollShadow } from '@heroui/react';
 import { IconArrowLeft } from '@tabler/icons-react';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ConnectionStatusBadge } from '../connection/ConnectionStatusBadge';
 import type { WsConnectionState } from '../connection/wsClient';
 import { useT } from '../i18n/i18n';
@@ -45,7 +45,7 @@ import {
   type HandoffActions,
   type LatestHandoffSummary,
 } from './visuals/HandoffBlock';
-import { liveWorkPhase, WorkingIndicator } from './WorkingIndicator';
+import { liveStepLine, liveWorkPhase, WorkingIndicator } from './WorkingIndicator';
 
 export type { TranscriptMessage } from '../state/viewTypes';
 export type { MessageAction, MessageWorkAction, PeerLabel } from './transcript/MessageBubble';
@@ -128,6 +128,9 @@ export interface TranscriptProps {
   onRemovePending: (localId: string) => void;
   onRetryPending: (localId: string) => void;
   activity?: TurnActivity | undefined;
+  activeRunId?: string | null | undefined;
+  /** Override for tests without IntersectionObserver; in the app observed automatically. */
+  workingInView?: boolean | undefined;
   queued?: readonly QueuedMessage[] | undefined;
   interruptingQueuedId?: string | null | undefined;
   sendingQueuedIds?: ReadonlySet<string> | undefined;
@@ -170,6 +173,8 @@ export function Transcript({
   onRemovePending,
   onRetryPending,
   activity,
+  activeRunId,
+  workingInView: workingInViewProp,
   queued,
   interruptingQueuedId,
   sendingQueuedIds,
@@ -305,6 +310,37 @@ export function Transcript({
         : liveWorkPhase(messages, activity.status ?? bot.status, tools, codingProgress),
     [activity, messages, bot.status, tools, codingProgress],
   );
+  const liveStep = useMemo(
+    () => (activity === undefined ? undefined : liveStepLine(messages, activeRunId ?? undefined)),
+    [activity, messages, activeRunId],
+  );
+
+  // The header pill duplicates the typing bubble while the bubble is on screen,
+  // so it shows only when the bubble scrolls out of view (or where no observer exists).
+  const [observedWorkingInView, setObservedWorkingInView] = useState(false);
+  useEffect(() => {
+    if (workingInViewProp !== undefined) return;
+    if (activity === undefined || hasApprovals || typeof IntersectionObserver === 'undefined') {
+      setObservedWorkingInView(false);
+      return;
+    }
+    const root = scrollRef.current;
+    const target = contentRef.current?.querySelector('[data-working-indicator]');
+    if (root === null || target === null || target === undefined) {
+      setObservedWorkingInView(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries.at(-1);
+        if (entry !== undefined) setObservedWorkingInView(entry.isIntersecting);
+      },
+      { root },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [activity, hasApprovals, scrollRef, contentRef, workingInViewProp]);
+  const workingInView = workingInViewProp ?? observedWorkingInView;
 
   return (
     <section
@@ -349,8 +385,8 @@ export function Transcript({
               />
             ) : null}
             {/* Rest is the default and says nothing; only work in progress is
-              worth a badge. */}
-            {activity === undefined ? null : (
+              worth a badge, and only when the typing bubble is out of view. */}
+            {activity === undefined || workingInView ? null : (
               <span className="crewaid-working-pill">{livePhase ?? t('transcript.working')}</span>
             )}
             <ConnectionStatusBadge state={connection} />
@@ -497,6 +533,7 @@ export function Transcript({
                 startedAt={activity.startedAt}
                 status={activity.status ?? bot.status}
                 phase={livePhase}
+                stepLine={liveStep}
               />
             ) : null}
 

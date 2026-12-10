@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServerFrame } from '@crewaid/shared';
 import { chatReducer, initialChatState, type ChatState } from '../src/renderer/state/chatReducer';
-import { formatElapsed, WorkingIndicator } from '../src/renderer/components/WorkingIndicator';
+import {
+  formatElapsed,
+  liveStepLine,
+  WorkingIndicator,
+} from '../src/renderer/components/WorkingIndicator';
+import type { TranscriptMessage } from '../src/renderer/state/viewTypes';
 
 /**
  * CC-44 — "it is working", while nothing has arrived to prove it.
@@ -193,6 +198,97 @@ describe('WorkingIndicator', () => {
     expect(formatElapsed(12_400)).toBe('12s');
     expect(formatElapsed(60_000)).toBe('1m');
     expect(formatElapsed(64_000)).toBe('1m 4s');
+    expect(formatElapsed(2 * 3_600_000)).toBe('2h');
+    expect(formatElapsed(2 * 3_600_000 + 4 * 60_000)).toBe('2h 4m');
     expect(formatElapsed(-5)).toBe('0s');
+  });
+
+  it("the working bubble shows the bot's latest step line with the elapsed time", () => {
+    const html = renderToStaticMarkup(
+      <WorkingIndicator
+        bot={AVATAR}
+        startedAt={Date.now() - 75_000}
+        status="ACTING"
+        phase="Checking the page"
+        stepLine="Entering the Customer.io security code…"
+      />,
+    );
+    expect(html).toContain('Entering the Customer.io security code…');
+    expect(html).toContain('line-clamp-1');
+    expect(html).toContain('1m 15s');
+    expect(html).not.toContain('Checking the page');
+  });
+
+  it('before any text it shows the phase words', () => {
+    const html = renderToStaticMarkup(
+      <WorkingIndicator
+        bot={AVATAR}
+        startedAt={Date.now() - 5_000}
+        status="ACTING"
+        phase="Checking the page"
+        stepLine={undefined}
+      />,
+    );
+    expect(html).toContain('Checking the page for');
+    expect(html).not.toContain('data-working-step-line');
+  });
+
+  it('liveStepLine extracts the latest single-line public step text from a live receipt', () => {
+    const receiptMessage = (
+      live: boolean,
+      runIds: string[],
+      texts: string[],
+    ): TranscriptMessage => ({
+      id: 'receipt:u1',
+      author: 'BOT',
+      parts: [
+        {
+          type: 'work-receipt',
+          triggerId: 'u1',
+          runIds,
+          startedAt: 1000,
+          workingMs: 0,
+          steps: texts.length,
+          failed: 0,
+          live,
+          stepMessageIds: texts.map((_, i) => `s${i}`),
+          stepRows: texts.map((text, i) => ({
+            id: `s${i}`,
+            author: 'BOT' as const,
+            parts: [{ type: 'text', text }],
+            timeLabel: '10:00 AM',
+            createdAt: 1000 + i,
+            ...(i === texts.length - 1 && live ? { live: true as const } : {}),
+          })),
+        },
+      ],
+      timeLabel: '10:00 AM',
+      createdAt: 1000,
+    });
+
+    expect(
+      liveStepLine(
+        [
+          receiptMessage(
+            true,
+            ['run-1'],
+            ['Opening the form', '<think>internal</think>Filling line 1\nwith details'],
+          ),
+        ],
+        'run-1',
+      ),
+    ).toBe('Filling line 1 with details');
+    // Falls back to the previous step's text when the newest step is tool-only (no text).
+    expect(liveStepLine([receiptMessage(true, ['run-1'], ['Opening the form', ''])], 'run-1')).toBe(
+      'Opening the form',
+    );
+    // Returns undefined when no step has visible text or the receipt is not live.
+    expect(
+      liveStepLine([receiptMessage(true, ['run-1'], ['<think>hidden</think>'])], 'run-1'),
+    ).toBeUndefined();
+    expect(
+      liveStepLine([receiptMessage(false, ['run-1'], ['Finished step'])], 'run-1'),
+    ).toBeUndefined();
+    expect(liveStepLine([receiptMessage(true, ['run-1'], ['Other run'])], 'run-2')).toBeUndefined();
   });
 });

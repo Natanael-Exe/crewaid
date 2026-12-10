@@ -860,6 +860,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                             ? undefined
                             : { startedAt: queue.threadStartedAt }))
                     }
+                    activeRunId={view.activeRunId}
                     queued={queue.queuedFor(selected.id)}
                     interruptingQueuedId={queue.interruptingId}
                     sendingQueuedIds={queue.sendingIds}
