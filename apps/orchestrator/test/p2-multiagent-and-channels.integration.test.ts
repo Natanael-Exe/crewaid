@@ -136,9 +136,6 @@ describe.skipIf(!DATABASE_URL)('D-250 multi-agent (real app, real db)', () => {
         role: 'fixture',
         avatarColor: '#8B6F47',
         systemPrompt: '',
-        // These cases assert approval prompts, so they run on Approve for me
-        // rather than the Full access a new bot gets by default.
-        approvalMode: 'AUTO',
       },
     });
     const conversation = await prisma.conversation.create({ data: { botId: row.id } });

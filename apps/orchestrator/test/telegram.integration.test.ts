@@ -238,9 +238,6 @@ describe.skipIf(!process.env['DATABASE_URL'])(
           avatarColor: '#8B6F47',
           systemPrompt: '',
           conversation: { create: {} },
-          // These cases assert approval prompts, so they run on Approve for me
-          // rather than the Full access a new bot gets by default.
-          approvalMode: 'AUTO',
         },
         include: { conversation: true },
       });

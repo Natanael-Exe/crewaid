@@ -458,9 +458,6 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         role: 'Identity Subject',
         avatarColor: '#A855F7',
         systemPrompt: 'share a login when asked',
-        // These cases assert approval prompts, so they run on Approve for me
-        // rather than the Full access a new bot gets by default.
-        approvalMode: 'AUTO',
         autoReviewRules: [
           { toolPattern: 'browser_navigate', decision: 'allow' },
           { toolPattern: 'use_identity', decision: 'ask' },

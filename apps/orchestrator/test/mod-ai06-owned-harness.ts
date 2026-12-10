@@ -62,9 +62,6 @@ export async function ownedThread(
       role: 'fixture',
       avatarColor: '#8B6F47',
       systemPrompt: '',
-      // The recovery cases park runs on approvals, so the fixture bot runs on
-      // Approve for me rather than the Full access a new bot gets by default.
-      approvalMode: 'AUTO',
     },
   });
   const conversation = await prisma.conversation.create({
