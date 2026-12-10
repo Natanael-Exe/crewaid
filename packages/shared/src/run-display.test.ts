@@ -1,0 +1,172 @@
+import { describe, expect, it } from 'vitest';
+import {
+  decideRunDisplay,
+  isOutputToolCall,
+  messageDisplay,
+  toolResultFailed,
+  visualAsksPerson,
+  type RunStep,
+  type RunToolCall,
+} from './run-display.js';
+
+const step = (id: string, hasText: boolean, ...toolCalls: RunToolCall[]): RunStep => ({
+  id,
+  hasText,
+  toolCalls,
+});
+const call = (name: string, over: Partial<RunToolCall> = {}): RunToolCall => ({
+  id: `c-${name}`,
+  name,
+  input: {},
+  resultMessageId: `r-${name}`,
+  failed: false,
+  approvalRequested: false,
+  ...over,
+});
+
+describe('D-259 — which bot text is the reply', () => {
+  it('the reply is the last text of a run that finished on its own', () => {
+    expect(
+      decideRunDisplay([step('a', true, call('browser_click')), step('b', true)], 'completed')
+        .replyMessageId,
+    ).toBe('b');
+  });
+
+  it('a completed run whose last step calls a tool has no reply', () => {
+    expect(
+      decideRunDisplay([step('a', true, call('browser_click'))], 'completed').replyMessageId,
+    ).toBeNull();
+  });
+
+  it('the reply may sit beside a tool call before an empty final step', () => {
+    expect(
+      decideRunDisplay([step('a', true, call('schedule_followup')), step('b', false)], 'completed')
+        .replyMessageId,
+    ).toBe('a');
+  });
+
+  it('a completed run with no text has no reply', () => {
+    expect(decideRunDisplay([step('a', false)], 'completed').replyMessageId).toBeNull();
+    expect(decideRunDisplay([], 'completed').replyMessageId).toBeNull();
+  });
+
+  it.each(['running', 'interrupted', 'failed', 'aborted'] as const)(
+    'a %s run has no reply',
+    (status) => {
+      expect(decideRunDisplay([step('a', true)], status).replyMessageId).toBeNull();
+    },
+  );
+
+  it('text beside an approval request is an ask, whatever the status', () => {
+    const d = decideRunDisplay(
+      [step('a', true, call('fs_delete', { approvalRequested: true }))],
+      'interrupted',
+    );
+    expect(d.askMessageIds).toEqual(['a']);
+    expect(d.outputMessageIds).toContain('r-fs_delete');
+  });
+
+  it('a step with no text beside an approval request is kept for its card, not as an ask', () => {
+    const d = decideRunDisplay(
+      [step('a', false, call('fs_delete', { approvalRequested: true }))],
+      'interrupted',
+    );
+    expect(d.askMessageIds).toEqual([]);
+    expect(d.outputMessageIds).toEqual(['a', 'r-fs_delete']);
+  });
+
+  it('text beside a handoff with open decisions is an ask', () => {
+    const handoff = {
+      blocks: [
+        {
+          kind: 'handoff',
+          outcome: 'Shortlist ready',
+          waitingOnYou: [
+            {
+              id: 'plan',
+              question: 'Which plan?',
+              options: [{ label: 'Pro', replyText: 'Go with Pro' }],
+            },
+          ],
+        },
+      ],
+    };
+    expect(
+      decideRunDisplay(
+        [step('a', true, call('present_visual', { input: handoff })), step('b', true)],
+        'completed',
+      ).askMessageIds,
+    ).toEqual(['a']);
+  });
+
+  it('the reply is never also listed as an ask', () => {
+    const d = decideRunDisplay(
+      [step('a', true, call('fs_delete', { approvalRequested: true })), step('b', false)],
+      'completed',
+    );
+    expect(d.replyMessageId).toBe('a');
+    expect(d.askMessageIds).toEqual([]);
+  });
+
+  it('an output call puts its step and result rows in outputMessageIds; a refused visual does not', () => {
+    const d = decideRunDisplay(
+      [
+        step('a', true, call('preview_email')),
+        step('b', true, call('present_visual', { failed: true })),
+        step('c', true),
+      ],
+      'completed',
+    );
+    expect(d.outputMessageIds).toEqual(['a', 'r-preview_email']);
+  });
+
+  it('failedSteps counts failed tool calls', () => {
+    expect(
+      decideRunDisplay(
+        [step('a', true, call('x', { failed: true }), call('y', { failed: true })), step('b', true)],
+        'completed',
+      ).failedSteps,
+    ).toBe(2);
+  });
+
+  it('messageDisplay maps ids to reply, ask, output and step', () => {
+    const d = { replyMessageId: 'r', askMessageIds: ['a'], outputMessageIds: ['o'], failedSteps: 0 };
+    expect(['r', 'a', 'o', 's'].map((id) => messageDisplay(id, d))).toEqual([
+      'reply',
+      'ask',
+      'output',
+      'step',
+    ]);
+  });
+
+  it('visualAsksPerson is false for a handoff with nothing waiting and for input that is not a visual', () => {
+    expect(visualAsksPerson({ blocks: [{ kind: 'handoff', outcome: 'Done' }] })).toBe(false);
+    expect(visualAsksPerson('not a visual')).toBe(false);
+  });
+
+  it.each([
+    ['read_template', false, true],
+    ['preview_email', false, true],
+    ['present_visual', false, true],
+    ['present_visual', true, false],
+    ['GMAIL__GMAIL_SEND_EMAIL', false, true],
+    ['browser_click', false, false],
+    ['fs_write', false, false],
+  ] as const)('isOutputToolCall(%s, refused=%s) is %s', (name, refused, expected) => {
+    expect(isOutputToolCall(name, refused)).toBe(expected);
+  });
+
+  it('toolResultFailed reads isError and a connected app successful=false', () => {
+    expect(toolResultFailed('x', { isError: true })).toBe(true);
+    expect(toolResultFailed('GMAIL__GMAIL_SEND_EMAIL', { successful: false })).toBe(true);
+    expect(toolResultFailed('browser_click', { successful: false })).toBe(false);
+  });
+
+  it('toolResultFailed reads a stored JSON string and the tool-agnostic failure markers', () => {
+    expect(toolResultFailed('x', '{"isError":true}')).toBe(true);
+    expect(toolResultFailed('browser_click', 'click failed: no element')).toBe(false);
+    expect(toolResultFailed('browser_click', 'browser_click failed: no element')).toBe(true);
+    expect(toolResultFailed('fs_read', 'INVALID_ARGUMENTS: path is required')).toBe(true);
+    expect(toolResultFailed('fs_read', 'hello')).toBe(false);
+  });
+});

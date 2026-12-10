@@ -1,5 +1,5 @@
+import { isResourceAction } from '@crewaid/shared';
 import {
-  isResourceAction,
   resultValue,
   type DisplayStatus,
   type PreviewField,
