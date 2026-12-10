@@ -1,9 +1,5 @@
 import { isResourceAction } from '@crewaid/shared';
-import {
-  resultValue,
-  type DisplayStatus,
-  type PreviewField,
-} from './toolPresentation';
+import { resultValue, type DisplayStatus, type PreviewField } from './toolPresentation';
 import { truncateForDisplay } from './toolParts';
 import { t } from '../../i18n/i18n';
 

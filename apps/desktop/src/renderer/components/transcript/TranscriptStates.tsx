@@ -133,7 +133,7 @@ export function JumpToLatestButton({
           variant="secondary"
           size="sm"
           data-transcript-jump
-          aria-label={t('transcript.jump')}
+          aria-label={`${t('transcript.jump')} (${t('transcript.jumpWithCount', { count: newReplies })})`}
           onPress={onClick}
           className="pointer-events-auto h-8 gap-1.5 rounded-full border border-border bg-surface px-3 text-caption font-medium tabular-nums text-foreground shadow-overlay"
         >

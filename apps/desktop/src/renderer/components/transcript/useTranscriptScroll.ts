@@ -4,6 +4,7 @@ import {
   distanceFromBottom,
   followTarget,
   followsAfterScroll,
+  isPinned,
   nearOlderHistory,
   REPLY_TOP_GAP_PX,
   showsJumpButton,
@@ -118,6 +119,8 @@ export interface UseTranscriptScrollOptions {
   onScrollTopChange?: ((scrollTop: number | null) => void) | undefined;
   /** First unread reply id (D-259); takes precedence over saved scrollTop on open. */
   unreadReplyId?: string | null | undefined;
+  /** True once live hydrate has settled (false while painting cached snapshot). */
+  liveHydrated?: boolean | undefined;
 }
 
 export interface UseTranscriptScrollResult {
@@ -154,7 +157,10 @@ export function useTranscriptScroll({
   initialScrollTop,
   onScrollTopChange,
   unreadReplyId,
+  liveHydrated,
 }: UseTranscriptScrollOptions): UseTranscriptScrollResult {
+  const effectiveLiveHydrated = liveHydrated ?? historyLoaded;
+  const hasActivity = activity !== undefined;
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const onScrollTopChangeRef = useRef(onScrollTopChange);
@@ -256,8 +262,18 @@ export function useTranscriptScroll({
   // bot row becomes the reading anchor while the view is following.
   // Rows also animate in once after initial hydration unless motion is reduced.
   const entranceHistory = useRef<EntranceHistory | null>(null);
+  const wasLiveHydrated = useRef<boolean>(effectiveLiveHydrated);
   useLayoutEffect(() => {
     if (!historyLoaded) return;
+    const justSettledLive = effectiveLiveHydrated && !wasLiveHydrated.current;
+    wasLiveHydrated.current = effectiveLiveHydrated;
+    // While painting cached history, or on the commit where live hydrate merges
+    // over a cached snapshot, adopt the ids silently: history rows must neither
+    // animate in as new nor inflate the scrolled-up reply counter (D-259).
+    if (!effectiveLiveHydrated || justSettledLive) {
+      entranceHistory.current = rememberMessages(botId, messages);
+      return;
+    }
     const entering = enteringMessageIds(entranceHistory.current, botId, messages, historyLoaded);
     entranceHistory.current = rememberMessages(botId, messages);
     if (entering.length === 0) return;
@@ -298,13 +314,13 @@ export function useTranscriptScroll({
       row.addEventListener('animationend', finish);
       row.addEventListener('animationcancel', finish);
     }
-  }, [botId, historyLoaded, messages, setFollowing]);
+  }, [botId, historyLoaded, effectiveLiveHydrated, messages, setFollowing]);
 
   // Layout effect so streamed tokens and new tail prompts paint already pinned.
   useLayoutEffect(() => {
     if (!following.current) return;
     pinToBottom();
-  }, [pinToBottom, messages, activity, approvalCount, pendingVoiceNotes]);
+  }, [pinToBottom, messages, hasActivity, approvalCount, pendingVoiceNotes]);
 
   // Pages with only hidden thinking/tool rows produce no overflow to trigger a scroll
   // event; backfill one page per oldest boundary until the viewport has scrollable slack.
@@ -406,7 +422,14 @@ export function useTranscriptScroll({
     if (content === null || scroller === null || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       fillViewportRef.current();
-      if (following.current && !jumping.current) pinToBottom();
+      if (following.current && !jumping.current) {
+        pinToBottom();
+      } else if (!jumping.current) {
+        const next = distanceFromBottom(scroller);
+        setDistance((previous) =>
+          showsJumpButton(previous) === showsJumpButton(next) ? previous : next,
+        );
+      }
     });
     observer.observe(content);
     observer.observe(scroller);
@@ -414,16 +437,45 @@ export function useTranscriptScroll({
   }, [pinToBottom]);
 
   // Land on the unread divider, the remembered position, or the newest message
-  // whenever switching bots; re-land until history arrives.
-  const landedFor = useRef<string | null>(null);
+  // whenever switching bots. A cached paint lands immediately; if live hydrate
+  // later brings unread replies (and the reader hasn't manually scrolled),
+  // re-land on the unread divider so unread > savedScrollTop > bottom holds.
+  const landedFor = useRef<{ botId: string; stage: 'cached' | 'final' } | null>(null);
+  const userScrolledFor = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (landedFor.current === botId) return;
+    const landed = landedFor.current?.botId === botId ? landedFor.current : null;
+    if (landed?.stage === 'final') return;
     const el = scrollRef.current;
     if (el === null) return;
+    if (landed?.stage === 'cached') {
+      if (!effectiveLiveHydrated) return;
+      // Live hydrate settled after a cached paint: only re-land if unread replies arrived
+      // and the user has not scrolled manually.
+      if (userScrolledFor.current !== botId && unreadReplyId != null) {
+        const target =
+          contentRef.current?.querySelector<HTMLElement>('[data-unread-divider]') ??
+          contentRef.current?.querySelector<HTMLElement>(
+            `[data-message="${CSS.escape(unreadReplyId)}"]`,
+          );
+        if (target !== null && target !== undefined) {
+          readingAnchor.current = null;
+          const top =
+            target.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+          el.scrollTop = Math.max(0, top - REPLY_TOP_GAP_PX);
+          lastScrollTop.current = el.scrollTop;
+          const nextDistance = distanceFromBottom(el);
+          setFollowing(isPinned(nextDistance));
+          setDistance(nextDistance);
+        }
+      }
+      landedFor.current = { botId, stage: 'final' };
+      return;
+    }
     const plan = resolveInitialScroll({
       unreadMessageId: unreadReplyId,
       savedScrollTop: initialScrollTop,
     });
+    const nextStage: 'cached' | 'final' = effectiveLiveHydrated ? 'final' : 'cached';
     if (plan.kind === 'message') {
       const target =
         contentRef.current?.querySelector<HTMLElement>('[data-unread-divider]') ??
@@ -431,39 +483,51 @@ export function useTranscriptScroll({
           `[data-message="${CSS.escape(plan.messageId)}"]`,
         );
       if (target !== null && target !== undefined) {
-        setFollowing(false);
         readingAnchor.current = null;
         const top =
           target.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
         el.scrollTop = Math.max(0, top - REPLY_TOP_GAP_PX);
         lastScrollTop.current = el.scrollTop;
-        setDistance(distanceFromBottom(el));
-        landedFor.current = botId;
+        const nextDistance = distanceFromBottom(el);
+        setFollowing(isPinned(nextDistance));
+        setDistance(nextDistance);
+        landedFor.current = { botId, stage: nextStage };
         return;
       }
     }
     if (plan.kind === 'offset') {
       if (messages.length === 0) return;
-      setFollowing(false);
       readingAnchor.current = null;
       const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
       el.scrollTop = Math.min(plan.scrollTop, maxTop);
       lastScrollTop.current = el.scrollTop;
-      setDistance(distanceFromBottom(el));
-      landedFor.current = botId;
+      const nextDistance = distanceFromBottom(el);
+      setFollowing(isPinned(nextDistance));
+      setDistance(nextDistance);
+      landedFor.current = { botId, stage: nextStage };
       return;
     }
     setFollowing(true);
     setNewReplies(0);
     readingAnchor.current = null;
     pinToBottom();
-    if (messages.length > 0) landedFor.current = botId;
-  }, [botId, messages, unreadReplyId, initialScrollTop, pinToBottom, setFollowing]);
+    if (messages.length > 0 || effectiveLiveHydrated) {
+      landedFor.current = { botId, stage: nextStage };
+    }
+  }, [
+    botId,
+    messages,
+    unreadReplyId,
+    initialScrollTop,
+    effectiveLiveHydrated,
+    pinToBottom,
+    setFollowing,
+  ]);
 
   // Persist the final scroll position when unmounting (switching away).
   useEffect(
     () => () => {
-      if (landedFor.current !== botId) return;
+      if (landedFor.current?.botId !== botId) return;
       onScrollTopChangeRef.current?.(following.current ? null : lastScrollTop.current);
     },
     [botId],
@@ -475,6 +539,7 @@ export function useTranscriptScroll({
       lastScrollTop.current = el.scrollTop;
       return;
     }
+    userScrolledFor.current = botId;
     const next = distanceFromBottom(el);
     setDistance((previous) =>
       showsJumpButton(previous) === showsJumpButton(next) ? previous : next,
@@ -488,7 +553,7 @@ export function useTranscriptScroll({
     setFollowing(nextFollowing);
     if (nextFollowing) setNewReplies(0);
     lastScrollTop.current = el.scrollTop;
-    if (landedFor.current === botId) {
+    if (landedFor.current?.botId === botId) {
       onScrollTopChangeRef.current?.(nextFollowing ? null : el.scrollTop);
     }
     // Update the anchor while loading because trackpad momentum continues mid-request.
@@ -502,7 +567,7 @@ export function useTranscriptScroll({
     const el = event.currentTarget;
     lastScrollTop.current = el.scrollTop;
     setDistance(distanceFromBottom(el));
-    if (landedFor.current === botId) {
+    if (landedFor.current?.botId === botId) {
       onScrollTopChangeRef.current?.(following.current ? null : el.scrollTop);
     }
   };

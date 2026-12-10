@@ -26,10 +26,32 @@ function displayOf(row: Message): unknown {
   return fields(fields(row.metadata)['crewaid'])['display'];
 }
 
+const ASSISTANT_SEGMENT_RE = /-segment-[1-9]\d*$/;
+const SEGMENT_ALIAS_PREFIX = '\u0000seg:';
+
+/**
+ * Parses stored wire rows into `UIMessage`s without letting `StreamProcessor`
+ * fold `<id>-segment-<n>` rows back into their base message under the base
+ * row's metadata (D-259). Preserves each segment's exact id, display role,
+ * attachments, and sequence across slim and full hydration.
+ */
 function fromRows(rows: readonly Message[]): UIMessage[] {
   const processor = new StreamProcessor();
-  processor.processChunk({ type: EventType.MESSAGES_SNAPSHOT, messages: [...rows] });
-  return processor.getMessages();
+  processor.processChunk({
+    type: EventType.MESSAGES_SNAPSHOT,
+    messages: rows.map((row) =>
+      row.role === 'assistant' && ASSISTANT_SEGMENT_RE.test(row.id)
+        ? { ...row, id: `${SEGMENT_ALIAS_PREFIX}${row.id}` }
+        : row,
+    ),
+  });
+  return processor
+    .getMessages()
+    .map((message) =>
+      message.id.startsWith(SEGMENT_ALIAS_PREFIX)
+        ? { ...message, id: message.id.slice(SEGMENT_ALIAS_PREFIX.length) }
+        : message,
+    );
 }
 
 /**

@@ -58,6 +58,8 @@ export type ChatThreadView = {
   readonly messages: TranscriptMessage[];
   /** The first hydrate has landed, so an empty transcript means empty. */
   readonly historyLoaded: boolean;
+  /** True only after this mount's live hydrate has settled (distinguishes cache paint from live). */
+  readonly liveHydrated: boolean;
   readonly hasOlderMessages: boolean;
   readonly loadingOlder: boolean;
   readonly olderHistoryError: string | null;
@@ -209,6 +211,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   onSendReady.current = props.onSendReady;
   const scope = useMemo(() => threadStoreScope(endpoint), [endpoint]);
   const [initialSnapshot] = useState(() => threadStore.read(scope, thread.id));
+  const hasCachedMessages = initialSnapshot?.messagesLoaded === true;
   const [openedLastReadAt] = useState<Date | null>(() => thread.lastReadAt ?? null);
   const lastDraft = useRef(initialSnapshot?.draft ?? '');
   const lastScrollTop = useRef<number | null>(initialSnapshot?.scrollTop ?? null);
@@ -231,15 +234,17 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
       threadId: thread.id,
       runs: announcements,
       view,
-      ...(cached === undefined
-        ? {}
-        : {
+      ...(cached?.messagesLoaded === true
+        ? {
             seed: {
               messages: cached.messages,
               receipts: cached.receipts,
               cursor: cached.cursor,
+              runStatuses: cached.runStatuses,
+              runDurations: cached.runDurations,
             },
-          }),
+          }
+        : {}),
       onHydrated: () => setHydratedClient(client),
     });
     return client;
@@ -479,13 +484,18 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     [threadStore, thread.id, botId],
   );
   const projectingLive = chat.sessionGenerating || chat.isLoading || (!hydrated && botWorking);
+  const liveRunId =
+    (hydrated ? chat.activeRunId : (chat.activeRunId ?? initialSnapshot?.liveRunId ?? null)) ??
+    undefined;
   const messages = useMemo(
     () =>
       project(chat.messages, projectingLive, hydrated ? approvals : NO_PENDING_APPROVALS, {
         streamingTrigger: chat.streamingTrigger,
-        liveRunId: chat.activeRunId ?? undefined,
+        liveRunId,
         runStatuses: chat.runStatuses,
+        runDurations: chat.runDurations,
         receipts: chat.receipts,
+        unverifiedCache: !hydrated,
       }),
     [
       chat.messages,
@@ -494,8 +504,9 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
       hydrated,
       approvals,
       chat.streamingTrigger,
-      chat.activeRunId,
+      liveRunId,
       chat.runStatuses,
+      chat.runDurations,
       chat.receipts,
       locale,
     ],
@@ -508,6 +519,9 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
       messages: chat.messages,
       receipts: chat.receipts,
       cursor: chat.cursor,
+      runStatuses: chat.runStatuses,
+      liveRunId: chat.activeRunId,
+      runDurations: chat.runDurations,
     });
   }, [
     hydrated,
@@ -518,6 +532,9 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     chat.messages,
     chat.receipts,
     chat.cursor,
+    chat.runStatuses,
+    chat.activeRunId,
+    chat.runDurations,
   ]);
 
   const onDraftChange = useCallback(
@@ -642,19 +659,21 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   }, [sendRef, send]);
   useEffect(() => {
     if (sendQueuedRef === undefined) return;
-    sendQueuedRef.current = sendQueued;
+    // Cached content never enables queued sends or "Send now" until live hydrate settles (D-259).
+    sendQueuedRef.current = hydrated ? sendQueued : null;
     return () => {
       sendQueuedRef.current = null;
     };
-  }, [sendQueuedRef, sendQueued]);
+  }, [sendQueuedRef, sendQueued, hydrated]);
 
   const generating = chat.sessionGenerating || chat.isLoading;
   useEffect(() => {
+    if (!hydrated) return;
     onGeneratingChange?.(generating);
     // A thread that unmounts while producing must not leave the shell holding
     // "it is working" for a client that no longer exists.
     return () => onGeneratingChange?.(false);
-  }, [generating, onGeneratingChange]);
+  }, [hydrated, generating, onGeneratingChange]);
   useEffect(() => {
     onActiveRunChange?.(chat.activeRunId);
     return () => onActiveRunChange?.(null);
@@ -675,8 +694,10 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     () => ({
       botId,
       slim: view === 'slim',
-      loadSteps: (triggerId) => fetchRequestSteps(endpoint, botId, thread.id, triggerId),
-      loadToolResult: (messageId) => fetchToolResult(endpoint, botId, thread.id, messageId),
+      loadSteps: (triggerId, signal) =>
+        fetchRequestSteps(endpoint, botId, thread.id, triggerId, globalThis.fetch, signal),
+      loadToolResult: (messageId, signal) =>
+        fetchToolResult(endpoint, botId, thread.id, messageId, globalThis.fetch, signal),
     }),
     [endpoint, botId, thread.id, view],
   );
@@ -686,7 +707,8 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     activeRunId: chat.activeRunId,
     resolvedFocusMessageId,
     messages,
-    historyLoaded: hydrated || initialSnapshot !== undefined,
+    historyLoaded: hydrated || hasCachedMessages,
+    liveHydrated: hydrated,
     // A cached copy may paint before hydration enables paging. Do not
     // let its viewport spend the one automatic fill on a disabled request.
     hasOlderMessages: hydrated && chat.hasOlderMessages,

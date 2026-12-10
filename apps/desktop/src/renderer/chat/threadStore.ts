@@ -1,15 +1,22 @@
 import type { Message } from '@ag-ui/core';
-import type { RequestReceipt } from '@crewaid/shared';
+import type { RequestReceipt, RunDisplayStatus } from '@crewaid/shared';
 import type { ChatEndpoint } from './chatEndpoint';
 import { createTranscriptProjection } from './uiMessage';
 
 const DEFAULT_MAX_THREADS = 20;
 const DEFAULT_MAX_BYTES = 24 * 1024 * 1024;
+const EMPTY_RUN_STATUSES: ReadonlyMap<string, RunDisplayStatus> = new Map();
+const EMPTY_RUN_DURATIONS: ReadonlyMap<string, number> = new Map();
 
 export interface ThreadSnapshot {
   readonly messages: readonly Message[];
+  /** True only once hydrated messages have been written (never true for a draft-only write). */
+  readonly messagesLoaded: boolean;
   readonly receipts: readonly RequestReceipt[];
   readonly cursor: string | undefined;
+  readonly runStatuses: ReadonlyMap<string, RunDisplayStatus>;
+  readonly liveRunId: string | null;
+  readonly runDurations: ReadonlyMap<string, number>;
   /** Remembered scroll offset; null means pinned at the bottom. */
   readonly scrollTop: number | null;
   readonly draft: string;
@@ -85,7 +92,11 @@ export class ThreadStore {
     return entry.snapshot;
   }
 
-  write(scope: string, threadId: string, patch: Partial<Omit<ThreadSnapshot, 'stale'>>): void {
+  write(
+    scope: string,
+    threadId: string,
+    patch: Partial<Omit<ThreadSnapshot, 'stale' | 'messagesLoaded'>>,
+  ): void {
     const key = this.key(scope, threadId);
     const existing = this.entries.get(key);
     if (existing !== undefined) {
@@ -94,19 +105,28 @@ export class ThreadStore {
     }
     const base: ThreadSnapshot = existing?.snapshot ?? {
       messages: [],
+      messagesLoaded: false,
       receipts: [],
       cursor: undefined,
+      runStatuses: EMPTY_RUN_STATUSES,
+      liveRunId: null,
+      runDurations: EMPTY_RUN_DURATIONS,
       scrollTop: null,
       draft: '',
       stale: false,
     };
+    const updatedMessages = patch.messages !== undefined;
     const next: ThreadSnapshot = {
       messages: patch.messages ?? base.messages,
+      messagesLoaded: updatedMessages ? true : base.messagesLoaded,
       receipts: patch.receipts ?? base.receipts,
       cursor: 'cursor' in patch ? patch.cursor : base.cursor,
+      runStatuses: patch.runStatuses ?? base.runStatuses,
+      liveRunId: 'liveRunId' in patch ? (patch.liveRunId ?? null) : base.liveRunId,
+      runDurations: patch.runDurations ?? base.runDurations,
       scrollTop: 'scrollTop' in patch ? (patch.scrollTop ?? null) : base.scrollTop,
       draft: patch.draft ?? base.draft,
-      stale: false,
+      stale: updatedMessages ? false : base.stale,
     };
     const bytes =
       patch.messages === undefined && existing !== undefined

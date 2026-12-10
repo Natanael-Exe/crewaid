@@ -856,6 +856,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     onWrapUpWorkflow={handleWrapUpWorkflow}
                     onStopWorkflow={handleStopWorkflow}
                     historyLoaded={view.historyLoaded}
+                    liveHydrated={view.liveHydrated}
                     hasOlderMessages={view.hasOlderMessages}
                     loadingOlder={view.loadingOlder}
                     olderHistoryError={view.olderHistoryError}

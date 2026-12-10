@@ -7,7 +7,7 @@ import type {
 } from '@crewaid/shared';
 import { Button, ScrollShadow } from '@heroui/react';
 import { IconArrowLeft } from '@tabler/icons-react';
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConnectionStatusBadge } from '../connection/ConnectionStatusBadge';
 import type { WsConnectionState } from '../connection/wsClient';
 import { useT } from '../i18n/i18n';
@@ -89,6 +89,8 @@ export interface TranscriptProps {
   spokenReplyId?: string | null;
   /** Gates empty-state rendering so switching to a busy bot never flashes it before hydration. */
   historyLoaded?: boolean;
+  /** True once live hydrate has settled (defaults to `historyLoaded`). */
+  liveHydrated?: boolean;
   hasOlderMessages?: boolean;
   loadingOlder?: boolean;
   olderHistoryError?: string | null;
@@ -207,6 +209,7 @@ export function Transcript({
   onWrapUpWorkflow,
   onStopWorkflow,
   historyLoaded = false,
+  liveHydrated,
   hasOlderMessages = false,
   loadingOlder = false,
   olderHistoryError = null,
@@ -286,7 +289,31 @@ export function Transcript({
     const groupedReceipts = coalesceDeliveryReceipts(visible, visibleFocusId);
     return showBotWork ? coalesceRoutineMessages(groupedReceipts, visibleFocusId) : groupedReceipts;
   }, [messages, showBotWork, visibleFocusId]);
-  const unreadReplyId = useMemo(() => firstUnreadReplyId(tail, lastReadAt), [tail, lastReadAt]);
+  const effectiveLiveHydrated = liveHydrated ?? historyLoaded;
+  const unreadKey = `${bot.id}:${lastReadAt?.getTime() ?? 'none'}`;
+  const frozenUnreadRef = useRef<{ key: string; id: string | null; frozen: boolean }>({
+    key: unreadKey,
+    id: null,
+    frozen: false,
+  });
+  const [unreadDismissedFor, setUnreadDismissedFor] = useState<string | null>(null);
+  if (frozenUnreadRef.current.key !== unreadKey) {
+    frozenUnreadRef.current = { key: unreadKey, id: null, frozen: false };
+  }
+  if (!frozenUnreadRef.current.frozen) {
+    const computed = firstUnreadReplyId(tail, lastReadAt);
+    frozenUnreadRef.current.id = computed;
+    if (effectiveLiveHydrated) frozenUnreadRef.current.frozen = true;
+  }
+  const unreadReplyId = unreadDismissedFor === unreadKey ? null : frozenUnreadRef.current.id;
+
+  const handleSend = useCallback(
+    (text: string, attachmentIds: string[]) => {
+      setUnreadDismissedFor(unreadKey);
+      onSend(text, attachmentIds);
+    },
+    [onSend, unreadKey],
+  );
 
   const {
     scrollRef,
@@ -301,6 +328,7 @@ export function Transcript({
     botId: bot.id,
     messages,
     historyLoaded,
+    liveHydrated: effectiveLiveHydrated,
     hasOlderMessages,
     loadingOlder,
     olderHistoryError,
@@ -315,8 +343,10 @@ export function Transcript({
     onScrollTopChange,
     unreadReplyId,
   });
-  const writing = messages.at(-1)?.live === true;
   const hasApprovals = approvals !== undefined && approvals.length > 0;
+  const hasActivity = activity !== undefined;
+  const hasWorkingIndicator = hasActivity && !hasApprovals;
+  const activityStatus = activity?.status;
   const botNameById = useMemo(() => {
     const map = new Map<string, string>();
     map.set(bot.id, bot.name);
@@ -326,22 +356,23 @@ export function Transcript({
 
   const livePhase = useMemo(
     () =>
-      activity === undefined
+      !hasActivity
         ? undefined
-        : liveWorkPhase(messages, activity.status ?? bot.status, tools, codingProgress),
-    [activity, messages, bot.status, tools, codingProgress],
+        : liveWorkPhase(messages, activityStatus ?? bot.status, tools, codingProgress),
+    [hasActivity, activityStatus, messages, bot.status, tools, codingProgress],
   );
   const liveStep = useMemo(
-    () => (activity === undefined ? undefined : liveStepLine(messages, activeRunId ?? undefined)),
-    [activity, messages, activeRunId],
+    () => (!hasActivity ? undefined : liveStepLine(messages, activeRunId ?? undefined)),
+    [hasActivity, messages, activeRunId],
   );
+  const writing = messages.at(-1)?.live === true || liveStep !== undefined;
 
   // The header pill duplicates the typing bubble while the bubble is on screen,
   // so it shows only when the bubble scrolls out of view (or where no observer exists).
   const [observedWorkingInView, setObservedWorkingInView] = useState(false);
   useEffect(() => {
     if (workingInViewProp !== undefined) return;
-    if (activity === undefined || hasApprovals || typeof IntersectionObserver === 'undefined') {
+    if (!hasWorkingIndicator || typeof IntersectionObserver === 'undefined') {
       setObservedWorkingInView(false);
       return;
     }
@@ -360,7 +391,7 @@ export function Transcript({
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [activity, hasApprovals, scrollRef, contentRef, workingInViewProp]);
+  }, [hasWorkingIndicator, bot.id, scrollRef, contentRef, workingInViewProp]);
   const workingInView = workingInViewProp ?? observedWorkingInView;
 
   return (
@@ -571,7 +602,13 @@ export function Transcript({
         </ScrollShadow>
 
         {showJumpButton ? (
-          <JumpToLatestButton onClick={() => jumpToBottom('smooth')} newReplies={newReplies} />
+          <JumpToLatestButton
+            onClick={() => {
+              setUnreadDismissedFor(unreadKey);
+              jumpToBottom('smooth');
+            }}
+            newReplies={newReplies}
+          />
         ) : null}
       </div>
 
@@ -610,7 +647,7 @@ export function Transcript({
             onSendQueuedNow={onSendQueuedNow}
             onMoveQueued={onMoveQueued}
             pending={pending}
-            onSend={onSend}
+            onSend={handleSend}
             onModelChanged={onModelChanged}
             onOpenModels={onOpenModels}
             onStop={onStop}

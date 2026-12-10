@@ -1376,4 +1376,198 @@ describe('D-259 — switching cache seed and hydrate merge', () => {
     expect(afterRows.some((row) => row.id === 'receipt:u1')).toBe(true);
     chat.dispose();
   });
+
+  it('cached mid-step text without tool calls stays folded until live hydrate confirms status', () => {
+    const stepOnlyCached = [
+      {
+        id: 'u1',
+        role: 'user',
+        content: 'Do the work',
+        metadata: {
+          crewaid: {
+            author: 'USER',
+            fromBotId: null,
+            runId: null,
+            sequence: 0,
+            stopReason: null,
+            taskId: null,
+            routineId: null,
+            chainId: null,
+            hopCount: 0,
+            startsTopic: false,
+            attachments: [],
+          },
+        },
+      },
+      {
+        id: 'step-text-only',
+        role: 'assistant',
+        content: 'Opening the dropdown…',
+        metadata: {
+          crewaid: {
+            author: 'BOT',
+            fromBotId: 'bot',
+            runId: 'run-live',
+            triggerId: 'u1',
+            sequence: 1,
+            stopReason: null,
+            taskId: null,
+            routineId: null,
+            chainId: null,
+            hopCount: 0,
+            startsTopic: false,
+            attachments: [],
+          },
+        },
+      },
+    ] as unknown as Message[];
+    // Even when botWorking flipped false off-screen (`generating: false`, `liveRunId: undefined`),
+    // `unverifiedCache: true` keeps the unconfirmed cached step folded inside the receipt.
+    const rows = toTranscript(stepOnlyCached, 'bot', false, { unverifiedCache: true });
+    const botTextBubbles = rows.filter(
+      (row) => row.author === 'BOT' && row.parts.some((p) => p.type === 'text'),
+    );
+    expect(botTextBubbles).toHaveLength(0);
+    expect(rows.some((row) => row.id === 'receipt:u1')).toBe(true);
+  });
+
+  it('RUN_DISCONNECTED mid-step keeps half-streamed step text folded instead of promoting it to a bubble', async () => {
+    let joinAttempt = 0;
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.searchParams.has('runId')) {
+        joinAttempt += 1;
+        if (joinAttempt === 1) {
+          // First stream emits a partial text delta then ends without RUN_FINISHED.
+          return sse([
+            { type: 'RUN_STARTED', runId: 'run-drop', threadId: 'thread' },
+            { type: 'CUSTOM', name: 'crewaid.run.trigger', value: { triggerMessageId: 'u1' } },
+            { type: 'TEXT_MESSAGE_START', messageId: 'step-drop', role: 'assistant' },
+            {
+              type: 'TEXT_MESSAGE_CONTENT',
+              messageId: 'step-drop',
+              delta: 'Halfway through checking…',
+            },
+          ]);
+        }
+        // Reconnect hits a non-temporary error -> RUN_DISCONNECTED.
+        return new Response('', { status: 500 });
+      }
+      return hydrate([{ id: 'u1', role: 'user', content: 'Check it' }], {
+        activeRun: { runId: 'run-drop' },
+      });
+    });
+    const chat = crewaidChat({
+      endpoint,
+      threadId: 'thread',
+      runs: createRunAnnouncements(),
+      fetchFn,
+    });
+    chat.start();
+    await until(() => chat.getSnapshot().error?.code === 'RUN_DISCONNECTED');
+
+    const snap = chat.getSnapshot();
+    expect(snap.runStatuses.get('run-drop')).toBe('running');
+    const rows = toTranscript(snap.messages, 'bot', snap.sessionGenerating, {
+      streamingTrigger: snap.streamingTrigger,
+      liveRunId: snap.activeRunId ?? undefined,
+      runStatuses: snap.runStatuses,
+      receipts: snap.receipts,
+    });
+    const botTextBubbles = rows.filter(
+      (row) => row.author === 'BOT' && row.parts.some((p) => p.type === 'text'),
+    );
+    expect(botTextBubbles).toHaveLength(0);
+    chat.dispose();
+  });
+
+  it('preserves -segment-N ids, display, and attachments when slim history omits an intermediate segment', async () => {
+    const meta = (author: 'USER' | 'BOT' | 'TOOL', extra: Record<string, unknown> = {}) => ({
+      tanstack: { createdAt: '2026-12-08T10:00:00.000Z' },
+      crewaid: {
+        author,
+        fromBotId: author === 'USER' ? null : 'bot',
+        runId: author === 'USER' ? null : 'run-seg',
+        triggerId: author === 'USER' ? null : 'u1',
+        sequence: 1,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+        ...extra,
+      },
+    });
+    const slimMessages = [
+      {
+        id: 'u1',
+        role: 'user',
+        content: 'Draft and send',
+        metadata: meta('USER', { sequence: 0 }),
+      },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 'Drafting preview…',
+        toolCalls: [
+          {
+            id: 'c1',
+            type: 'function',
+            function: { name: 'preview_email', arguments: '{"to":"a@b.com"}' },
+          },
+        ],
+        metadata: meta('BOT', { display: 'output', sequence: 1 }),
+      },
+      {
+        id: 'tr1',
+        role: 'tool',
+        toolCallId: 'c1',
+        content: 'previewed',
+        metadata: meta('TOOL', { sequence: 2 }),
+      },
+      // a1-segment-1 (display: 'step') omitted by slim view; a1-segment-2 is the final reply.
+      {
+        id: 'a1-segment-2',
+        role: 'assistant',
+        content: 'Email sent!',
+        metadata: meta('BOT', {
+          display: 'reply',
+          sequence: 5,
+          attachments: [
+            {
+              id: 'voice-1',
+              filename: 'spoken-reply.mp3',
+              mimeType: 'audio/mpeg',
+              sizeBytes: 512,
+              kind: 'VOICE_NOTE',
+              durationMs: 2000,
+            },
+          ],
+        }),
+      },
+    ];
+    let hydrated = false;
+    const chat = crewaidChat({
+      endpoint,
+      threadId: 'thread',
+      runs: createRunAnnouncements(),
+      fetchFn: vi.fn(async () => hydrate(slimMessages)),
+      onHydrated: () => {
+        hydrated = true;
+      },
+    });
+    chat.start();
+    await until(() => hydrated);
+
+    const wire = chat.getSnapshot().messages;
+    expect(wire.map((m) => m.id)).toEqual(['u1', 'a1', 'tr1', 'a1-segment-2']);
+    const rows = toTranscript(wire, 'bot', false);
+    const reply = rows.find((row) => row.id === 'a1-segment-2');
+    expect(reply?.display).toBe('reply');
+    expect(reply?.parts).toEqual([{ type: 'text', text: 'Email sent!' }]);
+    expect(reply?.attachments?.map((a) => a.id)).toEqual(['voice-1']);
+    chat.dispose();
+  });
 });

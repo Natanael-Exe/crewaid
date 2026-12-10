@@ -291,4 +291,90 @@ describe('WorkingIndicator', () => {
     ).toBeUndefined();
     expect(liveStepLine([receiptMessage(true, ['run-1'], ['Other run'])], 'run-2')).toBeUndefined();
   });
+
+  it('toTranscript unions server receipt runIds with a resumed live run so liveStepLine finds it and measures duration', async () => {
+    const { toTranscript } = await import('../src/renderer/chat/uiMessage');
+    const userMeta = {
+      tanstack: { createdAt: '2026-12-10T10:00:00.000Z' },
+      crewaid: {
+        author: 'USER',
+        fromBotId: null,
+        runId: null,
+        sequence: 0,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+      },
+    };
+    const liveMeta = {
+      tanstack: { createdAt: '2026-12-10T10:01:00.000Z' },
+      crewaid: {
+        author: 'BOT',
+        fromBotId: 'bot-1',
+        runId: 'run-2',
+        triggerId: 'u1',
+        sequence: 5,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+      },
+    };
+    const wire = [
+      { id: 'u1', role: 'user', content: 'Finish it', metadata: userMeta },
+      { id: 'step-2', role: 'assistant', content: 'Resuming step 2…', metadata: liveMeta },
+    ] as unknown as import('@ag-ui/core').Message[];
+    const rows = toTranscript(wire, 'bot-1', true, {
+      liveRunId: 'run-2',
+      streamingTrigger: 'u1',
+      receipts: [
+        {
+          triggerId: 'u1',
+          runIds: ['run-1'],
+          startedAt: new Date('2026-12-10T10:00:01.000Z'),
+          endedAt: null,
+          workingMs: 12_000,
+          steps: 2,
+          failed: 0,
+        },
+      ],
+    });
+    expect(liveStepLine(rows, 'run-2')).toBe('Resuming step 2…');
+
+    // Once run-2 finishes, measured runDurations adds onto the server receipt's workingMs.
+    const finished = toTranscript(
+      [
+        ...wire,
+        { id: 'reply-2', role: 'assistant', content: 'Done!', metadata: liveMeta },
+      ] as unknown as import('@ag-ui/core').Message[],
+      'bot-1',
+      false,
+      {
+        runStatuses: new Map([['run-2', 'completed']]),
+        runDurations: new Map([['run-2', 8_000]]),
+        receipts: [
+          {
+            triggerId: 'u1',
+            runIds: ['run-1'],
+            startedAt: new Date('2026-12-10T10:00:01.000Z'),
+            endedAt: null,
+            workingMs: 12_000,
+            steps: 2,
+            failed: 0,
+          },
+        ],
+      },
+    );
+    const receipt = finished.find((row) => row.id === 'receipt:u1');
+    const part = receipt?.parts[0] as { workingMs: number; runIds: string[] };
+    expect(part.runIds).toEqual(['run-1', 'run-2']);
+    expect(part.workingMs).toBe(20_000);
+  });
 });

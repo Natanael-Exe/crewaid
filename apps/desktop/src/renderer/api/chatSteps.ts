@@ -40,13 +40,17 @@ export async function fetchRequestSteps(
   threadId: string,
   triggerId: string,
   fetchFn: typeof globalThis.fetch = globalThis.fetch,
+  signal?: AbortSignal,
 ): Promise<ChatStepsResponse> {
   const query = ChatStepsQuerySchema.parse({ threadId, triggerId });
   const url = chatSubUrl(endpoint, botId, API_ROUTES.bots.chatSteps, '/steps', {
     threadId: query.threadId,
     triggerId: query.triggerId,
   });
-  const response = await fetchFn(url, { headers: endpoint.headers });
+  const response = await fetchFn(url, {
+    headers: endpoint.headers,
+    ...(signal === undefined ? {} : { signal }),
+  });
   if (!response.ok) {
     throw new Error(`Failed to load request steps (${response.status})`);
   }
@@ -63,13 +67,17 @@ export async function fetchToolResult(
   threadId: string,
   messageId: string,
   fetchFn: typeof globalThis.fetch = globalThis.fetch,
+  signal?: AbortSignal,
 ): Promise<ChatToolResultResponse> {
   const query = ChatToolResultQuerySchema.parse({ threadId, messageId });
   const url = chatSubUrl(endpoint, botId, API_ROUTES.bots.chatToolResult, '/tool-result', {
     threadId: query.threadId,
     messageId: query.messageId,
   });
-  const response = await fetchFn(url, { headers: endpoint.headers });
+  const response = await fetchFn(url, {
+    headers: endpoint.headers,
+    ...(signal === undefined ? {} : { signal }),
+  });
   if (!response.ok) {
     throw new Error(`Failed to load tool result (${response.status})`);
   }

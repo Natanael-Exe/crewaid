@@ -233,7 +233,18 @@ export function useChat(selectedBotId: string | null): ChatController {
     // A bot is read when opened and as messages arrive while it is visible.
     // Marking the one being left here would race a new off-screen message:
     // the server stamps the mark when it handles the request, after selection.
-    if (selectedBotId !== null) markBotRead(client, selectedBotId).catch(() => undefined);
+    if (selectedBotId !== null) {
+      const targetId = selectedBotId;
+      void markBotRead(client, targetId)
+        .then((res) => {
+          dispatch({
+            type: 'thread/read',
+            botId: targetId,
+            lastReadAt: res.lastReadAt ?? new Date(),
+          });
+        })
+        .catch(() => undefined);
+    }
   }, [client, selectedBotId]);
 
   // The latest recording views, for callbacks that must read them
@@ -331,7 +342,16 @@ export function useChat(selectedBotId: string | null): ChatController {
             frame.payload.fromBotId !== null &&
             frame.payload.fromBotId !== frame.botId))
       ) {
-        markBotRead(client, frame.botId).catch(() => undefined);
+        const targetId = frame.botId;
+        void markBotRead(client, targetId)
+          .then((res) => {
+            dispatch({
+              type: 'thread/read',
+              botId: targetId,
+              lastReadAt: res.lastReadAt ?? new Date(),
+            });
+          })
+          .catch(() => undefined);
       }
       // A recording reaching a terminal state is settled at most once.
       if (
@@ -550,8 +570,8 @@ export function useChat(selectedBotId: string | null): ChatController {
   const markUnread = useCallback(
     (botId: string): Promise<BotMutation<void>> =>
       runMutation(async () => {
-        const { unreadCount } = await markBotRead(client, botId, true);
-        dispatch({ type: 'unread/set', botId, count: unreadCount });
+        const { unreadCount, lastReadAt } = await markBotRead(client, botId, true);
+        dispatch({ type: 'unread/set', botId, count: unreadCount, lastReadAt });
       }),
     [client, runMutation],
   );

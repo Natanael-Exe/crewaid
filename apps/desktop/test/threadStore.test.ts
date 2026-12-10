@@ -100,4 +100,28 @@ describe('D-259 — ThreadStore switching cache', () => {
     expect(store.read(SCOPE_A, 't1')).toBeUndefined();
     expect(store.projection('t1', 'bot-1')).not.toBe(p1);
   });
+
+  it('draft-only and scroll-only writes never flip messagesLoaded or clear stale', () => {
+    const store = new ThreadStore();
+    store.write(SCOPE_A, 't-draft', { draft: 'Typing before hydrate' });
+    const draftOnly = store.read(SCOPE_A, 't-draft');
+    expect(draftOnly?.messagesLoaded).toBe(false);
+    expect(draftOnly?.draft).toBe('Typing before hydrate');
+
+    store.write(SCOPE_A, 't-loaded', {
+      messages: [msg('m1')],
+      runStatuses: new Map([['run-1', 'aborted']]),
+      liveRunId: 'run-live',
+      runDurations: new Map([['run-1', 4200]]),
+    });
+    store.markStale('t-loaded');
+    store.write(SCOPE_A, 't-loaded', { scrollTop: 180 });
+    const afterScroll = store.read(SCOPE_A, 't-loaded');
+    expect(afterScroll?.messagesLoaded).toBe(true);
+    expect(afterScroll?.stale).toBe(true);
+    expect(afterScroll?.scrollTop).toBe(180);
+    expect(afterScroll?.runStatuses.get('run-1')).toBe('aborted');
+    expect(afterScroll?.liveRunId).toBe('run-live');
+    expect(afterScroll?.runDurations.get('run-1')).toBe(4200);
+  });
 });

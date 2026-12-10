@@ -143,8 +143,11 @@ export interface PartRenderContext {
     | {
         readonly botId: string;
         readonly slim: boolean;
-        readonly loadSteps: (triggerId: string) => Promise<ChatStepsResponse>;
-        readonly loadToolResult: (messageId: string) => Promise<ChatToolResultResponse>;
+        readonly loadSteps: (triggerId: string, signal?: AbortSignal) => Promise<ChatStepsResponse>;
+        readonly loadToolResult: (
+          messageId: string,
+          signal?: AbortSignal,
+        ) => Promise<ChatToolResultResponse>;
       }
     | undefined;
 }

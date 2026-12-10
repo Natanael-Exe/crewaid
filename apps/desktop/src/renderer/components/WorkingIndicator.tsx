@@ -274,7 +274,10 @@ export function WorkingIndicator({
       <span data-typing-bubble className="crewaid-typing-bubble min-w-0 max-w-full gap-1.5">
         {line !== '' ? (
           <>
-            <TextShimmer data-working-step-line className="line-clamp-1 min-w-0">
+            <TextShimmer
+              data-working-step-line
+              className="line-clamp-1 min-w-0 [unicode-bidi:plaintext]"
+            >
               {line}
             </TextShimmer>
             <span aria-hidden className="shrink-0 opacity-60">

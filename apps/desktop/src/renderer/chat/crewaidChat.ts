@@ -47,6 +47,8 @@ export type CrewaidChatOptions = {
     readonly messages: readonly Message[];
     readonly receipts?: readonly RequestReceipt[];
     readonly cursor?: string | undefined;
+    readonly runStatuses?: ReadonlyMap<string, RunDisplayStatus>;
+    readonly runDurations?: ReadonlyMap<string, number>;
   };
 };
 
@@ -157,6 +159,8 @@ export type ChatSnapshot = {
   readonly receipts: readonly RequestReceipt[];
   /** How each run this window read ended, which decides its steps' display (D-259). */
   readonly runStatuses: ReadonlyMap<string, RunDisplayStatus>;
+  /** Measured duration (ms) for runs that finished live in this window (D-259). */
+  readonly runDurations: ReadonlyMap<string, number>;
 };
 const EMPTY_CODING_PROGRESS: ReadonlyMap<string, CodingTaskProgress> = new Map();
 const EMPTY_TURN_PLAN: readonly TurnPlanStep[] = [];
@@ -185,6 +189,7 @@ export class CrewaidChat {
   // streamed step names no run, and its run's end decides what it shows.
   private readonly streamedRuns = new Map<string, string>();
   private runStatuses: ReadonlyMap<string, RunDisplayStatus> = new Map();
+  private runDurations: ReadonlyMap<string, number> = new Map();
   private readonly receiptsByTrigger = new Map<string, RequestReceipt>();
   private receipts: readonly RequestReceipt[] = [];
   private readingTrigger: string | undefined;
@@ -214,31 +219,24 @@ export class CrewaidChat {
 
   constructor(private readonly options: CrewaidChatOptions) {
     if (options.seed !== undefined) {
-      this.seedInternal(options.seed.messages, options.seed.receipts, options.seed.cursor);
+      this.seedInternal(options.seed);
     }
     this.snapshot = this.capture();
   }
-  /** Populate the transcript from memory before the live hydrate lands (D-259). */
-  readonly seed = (
-    messages: readonly Message[],
-    receipts?: readonly RequestReceipt[],
-    cursor?: string,
-  ): void => {
-    this.seedInternal(messages, receipts, cursor);
-    this.changed(true);
-  };
-  private seedInternal(
-    messages: readonly Message[],
-    receipts?: readonly RequestReceipt[],
-    cursor?: string,
-  ): void {
-    this.transcript.seed(messages);
-    if (receipts !== undefined) {
+  private seedInternal(seed: NonNullable<CrewaidChatOptions['seed']>): void {
+    this.transcript.seed(seed.messages);
+    if (seed.receipts !== undefined) {
       this.receiptsByTrigger.clear();
-      for (const receipt of receipts) this.receiptsByTrigger.set(receipt.triggerId, receipt);
+      for (const receipt of seed.receipts) this.receiptsByTrigger.set(receipt.triggerId, receipt);
       this.receipts = [...this.receiptsByTrigger.values()];
     }
-    if (cursor !== undefined) this.cursor = cursor;
+    if (seed.cursor !== undefined) this.cursor = seed.cursor;
+    if (seed.runStatuses !== undefined && seed.runStatuses.size > 0) {
+      this.runStatuses = new Map(seed.runStatuses);
+    }
+    if (seed.runDurations !== undefined && seed.runDurations.size > 0) {
+      this.runDurations = new Map(seed.runDurations);
+    }
   }
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -264,6 +262,15 @@ export class CrewaidChat {
   }
   /** A run this window read has ended: how, decides what its steps show (D-259). */
   private ended(runId: string, status: RunDisplayStatus): void {
+    if (status !== 'running') {
+      const startedAt = this.runStarts.get(runId);
+      if (startedAt !== undefined && !this.runDurations.has(runId)) {
+        this.runDurations = new Map([
+          ...this.runDurations,
+          [runId, Math.max(0, Date.now() - startedAt)],
+        ]);
+      }
+    }
     if (this.runStatuses.get(runId) === status) return;
     this.runStatuses = new Map([...this.runStatuses, [runId, status]]);
   }
@@ -308,6 +315,7 @@ export class CrewaidChat {
       error: this.error,
       receipts: this.receipts,
       runStatuses: this.runStatuses,
+      runDurations: this.runDurations,
     };
   }
   private changed(immediate = false): void {
@@ -729,8 +737,8 @@ export class CrewaidChat {
     this.transcript.apply(chunk);
     if (chunk.type === EventType.RUN_STARTED) {
       this.park([]);
-      if (typeof chunk.timestamp === 'number')
-        this.runStarts.set(runId, Math.min(this.runStarts.get(runId) ?? Infinity, chunk.timestamp));
+      const started = typeof chunk.timestamp === 'number' ? chunk.timestamp : Date.now();
+      this.runStarts.set(runId, Math.min(this.runStarts.get(runId) ?? Infinity, started));
     } else if (chunk.type === EventType.RUN_FINISHED) {
       const parked = chunk.outcome?.type === 'interrupt';
       if (chunk.outcome?.type === 'interrupt') this.park(chunk.outcome.interrupts, runId);
@@ -826,8 +834,10 @@ export class CrewaidChat {
           for await (const chunk of this.read(next, reader.signal)) this.receive(chunk, next.runId);
         } catch {
           if (!reader.signal.aborted && !lifetime.aborted) {
-            // Let Retry read this run again.
+            // Let Retry read this run again, and keep half-streamed step text
+            // folded as running instead of promoting it to a reply bubble.
             this.opened.delete(next.runId);
+            if (!this.runStatuses.has(next.runId)) this.ended(next.runId, 'running');
             this.error = {
               code: 'RUN_DISCONNECTED',
               message: t('chat.chatFailure.runDisconnected'),

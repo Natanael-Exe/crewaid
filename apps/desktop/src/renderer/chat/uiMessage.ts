@@ -400,7 +400,7 @@ function callFacts(
       failed,
       approvalRequested,
       output: isOutputToolCall(name, failed),
-      asks: approvalRequested || (name === 'present_visual' && visualAsksPerson(input)),
+      asks: approvalRequested || (name === 'present_visual' && !failed && visualAsksPerson(input)),
     };
   });
 }
@@ -439,8 +439,16 @@ export interface ProjectionContext {
   readonly liveRunId?: string | undefined;
   /** How each run this window read ended. */
   readonly runStatuses?: ReadonlyMap<string, RunDisplayStatus>;
+  /** Measured durations (ms) for runs that finished live in this window. */
+  readonly runDurations?: ReadonlyMap<string, number>;
   /** Each request's work, summarised by the server (D-259). */
   readonly receipts?: readonly RequestReceipt[];
+  /**
+   * True while painting a cached thread copy before live hydrate settles.
+   * Rows whose run has no stored display or known terminal status stay folded
+   * as running so mid-step text never flashes as a reply bubble on switch-back.
+   */
+  readonly unverifiedCache?: boolean | undefined;
 }
 
 interface Placed extends Group {
@@ -542,8 +550,10 @@ function placeRows(
   }
   for (const steps of runs.values()) {
     const runId = steps[0]?.at.runId;
+    const knownStatus = runId === undefined ? undefined : context.runStatuses?.get(runId);
     const status =
-      (runId === undefined ? undefined : context.runStatuses?.get(runId)) ?? 'completed';
+      knownStatus ??
+      (context.unverifiedCache === true && runId !== undefined ? 'running' : 'completed');
     const display = decideRunDisplay(
       steps.map(({ step }) => step),
       status,
@@ -683,17 +693,37 @@ export function createTranscriptProjection(botId: string) {
         times.length > 0
           ? Math.min(...times)
           : ((stepRows[0]?.row ?? anchor)?.createdAt ?? Date.now());
+      const serverRunIds = new Set(server?.runIds ?? []);
+      const localRunIds = [
+        ...new Set(own.flatMap((at) => (at.runId === undefined ? [] : [at.runId]))),
+      ];
+      const extraRunIds = localRunIds.filter((id) => !serverRunIds.has(id));
+      const runIds = [...(server?.runIds ?? []), ...extraRunIds];
+      const extraOwn = own.filter((at) => at.runId === undefined || !serverRunIds.has(at.runId));
+      const extraSteps = extraOwn.length;
+      const extraFailed = extraOwn.reduce((sum, at) => sum + (at.failed ?? 0), 0);
+      const measuredExtraMs = extraRunIds.reduce(
+        (sum, id) => sum + (context.runDurations?.get(id) ?? 0),
+        0,
+      );
+      const fallbackSpanMs = times.length > 0 ? Math.max(...times) - Math.min(...times) : 0;
+      const workingMs =
+        server === undefined
+          ? measuredExtraMs > 0
+            ? measuredExtraMs
+            : fallbackSpanMs
+          : server.workingMs + measuredExtraMs;
       const part: WorkReceiptPart = {
         type: 'work-receipt',
         triggerId: key,
-        runIds: server?.runIds ?? [
-          ...new Set(own.flatMap((at) => (at.runId === undefined ? [] : [at.runId]))),
-        ],
+        runIds,
         startedAt: server?.startedAt.getTime() ?? createdAt,
-        workingMs:
-          server?.workingMs ?? (times.length > 0 ? Math.max(...times) - Math.min(...times) : 0),
-        steps: server?.steps ?? own.length,
-        failed: server?.failed ?? own.reduce((sum, at) => sum + (at.failed ?? 0), 0),
+        workingMs,
+        steps:
+          (server?.steps ?? 0) + (server === undefined || extraRunIds.length > 0 ? extraSteps : 0),
+        failed:
+          (server?.failed ?? 0) +
+          (server === undefined || extraRunIds.length > 0 ? extraFailed : 0),
         live,
         stepMessageIds: request.held.map((index) => placed[index]!.message.id),
         stepRows: stepRows.map(({ row: step }) => step),

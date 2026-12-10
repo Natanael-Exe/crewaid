@@ -304,5 +304,37 @@ describe('D-259 — "New messages" line and jump button count', () => {
     const plain = renderToStaticMarkup(<JumpToLatestButton onClick={() => {}} newReplies={0} />);
     expect(plain).toContain('end-4');
     expect(plain).not.toContain('data-jump-new-count');
+    expect(withCount).toContain('aria-label="Jump to the newest message (3 new)"');
+  });
+
+  it('chatReducer keeps bot.thread.lastReadAt synced on thread/read and unread/set', async () => {
+    const { chatReducer, initialChatState } = await import('../src/renderer/state/chatReducer');
+    const base = {
+      ...initialChatState,
+      bots: [
+        {
+          id: 'bot-1',
+          name: 'Ada',
+          thread: { id: 't-1', lastReadAt: new Date('2026-12-10T10:00:00.000Z'), preview: null },
+        },
+      ] as unknown as typeof initialChatState.bots,
+    };
+    const readAt = new Date('2026-12-10T10:05:00.000Z');
+    const afterRead = chatReducer(base, {
+      type: 'thread/read',
+      botId: 'bot-1',
+      lastReadAt: readAt,
+    });
+    expect(afterRead.bots[0]?.thread?.lastReadAt).toEqual(readAt);
+
+    const unreadAt = new Date('2026-12-10T10:04:59.999Z');
+    const afterUnread = chatReducer(afterRead, {
+      type: 'unread/set',
+      botId: 'bot-1',
+      count: 1,
+      lastReadAt: unreadAt,
+    });
+    expect(afterUnread.unreadByBot['bot-1']).toBe(1);
+    expect(afterUnread.bots[0]?.thread?.lastReadAt).toEqual(unreadAt);
   });
 });
