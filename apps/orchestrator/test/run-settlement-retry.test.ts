@@ -210,7 +210,7 @@ describe('carrying on past a step ceiling', () => {
       await expect(h.carryOn()).resolves.toBe(false);
       expect(h.started).toEqual([]);
       expect(h.notices).toEqual([
-        'The bot paused before finishing. Anything it finished is above — send a message to carry on from there.',
+        expect.stringContaining('already carried on 2 times for this message'),
       ]);
       expect(h.logger.info).toHaveBeenCalledWith('turn.continuation.exhausted', {
         limit: 'steps',

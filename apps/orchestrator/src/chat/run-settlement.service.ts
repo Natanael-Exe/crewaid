@@ -11,6 +11,7 @@ import { readMaxContinuations, readMaxRunRetries } from '../agent/agent-loop.con
 import {
   continuationInstruction,
   turnLimitCopy,
+  type ContinuationRefusal,
   type TurnLimitStop,
 } from '../agent/turn-limits.js';
 import { stallNoticeCopy, type StallDetail } from '../agent/execution/stall-guard.js';
@@ -462,7 +463,7 @@ export class RunSettlementService {
   ): Promise<boolean> {
     if (signal?.aborted) return false;
     if (this.maxContinuations === 0) {
-      await this.announceLimit(bot.id, stop, logger);
+      await this.announceLimit(bot.id, stop, { kind: 'disabled' }, logger);
       return false;
     }
     if (await this.isChainHalted(lease.userId, trigger.chainId)) {
@@ -474,7 +475,7 @@ export class RunSettlementService {
     if ((await this.supersededSince(lease)) || signal?.aborted) return false;
     if (this.maxContinuations !== null && used >= this.maxContinuations) {
       logger.info('turn.continuation.exhausted', { limit: stop.kind, continuations: used });
-      await this.announceLimit(bot.id, stop, logger);
+      await this.announceLimit(bot.id, stop, { kind: 'exhausted', continuations: used }, logger);
       return false;
     }
     logger.info('turn.continuation.started', {
@@ -490,8 +491,11 @@ export class RunSettlementService {
         hopCount: trigger.hopCount,
         continuation: continuationInstruction(stop),
       })) !== null;
-    // If continuation could not start, surface the ceiling stop copy to the operator.
-    if (!started) await this.announceLimit(bot.id, stop, logger);
+    // It could not start because another run holds the conversation; say so.
+    if (!started) {
+      logger.info('turn.continuation.deferred', { limit: stop.kind });
+      await this.announceLimit(bot.id, stop, { kind: 'busy' }, logger);
+    }
     return started;
   }
 
@@ -637,10 +641,11 @@ export class RunSettlementService {
   private async announceLimit(
     botId: string,
     stop: TurnLimitStop,
+    why: ContinuationRefusal,
     logger: StructuredLogger,
   ): Promise<void> {
     try {
-      await this.postSystemMessage(botId, turnLimitCopy(stop));
+      await this.postSystemMessage(botId, turnLimitCopy(stop, why));
     } catch (error) {
       // Failing to store the explanation must not turn a completed run into a failure.
       logger.warn('turn.limit.announce.failed', {

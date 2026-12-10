@@ -187,9 +187,44 @@ function fmtDuration(ms: number): string {
   return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
 }
 
-/** An actual stop needs an action; internal budgets stay in logs and model instructions. */
-export function turnLimitCopy(_stop: TurnLimitStop): string {
-  return 'The bot paused before finishing. Anything it finished is above — send a message to carry on from there.';
+/**
+ * Why a ceiling stop was NOT carried on. A turn ceiling on its own never ends
+ * the work — the next run continues it — so a stop the person sees always has
+ * one of these behind it, and a notice that does not say which reads as a
+ * pause for no reason.
+ */
+export type ContinuationRefusal =
+  /** `AGENT_MAX_CONTINUATIONS=0`: the server turned carrying on off. */
+  | { readonly kind: 'disabled' }
+  /** `AGENT_MAX_CONTINUATIONS` is set and this message has used it up. */
+  | { readonly kind: 'exhausted'; readonly continuations: number }
+  /** Another run held the conversation when the continuation tried to start. */
+  | { readonly kind: 'busy' };
+
+/** What the PERSON reads when work stopped at a ceiling: why, and what to do. */
+export function turnLimitCopy(_stop: TurnLimitStop, why: ContinuationRefusal): string {
+  const tail = ' Anything it finished is above — send a message to carry on from there.';
+  switch (why.kind) {
+    case 'disabled':
+      return (
+        'The bot stopped before finishing because this server is set not to carry on by ' +
+        'itself (AGENT_MAX_CONTINUATIONS=0). Remove that setting to let it keep going.' +
+        tail
+      );
+    case 'exhausted':
+      return (
+        `The bot stopped before finishing because it already carried on ${fmtCount(why.continuations)} ` +
+        `${why.continuations === 1 ? 'time' : 'times'} for this message, the most this server allows ` +
+        '(AGENT_MAX_CONTINUATIONS). Remove that setting to let it keep going.' +
+        tail
+      );
+    case 'busy':
+      return (
+        'The bot stopped before finishing because another run started in this conversation ' +
+        'before it could carry on.' +
+        tail
+      );
+  }
 }
 
 /**
