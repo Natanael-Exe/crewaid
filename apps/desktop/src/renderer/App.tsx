@@ -841,6 +841,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     onModelChanged={() => void chatController.reloadBots()}
                     tools={tools}
                     onViewComputer={nav.viewComputer}
+                    receiptSteps={view.receiptSteps}
                     catalogVersion={modals.catalogVersion}
                     onOpenModels={modals.openModels}
                     onSend={(text, attachmentIds) => {

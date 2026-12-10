@@ -26,6 +26,8 @@ import { createTranscriptProjection } from './uiMessage';
 import type { ThreadPreviewCache } from './threadPreviewCache';
 import { crewaidChat, createRunAnnouncements } from './crewaidChat';
 import type { ChatEndpoint } from './chatEndpoint';
+import { fetchRequestSteps, fetchToolResult } from '../api/chatSteps';
+import type { PartRenderContext } from '../components/PartRenderer';
 import { t } from '../i18n/i18n';
 
 /**
@@ -94,6 +96,8 @@ export type ChatThreadView = {
    * reply heard as it lands plays by itself; one read from history waits.
    */
   readonly spokenReplyId: string | null;
+  /** On-demand loaders for slim work receipts (D-259). */
+  readonly receiptSteps: NonNullable<PartRenderContext['receiptSteps']>;
 };
 
 export type ChatThreadProps = {
@@ -605,6 +609,16 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     });
   }, [retryChat, onRetryClaimedAttachments]);
 
+  const receiptSteps = useMemo<NonNullable<PartRenderContext['receiptSteps']>>(
+    () => ({
+      botId,
+      slim: view === 'slim',
+      loadSteps: (triggerId) => fetchRequestSteps(endpoint, botId, thread.id, triggerId),
+      loadToolResult: (messageId) => fetchToolResult(endpoint, botId, thread.id, messageId),
+    }),
+    [endpoint, botId, thread.id, view],
+  );
+
   return children({
     startedAt: chat.startedAt,
     activeRunId: chat.activeRunId,
@@ -630,5 +644,6 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     stop,
     appendStoredRow,
     spokenReplyId,
+    receiptSteps,
   });
 }

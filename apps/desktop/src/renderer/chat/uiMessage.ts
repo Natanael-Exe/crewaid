@@ -758,3 +758,15 @@ export function toTranscript(
 ): TranscriptMessage[] {
   return createTranscriptProjection(botId)(messages, generating, [], context);
 }
+
+/**
+ * Projects wire messages returned by `GET /bots/:id/chat/steps` into ordered
+ * step rows for an opened work receipt (D-259). The reply bubble is already in
+ * the thread, so it is skipped here; every other step keeps its text and tools.
+ */
+export function toReceiptSteps(messages: readonly Message[], botId: string): TranscriptMessage[] {
+  const fallback = Date.now();
+  return groups(messages)
+    .filter((group) => crewaidMetadataIn(group.message).display !== 'reply')
+    .map((group) => row(group.message, group.related, botId, false, fallback));
+}

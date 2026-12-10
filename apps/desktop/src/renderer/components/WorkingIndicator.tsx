@@ -59,11 +59,18 @@ function phaseOf(status: BotStatus | undefined): string {
 export function formatElapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   if (seconds < 60) return t('working.seconds', { s: seconds });
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  return rest === 0
-    ? t('working.minutes', { m: minutes })
-    : t('working.minutesSeconds', { m: minutes, s: rest });
+  const totalMinutes = Math.floor(seconds / 60);
+  if (totalMinutes < 60) {
+    const rest = seconds % 60;
+    return rest === 0
+      ? t('working.minutes', { m: totalMinutes })
+      : t('working.minutesSeconds', { m: totalMinutes, s: rest });
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const restMinutes = totalMinutes % 60;
+  return restMinutes === 0
+    ? t('working.hours', { h: hours })
+    : t('working.hoursMinutes', { h: hours, m: restMinutes });
 }
 
 /**

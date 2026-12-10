@@ -37,7 +37,11 @@ function message(id: string, text: string): TranscriptMessage {
   };
 }
 
-function transcript(messages: TranscriptMessage[], work: TranscriptWork | undefined): string {
+function transcript(
+  messages: TranscriptMessage[],
+  work: TranscriptWork | undefined,
+  showBotWork?: boolean,
+): string {
   return renderToStaticMarkup(
     <Transcript
       bot={BOT}
@@ -50,6 +54,7 @@ function transcript(messages: TranscriptMessage[], work: TranscriptWork | undefi
       onFiles={() => {}}
       onRemovePending={() => {}}
       onRetryPending={() => {}}
+      {...(showBotWork === undefined ? {} : { showBotWork })}
       {...(work === undefined ? {} : { work })}
     />,
   );
@@ -126,13 +131,27 @@ describe('copy on a reply (D-259)', () => {
       BOT.id,
       false,
     );
-    const html = transcript(rows, WORK);
-    expect(html).toContain('The export is ready.');
-    expect(html).not.toContain('Opening the export page.');
-    const bubbles = html.split('data-message-bubble').slice(1);
-    // The person's message and the reply; the receipt is not a bubble.
-    expect(bubbles).toHaveLength(2);
-    expect(html.split('data-copy-message').length - 1).toBe(2);
+    const folded = transcript(rows, WORK, false);
+    expect(folded).toContain('The export is ready.');
+    expect(folded).not.toContain('Opening the export page.');
+    expect(folded.split('data-message-bubble').slice(1)).toHaveLength(2);
+    expect(folded.split('data-copy-message').length - 1).toBe(2);
+
+    // Even with "Show thinking and actions" on, the open receipt renders steps
+    // as quiet lines — never bubbles, never offered to Copy.
+    const expanded = transcript(rows, WORK, true);
+    expect(expanded).toContain('The export is ready.');
+    expect(expanded).toContain('data-receipt-step-text');
+    expect(expanded).toContain('Opening the export page.');
+    const receiptSlice = expanded.slice(
+      expanded.indexOf('data-message="receipt:you"'),
+      expanded.indexOf('data-message="a2"'),
+    );
+    expect(receiptSlice).toContain('Opening the export page.');
+    expect(receiptSlice).not.toContain('data-message-bubble');
+    expect(receiptSlice).not.toContain('data-copy-message');
+    expect(expanded.split('data-message-bubble').slice(1)).toHaveLength(2);
+    expect(expanded.split('data-copy-message').length - 1).toBe(2);
   });
 });
 

@@ -1,5 +1,11 @@
 import type { ComponentType, ReactNode } from 'react';
-import { projectPublicSpeech, stripModelControlTags, type ToolInfo } from '@crewaid/shared';
+import {
+  projectPublicSpeech,
+  stripModelControlTags,
+  type ChatStepsResponse,
+  type ChatToolResultResponse,
+  type ToolInfo,
+} from '@crewaid/shared';
 import { StreamingMarkdown } from './markdown/StreamingMarkdown';
 import type { MentionBot } from './composer/botMention';
 import type { CodingTaskProgress } from '../chat/codingProgress';
@@ -132,6 +138,15 @@ export interface PartRenderContext {
    */
   readonly streaming?: boolean;
   readonly showWork?: boolean;
+  /** On-demand step and full tool-result loaders for opened slim work receipts (D-259). */
+  readonly receiptSteps?:
+    | {
+        readonly botId: string;
+        readonly slim: boolean;
+        readonly loadSteps: (triggerId: string) => Promise<ChatStepsResponse>;
+        readonly loadToolResult: (messageId: string) => Promise<ChatToolResultResponse>;
+      }
+    | undefined;
 }
 
 const registry = new Map<string, PartRenderer>();

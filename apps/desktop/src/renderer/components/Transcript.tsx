@@ -139,6 +139,7 @@ export interface TranscriptProps {
   onMoveQueued?: ((from: number, to: number) => void) | undefined;
   tools?: readonly ToolInfo[] | undefined;
   onViewComputer?: (() => void) | undefined;
+  receiptSteps?: PartRenderContext['receiptSteps'];
   catalogVersion?: number | undefined;
 }
 
@@ -180,6 +181,7 @@ export function Transcript({
   onMoveQueued,
   tools,
   onViewComputer,
+  receiptSteps,
   catalogVersion,
   onBotMention,
   onOpenPeerExchange,
@@ -220,7 +222,8 @@ export function Transcript({
       onViewComputer === undefined &&
       approvals === undefined &&
       (codingProgress === undefined || codingProgress.size === 0) &&
-      handoffActions === undefined
+      handoffActions === undefined &&
+      receiptSteps === undefined
     )
       return undefined;
     return {
@@ -236,8 +239,18 @@ export function Transcript({
       ...(mentionBots === undefined ? {} : { mentionBots }),
       ...(onBotMention === undefined ? {} : { onBotMention }),
       ...(handoffActions === undefined ? {} : { handoffActions }),
+      ...(receiptSteps === undefined ? {} : { receiptSteps }),
     };
-  }, [onBotMention, peers, tools, onViewComputer, approvals, codingProgress, handoffActions]);
+  }, [
+    onBotMention,
+    peers,
+    tools,
+    onViewComputer,
+    approvals,
+    codingProgress,
+    handoffActions,
+    receiptSteps,
+  ]);
 
   const latestHandoff = useMemo(() => extractLatestHandoff(messages), [messages]);
   useEffect(() => {

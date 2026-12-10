@@ -64,6 +64,10 @@ export function hasBubble(rows: readonly TranscriptRow[]): boolean {
 }
 
 export function isRowVisible(row: TranscriptRow, showWork: boolean): boolean {
+  // While a run is live and "Show thinking and actions" is off, WorkingIndicator
+  // is the single live bubble; the receipt waits until the run ends.
+  if (!showWork && row.part.type === 'work-receipt' && partField(row.part, 'live') === true)
+    return false;
   return (
     showWork || row.kind === 'bubble' || !isBotWorkPart(row.part.type) || isPartOutput(row.part)
   );
