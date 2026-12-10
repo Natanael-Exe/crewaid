@@ -5,6 +5,7 @@ import { steeringTargets } from '../agent/persistence/steering-targets.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { findRequestReply } from '../agent/persistence/request-reply.js';
 import { SpokenReplyService } from '../voice/spoken-reply.service.js';
 import type { TurnBot } from '../agent/turn-assembly.js';
 import { readMaxContinuations, readMaxRunRetries } from '../agent/agent-loop.config.js';
@@ -415,17 +416,13 @@ export class RunSettlementService {
       const settledMessageIds = [
         ...new Set([trigger.triggerMessageId, ...folded, ...steered.map((row) => row.id)]),
       ];
-      // Look across all runs for this trigger: a run ending on a tool call may write no text.
-      const reply = await this.prisma.message.findFirst({
-        where: {
-          conversationId: threadId,
-          author: 'BOT',
-          content: { not: '' },
-          run: { triggerMessageId: trigger.triggerMessageId, botId, bot: { userId } },
-        },
-        orderBy: { sequence: 'desc' },
-        select: { content: true },
-      });
+      // D-259: the request's stored reply across all its runs, never its last
+      // step — a run cut by its ceiling ends on step text and has no reply.
+      const reply = await findRequestReply(
+        this.prisma,
+        { userId, botId, threadId },
+        trigger.triggerMessageId,
+      );
       const projectedReply =
         reply?.content === undefined ? null : projectPublicSpeech(reply.content) || null;
       // Not awaited: listeners (the result relay) must never hold a settlement open.

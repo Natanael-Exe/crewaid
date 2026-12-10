@@ -864,8 +864,9 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
     expect(combined.length).toBeGreaterThan(0);
 
     // 3. SpokenReplyService detects a folded voice note via triggerMessageIds and finds prose from an earlier continuation run!
+    // D-259: the prose is the reply an earlier run of the same trigger stored.
     let attachmentWhere: unknown;
-    let messageWhere: unknown;
+    let runWhere: unknown;
     const spokenService = new SpokenReplyService(
       {
         attachment: {
@@ -874,11 +875,16 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
             return 1;
           }),
         },
-        message: {
-          findFirst: vi.fn(async (args: { where: unknown }) => {
-            messageWhere = args.where;
-            return { id: 'msg_earlier_run_prose', content: 'Here is the complete answer.' };
+        agentTurn: {
+          findMany: vi.fn(async (args: { where: unknown }) => {
+            runWhere = args.where;
+            return [{ replyMessageId: 'msg_earlier_run_prose' }];
           }),
+        },
+        message: {
+          findMany: vi.fn(async () => [
+            { id: 'msg_earlier_run_prose', content: 'Here is the complete answer.' },
+          ]),
         },
         botVoice: { findFirst: vi.fn().mockResolvedValue(null) },
       } as unknown as PrismaService,
@@ -913,7 +919,7 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
       messageId: { in: ['msg_text_2', 'msg_folded_voice_1'] },
       kind: 'VOICE_NOTE',
     });
-    expect(JSON.stringify(messageWhere)).toContain('triggerMessageId');
+    expect(runWhere).toMatchObject({ triggerMessageId: 'msg_text_2' });
 
     // 4. RunSettlementService triggers replyAloud even on stall closing replies with folded trigger IDs.
     const replyAloudCalls: Array<{ triggerMessageIds?: readonly string[] }> = [];

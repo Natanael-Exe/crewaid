@@ -735,51 +735,80 @@ export class TelegramMessagingService {
         ? undefined
         : [[{ text: `Reply to ${bot.name}`.slice(0, 60), callback_data: `b:${bot.id}` }]];
 
-      const messages = await this.prisma.message.findMany({
-        where: {
-          conversationId: bot.conversation.id,
-          sequence: { gt: cursor.lastMessageSequence },
-          ...(cursor.lastMessageSequence === 0 ? { createdAt: { gte: since } } : {}),
-          author: 'BOT',
-          fromBotId: bot.id,
-          conversation: { bot: { userId } },
-        },
-        orderBy: { sequence: 'asc' },
-        take: 20,
-        select: {
-          content: true,
-          parts: true,
-          runId: true,
-          sequence: true,
-          run: { select: { status: true } },
-        },
-      });
-      for (const message of messages) {
-        if (message.run?.status === 'running') break;
-        if (!(await this.accounts.owned(userId, connection.id))) return;
-        const visuals = await this.visualSummariesForMessage(userId, bot.conversation.id, message);
-        const body = [message.content.trim(), ...visuals].filter(Boolean).join('\n\n');
-        if (
-          body &&
-          !(await this.send(() =>
-            api.text(connection.chatId, `[${bot.name}]\n\n${body}`, switchButtons),
-          ))
-        ) {
-          await this.text(
-            connection,
-            `A reply from ${bot.name} couldn’t be sent to Telegram. Open Crewaid to read it.`,
-          );
-        }
-        cursors = updateBotCursor(cursors, bot.id, fallbackSince, {
-          lastMessageSequence: message.sequence,
-        });
-        await this.prisma.telegramConnection.updateMany({
-          where: { id: connection.id, userId },
-          data: {
-            botCursors: cursorsToJson(cursors),
-            ...(isSelected ? { lastMessageSequence: message.sequence } : {}),
+      // D-259: step text is passed, not sent, so a long run's reply can sit many
+      // batches behind its steps. Keep reading while a batch sent nothing.
+      let after = cursor.lastMessageSequence;
+      for (let batch = 0; batch < STEP_SKIP_BATCHES; batch++) {
+        const messages = await this.prisma.message.findMany({
+          where: {
+            conversationId: bot.conversation.id,
+            sequence: { gt: after },
+            ...(after === 0 ? { createdAt: { gte: since } } : {}),
+            author: 'BOT',
+            fromBotId: bot.id,
+            conversation: { bot: { userId } },
+          },
+          orderBy: { sequence: 'asc' },
+          take: 20,
+          select: {
+            id: true,
+            content: true,
+            parts: true,
+            runId: true,
+            sequence: true,
+            run: {
+              select: {
+                status: true,
+                displayRule: true,
+                replyMessageId: true,
+                askMessageIds: true,
+                outputMessageIds: true,
+              },
+            },
           },
         });
+        let sent = false;
+        let live = false;
+        for (const message of messages) {
+          if (message.run?.status === 'running') {
+            live = true;
+            break;
+          }
+          if (!(await this.accounts.owned(userId, connection.id))) return;
+          const shown = telegramShows(message);
+          const visuals =
+            shown === 'none'
+              ? []
+              : await this.visualSummariesForMessage(userId, bot.conversation.id, message);
+          const body = [shown === 'whole' ? message.content.trim() : '', ...visuals]
+            .filter(Boolean)
+            .join('\n\n');
+          if (body) {
+            sent = true;
+            if (
+              !(await this.send(() =>
+                api.text(connection.chatId, `[${bot.name}]\n\n${body}`, switchButtons),
+              ))
+            ) {
+              await this.text(
+                connection,
+                `A reply from ${bot.name} couldn’t be sent to Telegram. Open Crewaid to read it.`,
+              );
+            }
+          }
+          after = message.sequence;
+          cursors = updateBotCursor(cursors, bot.id, fallbackSince, {
+            lastMessageSequence: message.sequence,
+          });
+          await this.prisma.telegramConnection.updateMany({
+            where: { id: connection.id, userId },
+            data: {
+              botCursors: cursorsToJson(cursors),
+              ...(isSelected ? { lastMessageSequence: message.sequence } : {}),
+            },
+          });
+        }
+        if (live || sent || messages.length < 20) break;
       }
 
       // Spoken replies and generated files can attach after text has been delivered.
@@ -969,6 +998,37 @@ export class TelegramMessagingService {
     }
     return summaries;
   }
+}
+
+/**
+ * D-259: steps skipped in a row before delivery stops for this pass. A run
+ * cut by its ceiling can leave hundreds of step rows between two replies; 50
+ * batches of 20 covers one such run, and the next pass carries on from the
+ * cursor.
+ */
+const STEP_SKIP_BATCHES = 50;
+
+/**
+ * D-259: what of a bot row Telegram sends — the reply, an ask, or a row no
+ * run wrote, whole; an output card's summary without the step text beside
+ * it; nothing of a step. A run with no stored decision is sent whole, as
+ * before D-259, so a run closed by a path that does not decide is never lost.
+ */
+function telegramShows(message: {
+  readonly id: string;
+  readonly runId: string | null;
+  readonly run: {
+    readonly displayRule: number | null;
+    readonly replyMessageId: string | null;
+    readonly askMessageIds: readonly string[];
+    readonly outputMessageIds: readonly string[];
+  } | null;
+}): 'whole' | 'visuals' | 'none' {
+  const run = message.run;
+  if (message.runId === null || run === null || run.displayRule == null) return 'whole';
+  if (message.id === run.replyMessageId || run.askMessageIds.includes(message.id)) return 'whole';
+  if (run.outputMessageIds.includes(message.id)) return 'visuals';
+  return 'none';
 }
 
 /** `present_visual` reports failure as text; a stored string may also be JSON-encoded. */

@@ -4,6 +4,7 @@ import { AttachmentsService } from '../attachments/attachments.service.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { spokenDurationMs } from '../models/voice/voice-engine.js';
+import { findRequestReply } from '../agent/persistence/request-reply.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { botVoiceId } from './bot-voices.js';
 import { VOICE_CONFIG, type VoiceConfig } from './voice.config.js';
@@ -28,8 +29,8 @@ export type SpokenRun = {
 /**
  * A voice message is answered aloud.
  *
- * When a run that a person's voice message started completes, its last
- * written reply is rewritten for the ear (`speakable`), read in the bot's
+ * When a run that a person's voice message started completes, the request's
+ * stored reply is rewritten for the ear (`speakable`), read in the bot's
  * voice, and attached to that reply as a `VOICE_NOTE`. The written reply is
  * already on screen and stays the record; the clip follows it.
  *
@@ -78,26 +79,12 @@ export class SpokenReplyService {
 
     // D-250: look across all runs answering this trigger (continuations, tool-only
     // final runs, and stall/limit closing runs) so multi-run replies are never dropped.
-    const reply = await this.prisma.message.findFirst({
-      where: {
-        conversationId: run.threadId,
-        author: 'BOT',
-        content: { not: '' },
-        conversation: { botId: run.botId, bot: { userId: run.userId } },
-        OR: [
-          { runId: run.runId },
-          {
-            run: {
-              triggerMessageId: run.triggerMessageId,
-              botId: run.botId,
-              bot: { userId: run.userId },
-            },
-          },
-        ],
-      },
-      orderBy: { sequence: 'desc' },
-      select: { id: true, content: true },
-    });
+    // D-259: and read the reply each run stored, so step text is never spoken.
+    const reply = await findRequestReply(
+      this.prisma,
+      { userId: run.userId, botId: run.botId, threadId: run.threadId },
+      run.triggerMessageId,
+    );
     if (reply === null) return null;
     const text = speakable(reply.content);
     if (text === '') return null;
