@@ -10741,10 +10741,38 @@ The right rail shows recent active deliverables. Handoffs follow the current top
 
 **Status:** accepted · **Builds on:** D-215
 
-Text a bot wrote beside a tool call was folded away as working narration unless it was a short opening line or nothing followed it. Nothing tells that text apart from a reply until the call arrives, so the chat took back messages people had already read, and the sidebar still quoted them. Everything a bot writes is now its message, during the run and after it. With "Show thinking and actions" off, the chat still leaves out thinking and tool activity. How much a bot narrates is decided by its instructions, not by the renderer. `transcriptReply.oracle.test.ts` holds the rule.
+Text a bot wrote beside a tool call was folded away as working narration unless it was a short opening line or nothing followed it. Nothing tells that text apart from a reply until the call arrives, so the chat took back messages people had already read, and the sidebar still quoted them. Everything a bot writes is now its message, during the run and after it. With "Show thinking and actions" off, the chat still leaves out thinking and tool activity. How much a bot narrates is decided by its instructions, not by the renderer. `transcriptReply.oracle.test.ts` holds the rule. *(Amended by D-259: step text is kept out of chat bubbles from the start rather than shown and retracted.)*
 
 ## D-258 — A stopped run hands over, however it ends (2026-12-09)
 
 **Status:** accepted · **Builds on:** D-206, D-248
 
 A stopped run may save only its own ending. A tool that finished after a Stop failed on its next save, the engine reported that as a failed run, and closing it as failed was refused too. The error skipped settlement, so the message sent with Stop and send was stored and never answered. An error in a stopped run is now the stop itself, and the run closes as stopped. As a second guard, a run that throws is still settled once its row says it ended, so whatever was waiting on it starts; a run still marked running stays with recovery. Recording the stop no longer marks the bot idle once its next run has started.
+
+## D-259 — Step text never becomes a message (2026-12-10)
+
+**Status:** accepted · **Amends:** D-257 · **Builds on:** D-131, D-215, D-256
+
+**Why (amending D-257, not reversing it).** D-257 fixed the bug where text shown as a chat bubble was later retracted. In long multi-step runs, however, models still narrate beside almost every tool call, filling the conversation with hundreds of step bubbles that bury the answer, question or blocker. Keeping step text out of bubbles from the start — rendering live step lines only inside the typing bubble and folding finished work behind one per-request receipt — preserves D-257's guarantee (no bubble the person read is ever taken back) while keeping the conversation readable.
+
+**One shared rule (`packages/shared/src/run-display.ts`).** `decideRunDisplay(steps, status)` is a pure structural rule with zero runtime dependencies beyond `zod` and never inspects formatting or keywords:
+- While a run is live, all bot text is step text.
+- Once closed, a run finished on its own iff `status === 'completed'` and its last assistant step has no tool calls; its last non-empty public text is its `'reply'`.
+- Exceptions always kept visible: text beside an approval request or a `present_visual` handoff with open decisions (`'ask'`), and rows carrying D-215 output cards or attachments (`'output'`, which keep their cards/files without step text). SYSTEM notices, USER rows, peer-bot messages, and incomplete `stopReason` endings are never hidden.
+- `isOutputToolCall`, `isResourceAction`, `toolResultFailed` and `visualAsksPerson` live in `packages/shared` so the orchestrator and desktop agree.
+
+**Stored on `AgentTurn`, never rewriting messages.** Six unsealed id/count columns on `AgentTurn` (`replyMessageId`, `askMessageIds`, `outputMessageIds`, `failedSteps`, `displayRule`, `displayStatus`) store the rule's answer when each run closes (and when `closeAnsweredParentRun` updates an interrupted parent). `decideStaleRuns` lazily backfills older or stale closed runs newest-first (bounded at 100 per read). Stored messages and at-rest sealing are untouched; no foreign key sits on `replyMessageId` so D-147 single-message deletion leaves a dangling id that every reader treats cleanly as "no reply". Sidebar previews, unread counts, `lastReadAt`, Telegram delivery, settlement relay and spoken replies all read those stored ids instead of scanning step rows.
+
+**Slim history and steps on demand.** `GET /bots/:id/chat?view=slim` filters by unsealed columns (`shownIds`) before calling `message.findMany`, so step text and tool results are never read or decrypted to build a page, and `limit` counts shown items. Each request on the page carries one `RequestReceipt` built from `AgentTurn` columns alone. Measured on a seeded 20-request thread (300 working steps + 300 × 2 KB tool results + 20 replies + 20 triggers, `limit=150`):
+- `full` view: **424,146 bytes**, **302 rows read/decrypted**, 283 wire messages covering 9 of 20 requests (`truncated: true`).
+- `slim` view: **21,550 bytes** (94.9% smaller), **40 rows read/decrypted** (86.8% fewer), 40 wire messages covering all 20 requests (`receipts: 20`, `truncated: false`).
+
+Opening a folded receipt calls `GET /bots/:id/chat/steps?threadId&triggerId` (`@OwnedResource('bot')`), which cuts tool results over `STEP_PREVIEW_CHARS` (4,000) and offers "Show all" via `GET /bots/:id/chat/tool-result?threadId&messageId`. Turning on "Show thinking and actions" switches the client to `view=full` and starts receipts open, while still keeping step text as quiet lines rather than bubbles.
+
+**Summary run when work stops without a reply.** When a request ends on a continuation cap (`disabled` or `exhausted`, not on Stop, stall, busy or provider failure), the orchestrator posts the limit notice and runs one tool-less closing turn (`closing: true`, `maxSteps: 1`, tools stripped by `buildStallCloseMiddleware`) on the bot's own model under the same trigger so the person receives a 1–3 line summary counted once across unread badges, Telegram and voice.
+
+**Desktop projection, live status, switching store and chat fixes.**
+- `uiMessage.ts` folds each request's hidden steps behind one `receipt:<triggerId>` row (`WorkReceiptPart`) and moves any incomplete `stopReason` note onto the receipt; `chatTranscript.ts` never merges a `continues` segment across different `display` roles; `transcriptReply.oracle.test.ts` holds the D-259 laws.
+- `WorkingIndicator` replaces its phase words with the live run's latest single-line step text (`line-clamp-1`) alongside elapsed time; the header `crewaid-working-pill` hides while `[data-working-indicator]` is in view via `IntersectionObserver`.
+- `ThreadStore` replaces `ThreadPreviewCache`: memory-only (no disk writes, cleared on disconnect, sign-out, account/server or credential change), bounded by 20 threads / 24 MB LRU with no TTL, never evicting on-screen, working, or draft-holding threads. It keeps shown wire messages, receipts, cursor, scroll offset, unsent composer draft and the per-thread projection cache; `ChatThread` seeds immediately and `ChatTranscript.load` merges by id so unchanged messages stay `===`. Cached content never enables approvals or queued sends until the live hydrate resolves.
+- `BotThread.lastReadAt` places a "New messages" divider above the first unread `'reply'`/`'ask'` and opens the chat there before falling back to the remembered scroll offset or bottom. `JumpToLatestButton` moves to `end-4 bottom-4` and shows how many replies arrived while scrolled up.

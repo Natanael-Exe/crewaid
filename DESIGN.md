@@ -157,7 +157,12 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   working mascots show motion for thinking or acting.
 - A working bot shows a shimmer across muted text (`.crewaid-shimmer`, `TextShimmer`), not a
   spinner. In the transcript that text sits in a typing bubble (`.crewaid-typing-bubble`) on the
-  bot-message surface, beside the bot's mascot, where the reply will appear.
+  bot-message surface, beside the bot's mascot, where the reply will appear. While the bot writes
+  step lines, the typing bubble shows the latest single step line (`line-clamp-1`) beside the
+  elapsed time (`· 1h 12m`), falling back to phase words before the first text arrives. The header
+  working pill (`.crewaid-working-pill`) appears only while the typing bubble is scrolled out of
+  view. When the run finishes with a reply, the typing bubble unmounts and the reply settles in
+  once via `crewaid-message-in`.
 - New transcript rows enter once, never on history load: a reply settles in from its bottom-left
   corner (`crewaid-message-in`, fade + 8px rise); a sent message rises out of the composer from its
   bottom-right corner (`crewaid-send-in`, `--motion-send`).
@@ -178,6 +183,18 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   so the person keeps their place.
 - Focus rings use `--focus` (2px). It follows the bot's accent inside bot context.
 - Scrollbars are thin with a thumb at 3:1 contrast over glass.
+- Finished request work folds behind one quiet disclosure row (`WorkReceipt`, using
+  `ChatToolGroup`) above the reply: `Worked for 2h 4m`, with `· N failed` when any tool call failed.
+  Opening it renders step lines in quiet muted `text-caption` prose (never bubbles, never offering
+  Copy or message actions) interleaved with tool rows and an inline "Show all" fetch for truncated
+  tool outputs. With "Show thinking and actions" on, receipts start open and live work lists its
+  steps in place; with it off, the typing bubble is the sole live row until the run finishes.
+- When opening a conversation with unread replies, a subtle `New messages` separator
+  (`UnreadDivider`, `bg-accent-soft` / `text-accent-soft-foreground`) sits above the first unread
+  reply and opens the viewport there before falling back to the remembered scroll offset or bottom.
+- The jump-to-latest control (`JumpToLatestButton`) floats at the end edge of the transcript pane
+  (`end-4 bottom-4`, logical RTL-safe) so it never covers centered message text, expanding into a
+  compact pill (`{count} new`) when replies arrive while scrolled up.
 
 ## Code
 
