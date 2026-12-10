@@ -42,6 +42,12 @@ export type CrewaidChatOptions = {
    * see the bot's work. Slim when absent.
    */
   readonly view?: 'slim' | 'full';
+  /** Cached thread copy painted immediately while the live hydrate runs. */
+  readonly seed?: {
+    readonly messages: readonly Message[];
+    readonly receipts?: readonly RequestReceipt[];
+    readonly cursor?: string | undefined;
+  };
 };
 
 class AdmissionError extends Error {}
@@ -137,6 +143,8 @@ export type ChatSnapshot = {
   readonly retrying: boolean;
   readonly canRetry: boolean;
   readonly hasOlderMessages: boolean;
+  /** Older-history pagination cursor, stored alongside cached messages (D-259). */
+  readonly cursor: string | undefined;
   /** Latest live progress event per active `code_task` call id. */
   readonly codingProgress: ReadonlyMap<string, CodingTaskProgress>;
   /** Latest live step checklist emitted by `update_plan` during the active turn. */
@@ -205,7 +213,32 @@ export class CrewaidChat {
   private unsubscribeRuns: (() => void) | undefined;
 
   constructor(private readonly options: CrewaidChatOptions) {
+    if (options.seed !== undefined) {
+      this.seedInternal(options.seed.messages, options.seed.receipts, options.seed.cursor);
+    }
     this.snapshot = this.capture();
+  }
+  /** Populate the transcript from memory before the live hydrate lands (D-259). */
+  readonly seed = (
+    messages: readonly Message[],
+    receipts?: readonly RequestReceipt[],
+    cursor?: string,
+  ): void => {
+    this.seedInternal(messages, receipts, cursor);
+    this.changed(true);
+  };
+  private seedInternal(
+    messages: readonly Message[],
+    receipts?: readonly RequestReceipt[],
+    cursor?: string,
+  ): void {
+    this.transcript.seed(messages);
+    if (receipts !== undefined) {
+      this.receiptsByTrigger.clear();
+      for (const receipt of receipts) this.receiptsByTrigger.set(receipt.triggerId, receipt);
+      this.receipts = [...this.receiptsByTrigger.values()];
+    }
+    if (cursor !== undefined) this.cursor = cursor;
   }
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -264,6 +297,7 @@ export class CrewaidChat {
           this.lastFailedResume !== null ||
           !NON_RETRYABLE_ERRORS.has(this.error.code)),
       hasOlderMessages: this.cursor !== undefined,
+      cursor: this.cursor,
       codingProgress:
         this.codingProgressByCall.size === 0
           ? EMPTY_CODING_PROGRESS
@@ -394,7 +428,7 @@ export class CrewaidChat {
         ? messages.filter((message) => {
             const metadata: unknown = message.metadata;
             const run = object(object(object(metadata)?.['tanstack'])?.['run']);
-            return run?.['id'] !== active;
+            return run?.['id'] !== active && crewaidMetadataIn(message).runId !== active;
           })
         : messages,
     );
@@ -404,8 +438,8 @@ export class CrewaidChat {
         : [],
       hydration.interrupts?.runId,
     );
-    this.changed(true);
     if (active !== undefined && !paused) this.enqueue(active);
+    this.changed(true);
   }
   /** The questions this thread waits on, and the run that asked them. */
   private park(interrupts: readonly unknown[], runId?: string): void {

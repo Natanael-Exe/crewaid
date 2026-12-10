@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Bot } from '@crewaid/shared';
-import { resolveFocusMessageId } from '../src/renderer/components/transcript/useTranscriptScroll';
+import {
+  resolveFocusMessageId,
+  resolveInitialScroll,
+} from '../src/renderer/components/transcript/useTranscriptScroll';
 import { JumpToLatestButton, Transcript } from '../src/renderer/components/Transcript';
 import {
   distanceFromBottom,
@@ -204,5 +207,20 @@ describe('a reply taller than the view is read from its first line', () => {
       top: 0,
       holds: true,
     });
+  });
+});
+
+describe('D-259 — restoring scroll position on bot switch', () => {
+  it('scroll position is restored when remembered, else the chat opens at the bottom', () => {
+    expect(resolveInitialScroll({ savedScrollTop: 420 })).toEqual({
+      kind: 'offset',
+      scrollTop: 420,
+    });
+    expect(resolveInitialScroll({ savedScrollTop: 0 })).toEqual({
+      kind: 'offset',
+      scrollTop: 0,
+    });
+    expect(resolveInitialScroll({ savedScrollTop: null })).toEqual({ kind: 'bottom' });
+    expect(resolveInitialScroll({})).toEqual({ kind: 'bottom' });
   });
 });

@@ -22,9 +22,8 @@ import { findExchangeMessageId } from '../state/transcriptRows';
 import { useShowBotWork } from '../state/transcriptPrefs';
 import type { ExchangeFocus } from '../state/useShellNavigation';
 import type { TranscriptMessage } from '../state/viewTypes';
-import { createTranscriptProjection } from './uiMessage';
-import type { ThreadPreviewCache } from './threadPreviewCache';
-import { crewaidChat, createRunAnnouncements } from './crewaidChat';
+import { threadStoreScope, type ThreadStore } from './threadStore';
+import { crewaidChat, createRunAnnouncements, type CrewaidChat } from './crewaidChat';
 import type { ChatEndpoint } from './chatEndpoint';
 import { fetchRequestSteps, fetchToolResult } from '../api/chatSteps';
 import type { PartRenderContext } from '../components/PartRenderer';
@@ -98,13 +97,21 @@ export type ChatThreadView = {
   readonly spokenReplyId: string | null;
   /** On-demand loaders for slim work receipts (D-259). */
   readonly receiptSteps: NonNullable<PartRenderContext['receiptSteps']>;
+  /** Unsent composer draft restored from the in-memory store (D-259). */
+  readonly initialDraft: string;
+  readonly onDraftChange: (draft: string) => void;
+  /** Remembered scroll offset from the in-memory store; null = bottom (D-259). */
+  readonly initialScrollTop: number | null;
+  readonly onScrollTopChange: (scrollTop: number | null) => void;
 };
 
 export type ChatThreadProps = {
   readonly botId: string;
   readonly thread: BotThread;
   readonly endpoint: ChatEndpoint;
-  readonly previewCache: ThreadPreviewCache;
+  readonly threadStore: ThreadStore;
+  /** Whether the shell already knows this bot is working before hydrate joins the run. */
+  readonly botWorking?: boolean;
   /** Subscribes to this bot's WebSocket frames, for the two the client is told about. */
   readonly onFrames: (botId: string, listener: (frame: ServerFrame) => void) => () => void;
   /** Ends the thread's run on the server. Closing a stream is not a cancel. */
@@ -174,7 +181,16 @@ function isToolApproval(interrupt: { readonly kind: string }): interrupt is Tool
 
 export function ChatThread(props: ChatThreadProps): ReactNode {
   const locale = useLocale();
-  const { botId, thread, endpoint, previewCache, onFrames, onCancel, children } = props;
+  const {
+    botId,
+    thread,
+    endpoint,
+    threadStore,
+    botWorking = false,
+    onFrames,
+    onCancel,
+    children,
+  } = props;
   const {
     focusMessageId,
     focusExchange,
@@ -189,8 +205,13 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   // Latest callback, read when the thread becomes ready rather than on every render.
   const onSendReady = useRef(props.onSendReady);
   onSendReady.current = props.onSendReady;
-  const [hydrated, setHydrated] = useState(false);
-  const [preview] = useState(() => previewCache.read(endpoint, thread.id));
+  const scope = useMemo(() => threadStoreScope(endpoint), [endpoint]);
+  const [initialSnapshot] = useState(() => threadStore.read(scope, thread.id));
+  const lastDraft = useRef(initialSnapshot?.draft ?? '');
+  const lastScrollTop = useRef<number | null>(initialSnapshot?.scrollTop ?? null);
+
+  // Pin while on screen so eviction never drops the thread the person is looking at.
+  useEffect(() => threadStore.pin(thread.id, 'onScreen'), [threadStore, thread.id]);
 
   // One per mounted thread, so the adapter and the frame reader agree about
   // which runs belong to it without either knowing the other.
@@ -199,17 +220,28 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   // anyone else gets what the chat shows, and a request's steps on demand.
   // Changing it opens the thread again, the way switching threads does.
   const view = useShowBotWork() ? 'full' : 'slim';
-  const connection = useMemo(
-    () =>
-      crewaidChat({
-        endpoint,
-        threadId: thread.id,
-        runs: announcements,
-        view,
-        onHydrated: () => setHydrated(true),
-      }),
-    [endpoint, thread.id, announcements, view],
-  );
+  const [hydratedClient, setHydratedClient] = useState<CrewaidChat | null>(null);
+  const connection = useMemo(() => {
+    const cached = threadStore.read(scope, thread.id);
+    const client = crewaidChat({
+      endpoint,
+      threadId: thread.id,
+      runs: announcements,
+      view,
+      ...(cached === undefined
+        ? {}
+        : {
+            seed: {
+              messages: cached.messages,
+              receipts: cached.receipts,
+              cursor: cached.cursor,
+            },
+          }),
+      onHydrated: () => setHydratedClient(client),
+    });
+    return client;
+  }, [endpoint, scope, thread.id, threadStore, announcements, view]);
+  const hydrated = hydratedClient === connection;
 
   const chat = useAguiChat(connection);
   const { removeMessages, appendStored, sendMessage, retry: retryChat, stop: stopChat } = chat;
@@ -439,10 +471,14 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     stopChat();
   }, [onCancel, stopChat]);
 
-  const project = useMemo(() => createTranscriptProjection(botId), [botId]);
+  const project = useMemo(
+    () => threadStore.projection(thread.id, botId),
+    [threadStore, thread.id, botId],
+  );
+  const projectingLive = chat.sessionGenerating || chat.isLoading || (!hydrated && botWorking);
   const messages = useMemo(
     () =>
-      project(chat.messages, chat.sessionGenerating || chat.isLoading, approvals, {
+      project(chat.messages, projectingLive, hydrated ? approvals : NO_PENDING_APPROVALS, {
         streamingTrigger: chat.streamingTrigger,
         liveRunId: chat.activeRunId ?? undefined,
         runStatuses: chat.runStatuses,
@@ -451,8 +487,8 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     [
       chat.messages,
       project,
-      chat.sessionGenerating,
-      chat.isLoading,
+      projectingLive,
+      hydrated,
       approvals,
       chat.streamingTrigger,
       chat.activeRunId,
@@ -461,20 +497,43 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
       locale,
     ],
   );
+  // Save shown wire messages even while the bot works so switching away and
+  // back paints immediately from memory before the live hydrate merges in.
   useEffect(() => {
-    if (!hydrated || chat.sessionGenerating || chat.isLoading || chat.error !== undefined) return;
-    previewCache.write(endpoint, thread.id, botId, messages);
+    if (!hydrated || chat.error !== undefined) return;
+    threadStore.write(scope, thread.id, {
+      messages: chat.messages,
+      receipts: chat.receipts,
+      cursor: chat.cursor,
+    });
   }, [
     hydrated,
-    chat.sessionGenerating,
-    chat.isLoading,
     chat.error,
-    previewCache,
-    endpoint,
+    threadStore,
+    scope,
     thread.id,
-    botId,
-    messages,
+    chat.messages,
+    chat.receipts,
+    chat.cursor,
   ]);
+
+  const onDraftChange = useCallback(
+    (draft: string) => {
+      if (draft === lastDraft.current) return;
+      lastDraft.current = draft;
+      threadStore.write(scope, thread.id, { draft });
+    },
+    [threadStore, scope, thread.id],
+  );
+
+  const onScrollTopChange = useCallback(
+    (scrollTop: number | null) => {
+      if (scrollTop === lastScrollTop.current) return;
+      lastScrollTop.current = scrollTop;
+      threadStore.write(scope, thread.id, { scrollTop });
+    },
+    [threadStore, scope, thread.id],
+  );
 
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderHistoryError, setOlderHistoryError] = useState<string | null>(null);
@@ -623,9 +682,9 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     startedAt: chat.startedAt,
     activeRunId: chat.activeRunId,
     resolvedFocusMessageId,
-    messages: hydrated || chat.messages.length > 0 ? messages : (preview ?? messages),
-    historyLoaded: hydrated || preview !== null,
-    // A preview may paint before hydration's callback enables paging. Do not
+    messages,
+    historyLoaded: hydrated || initialSnapshot !== undefined,
+    // A cached copy may paint before hydration enables paging. Do not
     // let its viewport spend the one automatic fill on a disabled request.
     hasOlderMessages: hydrated && chat.hasOlderMessages,
     loadingOlder,
@@ -635,7 +694,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     error,
     retrying: chat.retrying,
     ...(chat.canRetry ? { retry } : {}),
-    approvals,
+    approvals: hydrated ? approvals : NO_PENDING_APPROVALS,
     codingProgress: chat.codingProgress,
     turnPlan: chat.turnPlan,
     respondToApproval,
@@ -645,5 +704,9 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     appendStoredRow,
     spokenReplyId,
     receiptSteps,
+    initialDraft: initialSnapshot?.draft ?? '',
+    onDraftChange,
+    initialScrollTop: initialSnapshot?.scrollTop ?? null,
+    onScrollTopChange,
   });
 }

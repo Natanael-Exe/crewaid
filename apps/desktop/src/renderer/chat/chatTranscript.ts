@@ -118,13 +118,46 @@ export class ChatTranscript {
     return this.processor.getMessages().some((message) => message.id === id);
   }
 
-  /** Replace everything with stored history. */
+  /**
+   * Reconcile stored history by message id so unchanged messages keep their
+   * exact `UIMessage` and wire `Message` object identity across seed → hydrate
+   * (D-259 switching cache).
+   */
   load(rows: readonly Message[]): void {
     this.unplaced = [];
+    const priorMessages = this.processor.getMessages();
+    const priorById = new Map(priorMessages.map((message) => [message.id, message]));
+    const priorRowsById = new Map<string, Message[]>();
+    for (const message of priorMessages) {
+      const known = this.converted.get(message);
+      if (known !== undefined) priorRowsById.set(message.id, known);
+    }
+    const priorStored = new Map(this.stored);
     this.stored.clear();
     this.remember(rows);
     this.processor.prepareAssistantMessage();
-    this.processor.setMessages(fromRows(rows));
+    const incoming = fromRows(rows);
+    const merged = incoming.map((next) => {
+      const previous = priorById.get(next.id);
+      if (previous === undefined) return next;
+      const prevRows = priorRowsById.get(next.id) ?? toRows(previous, priorStored);
+      const nextRows = toRows(next, this.stored);
+      if (
+        prevRows.length === nextRows.length &&
+        prevRows.every((row, index) => JSON.stringify(row) === JSON.stringify(nextRows[index]))
+      ) {
+        this.converted.set(previous, prevRows);
+        return previous;
+      }
+      this.converted.set(next, nextRows);
+      return next;
+    });
+    this.processor.setMessages(merged);
+  }
+
+  /** Seed cached messages before the live hydrate resolves. */
+  seed(rows: readonly Message[]): void {
+    this.load(rows);
   }
 
   prepend(rows: readonly Message[]): void {

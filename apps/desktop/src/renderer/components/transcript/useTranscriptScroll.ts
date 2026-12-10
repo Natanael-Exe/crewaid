@@ -31,6 +31,28 @@ export function resolveFocusMessageId(
   );
 }
 
+export type InitialScrollPlan =
+  | { readonly kind: 'message'; readonly messageId: string }
+  | { readonly kind: 'offset'; readonly scrollTop: number }
+  | { readonly kind: 'bottom' };
+
+/**
+ * Decides where a conversation opens: unread divider first (Task 14),
+ * remembered scroll offset second (Task 13), bottom otherwise.
+ */
+export function resolveInitialScroll(input: {
+  readonly unreadMessageId?: string | null | undefined;
+  readonly savedScrollTop?: number | null | undefined;
+}): InitialScrollPlan {
+  if (input.unreadMessageId != null) {
+    return { kind: 'message', messageId: input.unreadMessageId };
+  }
+  if (input.savedScrollTop !== null && input.savedScrollTop !== undefined) {
+    return { kind: 'offset', scrollTop: Math.max(0, input.savedScrollTop) };
+  }
+  return { kind: 'bottom' };
+}
+
 export interface UseTranscriptScrollOptions {
   botId: string;
   messages: readonly TranscriptMessage[];
@@ -45,6 +67,10 @@ export interface UseTranscriptScrollOptions {
   focusMessageId: string | null | undefined;
   onFocused: (() => void) | undefined;
   onReachTop: (() => void) | undefined;
+  /** Remembered scroll offset from ThreadStore; null = open at bottom. */
+  initialScrollTop?: number | null | undefined;
+  /** Called as the operator scrolls so switching bots remembers the offset. */
+  onScrollTopChange?: ((scrollTop: number | null) => void) | undefined;
 }
 
 export interface UseTranscriptScrollResult {
@@ -76,9 +102,13 @@ export function useTranscriptScroll({
   focusMessageId,
   onFocused,
   onReachTop,
+  initialScrollTop,
+  onScrollTopChange,
 }: UseTranscriptScrollOptions): UseTranscriptScrollResult {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const onScrollTopChangeRef = useRef(onScrollTopChange);
+  onScrollTopChangeRef.current = onScrollTopChange;
 
   const [distance, setDistance] = useState(0);
   // Kept in a ref rather than state so layout-effect pins never lag behind a re-render.
@@ -153,16 +183,20 @@ export function useTranscriptScroll({
     }
   }, [setFollowing]);
 
-  const jumpToBottom = useCallback((behavior: ScrollBehavior) => {
-    const el = scrollRef.current;
-    if (el === null) return;
-    setFollowing(true);
-    readingAnchor.current = null;
-    if (behavior === 'smooth') jumping.current = true;
-    el.scrollTo({ top: el.scrollHeight, behavior });
-    lastScrollTop.current = el.scrollTop;
-    setDistance(0);
-  }, [setFollowing]);
+  const jumpToBottom = useCallback(
+    (behavior: ScrollBehavior) => {
+      const el = scrollRef.current;
+      if (el === null) return;
+      setFollowing(true);
+      readingAnchor.current = null;
+      if (behavior === 'smooth') jumping.current = true;
+      el.scrollTo({ top: el.scrollHeight, behavior });
+      lastScrollTop.current = el.scrollTop;
+      setDistance(0);
+      onScrollTopChangeRef.current?.(null);
+    },
+    [setFollowing],
+  );
 
   // Runs before the pin below so a reply that lands in one piece is anchored
   // in the same commit, instead of being pinned to its end and pulled back.
@@ -321,17 +355,39 @@ export function useTranscriptScroll({
     return () => observer.disconnect();
   }, [pinToBottom]);
 
-  // Land on the newest message whenever switching bots; re-land until history arrives.
+  // Land on the remembered position or the newest message whenever switching
+  // bots; re-land until history arrives.
   const landedFor = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (landedFor.current === botId) return;
     const el = scrollRef.current;
     if (el === null) return;
+    const plan = resolveInitialScroll({ savedScrollTop: initialScrollTop });
+    if (plan.kind === 'offset') {
+      if (messages.length === 0) return;
+      setFollowing(false);
+      readingAnchor.current = null;
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTop = Math.min(plan.scrollTop, maxTop);
+      lastScrollTop.current = el.scrollTop;
+      setDistance(distanceFromBottom(el));
+      landedFor.current = botId;
+      return;
+    }
     setFollowing(true);
     readingAnchor.current = null;
     pinToBottom();
     if (messages.length > 0) landedFor.current = botId;
-  }, [botId, messages, pinToBottom, setFollowing]);
+  }, [botId, messages, initialScrollTop, pinToBottom, setFollowing]);
+
+  // Persist the final scroll position when unmounting (switching away).
+  useEffect(
+    () => () => {
+      if (landedFor.current !== botId) return;
+      onScrollTopChangeRef.current?.(following.current ? null : lastScrollTop.current);
+    },
+    [botId],
+  );
 
   const handleScroll = (event: { currentTarget: HTMLDivElement }) => {
     const el = event.currentTarget;
@@ -343,15 +399,17 @@ export function useTranscriptScroll({
     setDistance((previous) =>
       showsJumpButton(previous) === showsJumpButton(next) ? previous : next,
     );
-    setFollowing(
-      followsAfterScroll({
-        following: following.current,
-        distance: next,
-        scrollTop: el.scrollTop,
-        lastScrollTop: lastScrollTop.current,
-      }),
-    );
+    const nextFollowing = followsAfterScroll({
+      following: following.current,
+      distance: next,
+      scrollTop: el.scrollTop,
+      lastScrollTop: lastScrollTop.current,
+    });
+    setFollowing(nextFollowing);
     lastScrollTop.current = el.scrollTop;
+    if (landedFor.current === botId) {
+      onScrollTopChangeRef.current?.(nextFollowing ? null : el.scrollTop);
+    }
     // Update the anchor while loading because trackpad momentum continues mid-request.
     if (loadingOlder) rememberOlderAnchor();
     if (olderHistoryError === null && nearOlderHistory(el)) requestOlder();
@@ -363,6 +421,9 @@ export function useTranscriptScroll({
     const el = event.currentTarget;
     lastScrollTop.current = el.scrollTop;
     setDistance(distanceFromBottom(el));
+    if (landedFor.current === botId) {
+      onScrollTopChangeRef.current?.(following.current ? null : el.scrollTop);
+    }
   };
 
   return {

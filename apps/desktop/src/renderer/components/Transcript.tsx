@@ -74,6 +74,10 @@ export interface TranscriptProps {
   handoffActions?: HandoffActions | undefined;
   onLatestHandoffChange?: ((handoff: LatestHandoffSummary | null) => void) | undefined;
   composerPlaceholder?: string | undefined;
+  initialDraft?: string | undefined;
+  onDraftChange?: ((draft: string) => void) | undefined;
+  initialScrollTop?: number | null | undefined;
+  onScrollTopChange?: ((scrollTop: number | null) => void) | undefined;
   voice?: ComposerVoice | undefined;
   spokenReplyId?: string | null;
   /** Gates empty-state rendering so switching to a busy bot never flashes it before hydration. */
@@ -209,6 +213,10 @@ export function Transcript({
   handoffActions,
   onLatestHandoffChange,
   composerPlaceholder,
+  initialDraft,
+  onDraftChange,
+  initialScrollTop,
+  onScrollTopChange,
   pendingVoiceNotes,
   onRetryVoiceNote,
   onDiscardVoiceNote,
@@ -284,6 +292,8 @@ export function Transcript({
     focusMessageId,
     onFocused,
     onReachTop,
+    initialScrollTop,
+    onScrollTopChange,
   });
 
   const answeredHandoffs = useMemo(() => answeredHandoffMessageIds(messages), [messages]);
@@ -566,6 +576,8 @@ export function Transcript({
           <Composer
             seed={composerSeed}
             placeholder={composerPlaceholder}
+            initialDraft={initialDraft}
+            onDraftChange={onDraftChange}
             botId={bot.id}
             botModelId={bot.modelId}
             botApprovalMode={bot.approvalMode}

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { shouldSubmitOnEnter } from '../src/renderer/components/composer/autoGrow';
+import { Composer } from '../src/renderer/components/composer/Composer';
 import {
   botSwitched,
   canSend,
@@ -99,5 +102,24 @@ describe('composer state machine', () => {
     expect(s.mode).toBe('active');
     s = stop(s);
     expect(s).toEqual({ mode: 'idle', draft: '' });
+  });
+
+  it('the composer restores its draft from the store on mount (D-259)', () => {
+    const html = renderToStaticMarkup(
+      createElement(Composer, {
+        botId: 'clx1a2b3c4d5e6f7g8h9i0j1',
+        botModelId: 'default',
+        botName: 'Atlas',
+        streaming: false,
+        pending: [],
+        initialDraft: 'Keep working on the summary',
+        onSend: () => {},
+        onStop: () => {},
+        onFiles: () => {},
+        onRemovePending: () => {},
+        onRetryPending: () => {},
+      }),
+    );
+    expect(html).toContain('Keep working on the summary');
   });
 });

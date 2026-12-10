@@ -111,6 +111,8 @@ export function Composer({
   voice,
   seed,
   placeholder,
+  initialDraft,
+  onDraftChange,
 }: {
   botId: string;
   botModelId: string;
@@ -178,14 +180,22 @@ export function Composer({
     | undefined;
   /** Replaces "Message {bot}" where the moment calls for a warmer prompt. */
   placeholder?: string | undefined;
+  /** Unsent text restored from the in-memory thread store on bot switch (D-259). */
+  initialDraft?: string | undefined;
+  /** Called whenever the draft changes so switching bots keeps unsent text. */
+  onDraftChange?: ((draft: string) => void) | undefined;
 }) {
   const t = useT();
   // `streaming` comes from the bot's real status; the transitions are the
   // same ones the state machine has always had.
   const [state, setState] = useState<ComposerState>(() => ({
     mode: streaming ? 'active' : 'idle',
-    draft: '',
+    draft: initialDraft ?? '',
   }));
+
+  useEffect(() => {
+    onDraftChange?.(state.draft);
+  }, [state.draft, onDraftChange]);
 
   const [taRef] = useAutoGrow(state.draft);
 

@@ -1201,3 +1201,179 @@ describe('a reply written on after a tool call (D-259)', () => {
     expect(said).toEqual(['Done.']);
   });
 });
+
+describe('D-259 — switching cache seed and hydrate merge', () => {
+  it('seed then hydrate merges by id without replacing unchanged messages', async () => {
+    const meta = (author: string, display?: string) => ({
+      tanstack: { createdAt: '2026-12-08T10:00:00.000Z' },
+      crewaid: {
+        author,
+        fromBotId: author === 'BOT' ? 'bot' : null,
+        runId: author === 'BOT' ? 'run-1' : null,
+        triggerId: author === 'BOT' ? 'u1' : null,
+        sequence: 0,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+        ...(display === undefined ? {} : { display }),
+      },
+    });
+    const initial = [
+      { id: 'u1', role: 'user', content: 'Hello', metadata: meta('USER') },
+      { id: 'a1', role: 'assistant', content: 'Hi there!', metadata: meta('BOT', 'reply') },
+    ] as unknown as Message[];
+    const later = [
+      ...initial,
+      { id: 'u2', role: 'user', content: 'Another question', metadata: meta('USER') },
+    ] as unknown as Message[];
+
+    let resolveHydrate!: (res: Response) => void;
+    const fetchFn = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveHydrate = resolve;
+        }),
+    );
+    const chat = crewaidChat({
+      endpoint: endpoint,
+      threadId: 'thread',
+      runs: createRunAnnouncements(),
+      fetchFn,
+      seed: { messages: initial },
+    });
+    // Painted immediately from seed before hydrate resolves.
+    const seeded = chat.getSnapshot().messages;
+    expect(seeded.map((m) => m.id)).toEqual(['u1', 'a1']);
+
+    chat.start();
+    resolveHydrate(hydrate(later));
+    await until(() => chat.getSnapshot().messages.length === 3);
+
+    const merged = chat.getSnapshot().messages;
+    expect(merged.map((m) => m.id)).toEqual(['u1', 'a1', 'u2']);
+    // Unchanged messages keep exact object identity (`===`).
+    expect(merged[0]).toBe(seeded[0]);
+    expect(merged[1]).toBe(seeded[1]);
+    chat.dispose();
+  });
+
+  it('switching away mid-run and back paints the cached copy, then joins without a duplicate reply or a step bubble', async () => {
+    const userMeta = {
+      tanstack: { createdAt: '2026-12-08T10:00:00.000Z' },
+      crewaid: {
+        author: 'USER',
+        fromBotId: null,
+        runId: null,
+        sequence: 0,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+      },
+    };
+    const liveStepMeta = {
+      tanstack: { createdAt: '2026-12-08T10:00:01.000Z' },
+      crewaid: {
+        author: 'BOT',
+        fromBotId: 'bot',
+        runId: 'run-live',
+        triggerId: 'u1',
+        sequence: 1,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+      },
+    };
+    const cached = [
+      { id: 'u1', role: 'user', content: 'Keep applying', metadata: userMeta },
+      {
+        id: 'step-1',
+        role: 'assistant',
+        content: 'Opening the first form…',
+        toolCalls: [
+          { id: 'c1', type: 'function', function: { name: 'browser_click', arguments: '{}' } },
+        ],
+        metadata: liveStepMeta,
+      },
+    ] as unknown as Message[];
+    const streamEvents = [
+      { type: 'RUN_STARTED', runId: 'run-live', threadId: 'thread' },
+      { type: 'CUSTOM', name: 'crewaid.run.trigger', value: { triggerMessageId: 'u1' } },
+      { type: 'TEXT_MESSAGE_START', messageId: 'step-1', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'step-1', delta: 'Opening the first form…' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'step-1' },
+      {
+        type: 'TOOL_CALL_START',
+        toolCallId: 'c1',
+        toolCallName: 'browser_click',
+        parentMessageId: 'step-1',
+      },
+      { type: 'TOOL_CALL_ARGS', toolCallId: 'c1', delta: '{}' },
+      { type: 'TOOL_CALL_END', toolCallId: 'c1' },
+      { type: 'TOOL_CALL_RESULT', messageId: 'tr-1', toolCallId: 'c1', content: 'ok' },
+      { type: 'TEXT_MESSAGE_START', messageId: 'final-reply', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'final-reply', delta: 'Submitted 28 of 100.' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'final-reply' },
+      { type: 'RUN_FINISHED', runId: 'run-live', threadId: 'thread', outcome: { type: 'success' } },
+    ];
+    let hydrated = false;
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.searchParams.has('runId')) return sse(streamEvents);
+      return hydrate([cached[0]!], { activeRun: { runId: 'run-live' } });
+    });
+    const chat = crewaidChat({
+      endpoint: endpoint,
+      threadId: 'thread',
+      runs: createRunAnnouncements(),
+      fetchFn,
+      seed: { messages: cached },
+      onHydrated: () => {
+        hydrated = true;
+      },
+    });
+    // Cached copy paints immediately with zero step bubbles.
+    const beforeRows = toTranscript(chat.getSnapshot().messages, 'bot', true, {
+      liveRunId: 'run-live',
+    });
+    const botBubblesBefore = beforeRows.filter(
+      (row) => row.author === 'BOT' && row.parts.some((p) => p.type === 'text'),
+    );
+    expect(botBubblesBefore).toHaveLength(0);
+
+    chat.start();
+    await until(
+      () =>
+        hydrated &&
+        !chat.getSnapshot().sessionGenerating &&
+        chat.getSnapshot().runStatuses.has('run-live'),
+    );
+
+    const snap = chat.getSnapshot();
+    const afterRows = toTranscript(snap.messages, 'bot', snap.sessionGenerating, {
+      streamingTrigger: snap.streamingTrigger,
+      liveRunId: snap.activeRunId ?? undefined,
+      runStatuses: snap.runStatuses,
+      receipts: snap.receipts,
+    });
+    const botBubbles = afterRows
+      .filter((row) => row.author === 'BOT')
+      .flatMap((row) =>
+        row.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text),
+      );
+    expect(botBubbles).toEqual(['Submitted 28 of 100.']);
+    expect(afterRows.some((row) => row.id === 'receipt:u1')).toBe(true);
+    chat.dispose();
+  });
+});
