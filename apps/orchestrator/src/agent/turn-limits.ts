@@ -201,27 +201,28 @@ export type ContinuationRefusal =
   /** Another run held the conversation when the continuation tried to start. */
   | { readonly kind: 'busy' };
 
-/** What the PERSON reads when work stopped at a ceiling: why, and what to do. */
+/**
+ * What the PERSON reads when work stopped at a ceiling. Plain words only:
+ * the person reading the chat is not the one editing the server's settings,
+ * so the setting behind a refusal goes to the logs, not here.
+ */
 export function turnLimitCopy(_stop: TurnLimitStop, why: ContinuationRefusal): string {
   const tail = ' Anything it finished is above — send a message to carry on from there.';
   switch (why.kind) {
     case 'disabled':
       return (
-        'The bot stopped before finishing because this server is set not to carry on by ' +
-        'itself (AGENT_MAX_CONTINUATIONS=0). Remove that setting to let it keep going.' +
-        tail
+        'The bot stopped before finishing because it is set not to keep going on its own.' + tail
       );
     case 'exhausted':
       return (
-        `The bot stopped before finishing because it already carried on ${fmtCount(why.continuations)} ` +
-        `${why.continuations === 1 ? 'time' : 'times'} for this message, the most this server allows ` +
-        '(AGENT_MAX_CONTINUATIONS). Remove that setting to let it keep going.' +
+        'The bot stopped before finishing because it reached the most times it may keep going ' +
+        'on its own for one message.' +
         tail
       );
     case 'busy':
       return (
-        'The bot stopped before finishing because another run started in this conversation ' +
-        'before it could carry on.' +
+        'The bot stopped before finishing because another task started in this conversation ' +
+        'before it could keep going.' +
         tail
       );
   }

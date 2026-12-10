@@ -163,21 +163,20 @@ describe('M5-BE-11 the limit decision', () => {
     ).toBe('tokens');
   });
 
-  it('says why the work stopped, since a ceiling alone never ends it', () => {
+  it('says why the work stopped in plain words, without server settings', () => {
     const stop = { kind: 'steps', limit: 25, observed: 25 } as const;
-    const disabled = turnLimitCopy(stop, { kind: 'disabled' });
-    expect(disabled).toContain('AGENT_MAX_CONTINUATIONS=0');
-    expect(disabled).toContain('send a message to carry on');
-
-    const exhausted = turnLimitCopy(stop, { kind: 'exhausted', continuations: 3 });
-    expect(exhausted).toContain('carried on 3 times');
-    expect(exhausted).toContain('AGENT_MAX_CONTINUATIONS');
-    expect(turnLimitCopy(stop, { kind: 'exhausted', continuations: 1 })).toContain('1 time ');
-
-    const busy = turnLimitCopy(stop, { kind: 'busy' });
-    expect(busy).toContain('another run started');
-    // The turn's own ceiling is not the reason, so it is not named to the person.
-    for (const copy of [disabled, exhausted, busy]) expect(copy).not.toContain('AGENT_MAX_STEPS');
+    const copies = [
+      turnLimitCopy(stop, { kind: 'disabled' }),
+      turnLimitCopy(stop, { kind: 'exhausted', continuations: 3 }),
+      turnLimitCopy(stop, { kind: 'busy' }),
+    ];
+    expect(copies[0]).toContain('set not to keep going on its own');
+    expect(copies[1]).toContain('most times it may keep going');
+    expect(copies[2]).toContain('another task started');
+    for (const copy of copies) {
+      expect(copy).toContain('send a message to carry on');
+      expect(copy).not.toMatch(/AGENT_|\d/);
+    }
   });
 
   it('keeps the key, and the exclusion, in the sentence the MODEL reads', () => {

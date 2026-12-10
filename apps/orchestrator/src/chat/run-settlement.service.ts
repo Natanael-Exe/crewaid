@@ -463,6 +463,10 @@ export class RunSettlementService {
   ): Promise<boolean> {
     if (signal?.aborted) return false;
     if (this.maxContinuations === 0) {
+      logger.info('turn.continuation.disabled', {
+        limit: stop.kind,
+        setting: 'AGENT_MAX_CONTINUATIONS=0',
+      });
       await this.announceLimit(bot.id, stop, { kind: 'disabled' }, logger);
       return false;
     }
