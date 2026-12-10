@@ -68,6 +68,17 @@ import {
 
 const CUID = 'clx1a2b3c4d5e6f7g8h9i0j1';
 const CUID_2 = 'clx9z8y7x6w5v4u3t2s1r0q9';
+it('D-259: an older orchestrator answers without receipts, which reads as none', () => {
+  const parsed = ChatHydrationSchema.parse({ messages: [], activeRun: null, interrupts: null });
+  expect(parsed.receipts).toEqual([]);
+});
+it('D-259: a thread from an older orchestrator has no lastReadAt', () => {
+  expect(shared.BotThreadSchema.parse({ id: CUID, preview: null }).lastReadAt).toBeNull();
+  expect(
+    shared.BotThreadSchema.parse({ id: CUID, preview: null, lastReadAt: '2026-12-10T08:00:00.000Z' })
+      .lastReadAt,
+  ).toEqual(new Date('2026-12-10T08:00:00.000Z'));
+});
 it('rejects an invalid admitted clock in chat hydration', () => {
   expect(
     ChatHydrationSchema.safeParse({
@@ -2490,7 +2501,10 @@ const pairs: Record<string, Pair> = {
   ChatHydrateQuerySchema: {
     schema: ChatHydrateQuerySchema,
     valid: { threadId: 'thread_1', limit: '50' },
+    // D-259: the desktop asks for only what the chat shows.
+    validEach: [{ threadId: 'thread_1', view: 'slim' }, { threadId: 'thread_1', view: 'full' }],
     invalid: { threadId: 'thread_1', limit: '501' },
+    invalidEach: [{ threadId: 'thread_1', view: 'brief' }],
   },
   ChatHydrationSchema: {
     schema: ChatHydrationSchema,
@@ -2511,6 +2525,67 @@ const pairs: Record<string, Pair> = {
     schema: ChatQuerySchema,
     valid: { runId: 'run_1' },
     invalid: { runId: 'run_1', threadId: 'thread_1' },
+  },
+  MessageDisplaySchema: {
+    schema: shared.MessageDisplaySchema,
+    valid: 'reply',
+    validEach: ['ask', 'output', 'step'],
+    invalid: 'thinking',
+  },
+  RequestReceiptSchema: {
+    schema: shared.RequestReceiptSchema,
+    valid: {
+      triggerId: 'clz1234567890abcdefghijkl',
+      runIds: ['run_1', 'run_2'],
+      startedAt: NOW,
+      endedAt: null,
+      workingMs: 7_440_000,
+      steps: 212,
+      failed: 2,
+    },
+    invalid: {
+      triggerId: 'clz1234567890abcdefghijkl',
+      runIds: [],
+      startedAt: NOW,
+      endedAt: null,
+      workingMs: 0,
+      steps: 0,
+      failed: 0,
+    },
+    invalidEach: [
+      {
+        triggerId: 'clz1234567890abcdefghijkl',
+        runIds: ['run_1'],
+        startedAt: NOW,
+        endedAt: NOW,
+        workingMs: 0,
+        steps: 0,
+        failed: -1,
+      },
+    ],
+  },
+  ChatStepsQuerySchema: {
+    schema: shared.ChatStepsQuerySchema,
+    valid: { threadId: 'thread_1', triggerId: 'clz1234567890abcdefghijkl' },
+    invalid: { threadId: 'thread_1', triggerId: 'clz1234567890abcdefghijkl', limit: '5' },
+    invalidEach: [{ threadId: 'thread_1' }],
+  },
+  ChatStepsResponseSchema: {
+    schema: shared.ChatStepsResponseSchema,
+    valid: { messages: [{ id: 'm1', role: 'assistant', content: 'Checking.' }], cut: [] },
+    validEach: [{ messages: [], cut: [{ messageId: 'm2', bytes: 20_000 }] }],
+    invalid: { messages: [], cut: [{ messageId: 'm2', bytes: -1 }] },
+  },
+  ChatToolResultQuerySchema: {
+    schema: shared.ChatToolResultQuerySchema,
+    valid: { threadId: 'thread_1', messageId: 'm2' },
+    invalid: { threadId: 'thread_1', messageId: '' },
+    invalidEach: [{ threadId: 'thread_1', messageId: 'm2', full: 'true' }],
+  },
+  ChatToolResultResponseSchema: {
+    schema: shared.ChatToolResultResponseSchema,
+    valid: { message: { id: 'm2', role: 'tool', content: 'page text' } },
+    invalid: { messages: [] },
   },
   TranscriptAttachmentSchema: {
     schema: shared.TranscriptAttachmentSchema,

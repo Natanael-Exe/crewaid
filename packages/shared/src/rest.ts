@@ -175,6 +175,12 @@ export const BotThreadSchema = z.object({
    * before this field answers without it, and that reads as "nothing yet".
    */
   preview: ThreadPreviewSchema.nullable().default(null),
+  /**
+   * When the person last read this thread (D-131), so a chat with unread
+   * replies opens at a "New messages" line rather than at the bottom (D-259).
+   * Null when it has never been read, and from an orchestrator before this field.
+   */
+  lastReadAt: z.coerce.date().nullable().default(null),
 });
 export type BotThread = z.infer<typeof BotThreadSchema>;
 
@@ -396,9 +402,34 @@ export const ChatHydrateQuerySchema = z
     threadId: z.string().min(1).max(128),
     limit: z.coerce.number().int().min(1).max(500).optional(),
     before: z.string().min(1).max(256).optional(),
+    /**
+     * D-259: `slim` sends only what the chat shows (the person's messages,
+     * replies, asks, output cards and notices); a request's steps load when
+     * its receipt is opened. Absent means `full`, so an older desktop keeps
+     * the history it was built for.
+     */
+    view: z.enum(['slim', 'full']).optional(),
   })
   .strict();
 export type ChatHydrateQuery = z.infer<typeof ChatHydrateQuerySchema>;
+
+/**
+ * D-259: one request's work, summarised from its runs for the receipt row
+ * ("Worked for 2h 04m · 2 failed"). Built from run columns only, never from
+ * message content. A request spans every run answering one trigger:
+ * continuations and approval resumes keep the trigger.
+ */
+export const RequestReceiptSchema = z.object({
+  triggerId: z.string().min(1).max(128),
+  runIds: z.array(z.string().min(1).max(128)).min(1),
+  startedAt: z.coerce.date(),
+  /** Null while one of its runs is still working. */
+  endedAt: z.coerce.date().nullable(),
+  workingMs: z.number().int().nonnegative(),
+  steps: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+});
+export type RequestReceipt = z.infer<typeof RequestReceiptSchema>;
 
 /** Application hydration envelope. The SDK owns the embedded AG-UI protocol shapes. */
 export const ChatHydrationSchema = z.object({
@@ -413,8 +444,43 @@ export const ChatHydrationSchema = z.object({
       z.object({ truncated: z.literal(true), cursor: z.string().min(1) }),
     ])
     .optional(),
+  /** Defaulted: an orchestrator from before D-259 sends none. */
+  receipts: z.array(RequestReceiptSchema).default([]),
 });
 export type ChatHydration = z.infer<typeof ChatHydrationSchema>;
+
+/** Tool results longer than this are sent cut in a steps response, with a "Show all" fetch. */
+export const STEP_PREVIEW_CHARS = 4000;
+
+/** `GET /bots/:id/chat/steps?threadId&triggerId` — one request's steps, when its receipt opens. */
+export const ChatStepsQuerySchema = z
+  .object({
+    threadId: z.string().min(1).max(128),
+    triggerId: z.string().min(1).max(128),
+  })
+  .strict();
+export type ChatStepsQuery = z.infer<typeof ChatStepsQuerySchema>;
+
+export const ChatStepsResponseSchema = z.object({
+  messages: z.array(JsonSchema),
+  /** Tool result rows sent cut to `STEP_PREVIEW_CHARS`, with their full size. */
+  cut: z.array(
+    z.object({ messageId: z.string().min(1), bytes: z.number().int().nonnegative() }),
+  ),
+});
+export type ChatStepsResponse = z.infer<typeof ChatStepsResponseSchema>;
+
+/** `GET /bots/:id/chat/tool-result?threadId&messageId` — one cut tool result, whole. */
+export const ChatToolResultQuerySchema = z
+  .object({
+    threadId: z.string().min(1).max(128),
+    messageId: z.string().min(1).max(128),
+  })
+  .strict();
+export type ChatToolResultQuery = z.infer<typeof ChatToolResultQuerySchema>;
+
+export const ChatToolResultResponseSchema = z.object({ message: JsonSchema });
+export type ChatToolResultResponse = z.infer<typeof ChatToolResultResponseSchema>;
 
 /**
  * `POST /bots/:id/chat` — the only `forwardedProps` this server accepts
@@ -470,6 +536,9 @@ export type TranscriptAttachment = z.infer<typeof TranscriptAttachmentSchema>;
  * client's metadata. This is the renderer's only source for a message's
  * author, so it is a wire shape and lives here rather than in either app.
  */
+/** D-259: how the chat shows a bot row; see `MessageDisplay` in `run-display.ts`. */
+export const MessageDisplaySchema = z.enum(['reply', 'ask', 'output', 'step']);
+
 export const CrewaidMessageMetadataSchema = z.object({
   author: MessageAuthorSchema,
   /** Set when author = BOT: this thread's own bot, or the teammate who sent it. */
@@ -491,6 +560,12 @@ export const CrewaidMessageMetadataSchema = z.object({
   hopCount: z.number().int().nonnegative(),
   startsTopic: z.boolean(),
   attachments: z.array(TranscriptAttachmentSchema),
+  /**
+   * D-259: set by the server on the thread's own bot rows of a decided run.
+   * Absent while a run works, and for runs closed before the rule existed:
+   * the desktop then applies the same rule itself.
+   */
+  display: MessageDisplaySchema.optional(),
 });
 export type CrewaidMessageMetadata = z.infer<typeof CrewaidMessageMetadataSchema>;
 
@@ -1738,6 +1813,8 @@ export const API_ROUTES = {
     remove: 'DELETE /bots/:id',
     duplicate: 'POST /bots/:id/duplicate',
     chat: 'GET /bots/:id/chat',
+    chatSteps: 'GET /bots/:id/chat/steps',
+    chatToolResult: 'GET /bots/:id/chat/tool-result',
     clearMessages: 'DELETE /bots/:id/messages',
     deleteMessage: 'DELETE /bots/:id/messages/:messageId',
     startTopic: 'POST /bots/:id/topics',
