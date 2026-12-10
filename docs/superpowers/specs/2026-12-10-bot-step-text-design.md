@@ -1,4 +1,4 @@
-# Bot Step Text Stays Out of the Chat — Design
+# Bot Step Text Stays Out of the Chat, Faster Switching, and Chat Fixes — Design
 
 ## Intent & Why
 
@@ -158,6 +158,11 @@ With A1 almost none of that is shown, so it stops being sent.
 - **Sidebar, unread and Telegram read the stored reply id** on the run, so none of them has to
   read step rows or filter sealed content.
 
+**Rows vs steps.** A reply that writes on after a tool call is stored as several rows linked by
+`metadata.tanstack.continues`, and `chatTranscript.ts` `toRows` merges such rows into one on the
+client. The rule works on stored rows (one per step), and the client must never merge a step
+row into the reply row, or step text would reappear inside the reply.
+
 ## A Request That Ends Without a Reply
 
 When a request stops for good without a reply (continuations refused or used up, see
@@ -165,6 +170,49 @@ When a request stops for good without a reply (continuations refused or used up,
 disabled, for a 1–3 line summary: what got done and what is left. It is stored as a normal BOT
 reply of that request. Not on Stop (the person stopped it themselves), and not when the provider
 failed (the retry would fail too). This follows OpenMausBot's room re-ask (`ROOM_SUMMARY_REASK`).
+
+## Switching Between Bots
+
+Today (`chat/threadPreviewCache.ts`, `App.tsx`, `chat/ChatThread.tsx`) the app keeps the last
+100 display rows of 8 chats in memory, forgets them after 60 seconds, never saves a chat while
+its bot works, and wipes a bot's copy whenever it starts a run or gets a message. Every switch
+remounts `ChatThread` (keyed by thread), which builds a new chat client, downloads the history
+again and drops the unsent message in the composer. Busy bots, the ones people check most, almost
+never show cached content.
+
+The new behaviour (Hermes and OpenMausBot keep each chat in memory; OpenClaw adds disk):
+
+- **One in-memory store per thread, owned above `ChatThread`**: the chat's raw messages (what
+  `ChatTranscript.rows()` holds, already only what is shown, thanks to the history change above),
+  its older-history cursor, its scroll position and its unsent composer text.
+- **No time limit, and saved while the bot works.** New activity marks the copy stale instead of
+  deleting it. Eviction is least-recently-opened by weight (about 20 chats or 24 MB, the
+  builder's call), and never evicts the chat on screen, a chat whose bot is working, or a chat
+  with unsent text.
+- **Paint first, then merge.** Opening a chat seeds the new client with the cached messages at
+  once, then the history fetch merges by message id (D-256: the engine already finds messages by
+  id). Unchanged messages keep their projected rows (`createTranscriptProjection` reuses rows by
+  signature, so its cache moves into the store too), so nothing flickers.
+- **Cached content cannot act.** Approval buttons and queued sends wait for the live hydrate, as
+  they do today (pending approvals arrive with the hydrate, not from the cache).
+- **Memory only.** No disk cache: it would write readable messages to disk, against at-rest
+  sealing. Cleared on sign-out, account or server change, and credential change (as today).
+- **Unsent text survives switching**, kept per bot in the same store (not persisted to disk).
+- **Scroll position is remembered per chat** and restored when it is opened, unless there are new
+  replies (next section).
+
+## Chat Fixes Folded In
+
+- **"New messages" line.** The bot list response carries the conversation's `lastReadAt` (it is
+  stored today, D-131, but not sent). When a chat with unread replies is opened, a "New messages"
+  line sits above the first reply newer than it, and the chat opens there instead of at the
+  bottom. With no unread replies it opens at the remembered position, else at the bottom. Only
+  replies count, matching the unread badge (A1).
+- **One live status.** The header's status pill and the typing bubble say the same thing. The
+  header pill shows only while the typing bubble is scrolled out of view.
+- **The jump-to-latest button stops covering text.** It moves to the right edge of the chat column
+  and shows how many replies arrived while the person was scrolled up.
+- **Copy copies the reply only**, never the folded steps behind it.
 
 ## Constraints
 
@@ -216,6 +264,7 @@ ignoring the "no play-by-play" instruction.
 - Approach A1.
 - Hidden steps are not downloaded until asked for (the person's proposal): less data from the
   database, over the network and in the client cache.
+- The switching cache and the chat fixes ship in the same PR.
 
 ## Builder's Calls (marked as such, change freely)
 - Keeping or dropping the header status pill.
@@ -225,6 +274,9 @@ ignoring the "no play-by-play" instruction.
 - Measuring the gain: record bytes and rows read per history page before and after on a long
   thread, and put the numbers in the decision entry.
 - Whether old runs are backfilled by a migration script or computed on read until touched.
+- Cache limits (count and bytes) and where the store lives (a module owned by `App.tsx` beside
+  the chat controller, replacing `ThreadPreviewCache`).
+- The jump button's exact placement and count style, within DESIGN.md.
 - Whether the summary request uses the bot's own model or the utility model (D-245); the bot's
   own model has the context, the utility model is cheaper.
 - Telegram for the live work: no live progress message there in this change.
