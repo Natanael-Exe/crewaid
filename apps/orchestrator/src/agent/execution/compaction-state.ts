@@ -115,3 +115,21 @@ export function resolveCoveredMessageId(
   const id = named.value.at(-1)?.id;
   return id !== undefined && id !== '' ? id : undefined;
 }
+
+/**
+ * Every persisted `Message.id` the covered canonical messages map to, named
+ * the way `saveThread` names them. The store picks the boundary among these by
+ * thread sequence, because the last message in memory is not always the
+ * latest row.
+ */
+export function resolveCoveredMessageIds(
+  messages: readonly ModelMessage[],
+  ctx: { readonly threadId: string; readonly runId: string | null },
+): string[] {
+  if (messages.length === 0) return [];
+  const named = assignTranscriptIds(messages, ctx);
+  if (!named.ok) return [];
+  return named.value.flatMap((message) =>
+    message.id === undefined || message.id === '' ? [] : [message.id],
+  );
+}

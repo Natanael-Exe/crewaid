@@ -51,6 +51,7 @@ export type TanStackExecutionPersistence = {
   /** Persist a new sealed compaction checkpoint atomically inside the run's closing boundary. */
   readonly saveCompactionState?: (input: {
     readonly throughMessageId: string;
+    readonly coveredMessageIds?: readonly string[];
     readonly compacted: readonly ModelMessage[];
   }) => Promise<void>;
   /**

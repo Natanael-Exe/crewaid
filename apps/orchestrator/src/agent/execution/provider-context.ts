@@ -11,6 +11,7 @@ import {
 import type { ExecutionRequest } from './execution-backend.port.js';
 import type { PrivacyVault } from './privacy-vault.js';
 import { EPHEMERAL_CACHE, sendsCacheBreakpoints } from './prompt-cache.js';
+import { dedupeToolHistory } from './tool-history-dedupe.js';
 
 /**
  * Provider envelopes change; the prompt text and memory-last prefix come from one builder.
@@ -219,8 +220,12 @@ export function providerContext(
             }
           : message,
       );
-      const rawProviderMessages =
-        head.length === 0 ? freshProviderMessages : [...head, ...freshProviderMessages];
+      // Folded after the head joins the tail: an overlap between the two, or
+      // a result stored twice, is a request every provider refuses, and the
+      // same refusal on every later turn.
+      const rawProviderMessages = dedupeToolHistory(
+        head.length === 0 ? freshProviderMessages : [...head, ...freshProviderMessages],
+      ).messages;
       return {
         providerMessages:
           vault === undefined ? rawProviderMessages : vault.redactMessages(rawProviderMessages),

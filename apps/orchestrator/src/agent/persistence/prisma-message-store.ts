@@ -105,7 +105,16 @@ type Store = MessageStore & {
   /** Persist a new sealed compaction checkpoint on `Conversation.compactionState`. */
   readonly saveCompactionState: (
     threadId: string,
-    input: { readonly throughMessageId: string; readonly compacted: readonly ModelMessage[] },
+    input: {
+      readonly throughMessageId: string;
+      /**
+       * Every message the checkpoint covers. The boundary is whichever of them
+       * sits latest in the thread, not the last one in memory: see
+       * `saveCompactionState`.
+       */
+      readonly coveredMessageIds?: readonly string[];
+      readonly compacted: readonly ModelMessage[];
+    },
   ) => Promise<void>;
 };
 
@@ -523,8 +532,19 @@ export function createPrismaMessageStore(
     if (input.compacted.length === 0) return;
     await transaction(async (tx) => {
       await lockOwnedThread(tx, threadId, scope);
+      // The in-memory order of a run is not the thread's sequence order. A
+      // tool result's row takes its place when the call starts, so a result
+      // an approval resume appends last can sit before its sibling's row in
+      // the thread. A boundary taken from the last message in memory would
+      // then leave the sibling both in the compacted head and in the tail
+      // loaded after it, and the provider would see its output twice.
+      const covered =
+        input.coveredMessageIds === undefined || input.coveredMessageIds.length === 0
+          ? input.throughMessageId
+          : { in: [...new Set([input.throughMessageId, ...input.coveredMessageIds])] };
       const boundary = await tx.message.findFirst({
-        where: { conversationId: threadId, id: input.throughMessageId },
+        where: { conversationId: threadId, id: covered },
+        orderBy: { sequence: 'desc' },
         select: { id: true, sequence: true },
       });
       if (boundary === null) return;
