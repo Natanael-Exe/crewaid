@@ -47,7 +47,7 @@ import { promptCacheTail } from './prompt-cache.js';
 import { createSessionSummarizer } from './session-summary.js';
 import { withModelCallRetry } from './model-call-retry.js';
 import { reasoningChatOptions } from '../../models/reasoning-policy.js';
-import { resolveCoveredMessageId } from './compaction-state.js';
+import { resolveCoveredMessageId, resolveCoveredMessageIds } from './compaction-state.js';
 import { providerCompaction } from './context-compaction.js';
 import { publicEventWriter } from './ag-ui-events.js';
 import { PrivacyVault, type StreamTokenRehydrator } from './privacy-vault.js';
@@ -282,6 +282,10 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         if (throughMessageId === undefined) return;
         await persistence.saveCompactionState({
           throughMessageId,
+          coveredMessageIds: resolveCoveredMessageIds(pendingCompactionCheckpoint.coveredMessages, {
+            threadId: request.threadId,
+            runId: request.runId,
+          }),
           compacted: resolveForStorage(pendingCompactionCheckpoint.compacted, vault),
         });
       },
