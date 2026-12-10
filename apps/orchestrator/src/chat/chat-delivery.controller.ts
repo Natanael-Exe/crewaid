@@ -108,6 +108,7 @@ export class ChatDeliveryController implements BeforeApplicationShutdown {
         botId,
         query.threadId,
         new Request(new URL(req.url ?? '/', 'http://orchestrator.internal')),
+        query.view ?? 'full',
       );
       res.statusCode = hydrated.status;
       hydrated.headers.forEach((value, name) => res.setHeader(name, value));

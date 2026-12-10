@@ -7,6 +7,7 @@ import {
   JsonSchema,
   projectPublicSpeech,
   type CrewaidMessageMetadata,
+  type MessageDisplay,
   type Json,
   type TranscriptAttachment,
 } from '@crewaid/shared';
@@ -544,13 +545,20 @@ export type OperatorRow = RunTrigger &
  * renderer reads, and it says `SYSTEM`, so the role never reaches a reader's
  * eye. A row with any other author still goes through the model's reader, so a
  * body that cannot be read is still a contract violation rather than a notice.
+ *
+ * `display` is the run's stored D-259 answer for this row, given only for the
+ * bot's own rows of a decided run; absent, the client decides.
  */
 export function fromTranscriptRowForOperator(
   row: OperatorRow,
   threadBotId: string,
   attachments: readonly TranscriptAttachment[],
+  display?: MessageDisplay,
 ): TranscriptResult<ModelMessage> {
-  const crewaid = crewaidMetadataOf(row, attachments);
+  const crewaid: CrewaidMessageMetadata = {
+    ...crewaidMetadataOf(row, attachments),
+    ...(display === undefined ? {} : { display }),
+  };
   if (row.author === 'SYSTEM') {
     return {
       ok: true,

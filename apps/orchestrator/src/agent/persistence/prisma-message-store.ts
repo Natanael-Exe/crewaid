@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isHiddenOperatorMessage } from '@crewaid/shared';
+import { isHiddenOperatorMessage, messageDisplay } from '@crewaid/shared';
 import { Prisma, type Message } from '@prisma/client';
 import { modelMessagesToUIMessages, type ModelMessage } from '@tanstack/ai';
 import { defineMessageStore, type MessagePage, type MessageStore } from '@tanstack/ai-persistence';
@@ -78,6 +78,16 @@ export type MessageStoreScope = {
    * the operator view exists on a store whose writes are refused.
    */
   readonly view?: 'model' | 'operator';
+  /**
+   * D-259: which rows an operator page carries. `full` (the default) is every
+   * row. `slim` is what the chat shows — the person's messages, notices,
+   * teammates' messages, and of the bot's own rows only a decided run's reply,
+   * asks and outputs — chosen from stored ids so a step's sealed text is never
+   * read to build the page. A run with no decision yet sends all its rows and
+   * the client classifies them; a running run sends none, because the client
+   * replays the live run from its event log.
+   */
+  readonly page?: 'full' | 'slim';
 };
 
 type Store = MessageStore & {
@@ -225,6 +235,37 @@ export function createPrismaMessageStore(
   };
 
   /**
+   * D-259: the ids of a slim page, newest first when paged. The selection reads
+   * only columns that are never sealed — author, run, the run's stored reply,
+   * ask and output ids — so building it decrypts nothing, and `limit` counts
+   * rows the chat shows rather than raw rows, which a long run would otherwise
+   * fill a page with.
+   */
+  const shownIds = async (
+    thread: { readonly id: string; readonly botId: string },
+    before: number | undefined,
+    limit: number | undefined,
+  ): Promise<string[]> => {
+    const rows = await prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT m.id FROM "Message" m
+      LEFT JOIN "AgentTurn" r ON r.id = m."runId"
+      WHERE m."conversationId" = ${thread.id}
+        ${before === undefined ? Prisma.empty : Prisma.sql`AND m.sequence < ${before}`}
+        AND (
+          m.author IN ('USER', 'SYSTEM')
+          OR m."runId" IS NULL
+          OR m."fromBotId" IS DISTINCT FROM ${thread.botId}
+          OR (r."displayRule" IS NULL AND r.status <> 'running')
+          OR m.id = r."replyMessageId"
+          OR m.id = ANY(r."askMessageIds")
+          OR m.id = ANY(r."outputMessageIds")
+        )
+      ORDER BY m.sequence ${limit === undefined ? Prisma.sql`ASC` : Prisma.sql`DESC`}
+      ${limit === undefined ? Prisma.empty : Prisma.sql`LIMIT ${limit}`}`;
+    return rows.map((row) => row.id);
+  };
+
+  /**
    * A hydrate: the conversation as the operator reads it. The notices
    * and `/new` dividers the model never sees are kept, and every message
    * carries the §3.4 product projection, attachments included. A second select
@@ -253,11 +294,15 @@ export function createPrismaMessageStore(
     // One extra UI row lets the library discard a partial oldest tool group.
     // Reservations and folded tool results may require another bounded batch.
     while (true) {
+      const where: Prisma.MessageWhereInput =
+        scope.page === 'slim'
+          ? { id: { in: await shownIds(thread, before, limit) }, conversationId: thread.id }
+          : {
+              conversationId: thread.id,
+              ...(before === undefined ? {} : { sequence: { lt: before } }),
+            };
       const rows = await prisma.message.findMany({
-        where: {
-          conversationId: thread.id,
-          ...(before === undefined ? {} : { sequence: { lt: before } }),
-        },
+        where,
         orderBy: { sequence: limit === undefined ? 'asc' : 'desc' },
         ...(limit === undefined ? {} : { take: limit }),
         select: {
@@ -275,7 +320,16 @@ export function createPrismaMessageStore(
           chainId: true,
           hopCount: true,
           startsTopic: true,
-          run: { select: { triggerMessageId: true } },
+          run: {
+            select: {
+              triggerMessageId: true,
+              displayRule: true,
+              replyMessageId: true,
+              askMessageIds: true,
+              outputMessageIds: true,
+              failedSteps: true,
+            },
+          },
           attachments: {
             select: {
               id: true,
@@ -293,7 +347,13 @@ export function createPrismaMessageStore(
       for (const { attachments, ...row } of limit === undefined ? rows : [...rows].reverse()) {
         if (reservationRole(row, thread.botId) !== undefined) continue;
         if (isHiddenOperatorMessage(row.author, row.content)) continue;
-        const read = fromTranscriptRowForOperator(row, thread.botId, attachments);
+        // Only the bot's own rows of a decided run say how the chat shows them;
+        // an undecided run's rows carry no answer and the client decides.
+        const display =
+          row.author === 'BOT' && row.fromBotId === thread.botId && row.run?.displayRule != null
+            ? messageDisplay(row.id, row.run)
+            : undefined;
+        const read = fromTranscriptRowForOperator(row, thread.botId, attachments, display);
         if (!read.ok) throw contract(read.violation, `message ${row.id}`);
         batch.push(read.value);
       }

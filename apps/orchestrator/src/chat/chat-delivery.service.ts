@@ -26,10 +26,16 @@ export class ChatDeliveryService {
   }
 
   /** A thread id that is not this bot's conversation is a 404 ( §3.1). */
-  async hydrate(userId: string, botId: string, threadId: string, request: Request) {
+  async hydrate(
+    userId: string,
+    botId: string,
+    threadId: string,
+    request: Request,
+    view: 'slim' | 'full' = 'full',
+  ) {
     const thread = await this.thread(userId, botId);
     if (thread.id !== threadId) throw new NotFoundException();
-    return hydrateOwnedChat(this.prisma, userId, thread.id, request);
+    return hydrateOwnedChat(this.prisma, { userId, botId, threadId: thread.id }, request, view);
   }
 
   async join(userId: string, botId: string, runId: string, offset: string) {

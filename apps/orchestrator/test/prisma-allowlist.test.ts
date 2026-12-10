@@ -7525,6 +7525,24 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     policy: 'scoped',
     ownershipToken: 'scope',
   },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/owned-chat-hydration.ts',
+    scope: 'requestReceipts',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
+    policy: 'scoped',
+    ownershipToken: 'scope.userId',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/owned-chat-hydration.ts',
+    scope: 'requestReceipts',
+    receiver: 'prisma',
+    model: 'message',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'scope.userId',
+  },
 ];
 
 const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
@@ -7799,6 +7817,16 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'D-166: reads only the conversation the scoped findFirst above just authorized for scope.userId.',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/prisma-message-store.ts',
+    scope: 'shownIds',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
+    policy: 'exempt',
+    reason:
+      "D-259: selects the slim page ids only inside the conversation loadForOperator's ownedThread just authorized for scope.userId; reads ids, never content.",
   },
   {
     file: 'apps/orchestrator/src/agent/persistence/prisma-message-store.ts',
