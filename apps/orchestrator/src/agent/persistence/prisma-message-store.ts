@@ -259,6 +259,13 @@ export function createPrismaMessageStore(
           OR m.id = r."replyMessageId"
           OR m.id = ANY(r."askMessageIds")
           OR m.id = ANY(r."outputMessageIds")
+          OR (
+            r.status IS DISTINCT FROM 'running'
+            AND (
+              EXISTS (SELECT 1 FROM "Attachment" a WHERE a."messageId" = m.id)
+              OR (m."stopReason" IS NOT NULL AND m."stopReason" NOT IN ('', 'stop', 'tool-calls'))
+            )
+          )
         )
       ORDER BY m.sequence ${limit === undefined ? Prisma.sql`ASC` : Prisma.sql`DESC`}
       ${limit === undefined ? Prisma.empty : Prisma.sql`LIMIT ${limit}`}`;

@@ -72,6 +72,7 @@ export async function recordRunDisplay(
       parts: true,
       content: true,
       createdAt: true,
+      _count: { select: { attachments: true } },
     },
   });
   const interrupts = await tx.runInterrupt.findMany({
@@ -134,7 +135,10 @@ export async function decideStaleRuns(
   return decided;
 }
 
-type StoredRow = Parameters<typeof fromTranscriptRow>[0] & { readonly content: string };
+type StoredRow = Parameters<typeof fromTranscriptRow>[0] & {
+  readonly content: string;
+  readonly _count: { readonly attachments: number };
+};
 
 /** One own-bot assistant row is one step; TOOL rows answer its calls. */
 function stepsOf(rows: readonly StoredRow[], asked: ReadonlySet<string>, botId: string): RunStep[] {
@@ -148,28 +152,32 @@ function stepsOf(rows: readonly StoredRow[], asked: ReadonlySet<string>, botId: 
   const names = new Map<string, string>();
   for (const { message } of assistants)
     for (const toolCall of message.toolCalls ?? []) names.set(toolCall.id, toolCall.function.name);
-  const results = new Map<string, { readonly id: string; readonly failed: boolean }>();
+  const results = new Map<
+    string,
+    { readonly id: string; readonly failed: boolean; readonly hasAttachment: boolean }
+  >();
   for (const { row, message } of read) {
     if (message.role !== 'tool' || message.toolCallId === undefined) continue;
     const name = names.get(message.toolCallId) ?? '';
     results.set(message.toolCallId, {
       id: row.id,
       failed: message.error !== undefined || toolResultFailed(name, row.content),
+      hasAttachment: row._count.attachments > 0,
     });
   }
   return assistants.map(({ row, message }) => ({
     id: row.id,
     hasText: projectPublicSpeech(row.content).trim() !== '',
-    toolCalls: (message.toolCalls ?? []).map(
-      (toolCall): RunToolCall => ({
-        id: toolCall.id,
-        name: toolCall.function.name,
-        input: parseArguments(toolCall.function.arguments),
-        resultMessageId: results.get(toolCall.id)?.id ?? null,
-        failed: results.get(toolCall.id)?.failed ?? false,
-        approvalRequested: asked.has(toolCall.id),
-      }),
-    ),
+    hasAttachment: row._count.attachments > 0,
+    toolCalls: (message.toolCalls ?? []).map((toolCall): RunToolCall => ({
+      id: toolCall.id,
+      name: toolCall.function.name,
+      input: parseArguments(toolCall.function.arguments),
+      resultMessageId: results.get(toolCall.id)?.id ?? null,
+      failed: results.get(toolCall.id)?.failed ?? false,
+      approvalRequested: asked.has(toolCall.id),
+      hasAttachment: results.get(toolCall.id)?.hasAttachment ?? false,
+    })),
   }));
 }
 

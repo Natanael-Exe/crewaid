@@ -34,6 +34,8 @@ export interface RunToolCall {
   /** The result errored or the approval was denied. */
   readonly failed: boolean;
   readonly approvalRequested: boolean;
+  /** The tool's result row holds an attachment the person keeps (D-215). */
+  readonly hasAttachment?: boolean;
 }
 
 /** One stored assistant row: the text a model step wrote and the calls it made. */
@@ -41,6 +43,8 @@ export interface RunStep {
   readonly id: string;
   readonly hasText: boolean;
   readonly toolCalls: readonly RunToolCall[];
+  /** This step row holds an attachment the person keeps (D-215). */
+  readonly hasAttachment?: boolean;
 }
 
 /**
@@ -66,11 +70,14 @@ export function decideRunDisplay(steps: readonly RunStep[], status: RunDisplaySt
   let failedSteps = 0;
   for (const step of steps) {
     const asking = step.toolCalls.filter(asksPerson);
-    const outputs = step.toolCalls.filter((call) => isOutputToolCall(call.name, call.failed));
+    const outputs = step.toolCalls.filter(
+      (call) => isOutputToolCall(call.name, call.failed) || call.hasAttachment === true,
+    );
     if (step.id !== replyMessageId) {
       if (asking.length > 0 && step.hasText) askMessageIds.push(step.id);
-      // An approval prompt is shown even when the step wrote nothing beside it.
-      else if (asking.length > 0 || outputs.length > 0) outputMessageIds.push(step.id);
+      // An approval prompt, card or attachment is shown even when the step is work.
+      else if (asking.length > 0 || outputs.length > 0 || step.hasAttachment === true)
+        outputMessageIds.push(step.id);
     }
     for (const call of step.toolCalls) {
       if (call.failed) failedSteps += 1;

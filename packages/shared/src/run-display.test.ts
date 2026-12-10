@@ -120,17 +120,38 @@ describe('D-259 — which bot text is the reply', () => {
     expect(d.outputMessageIds).toEqual(['a', 'r-preview_email']);
   });
 
+  it('a step or tool result carrying an attachment stays in outputMessageIds', () => {
+    const d = decideRunDisplay(
+      [
+        { ...step('a', true, call('browser_click')), hasAttachment: true },
+        step('b', true, call('attach_file', { hasAttachment: true })),
+        step('c', true),
+      ],
+      'completed',
+    );
+    expect(d.replyMessageId).toBe('c');
+    expect(d.outputMessageIds).toEqual(['a', 'b', 'r-attach_file']);
+  });
+
   it('failedSteps counts failed tool calls', () => {
     expect(
       decideRunDisplay(
-        [step('a', true, call('x', { failed: true }), call('y', { failed: true })), step('b', true)],
+        [
+          step('a', true, call('x', { failed: true }), call('y', { failed: true })),
+          step('b', true),
+        ],
         'completed',
       ).failedSteps,
     ).toBe(2);
   });
 
   it('messageDisplay maps ids to reply, ask, output and step', () => {
-    const d = { replyMessageId: 'r', askMessageIds: ['a'], outputMessageIds: ['o'], failedSteps: 0 };
+    const d = {
+      replyMessageId: 'r',
+      askMessageIds: ['a'],
+      outputMessageIds: ['o'],
+      failedSteps: 0,
+    };
     expect(['r', 'a', 'o', 's'].map((id) => messageDisplay(id, d))).toEqual([
       'reply',
       'ask',

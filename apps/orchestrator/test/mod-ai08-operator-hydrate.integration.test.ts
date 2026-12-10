@@ -693,5 +693,48 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-08 operator hydrate (real app, real db)',
       ).toBe('reply');
       expect(body.receipts).toHaveLength(1);
     });
+
+    it('slim history keeps step rows carrying attachments and incomplete stopReason notes', async () => {
+      const t = await thread();
+      const seeded = await request(t, (runId) => [
+        ...working(runId, 1),
+        ...working(runId, 2),
+        { id: `a3_${runId}`, role: 'assistant', content: 'Cut short.' },
+      ]);
+      // Step 1's tool result carries a file attachment; step 3 stopped early with 'interrupted'.
+      await prisma.attachment.create({
+        data: {
+          ownerId: owner.userId,
+          messageId: `t1_${seeded.runId}`,
+          filename: 'report.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 128,
+          storageKey: `test/${randomUUID()}.pdf`,
+        },
+      });
+      await prisma.message.update({
+        where: { id: `a3_${seeded.runId}` },
+        data: { stopReason: 'interrupted' },
+      });
+      await prisma.agentTurn.update({
+        where: { id: seeded.runId },
+        data: { status: 'aborted' },
+      });
+      const body = await slim(t.bot.id, t.threadId);
+      const ids = body.messages.map((message) => message.id);
+      // Step 1 and its tool result stay for the attachment; step 2 is hidden; step 3 stays for its stopReason.
+      expect(ids).toContain(seeded.trigger);
+      expect(ids).toContain(`a1_${seeded.runId}`);
+      expect(ids).toContain(`t1_${seeded.runId}`);
+      expect(ids).not.toContain(`a2_${seeded.runId}`);
+      expect(ids).not.toContain(`t2_${seeded.runId}`);
+      expect(ids).toContain(`a3_${seeded.runId}`);
+      expect(
+        crewaidOf(body.messages.find((message) => message.id === `a1_${seeded.runId}`)).display,
+      ).toBe('output');
+      expect(
+        crewaidOf(body.messages.find((message) => message.id === `a3_${seeded.runId}`)).stopReason,
+      ).toBe('interrupted');
+    });
   });
 });
