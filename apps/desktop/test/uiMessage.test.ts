@@ -587,4 +587,83 @@ describe('step text stays out of the bubbles', () => {
     const rows = toTranscript([you, step('a1', 'Hi!')], SELF, false);
     expect(rows.map((row) => row.id)).toEqual(['you', 'a1']);
   });
+
+  it('keeps consecutive non-run bot rows (welcome lines and standalone voice replies) visible', () => {
+    const rows = toTranscript(
+      [
+        message({
+          id: 'w1',
+          content: 'Hi E2E, I’m Crewaid.',
+          metadata: metadata({ runId: null }),
+        }),
+        message({
+          id: 'w2',
+          content: 'I’m your assistant.',
+          metadata: metadata({
+            runId: null,
+            attachments: [
+              {
+                id: 'v1',
+                filename: 'reply.wav',
+                mimeType: 'audio/wav',
+                sizeBytes: 1200,
+                kind: 'VOICE_NOTE',
+                durationMs: 1000,
+              },
+            ],
+          }),
+        }),
+        message({
+          id: 'w3',
+          content: 'The full reply includes this detail.',
+          metadata: metadata({ runId: null }),
+        }),
+      ],
+      SELF,
+      false,
+    );
+    expect(rows.map((row) => row.id)).toEqual(['w1', 'w2', 'w3']);
+    expect(receipts(rows)).toEqual([]);
+    expect(speech(rows)).toEqual([
+      'Hi E2E, I’m Crewaid.',
+      'I’m your assistant.',
+      'The full reply includes this detail.',
+    ]);
+  });
+
+  it('keeps bridged use_plugin_tool Workspace output calls as visible output cards', () => {
+    const docStep: Message = {
+      id: 'a1',
+      role: 'assistant',
+      content: 'Creating doc…',
+      toolCalls: [
+        {
+          id: 'c1',
+          type: 'function',
+          function: {
+            name: 'use_plugin_tool',
+            arguments: JSON.stringify({
+              tool: 'docs__GOOGLEDOCS_CREATE_DOCUMENT',
+              arguments: { title: 'Session notes' },
+            }),
+          },
+        },
+      ],
+      metadata: metadata({}),
+    };
+    const docResult: Message = {
+      id: 't1',
+      role: 'tool',
+      toolCallId: 'c1',
+      content: JSON.stringify({ title: 'Session notes', documentUrl: 'https://docs.example/1' }),
+      metadata: metadata({ author: 'TOOL' }),
+    };
+    const rows = toTranscript([you, docStep, docResult, step('a2', 'Ready.')], SELF, false);
+    const out = rows.find((row) => row.id === 'a1');
+    expect(out?.display).toBe('output');
+    const activity = out?.parts.find((part) => part.type === 'tool-activity') as
+      { readonly calls?: ReadonlyArray<{ readonly toolName?: string }> } | undefined;
+    expect(activity?.calls?.map((c) => c.toolName)).toEqual(['docs__GOOGLEDOCS_CREATE_DOCUMENT']);
+    expect(speech(rows)).toEqual(['Ready.']);
+  });
 });

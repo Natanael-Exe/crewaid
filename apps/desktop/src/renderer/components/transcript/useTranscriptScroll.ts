@@ -9,7 +9,7 @@ import {
   REPLY_TOP_GAP_PX,
   showsJumpButton,
 } from '../../state/transcriptScroll';
-import { textOfPart, workReceiptOf } from '../../state/transcriptRows';
+import { hasBubble, textOfPart, toTranscriptRows, workReceiptOf } from '../../state/transcriptRows';
 import type { TranscriptMessage } from '../../state/viewTypes';
 import {
   enteringMessageIds,
@@ -346,11 +346,19 @@ export function useTranscriptScroll({
       return;
     }
     const boundary = `${botId}:${messages[0]?.id ?? ''}:${showBotWork}`;
+    // Even with "Show thinking and actions" on, an expanded work receipt can
+    // exceed viewport height while leaving no user turn or reply visible yet.
+    const lacksSpeech = !messages.some(
+      (message) =>
+        message.author === 'USER' ||
+        (message.attachments?.length ?? 0) > 0 ||
+        hasBubble(toTranscriptRows(message.parts)),
+    );
     const fill = () => {
       if (
         filledBoundary.current === boundary ||
         scroller.clientHeight === 0 ||
-        scroller.scrollHeight > scroller.clientHeight + 120
+        (!lacksSpeech && scroller.scrollHeight > scroller.clientHeight + 120)
       )
         return;
       filledBoundary.current = boundary;

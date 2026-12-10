@@ -1,3 +1,4 @@
+import { PluginBridgeCallSchema, USE_PLUGIN_TOOL } from './agent.js';
 import { PresentVisualInputSchema } from './visuals.js';
 
 /**
@@ -71,7 +72,7 @@ export function decideRunDisplay(steps: readonly RunStep[], status: RunDisplaySt
   for (const step of steps) {
     const asking = step.toolCalls.filter(asksPerson);
     const outputs = step.toolCalls.filter(
-      (call) => isOutputToolCall(call.name, call.failed) || call.hasAttachment === true,
+      (call) => isOutputToolCall(call.name, call.failed, call.input) || call.hasAttachment === true,
     );
     if (step.id !== replyMessageId) {
       if (asking.length > 0 && step.hasText) askMessageIds.push(step.id);
@@ -161,22 +162,31 @@ export function isResourceAction(name: string): boolean {
   return USER_OUTPUT_ACTIONS.has(name.split('__').at(-1)?.toUpperCase() ?? '');
 }
 
+/** Recover the real `<toolkit>__<tool>` when a plugin call arrived via `use_plugin_tool`. */
+function unwrapToolName(name: string, input?: unknown): string {
+  if (name !== USE_PLUGIN_TOOL) return name;
+  const parsed = PluginBridgeCallSchema.safeParse(input);
+  return parsed.success ? parsed.data.tool : name;
+}
+
 /**
  * Whether a call's card is something the person keeps (D-215), shown even when
  * the bot's work is hidden: email drafts and sends, Workspace documents,
  * visuals and templates. Sandbox file writes and `attach_file` are routine
  * work (the attachment brings its own card).
  *
- * Decided by name alone, so the server and the desktop agree: the connected-app
- * actions above always arrive namespaced (`toolkit__ACTION`).
+ * Decided by name alone (unwrapping `use_plugin_tool` inputs when present), so
+ * the server and the desktop agree: connected-app actions always resolve to
+ * namespaced `<toolkit>__<ACTION>`.
  */
-export function isOutputToolCall(name: string, refused: boolean): boolean {
-  if (name === 'read_template' || name === 'preview_email') return true;
+export function isOutputToolCall(name: string, refused: boolean, input?: unknown): boolean {
+  const resolved = unwrapToolName(name, input);
+  if (resolved === 'read_template' || resolved === 'preview_email') return true;
   // A rejected visual is a step the bot recovers from: it is told why and
   // retries or answers in text, so only a visual that was shown is the
   // person's.
-  if (name === 'present_visual') return !refused;
-  return name.indexOf('__') > 0 && isResourceAction(name);
+  if (resolved === 'present_visual') return !refused;
+  return resolved.indexOf('__') > 0 && isResourceAction(resolved);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -190,14 +200,15 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
  * structured error flags, and the explicit failure formats emitted by Crewaid's
  * tool adapters. Stored results may be JSON-encoded objects or strings.
  */
-export function toolResultFailed(name: string, output: unknown): boolean {
+export function toolResultFailed(name: string, output: unknown, input?: unknown): boolean {
+  const resolved = unwrapToolName(name, input);
   const value = typeof output === 'string' ? parseStoredValue(output) : output;
   const object = asRecord(value);
   if (object !== undefined) {
-    if (object['isError'] === true || (name.includes('__') && object['successful'] === false)) {
+    if (object['isError'] === true || (resolved.includes('__') && object['successful'] === false)) {
       return true;
     }
-    if (name === 'local_code_task') {
+    if (resolved === 'local_code_task') {
       const outcome = asRecord(object['outcome']);
       if (outcome?.['status'] === 'refused') return true;
       const inner = asRecord(object['output']);
@@ -218,15 +229,17 @@ export function toolResultFailed(name: string, output: unknown): boolean {
     value.startsWith('POLICY_DENIED: ') ||
     value.startsWith('POLICY_UNAVAILABLE: ') ||
     value.startsWith(`${name} failed:`) ||
-    value.startsWith(`${name} refused:`)
+    value.startsWith(`${name} refused:`) ||
+    (resolved !== name &&
+      (value.startsWith(`${resolved} failed:`) || value.startsWith(`${resolved} refused:`)))
   ) {
     return true;
   }
-  if (name.startsWith('browser_') && value.startsWith(`${name.slice(8)} failed:`)) {
+  if (resolved.startsWith('browser_') && value.startsWith(`${resolved.slice(8)} failed:`)) {
     return true;
   }
   if (
-    name === 'shell' &&
+    resolved === 'shell' &&
     (/^exit [1-9]\d*\b/.test(value) ||
       /^shell: the command was still running/.test(value) ||
       /^shell ".*" failed:/.test(value))
@@ -234,12 +247,12 @@ export function toolResultFailed(name: string, output: unknown): boolean {
     return true;
   }
   if (
-    name === 'code_task' &&
+    resolved === 'code_task' &&
     (value.startsWith('code_task · failed') || value.startsWith('code_task · stalled'))
   ) {
     return true;
   }
-  return name.includes('__') && value.startsWith('The tool reported an error.\n');
+  return resolved.includes('__') && value.startsWith('The tool reported an error.\n');
 }
 
 /** Large results are page text or files, never an error envelope; leave them as text. */

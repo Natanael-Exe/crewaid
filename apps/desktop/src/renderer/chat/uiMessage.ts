@@ -388,7 +388,7 @@ function callFacts(
     const part = result === undefined ? undefined : toolResult(result);
     const failed =
       part?.type === 'tool-error' ||
-      (part?.type === 'tool-result' && toolResultFailed(name, part['output']));
+      (part?.type === 'tool-result' && toolResultFailed(name, part['output'], input));
     const approvalRequested =
       approvals.some((approval) => approval.toolCallId === call.id) ||
       object(object(calls?.[call.id])?.['approval'])?.['needsApproval'] === true;
@@ -399,7 +399,7 @@ function callFacts(
       resultMessageId: result?.id ?? null,
       failed,
       approvalRequested,
-      output: isOutputToolCall(name, failed),
+      output: isOutputToolCall(name, failed, input),
       asks: approvalRequested || (name === 'present_visual' && !failed && visualAsksPerson(input)),
     };
   });
@@ -534,6 +534,14 @@ function placeRows(
           : asks || facts.some((call) => call.output)
             ? 'output'
             : 'step';
+      continue;
+    }
+    // App-written bot rows (welcome lines, standalone voice replies) carry
+    // explicit `crewaid` metadata with `runId: null` and no tool calls or
+    // folded reasoning/results. Match the server (`runId IS NULL` is always
+    // shown) while still classifying older-server `noMeta` rows and tool/work steps.
+    const hasCrewaidMeta = object(metadata(message)?.['crewaid']) !== undefined;
+    if (at.runId === undefined && hasCrewaidMeta && facts.length === 0 && at.related.length === 0) {
       continue;
     }
     const key = at.runId ?? `request:${at.request}`;

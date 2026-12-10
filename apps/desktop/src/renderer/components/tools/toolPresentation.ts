@@ -153,7 +153,7 @@ export function displayStatus(row: FoldedToolPart, context?: PartRenderContext):
   if (row.status !== 'ok') return row.status;
   const value = resultValue(row.output);
   const object = record(value);
-  if (object !== undefined && toolResultFailed(row.toolName, object)) return 'error';
+  if (object !== undefined && toolResultFailed(row.toolName, object, row.input)) return 'error';
   if (row.toolName === 'local_code_task' && object !== undefined) {
     const outcome = record(object['outcome']);
     const inner = record(object['output']);
@@ -366,5 +366,5 @@ export function editResultCode(
  */
 export function isUserOutput(row: FoldedToolPart, context?: PartRenderContext): boolean {
   const status = displayStatus(row, context);
-  return isOutputToolCall(row.toolName, status === 'error' || status === 'denied');
+  return isOutputToolCall(row.toolName, status === 'error' || status === 'denied', row.input);
 }

@@ -552,9 +552,15 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     await expect(page.locator('[data-pane="sidebar"]')).not.toContainText('Produce. Write.');
     // Legitimate fenced code snippet containing <think> IS preserved.
     await expect(transcript).toContainText('const sampleTag = "<think>";');
-    // With bot work turned off, what the bot said before each tool call still shows.
-    await expect(transcript.getByText(openingLine, { exact: true })).toBeVisible();
-    await expect(transcript.getByText(laterMessage, { exact: true })).toBeVisible();
+    // D-259: step text written beside tool calls sits inside the request's receipt until opened.
+    await expect(transcript.getByText(openingLine, { exact: true })).toHaveCount(0);
+    await expect(transcript.getByText(laterMessage, { exact: true })).toHaveCount(0);
+    const receipt = transcript.locator('[data-work-receipt="msg_user_wrap"]');
+    await receipt.locator('[data-work-receipt-trigger]').click();
+    await expect(receipt.getByText(openingLine, { exact: true })).toBeVisible();
+    await expect(receipt.getByText(laterMessage, { exact: true })).toBeVisible();
+    await receipt.locator('[data-work-receipt-trigger]').click();
+    await expect(receipt.locator('[data-receipt-steps]')).toHaveCount(0);
     // Delivery receipts are folded into one activity toggle while failure stays visible.
     await expect(
       transcript.getByRole('button', { name: 'Delivered to 2 teammates' }),

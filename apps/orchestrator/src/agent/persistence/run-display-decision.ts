@@ -167,16 +167,20 @@ function stepsOf(
   const assistants = read.filter(
     ({ row, message }) => message.role === 'assistant' && row.fromBotId === botId,
   );
-  const names = new Map<string, string>();
+  const callsById = new Map<string, { readonly name: string; readonly input: unknown }>();
   for (const { message } of assistants)
-    for (const toolCall of message.toolCalls ?? []) names.set(toolCall.id, toolCall.function.name);
+    for (const toolCall of message.toolCalls ?? [])
+      callsById.set(toolCall.id, {
+        name: toolCall.function.name,
+        input: parseArguments(toolCall.function.arguments),
+      });
   const results = new Map<
     string,
     { readonly id: string; readonly failed: boolean; readonly hasAttachment: boolean }
   >();
   for (const { row, message } of read) {
     if (message.role !== 'tool' || message.toolCallId === undefined) continue;
-    const name = names.get(message.toolCallId) ?? '';
+    const call = callsById.get(message.toolCallId);
     const tanstack: unknown = message.metadata?.['tanstack'];
     const toolResultOutcome =
       typeof tanstack === 'object' && tanstack !== null && !Array.isArray(tanstack)
@@ -188,7 +192,7 @@ function stepsOf(
         message.error !== undefined ||
         toolResultOutcome !== undefined ||
         denied.has(message.toolCallId) ||
-        toolResultFailed(name, row.content),
+        toolResultFailed(call?.name ?? '', row.content, call?.input),
       hasAttachment: row._count.attachments > 0,
     });
   }
@@ -199,7 +203,7 @@ function stepsOf(
     toolCalls: (message.toolCalls ?? []).map((toolCall): RunToolCall => ({
       id: toolCall.id,
       name: toolCall.function.name,
-      input: parseArguments(toolCall.function.arguments),
+      input: callsById.get(toolCall.id)?.input,
       resultMessageId: results.get(toolCall.id)?.id ?? null,
       failed: (results.get(toolCall.id)?.failed ?? false) || denied.has(toolCall.id),
       approvalRequested: asked.has(toolCall.id),

@@ -171,20 +171,72 @@ describe('D-259 — which bot text is the reply', () => {
   });
 
   it.each([
-    ['read_template', false, true],
-    ['preview_email', false, true],
-    ['present_visual', false, true],
-    ['present_visual', true, false],
-    ['GMAIL__GMAIL_SEND_EMAIL', false, true],
-    ['browser_click', false, false],
-    ['fs_write', false, false],
-  ] as const)('isOutputToolCall(%s, refused=%s) is %s', (name, refused, expected) => {
-    expect(isOutputToolCall(name, refused)).toBe(expected);
+    ['read_template', false, undefined, true],
+    ['preview_email', false, undefined, true],
+    ['present_visual', false, undefined, true],
+    ['present_visual', true, undefined, false],
+    ['GMAIL__GMAIL_SEND_EMAIL', false, undefined, true],
+    ['use_plugin_tool', false, { tool: 'docs__GOOGLEDOCS_CREATE_DOCUMENT', arguments: {} }, true],
+    [
+      'use_plugin_tool',
+      false,
+      { tool: 'sheets__GOOGLESHEETS_CREATE_GOOGLE_SHEET1', arguments: {} },
+      true,
+    ],
+    [
+      'use_plugin_tool',
+      false,
+      { tool: 'slides__GOOGLESLIDES_CREATE_PRESENTATION', arguments: {} },
+      true,
+    ],
+    ['use_plugin_tool', false, { tool: 'github__create_issue', arguments: {} }, false],
+    ['use_plugin_tool', false, { notATool: true }, false],
+    ['browser_click', false, undefined, false],
+    ['fs_write', false, undefined, false],
+  ] as const)('isOutputToolCall(%s, refused=%s) is %s', (name, refused, input, expected) => {
+    expect(isOutputToolCall(name, refused, input)).toBe(expected);
+  });
+
+  it('keeps bridged Workspace plugin outputs in outputMessageIds', () => {
+    expect(
+      decideRunDisplay(
+        [
+          step(
+            's1',
+            false,
+            call('use_plugin_tool', {
+              input: { tool: 'docs__GOOGLEDOCS_CREATE_DOCUMENT', arguments: { title: 'Notes' } },
+              resultMessageId: 'r1',
+            }),
+          ),
+          step('s2', true),
+        ],
+        'completed',
+      ),
+    ).toEqual({
+      replyMessageId: 's2',
+      askMessageIds: [],
+      outputMessageIds: ['s1', 'r1'],
+      failedSteps: 0,
+    });
   });
 
   it('toolResultFailed reads isError and a connected app successful=false', () => {
     expect(toolResultFailed('x', { isError: true })).toBe(true);
     expect(toolResultFailed('GMAIL__GMAIL_SEND_EMAIL', { successful: false })).toBe(true);
+    expect(
+      toolResultFailed(
+        'use_plugin_tool',
+        { successful: false },
+        { tool: 'GMAIL__GMAIL_SEND_EMAIL', arguments: {} },
+      ),
+    ).toBe(true);
+    expect(
+      toolResultFailed('use_plugin_tool', 'The tool reported an error.\nForbidden', {
+        tool: 'docs__GOOGLEDOCS_CREATE_DOCUMENT',
+        arguments: {},
+      }),
+    ).toBe(true);
     expect(toolResultFailed('browser_click', { successful: false })).toBe(false);
   });
 
