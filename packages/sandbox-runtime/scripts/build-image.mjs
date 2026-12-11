@@ -49,7 +49,7 @@ const IN_PROGRESS_STATES = new Set(['queued', 'building', 'making']);
 // The provider's RUNTIME_START_COMMAND; its tests read this file to keep the two equal.
 export const START_COMMAND = '/usr/local/bin/crewaid-runtime-start';
 const USAGE =
-  'usage: build-image.mjs <tag> [--from <registry image>] [--latest]\n' +
+  'usage: build-image.mjs <tag> [--from <registry image> [--v2]] [--latest]\n' +
   '   e.g. build-image.mjs v0.0.9\n' +
   '        build-image.mjs v0.0.9 --from ghcr.io/natanael-exe/crewaid-sandbox:0.0.9 --latest';
 
@@ -160,6 +160,36 @@ export async function publishRuntimeImage(
   return { image, versionTagApplied };
 }
 
+export function registryImagesV2(runtime) {
+  const get = (ref, options) =>
+    runtime.transport.json({
+      method: 'GET',
+      path: `/v2/images/${encodeURIComponent(ref)}`,
+      ...options,
+    });
+  return {
+    create({ start: { argv, ...start }, build: { memoryMiB, ...build }, ...input }, options) {
+      return runtime.transport.json({
+        method: 'POST',
+        path: '/v2/images',
+        body: {
+          ...input,
+          start: { ...start, cmd: argv },
+          build: {
+            ...build,
+            ...(memoryMiB === undefined ? {} : { memoryGB: Math.ceil(memoryMiB / 1024) }),
+          },
+        },
+        ...options,
+      });
+    },
+    get,
+    resolve: get,
+    // Runtime's compatibility endpoint streams build progress for the same image ID.
+    followLogs: runtime.images.followLogs,
+  };
+}
+
 function builderSize() {
   const vcpu = Number(process.env.RUNTIME_BUILD_VCPU ?? '');
   const memoryMiB = Number(process.env.RUNTIME_BUILD_MEMORY_MIB ?? '');
@@ -174,13 +204,15 @@ async function main(args) {
   const fromAt = args.indexOf('--from');
   const from = fromAt === -1 ? null : (args[fromAt + 1] ?? '');
   const latest = args.includes('--latest');
+  const v2 = args.includes('--v2');
   const extra = args.filter(
-    (arg, i) => i !== 0 && i !== fromAt && i !== fromAt + 1 && arg !== '--latest',
+    (arg, i) => i !== 0 && i !== fromAt && i !== fromAt + 1 && arg !== '--latest' && arg !== '--v2',
   );
   if (
     !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(tag) ||
     tag === 'latest' ||
     from === '' ||
+    (v2 && from === null) ||
     extra.length > 0
   ) {
     console.error(USAGE);
@@ -189,6 +221,7 @@ async function main(args) {
 
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
   const runtime = new Runtime();
+  const images = v2 ? registryImagesV2(runtime) : runtime.images;
   const started = Date.now();
 
   const source =
@@ -199,7 +232,7 @@ async function main(args) {
         }
       : { image: from };
 
-  const { image, versionTagApplied } = await publishRuntimeImage(runtime.images, {
+  const { image, versionTagApplied } = await publishRuntimeImage(images, {
     tag,
     source,
     latest,
@@ -212,6 +245,18 @@ async function main(args) {
     },
     onLog: (line) => process.stdout.write(`${line.text}\n`),
   });
+
+  if (v2) {
+    const tags = [...(versionTagApplied ? [tag] : []), ...(latest ? ['latest'] : [])];
+    for (const tag of tags) {
+      const ref = `${IMAGE_NAME}:${tag}`;
+      const current = await images.resolve(ref, { timeoutMs: REQUEST_TIMEOUT_MS });
+      if (current.id !== image.id) {
+        throw new Error(`${ref} points to ${current.id} instead of ${image.id}.`);
+      }
+      console.log(`Verified Runtime image ${ref} (${current.id}).`);
+    }
+  }
 
   const minutes = ((Date.now() - started) / 60_000).toFixed(1);
   const how = from === null ? 'built from the Dockerfile' : `imported from ${from}`;
