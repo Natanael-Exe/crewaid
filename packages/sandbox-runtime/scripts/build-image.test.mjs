@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { START_COMMAND, isCreateTagsUnsupported, publishRuntimeImage } from './build-image.mjs';
+import {
+  START_COMMAND,
+  isCreateTagsUnsupported,
+  publishRuntimeImage,
+  registryImagesV2,
+} from './build-image.mjs';
 
 function notImplemented(message) {
   const error = new Error(message);
@@ -17,6 +22,47 @@ describe('build-image.mjs Runtime image publishing', () => {
     pollMs: 1,
     onLog: () => {},
   };
+
+  it('imports and resolves release tags through the native v2 image routes', async () => {
+    const ready = { id: 'img-v2', state: 'ready' };
+    const json = vi.fn(async () => ready);
+    const api = registryImagesV2({
+      transport: { json },
+      images: { followLogs: vi.fn(async () => ready) },
+    });
+
+    await expect(
+      publishRuntimeImage(api, {
+        ...baseParams,
+        build: { memoryMiB: 4096, timeoutSeconds: 3600 },
+        latest: true,
+      }),
+    ).resolves.toEqual({ image: ready, versionTagApplied: true });
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        path: '/v2/images',
+        body: {
+          name: 'crewaid-sandbox',
+          labels: { 'crewaid-release': 'v0.1.16' },
+          image: baseParams.source.image,
+          tags: ['v0.1.16', 'latest'],
+          start: {
+            cmd: [START_COMMAND],
+            cwd: '/home/bot',
+            readyPort: 7070,
+            readyTimeoutSeconds: 180,
+          },
+          build: { memoryGB: 4, timeoutSeconds: 3600 },
+        },
+      }),
+    );
+    await expect(api.resolve('crewaid-sandbox:latest')).resolves.toEqual(ready);
+    expect(json).toHaveBeenLastCalledWith({
+      method: 'GET',
+      path: '/v2/images/crewaid-sandbox%3Alatest',
+    });
+  });
 
   it('passes tags and crewaid-release label directly when Runtime supports images.create.tags', async () => {
     const createCalls = [];
