@@ -5,7 +5,13 @@ import {
   AttachmentCard,
   type MessageAttachment,
 } from '../src/renderer/components/attachments/AttachmentCard';
-import { previewKindOf } from '../src/renderer/components/attachments/AttachmentPreviewOverlay';
+import {
+  AttachmentPreviewBody,
+  previewKindLabelKey,
+  previewKindOf,
+} from '../src/renderer/components/attachments/AttachmentPreviewOverlay';
+import { CsvTable } from '../src/renderer/components/attachments/CsvTable';
+import { t } from '../src/renderer/i18n/i18n';
 
 /**
  * What the preview overlay promises, per mime type.
@@ -18,13 +24,21 @@ import { previewKindOf } from '../src/renderer/components/attachments/Attachment
  * and which do not.
  */
 
-function attachment(mimeType: string): MessageAttachment {
+function attachment(mimeType: string, filename?: string): MessageAttachment {
   return {
     id: 'clx1a2b3c4d5e6f7g8h9i0j1',
-    filename: `file.${mimeType.split('/').pop()}`,
+    filename: filename ?? `file.${mimeType.split('/').pop()}`,
     mimeType,
     sizeBytes: 2048,
   };
+}
+
+function renderCsv(text: string, props: { variant?: 'modal' | 'rail'; textTruncated?: boolean } = {}) {
+  return renderToStaticMarkup(
+    <I18nProvider>
+      <CsvTable text={text} {...props} />
+    </I18nProvider>,
+  );
 }
 
 function render(attachment: MessageAttachment) {
@@ -41,6 +55,9 @@ describe('previewKindOf', () => {
     expect(previewKindOf(attachment('video/mp4'))).toBe('video');
     expect(previewKindOf(attachment('video/webm'))).toBe('video');
     expect(previewKindOf(attachment('text/markdown'))).toBe('markdown');
+    expect(previewKindOf(attachment('text/csv'))).toBe('csv');
+    expect(previewKindOf(attachment('text/csv; charset=utf-8', 'apps.csv'))).toBe('csv');
+    expect(previewKindOf(attachment('text/plain', 'applications.csv'))).toBe('csv');
     expect(previewKindOf(attachment('text/plain'))).toBe('text');
     expect(previewKindOf(attachment('application/json'))).toBe('text');
   });
@@ -69,5 +86,92 @@ describe('the card’s preview affordance', () => {
 
     expect(html).not.toContain('>Preview<');
     expect(html).toContain('Image');
+  });
+});
+
+describe('CsvTable', () => {
+  const sampleCsv = [
+    'date,company,role,status,url,verified',
+    '2026-12-10,Reddit,"Senior Frontend Software Engineer, Consumer Engineering",submitted,https://job-boards.greenhouse.io/reddit/jobs/8147617,confirmation page',
+    '2026-12-10,Twilio,Staff Fullstack 8393931,submitted,https://job-boards.greenhouse.io/twilio/jobs/8393931,confirmation page',
+    '2026-12-10,BadCo,Test Role,blocked,javascript:alert(1),',
+  ].join('\n');
+
+  it('renders semantic table markup instead of raw preformatted text and parses quoted commas', () => {
+    const html = renderCsv(sampleCsv);
+    expect(html).toContain('<table');
+    expect(html).toContain('<thead');
+    expect(html).toContain('<th');
+    expect(html).toContain('<tbody');
+    expect(html).toContain('<td');
+    expect(html).not.toContain('<pre');
+    expect(html).toContain('Senior Frontend Software Engineer, Consumer Engineering');
+  });
+
+  it('renders https links via ExternalLink and blocks unsafe link schemes', () => {
+    const html = renderCsv(sampleCsv);
+    expect(html).toContain('href="https://job-boards.greenhouse.io/reddit/jobs/8147617"');
+    expect(html).toContain('data-link-blocked');
+    expect(html).not.toContain('href="javascript:alert(1)"');
+  });
+
+  it('shows sort and copy controls in modal mode and enables row filtering past 6 rows', () => {
+    const smallHtml = renderCsv(sampleCsv, { variant: 'modal' });
+    expect(smallHtml).toContain('aria-sort="none"');
+    expect(smallHtml).toContain('Sort by company');
+    expect(smallHtml).toContain('Copy CSV');
+    expect(smallHtml).toContain('Copy Markdown');
+    expect(smallHtml).not.toContain('Filter table rows');
+
+    const largeCsv = [
+      'company,score',
+      ...Array.from({ length: 7 }, (_, i) => `Company ${i},${i + 1}`),
+    ].join('\n');
+    const largeHtml = renderCsv(largeCsv, { variant: 'modal' });
+    expect(largeHtml).toContain('Filter table rows');
+  });
+
+  it('keeps the rail variant compact without modal controls', () => {
+    const html = renderCsv(sampleCsv, { variant: 'rail' });
+    expect(html).toContain('data-csv-variant="rail"');
+    expect(html).not.toContain('Copy CSV');
+    expect(html).not.toContain('aria-sort');
+    expect(html).not.toContain('Filter table rows');
+  });
+
+  it('shows an empty message for empty CSVs and trims split final lines when textTruncated is set', () => {
+    expect(renderCsv('   \n')).toContain('This file is empty.');
+
+    const truncatedHtml = renderCsv('company,role\nReddit,Engineer\nTwilio,BrokenHalf', {
+      textTruncated: true,
+    });
+    expect(truncatedHtml).toContain('Reddit');
+    expect(truncatedHtml).not.toContain('BrokenHalf');
+    expect(truncatedHtml).toContain('Showing the first rows. Download for the rest.');
+  });
+
+  it('labels CSV attachments as Spreadsheet and renders CsvTable in AttachmentPreviewBody', () => {
+    const kind = previewKindOf(attachment('text/csv', 'applications_2026-12-10.csv'));
+    expect(kind).toBe('csv');
+    expect(t(previewKindLabelKey(kind!))).toBe('Spreadsheet');
+    expect(t(previewKindLabelKey(kind!))).not.toBe('Text file');
+
+    const html = renderToStaticMarkup(
+      <I18nProvider>
+        <AttachmentPreviewBody
+          kind="csv"
+          filename="applications_2026-12-10.csv"
+          failure={null}
+          blob={null}
+          url={null}
+          text={sampleCsv}
+          truncatedText={false}
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain('data-csv-table');
+    expect(html).toContain('data-csv-variant="modal"');
+    expect(html).toContain('<table');
+    expect(html).not.toContain('<pre');
   });
 });

@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { DeliverableView } from '@crewaid/shared';
 
+import { normalizeCsvTable } from '../src/renderer/components/attachments/csv';
 import { BotDeliverablesList } from '../src/renderer/work/BotDeliverablesSection';
 import { DeliverableRow } from '../src/renderer/work/DeliverablesView';
 import { byteSize, parseCsv } from '../src/renderer/work/deliverablesState';
@@ -24,6 +25,18 @@ describe('the CSV preview', () => {
     const { rows, truncated } = parseCsv(text, 3);
     expect(rows).toHaveLength(3);
     expect(truncated).toBe(true);
+  });
+
+  it('strips a leading UTF-8 BOM and normalizes ragged rows', () => {
+    const { rows } = parseCsv('\uFEFFcompany,role,notes\nReddit,Engineer\nTwilio,Staff,verified\n\n');
+    expect(normalizeCsvTable(rows)).toEqual({
+      headers: ['company', 'role', 'notes'],
+      body: [
+        ['Reddit', 'Engineer', ''],
+        ['Twilio', 'Staff', 'verified'],
+      ],
+      columnCount: 3,
+    });
   });
 
   it('sizes a file in words', () => {

@@ -114,9 +114,10 @@ type SpecialistClaim =
 const DELEGATED_SPECIALIST_NOTE =
   'You are executing an isolated delegated task for a coordinator teammate. ' +
   'Complete the objective using your own expertise and allowed tools, and reply with a concise, ' +
-  'factual handoff summary containing concrete results, created file paths, and any blocked actions. ' +
-  'Publish every user-ready file with attach_file. It appears in the coordinator’s chat and Deliverables. ' +
-  'Include the resulting deliverableIds in your handoff. Address the coordinator and report only verified results.';
+  'factual handoff summary containing concrete results, created file paths (when relevant), and any blocked actions. ' +
+  'Publish a file with attach_file only when the objective asks for a file or produces a standalone user-facing artifact ' +
+  '(prefer .md for readable reports/summaries and .csv only for tabular datasets; skip files for action-only tasks or short results that fit in the summary, and keep working logs/scratch notes in the workspace). ' +
+  'Include the resulting deliverableIds in your handoff for any published files. Address the coordinator and report only verified results.';
 
 export type DelegatedTurnExecutor = (input: DelegatedTurnInput) => Promise<DelegatedTurnResult>;
 

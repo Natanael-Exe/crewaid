@@ -135,6 +135,18 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
     expect(text.indexOf('Your machine')).toBeLessThan(text.indexOf('Durable memory'));
   });
 
+  it('guides bots to match deliverables and file formats to context instead of publishing logs', () => {
+    const text = agentInstructions({
+      botPrompt: 'P',
+      workspace: { home: '/home/bot/agents/bot_exe' },
+    });
+    expect(text).toContain('not every task needs a deliverable file');
+    expect(text).toContain('Markdown (.md) for readable summaries');
+    expect(text).toContain('CSV (.csv) only for structured tabular datasets');
+    expect(text).toContain('stay private on the computer');
+    expect(text).toContain('only when it is a finished deliverable the user actually needs');
+  });
+
   it('gives a bot with no brief a character instead of nothing', () => {
     const text = agentInstructions({ botPrompt: '   ' });
     expect(text).toContain(DEFAULT_BOT_CHARACTER);

@@ -71,6 +71,17 @@ function implicitPath(path: string, mode: CaptureCandidate['mode']): boolean {
   );
 }
 
+function isSharedOrGroupPath(path: string, groupId: string | null | undefined): boolean {
+  if (path.startsWith(`${MACHINE_HOME}/shared/`)) return true;
+  return Boolean(groupId) && path.startsWith(`${MACHINE_HOME}/groups/${groupId}/`);
+}
+
+function mentionsFilename(text: string, filename: string): boolean {
+  if (filename === '') return false;
+  const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![a-z0-9_.-])${escaped}(?![a-z0-9_-]|\\.[a-z0-9])`, 'i').test(text);
+}
+
 /** Turn text and write evidence in the priority order used by implicit capture. */
 export async function captureCandidates(
   capture: WorkspaceFileCaptureService,
@@ -85,10 +96,13 @@ export async function captureCandidates(
     path,
     mode: 'cited',
   }));
-  const fileMention = text.toLowerCase();
   const outputReady = tracker.touchedTaskIds.size > 0 || SHARED_FOLDER.test(text);
+  const allowUnmentionedSweep = tracker.attachedPaths.size === 0 && (includeWritten || outputReady);
   for (const path of tracker.writtenPaths) {
-    if (includeWritten || outputReady || fileMention.includes(posix.basename(path).toLowerCase())) {
+    if (
+      mentionsFilename(text, posix.basename(path)) ||
+      (allowUnmentionedSweep && isSharedOrGroupPath(path, scope.groupId))
+    ) {
       candidates.push({ path, mode: 'written' });
     }
   }

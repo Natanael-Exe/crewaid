@@ -568,7 +568,7 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
             `Write a text file on this bot’s computer, creating or replacing it. Your own area ` +
             `is ${MACHINE_HOME}/agents/${context.botId}; ${MACHINE_HOME}/shared is the team's, and ` +
             'anything you put there every other bot on this machine can read. ' +
-            'Files written here are invisible to the user until published with attach_file.',
+            'Files written here stay private on the computer (use your own area freely for notes, tracking logs, and scratch files); call attach_file only for finished deliverables meant for the user.',
           inputSchema: NativeToolInputs.fs_write,
           execute: async ({ path, content }: { path: string; content: string }) => {
             const verdict = resolveWorkspacePath(

@@ -14,6 +14,7 @@ import { downloadAttachment, failureOf } from '../api';
 import type { ApiClient } from '../api/apiClient';
 import { deleteDeliverable, listGoals, listTasks, updateDeliverable } from '../api/work';
 import { previewKindOf } from '../components/attachments/AttachmentPreviewOverlay';
+import { CsvTable } from '../components/attachments/CsvTable';
 import { PdfPreviewLoading } from '../components/attachments/PdfPreviewLoading';
 import { saveBlobAs } from '../components/attachments/saveBlob';
 import { BotAvatar } from '../components/BotAvatar';
@@ -22,7 +23,7 @@ import { formatPreviewInternalPaths } from '../components/markdown/internalPaths
 import { StreamingMarkdown } from '../components/markdown/StreamingMarkdown';
 import { documentTitle } from '../components/reader/documentText';
 import { DocumentReaderOverlay } from '../components/reader/DocumentReaderOverlay';
-import { byteSize, parseCsv, TEXT_PREVIEW_MAX_BYTES } from './deliverablesState';
+import { byteSize, TEXT_PREVIEW_MAX_BYTES } from './deliverablesState';
 import { Picker } from './Fields';
 import { WorkDetailRail } from './WorkDetailRail';
 import { workFailureText } from './workErrors';
@@ -287,10 +288,9 @@ function Preview({
 }) {
   const t = useT();
   const kind = previewKindOf(attachment);
-  const csv =
-    attachment.mimeType === 'text/csv' || attachment.filename.toLowerCase().endsWith('.csv');
   const tooBig =
-    (kind === 'text' || kind === 'markdown') && attachment.sizeBytes > TEXT_PREVIEW_MAX_BYTES;
+    (kind === 'text' || kind === 'markdown' || kind === 'csv') &&
+    attachment.sizeBytes > TEXT_PREVIEW_MAX_BYTES;
   const [blob, setBlob] = useState<Blob | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [url, setUrl] = useState<string | null>(null);
@@ -307,7 +307,7 @@ function Preview({
     setFailed(false);
     downloadAttachment(client, attachment.id, controller.signal)
       .then(async (bytes) => {
-        if (kind === 'text' || kind === 'markdown') setText(await bytes.text());
+        if (kind === 'text' || kind === 'markdown' || kind === 'csv') setText(await bytes.text());
         else if (kind === 'pdf') setBlob(bytes);
         else {
           objectUrl = URL.createObjectURL(bytes);
@@ -336,7 +336,7 @@ function Preview({
       <p className="text-caption text-danger">{t('work.deliverablePane.thePreviewCouldNotBe')}</p>
     );
 
-  const readable = text !== null && (kind === 'markdown' || (kind === 'text' && !csv));
+  const readable = text !== null && (kind === 'markdown' || kind === 'text');
   return (
     <>
       {/* A rail is a narrow place to read a report; the reader gives it the
@@ -393,8 +393,8 @@ function Preview({
           >
             <StreamingMarkdown source={text} className="p-3 text-footnote leading-5" />
           </ScrollShadow>
-        ) : csv ? (
-          <CsvTable text={text} />
+        ) : kind === 'csv' ? (
+          <CsvTable key={attachment.id} text={text} variant="rail" />
         ) : (
           <ScrollShadow
             hideScrollBar={false}
@@ -408,58 +408,5 @@ function Preview({
         )}
       </section>
     </>
-  );
-}
-
-function CsvTable({ text }: { text: string }) {
-  const t = useT();
-  const { rows, truncated } = parseCsv(text);
-  const [head, ...body] = rows;
-  return (
-    <div className="max-h-[520px] overflow-auto">
-      {/* `w-max min-w-full`: a `w-full` table squeezes every column into the
-          rail's width, so a long quote in one column wrapped a word per line
-          and made every row hundreds of pixels tall. Columns now take their
-          natural width up to a cap, long cells clamp to a few lines (the full
-          text is on hover and in the download), and the table scrolls
-          sideways instead. */}
-      <table className="w-max min-w-full border-collapse text-caption">
-        {head === undefined ? null : (
-          <thead className="sticky top-0 z-10 bg-background-secondary">
-            <tr>
-              {head.map((cell, index) => (
-                <th
-                  key={index}
-                  className="whitespace-nowrap border-b border-border px-2 py-1 text-start align-bottom font-medium"
-                >
-                  {cell}
-                </th>
-              ))}
-            </tr>
-          </thead>
-        )}
-        <tbody>
-          {body.map((row, rowIndex) => (
-            <tr key={rowIndex}>
-              {row.map((cell, index) => (
-                <td
-                  key={index}
-                  title={cell.length > 60 ? cell : undefined}
-                  className="border-b border-separator px-2 py-1 text-start align-top"
-                >
-                  {/* The cap sits on the content: Chromium ignores max-width on a cell. */}
-                  <span className="line-clamp-3 max-w-[18rem] break-words">{cell}</span>
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {truncated ? (
-        <p className="p-2 text-micro text-muted">
-          {t('work.deliverablePane.showingTheFirstRowsDownload')}
-        </p>
-      ) : null}
-    </div>
   );
 }

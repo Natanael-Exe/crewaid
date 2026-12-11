@@ -7,7 +7,10 @@ import {
   seedTurnFileTrackerFromTrigger,
 } from '../src/agent/turn-file-tracker.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
-import { WorkspaceFileCaptureService } from '../src/work/workspace-file-capture.service.js';
+import {
+  captureCandidates,
+  WorkspaceFileCaptureService,
+} from '../src/work/workspace-file-capture.service.js';
 
 const START = 2_000_000;
 const SHARED = '/home/bot/shared';
@@ -283,4 +286,85 @@ it('counts group-folder files a task_update named as explicit when seeding', asy
   });
   expect(tracker.attachedPaths).toEqual(new Set([brief]));
   expect(tracker.implicitCount).toBe(0);
+});
+
+describe('captureCandidates', () => {
+  it('keeps unmentioned private workspace files private even when tasks finish or delegation completes', async () => {
+    const { service, request } = setup();
+    const tracker = createTurnFileTracker(START * 1000);
+    tracker.recordWritten('/home/bot/agents/mine/applications_2026-12-10.csv');
+    tracker.recordWritten('/home/bot/agents/mine/screened_summary_2026-12-10.csv');
+    tracker.recordTouchedTask('task_1');
+
+    const candidates = await captureCandidates(
+      service,
+      'Applied to 5 roles directly in your browser.',
+      tracker,
+      { botId: 'mine', groupId: null },
+      request.session,
+      { includeWritten: true },
+    );
+    expect(candidates).toEqual([]);
+  });
+
+  it('sweeps unmentioned shared and group files only when nothing was explicitly attached yet', async () => {
+    const { service, request } = setup();
+    const sharedFile = `${SHARED}/launch-brief.md`;
+    const groupFile = '/home/bot/groups/grp_1/notes.md';
+    const tracker = createTurnFileTracker(START * 1000);
+    tracker.recordWritten(sharedFile);
+    tracker.recordWritten(groupFile);
+    tracker.recordTouchedTask('task_1');
+
+    expect(
+      await captureCandidates(
+        service,
+        'Task moved to review.',
+        tracker,
+        { botId: 'mine', groupId: 'grp_1' },
+        request.session,
+      ),
+    ).toEqual([written(sharedFile), written(groupFile)]);
+
+    tracker.recordAttached(sharedFile);
+    expect(
+      await captureCandidates(
+        service,
+        'Published the launch brief.',
+        tracker,
+        { botId: 'mine', groupId: 'grp_1' },
+        request.session,
+        { includeWritten: true },
+      ),
+    ).toEqual([]);
+  });
+
+  it('captures written files on exact filename mention without matching partial names or compound extensions', async () => {
+    const { service, request } = setup();
+    const report = '/home/bot/agents/mine/report.md';
+    const summary = '/home/bot/agents/mine/summary.csv';
+    const tracker = createTurnFileTracker(START * 1000);
+    tracker.recordWritten(report);
+    tracker.recordWritten(summary);
+
+    expect(
+      await captureCandidates(
+        service,
+        'Checked screened_summary.csv and report.md.bak internally.',
+        tracker,
+        { botId: 'mine', groupId: null },
+        request.session,
+      ),
+    ).toEqual([]);
+
+    expect(
+      await captureCandidates(
+        service,
+        'Updated report.md: ready to read.',
+        tracker,
+        { botId: 'mine', groupId: null },
+        request.session,
+      ),
+    ).toEqual([written(report)]);
+  });
 });
