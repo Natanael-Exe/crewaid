@@ -53,49 +53,60 @@ describe('build-image.mjs Runtime image publishing', () => {
     expect(tagCalls).toEqual([]);
   });
 
-  it('falls back to omitting tags on 501 images.create.tags when --latest is set, polls through making, and tolerates unsupported :tag', async () => {
-    const createCalls = [];
-    const warnings = [];
-    let gets = 0;
-    const images = {
-      create: vi.fn(async (input) => {
-        createCalls.push(input);
-        if ('tags' in input) {
-          throw notImplemented('`images.create.tags` is not on Runtime yet.');
-        }
-        return { id: 'img-2', state: 'making', tags: [] };
-      }),
-      // Simulate followLogs returning early while the v2-backed server still reports `making`.
-      followLogs: vi.fn(async () => ({ id: 'img-2', state: 'making', tags: [] })),
-      get: vi.fn(async () => {
-        gets += 1;
-        return gets < 2
-          ? { id: 'img-2', state: 'making', tags: [] }
-          : { id: 'img-2', state: 'ready', tags: ['latest'] };
-      }),
-      tag: vi.fn(async () => {
-        throw notImplemented('`images.tag` is not on Runtime yet.');
-      }),
-    };
+  it.each([
+    notImplemented('`images.tag` is not on Runtime yet.'),
+    Object.assign(new Error('This Runtime cell only serves the v2 API.'), {
+      status: 404,
+      code: 'route_not_found',
+    }),
+  ])(
+    'publishes latest when create-time tags and the legacy tag route are unavailable: %s',
+    async (tagError) => {
+      const createCalls = [];
+      const warnings = [];
+      let gets = 0;
+      const images = {
+        create: vi.fn(async (input) => {
+          createCalls.push(input);
+          if ('tags' in input) {
+            throw notImplemented('`images.create.tags` is not on Runtime yet.');
+          }
+          return { id: 'img-2', state: 'making', tags: [] };
+        }),
+        // Simulate followLogs returning early while the v2-backed server still reports `making`.
+        followLogs: vi.fn(async () => ({ id: 'img-2', state: 'making', tags: [] })),
+        get: vi.fn(async () => {
+          gets += 1;
+          return gets < 2
+            ? { id: 'img-2', state: 'making', tags: [] }
+            : { id: 'img-2', state: 'ready', tags: ['latest'] };
+        }),
+        tag: vi.fn(async () => {
+          throw tagError;
+        }),
+        resolve: vi.fn(async () => ({ id: 'img-2' })),
+      };
 
-    const result = await publishRuntimeImage(images, {
-      ...baseParams,
-      latest: true,
-      onWarn: (message) => warnings.push(message),
-    });
+      const result = await publishRuntimeImage(images, {
+        ...baseParams,
+        latest: true,
+        onWarn: (message) => warnings.push(message),
+      });
 
-    expect(createCalls).toHaveLength(2);
-    expect(createCalls[0].tags).toEqual(['v0.1.16', 'latest']);
-    expect('tags' in createCalls[1]).toBe(false);
-    expect(createCalls[1].name).toBe('crewaid-sandbox');
-    expect(createCalls[1].labels).toEqual({ 'crewaid-release': 'v0.1.16' });
-    expect(gets).toBe(2);
-    expect(result.image.id).toBe('img-2');
-    expect(result.image.state).toBe('ready');
-    expect(result.versionTagApplied).toBe(false);
-    expect(images.tag).toHaveBeenCalledWith('img-2', 'v0.1.16', expect.any(Object));
-    expect(warnings.some((line) => line.includes('crewaid-sandbox:latest'))).toBe(true);
-  });
+      expect(createCalls).toHaveLength(2);
+      expect(createCalls[0].tags).toEqual(['v0.1.16', 'latest']);
+      expect('tags' in createCalls[1]).toBe(false);
+      expect(createCalls[1].name).toBe('crewaid-sandbox');
+      expect(createCalls[1].labels).toEqual({ 'crewaid-release': 'v0.1.16' });
+      expect(gets).toBe(2);
+      expect(result.image.id).toBe('img-2');
+      expect(result.image.state).toBe('ready');
+      expect(result.versionTagApplied).toBe(false);
+      expect(images.tag).toHaveBeenCalledWith('img-2', 'v0.1.16', expect.any(Object));
+      expect(images.resolve).toHaveBeenCalledWith('crewaid-sandbox:latest', expect.any(Object));
+      expect(warnings.some((line) => line.includes('crewaid-sandbox:latest'))).toBe(true);
+    },
+  );
 
   it('applies post-build version tag when images.create.tags is 501 but images.tag succeeds', async () => {
     const images = {

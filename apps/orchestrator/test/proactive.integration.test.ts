@@ -510,20 +510,21 @@ describe.skipIf(!process.env['DATABASE_URL'])('Proactive HTTP & DB integration (
     if (artifactDir !== undefined) await rm(artifactDir, { recursive: true, force: true });
   });
 
-  it('enforces settings, foreign 404 ownership, 429 cooldown, 2-ignore backoff, and direct-reply recovery', async () => {
+  it('enforces settings, foreign 404 ownership, 2-ignore backoff, and direct-reply recovery', async () => {
     const owner = await signIn(prisma);
+    userIds.push(owner.userId);
     const other = await signIn(prisma);
-    userIds.push(owner.userId, other.userId);
+    userIds.push(other.userId);
 
     const getRes = await request(app.getHttpServer())
       .get('/api/v1/proactive/settings')
-      .set('Cookie', owner.cookie);
+      .set(owner.headers);
     expect(getRes.status).toBe(200);
     expect(getRes.body.settings.enabled).toBe(true);
 
     const patchRes = await request(app.getHttpServer())
       .patch('/api/v1/proactive/settings')
-      .set('Cookie', owner.cookie)
+      .set(owner.headers)
       .send({ pauseAfterIgnored: 2 });
     expect(patchRes.status).toBe(200);
 
@@ -576,7 +577,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('Proactive HTTP & DB integration (
     });
     const crossRespond = await request(app.getHttpServer())
       .post(`/api/v1/proactive/initiatives/${foreignInit.id}/respond`)
-      .set('Cookie', other.cookie)
+      .set(other.headers)
       .send({ action: 'skip' });
     expect(crossRespond.status).toBe(404);
 
@@ -590,9 +591,10 @@ describe.skipIf(!process.env['DATABASE_URL'])('Proactive HTTP & DB integration (
       forwardedProps: {},
       messages: [{ id: `msg_${randomUUID().slice(0, 8)}`, role: 'user', content: 'Thanks!' }],
     } as unknown as Parameters<ChatSendService['admit']>[2]);
-    await new Promise((r) => setTimeout(r, 150));
-    const afterSettings = await proactive.getSettings(owner.userId);
-    expect(afterSettings.settings.pausedByBackoffAt).toBeNull();
-    expect(afterSettings.settings.consecutiveIgnored).toBe(0);
+    await vi.waitFor(async () => {
+      const afterSettings = await proactive.getSettings(owner.userId);
+      expect(afterSettings.settings.pausedByBackoffAt).toBeNull();
+      expect(afterSettings.settings.consecutiveIgnored).toBe(0);
+    });
   });
 });

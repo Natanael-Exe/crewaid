@@ -7,7 +7,7 @@
 // mid-publish is never pointed at a file that is not there yet. Files over
 // SINGLE_LIMIT go up in parts: Cloudflare refuses request bodies over 100 MB at
 // the edge, and a macOS installer is about 125 MB.
-import { open, readdir, stat } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const MiB = 1024 * 1024;
@@ -57,6 +57,15 @@ try {
     // Publishing a feed deletes releases older than the ones the Worker keeps.
     for (const key of result.pruned ?? []) console.log(`pruned ${key}`);
     if (result.size !== size) throw new Error(`${name}: uploaded ${result.size} bytes of ${size}`);
+    if (feeds.includes(name)) {
+      const url = target(name);
+      const published = await call('GET', url);
+      if (published !== (await readFile(file, 'utf8'))) {
+        throw new Error(`${url} differs from the packaged update feed`);
+      }
+      const version = /^version:\s*(\S+)/m.exec(published)?.[1];
+      console.log(`verified ${url} serves version ${version}`);
+    }
   }
 } catch (error) {
   console.error(`publish failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -113,7 +122,10 @@ async function call(method, url, body, contentType = 'application/octet-stream')
     try {
       const response = await fetch(url, {
         method,
-        headers: { authorization: `Bearer ${secret}`, 'content-type': contentType },
+        headers:
+          method === 'GET'
+            ? { 'cache-control': 'no-cache' }
+            : { authorization: `Bearer ${secret}`, 'content-type': contentType },
         ...(body === undefined ? {} : { body }),
       });
       const text = await response.text();
@@ -125,7 +137,7 @@ async function call(method, url, body, contentType = 'application/octet-stream')
         });
       }
       if (!response.ok) throw new Error(`${method} ${url} -> ${response.status}: ${text}`);
-      return JSON.parse(text);
+      return method === 'GET' ? text : JSON.parse(text);
     } catch (error) {
       if (error.final) throw error;
       last = error;
