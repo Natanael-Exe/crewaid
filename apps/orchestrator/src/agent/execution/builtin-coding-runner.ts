@@ -611,9 +611,12 @@ export class BuiltInCodingRunner implements CodingRunner {
               await parseToolInput(built.inputSchema, resolvedInput),
             );
           } catch (error) {
-            return error instanceof Error
-              ? `INVALID_ARGUMENTS: ${error.message}`
-              : 'INVALID_ARGUMENTS: invalid tool arguments.';
+            if (error instanceof Error) {
+              return error.message.startsWith('INVALID_ARGUMENTS: ')
+                ? error.message
+                : `INVALID_ARGUMENTS: ${error.message}`;
+            }
+            return 'INVALID_ARGUMENTS: invalid tool arguments.';
           }
 
           const described = describeInnerAction(entry.name, validatedArgs);

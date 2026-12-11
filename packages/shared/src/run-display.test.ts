@@ -261,4 +261,33 @@ describe('D-259 — which bot text is the reply', () => {
     expect(toolResultFailed('fs_read', 'POLICY_DENIED: blocked by policy')).toBe(true);
     expect(toolResultFailed('fs_read', 'hello')).toBe(false);
   });
+
+  it('toolResultFailed treats INVALID_ARGUMENTS and historical Zod issue arrays as failures and excludes them from outputMessageIds', () => {
+    const rawIssues = JSON.stringify([
+      { code: 'invalid_type', path: ['subtitle'], message: 'Invalid input' },
+    ]);
+    expect(toolResultFailed('present_visual', 'INVALID_ARGUMENTS: blocks.0.unit: too long')).toBe(
+      true,
+    );
+    expect(toolResultFailed('present_visual', rawIssues)).toBe(true);
+    expect(toolResultFailed('present_visual', JSON.stringify(rawIssues))).toBe(true);
+    expect(
+      toolResultFailed('present_visual', [
+        { code: 'custom', path: ['blocks', 0], message: 'bad block' },
+      ]),
+    ).toBe(true);
+    expect(toolResultFailed('present_visual', '[{"id":1}]')).toBe(false);
+    expect(toolResultFailed('present_visual', '[]')).toBe(false);
+
+    const d = decideRunDisplay(
+      [
+        step('a', true, call('present_visual', { failed: true })),
+        step('b', true, call('present_visual', { failed: false })),
+        step('c', true),
+      ],
+      'completed',
+    );
+    expect(d.failedSteps).toBe(1);
+    expect(d.outputMessageIds).toEqual(['b', 'r-present_visual']);
+  });
 });

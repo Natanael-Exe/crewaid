@@ -61,14 +61,15 @@ function makeContext(sessionFn: () => Promise<ToolSandboxSession>): ToolContext 
 
 describe('present_visual tool & data loader', () => {
   it('stays within a strict JSON Schema byte budget', () => {
-    // Every model call that offers present_visual carries this schema, so the
-    // budget keeps its growth a deliberate decision rather than drift. It sits
-    // just above the current size: `handoff` (~1.85 KB) moved it from 4,800 to
-    // 6,700, `checks` (~0.42 KB) moved it to 7,200, and `diff` (~0.22 KB) moved
-    // it to 7,450. Raise it only alongside a new block or field.
+    // Every model call that offers present_visual carries the compact schema,
+    // while runtime validation still derives from NativeToolInputs.present_visual.
+    // The budget tracks schema growth intentionally: `handoff` (~1.85 KB) moved
+    // it from 4,800 to 6,700, `checks` (~0.42 KB) moved it to 7,200, `diff`
+    // (~0.22 KB) moved it to 7,450, and `.nullish()` optionals + numeric `x`
+    // moved it to 8,850. Raise it only alongside an intentional schema change.
     const schema = toolInputJsonSchema(NativeToolInputs.present_visual);
     const serialized = JSON.stringify(schema);
-    expect(serialized.length).toBeLessThanOrEqual(7_450);
+    expect(serialized.length).toBeLessThanOrEqual(8_850);
   });
 
   it('acknowledges inline visuals without waking the sandbox', async () => {

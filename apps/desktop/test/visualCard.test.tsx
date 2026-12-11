@@ -227,6 +227,50 @@ describe('VisualCard & present_visual rendering', () => {
     );
     expect(rejected).not.toContain('data-visual-card');
     expect(rejected).not.toContain('Input validation failed');
+
+    // Server argument validation failures (INVALID_ARGUMENTS or historical raw Zod issue arrays)
+    // stored as tool-result text are also routine work, never unavailable cards in the main reply.
+    for (const failureOutput of [
+      'INVALID_ARGUMENTS: blocks.0.unit: Too big: expected string to have <=20 characters',
+      JSON.stringify([{ code: 'invalid_type', path: ['subtitle'], message: 'Invalid input' }]),
+    ]) {
+      const failedHtml = renderFolded(
+        [
+          {
+            type: 'tool-call',
+            toolCallId: 'tc-arg-err',
+            toolName: 'present_visual',
+            input: {
+              title: 'Job applications progress — 2026-12-10',
+              blocks: [{ kind: 'chart', chartType: 'bar', x: ['Reddit'], series: [] }],
+            },
+          },
+          { type: 'tool-result', toolCallId: 'tc-arg-err', output: failureOutput },
+        ],
+        { showWork: false },
+      );
+      expect(failedHtml).not.toContain('data-visual-card');
+      expect(failedHtml).not.toContain("couldn’t be shown");
+      expect(failedHtml).not.toContain('Job applications progress');
+
+      const workLogHtml = renderFolded(
+        [
+          {
+            type: 'tool-call',
+            toolCallId: 'tc-arg-err',
+            toolName: 'present_visual',
+            input: {
+              title: 'Job applications progress — 2026-12-10',
+              blocks: [{ kind: 'chart', chartType: 'bar', x: ['Reddit'], series: [] }],
+            },
+          },
+          { type: 'tool-result', toolCallId: 'tc-arg-err', output: failureOutput },
+        ],
+        { showWork: true },
+      );
+      expect(workLogHtml).not.toContain('data-visual-card="unavailable"');
+      expect(workLogHtml).toContain('data-tool-status="error"');
+    }
   });
 
   it('falls back to a quiet note naming the visual when a shown one cannot be drawn', () => {

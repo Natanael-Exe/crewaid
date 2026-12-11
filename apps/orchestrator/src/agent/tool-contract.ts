@@ -92,12 +92,32 @@ export function tool<S extends ToolInputSchema, O>(definition: {
   };
 }
 
+const MAX_ZOD_ISSUES = 5;
+
+/** Format Zod issues concisely as field paths and rules so a model can fix its call. */
+export function formatZodIssues(error: z.ZodError): string {
+  if (error.issues.length === 0) return 'arguments do not match the tool schema.';
+  const lines = error.issues.slice(0, MAX_ZOD_ISSUES).map((issue) => {
+    const path = issue.path.join('.');
+    return path === '' ? issue.message : `${path}: ${issue.message}`;
+  });
+  const more = error.issues.length - lines.length;
+  return more > 0 ? `${lines.join('; ')}; and ${more} more` : lines.join('; ');
+}
+
 export async function parseToolInput<S extends ToolInputSchema>(
   schema: S,
   input: unknown,
 ): Promise<InputOf<S>> {
-  const value: unknown =
-    schema instanceof z.ZodType ? await schema.parseAsync(input) : await schema.parse(input);
+  let value: unknown;
+  try {
+    value = schema instanceof z.ZodType ? await schema.parseAsync(input) : await schema.parse(input);
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      throw new Error(`INVALID_ARGUMENTS: ${formatZodIssues(error)}`, { cause: error });
+    }
+    throw error;
+  }
   if (!preservesSuppliedValues(input, value)) {
     throw new Error('INVALID_ARGUMENTS: schema transformations cannot change supplied arguments.');
   }
@@ -129,7 +149,10 @@ export function toolInputValidator(schema: ToolInputSchema): ArgumentValidator {
   return async (input) => {
     try {
       return { ok: true, value: JsonSchema.parse(await parseToolInput(schema, input)) };
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('INVALID_ARGUMENTS: ')) {
+        return { ok: false, reason: error.message.slice('INVALID_ARGUMENTS: '.length) };
+      }
       return { ok: false, reason: 'Arguments do not match the tool schema.' };
     }
   };

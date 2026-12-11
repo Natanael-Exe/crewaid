@@ -5,6 +5,7 @@ import {
   RUN_DISPLAY_RULE,
   formatVisualSummary,
   resolveVisualForRender,
+  toolResultFailed,
 } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ChatSendService } from '../chat/chat-send.service.js';
@@ -1061,18 +1062,9 @@ export function telegramShows(message: {
   return 'none';
 }
 
-/** `present_visual` reports failure as text; a stored string may also be JSON-encoded. */
+/** `present_visual` reports failure as text or (historically) a raw Zod issue array. */
 function isVisualRefusal(output: string): boolean {
-  let text: unknown = output;
-  try {
-    text = JSON.parse(output) as unknown;
-  } catch {
-    /* Plain text output. */
-  }
-  return (
-    typeof text === 'string' &&
-    (text.startsWith('present_visual failed:') || text.startsWith('present_visual refused:'))
-  );
+  return toolResultFailed('present_visual', output);
 }
 
 /** Distinguishes 409 conflict codes cleanly instead of blaming approvals for every 409 (D-250). */

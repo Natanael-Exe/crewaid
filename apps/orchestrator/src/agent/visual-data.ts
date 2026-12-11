@@ -309,7 +309,7 @@ export function resolveChartFromDataset(
   filename: string,
 ): ResolvedBlockResult<VisualChartBlock> {
   const source = block.source;
-  if (source?.x === undefined || source.y === undefined || source.y.length === 0) {
+  if (source?.x == null || source.y == null || source.y.length === 0) {
     return { ok: false, reason: 'Chart source requires both x and y column names.' };
   }
   const available = new Set(dataset.headers);
@@ -368,9 +368,9 @@ export function resolveChartFromDataset(
     block: {
       kind: 'chart',
       chartType: block.chartType,
-      ...(block.title !== undefined && { title: block.title }),
-      ...(block.unit !== undefined && { unit: block.unit }),
-      ...(block.stacked !== undefined && { stacked: block.stacked }),
+      ...(block.title != null && { title: block.title }),
+      ...(block.unit != null && { unit: block.unit }),
+      ...(block.stacked != null && { stacked: block.stacked }),
       x,
       series,
     },
@@ -389,7 +389,7 @@ export function resolveTableFromDataset(
   let selectedCols: string[];
   let colsTruncated = false;
 
-  if (source?.cols !== undefined && source.cols.length > 0) {
+  if (source?.cols != null && source.cols.length > 0) {
     const missing = source.cols.filter((col) => !available.has(col));
     if (missing.length > 0) {
       return {
@@ -425,10 +425,10 @@ export function resolveTableFromDataset(
     ok: true,
     block: {
       kind: 'table',
-      ...(block.title !== undefined && { title: block.title }),
+      ...(block.title != null && { title: block.title }),
       cols,
       rows,
-      ...(block.align !== undefined && { align: block.align.slice(0, cols.length) }),
+      ...(block.align != null && { align: block.align.slice(0, cols.length) }),
     },
     // Notes embed the filename, which may be long; the payload caps each note.
     ...(note !== undefined && { note: clip(note, VISUAL_MAX_NOTE_CHARS) }),

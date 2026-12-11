@@ -1,8 +1,9 @@
+import { z } from 'zod';
 import type { ChatMiddleware, GenericInterruptResolution } from '@tanstack/ai';
 import { JsonSchema, ToolApprovalRequestSchema, type Json } from '@crewaid/shared';
 import type { PendingToolApproval, TurnApprovalPolicy } from '../tool-approval.js';
 import type { PolicyPrompt } from '../policy/runtime.js';
-import { parseToolInput, type ToolSet } from '../tool-contract.js';
+import { formatZodIssues, parseToolInput, type ToolSet } from '../tool-contract.js';
 import type { PrivacyVault } from './privacy-vault.js';
 import { toolApproval } from './tool-approval-interrupt.js';
 
@@ -57,15 +58,31 @@ export function tanstackPolicy(deps: {
         try {
           const definition = deps.tools[call.function.name];
           if (definition === undefined) throw new Error('POLICY_DENIED: this tool is not offered.');
-          const rawInput: unknown = JSON.parse(call.function.arguments);
+          let rawInput: unknown;
+          try {
+            rawInput = JSON.parse(call.function.arguments);
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : 'invalid JSON';
+            throw new Error(`INVALID_ARGUMENTS: malformed JSON arguments (${detail}).`, {
+              cause: error,
+            });
+          }
           const maskSecrets = deps.secretMaskedTools?.has(call.function.name) === true;
           const resolvedInput =
             deps.vault === undefined
               ? rawInput
               : deps.vault.resolveValue(rawInput, maskSecrets ? { maskSecrets: true } : undefined);
-          const args = JsonSchema.parse(
-            await parseToolInput(definition.inputSchema, resolvedInput),
-          );
+          let args: Json;
+          try {
+            args = JsonSchema.parse(
+              await parseToolInput(definition.inputSchema, resolvedInput),
+            );
+          } catch (error) {
+            if (error instanceof z.ZodError) {
+              throw new Error(`INVALID_ARGUMENTS: ${formatZodIssues(error)}`, { cause: error });
+            }
+            throw error;
+          }
           const decision = await deps.policy.decide({
             toolCall: { toolCallId: call.id, toolName: call.function.name, input: args },
           });

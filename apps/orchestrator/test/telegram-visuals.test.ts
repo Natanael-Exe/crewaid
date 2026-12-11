@@ -160,17 +160,38 @@ describe('Telegram visual summary delivery', () => {
           parts: {
             role: 'assistant',
             content: 'Here is what I found.',
-            toolCalls: [visualCall('tc-cancelled'), visualCall('tc-failed')],
+            toolCalls: [
+              visualCall('tc-cancelled'),
+              visualCall('tc-failed'),
+              visualCall('tc-invalid-args'),
+              visualCall('tc-raw-zod'),
+            ],
           },
         },
       ],
-      // tc-cancelled has no result row at all; tc-failed returned a refusal.
+      // tc-cancelled has no result row at all; tc-failed/tc-invalid-args/tc-raw-zod failed validation.
       toolRows: [
         {
           parts: {
             role: 'tool',
             toolCallId: 'tc-failed',
             content: 'present_visual failed: the resolved visual is invalid.',
+          },
+        },
+        {
+          parts: {
+            role: 'tool',
+            toolCallId: 'tc-invalid-args',
+            content: 'INVALID_ARGUMENTS: blocks.0.unit: Too big',
+          },
+        },
+        {
+          parts: {
+            role: 'tool',
+            toolCallId: 'tc-raw-zod',
+            content: JSON.stringify([
+              { code: 'invalid_type', path: ['subtitle'], message: 'Invalid input' },
+            ]),
           },
         },
       ],

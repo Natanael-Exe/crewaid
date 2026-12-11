@@ -79,6 +79,53 @@ describe('D-175 neutral tool adapters', () => {
       'transformations',
     );
   });
+
+  it('formats Zod validation failures as INVALID_ARGUMENTS with field paths and preserves null visual inputs', async () => {
+    await expect(
+      parseToolInput(NativeToolInputs.present_visual, {
+        blocks: [
+          {
+            kind: 'chart',
+            chartType: 'bar',
+            unit: 'confirmed applications today',
+            x: ['A'],
+            series: [{ name: 'S', y: [1] }],
+          },
+        ],
+      }),
+    ).rejects.toThrow(/^INVALID_ARGUMENTS: blocks\.0\.unit:/);
+
+    const validate = toolInputValidator(NativeToolInputs.present_visual);
+    const invalid = await validate({
+      blocks: [
+        {
+          kind: 'metrics',
+          items: [{ label: 'Count', value: 1, trend: 'positive' }],
+        },
+      ],
+    });
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) {
+      expect(invalid.reason).toContain('blocks.0.items.0.trend:');
+    }
+
+    const withNulls = {
+      title: 'Progress',
+      subtitle: null,
+      blocks: [
+        {
+          kind: 'chart',
+          chartType: 'bar',
+          unit: null,
+          source: null,
+          cols: null,
+          x: [2024, 2025],
+          series: [{ name: 'Apps', y: [2, 5] }],
+        },
+      ],
+    };
+    expect(await parseToolInput(NativeToolInputs.present_visual, withNulls)).toEqual(withNulls);
+  });
   it('validates outputs after execution without replaying effects', async () => {
     const execute = vi.fn(() => ({ count: 'bad' }));
     const definition = tool({
@@ -426,5 +473,42 @@ describe('real TanStack chat loop over guarded registry dispatch', () => {
     const original = structuredClone(messages);
     await projectToolHistory(messages, f.resolved.toolSet);
     expect(messages).toEqual(original);
+  });
+
+  it('rejects invalid present_visual calls through tanstackPolicy as INVALID_ARGUMENTS instead of raw Zod arrays', async () => {
+    const execute = vi.fn(() => 'Visual shown in chat.');
+    const f = toolFixture(
+      [
+        entry(
+          'present_visual',
+          tool({ inputSchema: NativeToolInputs.present_visual, execute }),
+          OBSERVING_BUILTIN,
+        ),
+      ],
+      [
+        {
+          id: 'bad-visual',
+          name: 'present_visual',
+          args: {
+            blocks: [
+              {
+                kind: 'chart',
+                chartType: 'bar',
+                unit: 'way too long unit name here',
+                x: ['A'],
+                series: [{ name: 'S', y: [1] }],
+              },
+            ],
+          },
+        },
+      ],
+    );
+    await f.start();
+    expect(execute).not.toHaveBeenCalled();
+    const stored = await f.persistence.stores.messages.loadThread(f.threadId);
+    const messages = Array.isArray(stored) ? stored : stored.messages;
+    const toolMsg = messages.find((m) => m.role === 'tool' && m.toolCallId === 'bad-visual');
+    expect(typeof toolMsg?.content).toBe('string');
+    expect(toolMsg?.content).toMatch(/INVALID_ARGUMENTS: blocks\.0\.unit:/);
   });
 });

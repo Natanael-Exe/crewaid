@@ -89,20 +89,33 @@ describe('PR 1.3 — role-scoped tools, prompt tightening & compact visual schem
     }
   });
 
-  it('keeps present_visual provider JSON schema <= 2,600 bytes while enforcing strict Zod validation', async () => {
+  it('keeps present_visual provider JSON schema <= 3,300 bytes while enforcing strict Zod validation', async () => {
     const entry = visualTools()[0]!;
     const def = entry.build(minimalContext());
     const serialized = JSON.stringify(toolInputJsonSchema(def.inputSchema));
-    expect(serialized.length).toBeLessThanOrEqual(2_600);
-    expect(JSON.stringify(PRESENT_VISUAL_JSON_SCHEMA).length).toBeLessThanOrEqual(2_600);
+    expect(serialized.length).toBeLessThanOrEqual(3_300);
+    expect(JSON.stringify(PRESENT_VISUAL_JSON_SCHEMA).length).toBeLessThanOrEqual(3_300);
 
-    // Runtime validation still rejects invalid block shapes strictly via Zod.
+    const blocks = (
+      PRESENT_VISUAL_JSON_SCHEMA as {
+        properties: { blocks: { description: string } };
+      }
+    ).properties.blocks;
+    expect(blocks.description).toContain('trend?:"up"|"down"|"neutral"');
+    expect(blocks.description).toContain('status?:"done"|"active"|"upcoming"|"blocked"');
+    expect(blocks.description).toContain('status?:"done"|"warning"|"failed"|"pending"|"skipped"');
+    expect(blocks.description).toContain('readyToReview');
+    expect(blocks.description).toContain('stillOpen');
+    expect(blocks.description).toContain('waitingOnYou');
+    expect(blocks.description).toContain('unit?(<=20 chars)');
+
+    // Runtime validation still rejects invalid block shapes strictly via Zod, formatted as INVALID_ARGUMENTS.
     await expect(
       def.execute!(
         { blocks: [{ kind: 'chart', chartType: 'donut', x: ['a'], series: [] }] },
         { toolCallId: 'c1', messages: [] },
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/INVALID_ARGUMENTS:/);
   });
 
   it('includes AXTree-first browser guidance, update_plan guidance, and the untrusted-content rule in static prefix', () => {
