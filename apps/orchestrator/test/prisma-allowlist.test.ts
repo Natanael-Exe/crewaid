@@ -8715,10 +8715,30 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     scope: 'completeOAuthCallback',
     receiver: 'prisma',
     model: 'mcpOAuthFlow',
+    operation: 'update',
+    policy: 'exempt',
+    reason:
+      'The callback atomically redeems one unexpired flow by its unguessable single-use state, rotating state so replays fail while keeping CONNECTING accurate across replicas during code exchange and tool discovery.',
+  },
+  {
+    file: 'apps/orchestrator/src/mcp/mcp-oauth-flow.ts',
+    scope: 'completeOAuthCallback',
+    receiver: 'prisma',
+    model: 'mcpOAuthFlow',
     operation: 'delete',
     policy: 'exempt',
     reason:
-      'The callback consumes one flow by its unguessable single-use state, which is the entire authorization for this unauthenticated route (D-101). The row can only have been written by a signed-in owner of the server it names, and it is deleted as it is read.',
+      'Retires an expired flow by its unguessable single-use state, which is the entire authorization for this unauthenticated route (D-101). The row can only have been written by a signed-in owner of the server it names, and it is deleted as it is read.',
+  },
+  {
+    file: 'apps/orchestrator/src/mcp/mcp-oauth-flow.ts',
+    scope: 'completeOAuthCallback',
+    receiver: 'prisma',
+    model: 'mcpOAuthFlow',
+    operation: 'deleteMany',
+    policy: 'exempt',
+    reason:
+      'Cleans up the single redeemed flow row by the id returned from the single-use state redemption in finally, without affecting any newer superseded flow.',
   },
   {
     file: 'apps/orchestrator/src/mcp/mcp-oauth-flow.ts',

@@ -178,13 +178,6 @@ type PaneState =
     }
   | { readonly status: 'failed'; readonly message: string };
 
-function isCompletingOAuth(server: McpServerSummary): boolean {
-  // The callback consumes state before exchanging the code and listing tools.
-  return (
-    server.authType === 'OAUTH2' && server.status === 'DISCONNECTED' && server.lastError === null
-  );
-}
-
 export function PluginsPane({
   botId = null,
   botName = null,
@@ -294,9 +287,9 @@ export function PluginsPane({
           if (superseded()) return;
           const rows = await reload();
           if (superseded()) return;
+          setProblems((current) => (current[key] ? { ...current, [key]: '' } : current));
           const server = rows.find((row) => row.server?.id === serverId)?.server;
-          if (server == null) return;
-          if (server.status !== 'CONNECTING' && !isCompletingOAuth(server)) return;
+          if (server?.status !== 'CONNECTING') return;
           if (Date.now() > deadline) {
             setProblems((current) => ({
               ...current,
@@ -436,10 +429,10 @@ export function PluginsPane({
           });
           if (installed === undefined || !mountedRef.current) return;
           setAdding(null);
-          if (installed.authType !== 'OAUTH2') return;
           // Show the new card even when the catalog was filtered before adding it.
           setQuery('');
           setCategory(null);
+          if (installed.authType !== 'OAUTH2') return;
           const { id } = installed;
           const key = refreshed?.find((row) => row.server?.id === id)?.key ?? id;
           await connect(id, key);
@@ -782,12 +775,7 @@ function PluginCard({
   onSetToken: (token: string) => void;
 }) {
   const t = useT();
-  const server = row.server;
-  const view = statusView(
-    awaiting && server !== null && isCompletingOAuth(server)
-      ? { ...server, status: 'CONNECTING' }
-      : server,
-  );
+  const view = statusView(row.server);
   const [token, setToken] = useState('');
   const [asking, setAsking] = useState(false);
 
@@ -1009,6 +997,7 @@ export function CustomServerFormView({
               type="text"
               autoComplete="off"
               spellCheck={false}
+              disabled={busy}
               placeholder={NAME_EXAMPLE}
               value={draft.name}
               onChange={(event) => setDraft({ ...draft, name: event.target.value })}
@@ -1028,6 +1017,7 @@ export function CustomServerFormView({
               type="url"
               autoComplete="off"
               spellCheck={false}
+              disabled={busy}
               placeholder={URL_EXAMPLE}
               value={draft.url}
               onChange={(event) => setDraft({ ...draft, url: event.target.value })}
@@ -1043,6 +1033,7 @@ export function CustomServerFormView({
               size="sm"
               aria-label={t('plugins.custom.transport')}
               selectedKey={draft.transport}
+              isDisabled={busy}
               onSelectionChange={(value) => {
                 if (value === 'HTTP' || value === 'SSE') setDraft({ ...draft, transport: value });
               }}
@@ -1088,6 +1079,7 @@ export function CustomServerFormView({
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
+                disabled={busy}
                 placeholder={t('plugins.token.placeholder')}
                 value={draft.bearerToken}
                 onChange={(event) => setDraft({ ...draft, bearerToken: event.target.value })}

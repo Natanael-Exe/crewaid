@@ -4335,6 +4335,23 @@ describe('contract invariants', () => {
       expect(name.toLowerCase()).not.toContain('token');
     }
   });
+
+  it('rejects malformed URLs, unsupported authType values, and OAUTH2 + bearerToken conflicts on InstallMcpServerBodySchema', () => {
+    for (const bad of [
+      { name: 'Custom', url: 'not-a-url', transport: 'HTTP' },
+      { name: 'Custom', url: 'https://mcp.example.com/mcp', transport: 'HTTP', authType: 'NONE' },
+      { name: 'Custom', url: 'https://mcp.example.com/mcp', transport: 'HTTP', authType: 'HEADER' },
+      {
+        name: 'Custom',
+        url: 'https://mcp.example.com/mcp',
+        transport: 'HTTP',
+        authType: 'OAUTH2',
+        bearerToken: 'sk-live-abc',
+      },
+    ]) {
+      expect(InstallMcpServerBodySchema.safeParse(bad).success).toBe(false);
+    }
+  });
 });
 
 describe('deliverable tool inputs', () => {
