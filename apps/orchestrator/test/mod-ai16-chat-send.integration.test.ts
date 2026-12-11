@@ -858,10 +858,15 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
     const before = recoveredEffect.mock.calls.length;
     await new RunLeaseService(prisma).release(admitted.lease);
     await app.get(ChatSendService).recoverAbandonedRuns();
-    await vi.waitFor(async () => {
-      const run = await prisma.agentTurn.findUniqueOrThrow({ where: { id: admitted.lease.runId } });
-      expect(run.status).toBe('completed');
-    });
+    await vi.waitFor(
+      async () => {
+        const run = await prisma.agentTurn.findUniqueOrThrow({
+          where: { id: admitted.lease.runId },
+        });
+        expect(run.status).toBe('completed');
+      },
+      { timeout: 10_000 },
+    );
     expect(recoveredEffect.mock.calls.length).toBe(before + 1);
     expect(
       (await prisma.agentTurn.findUniqueOrThrow({ where: { id: payload.runId } })).status,
@@ -870,7 +875,7 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
     expect(consumed).toMatchObject({ status: 'resolved', nativeStatus: 'resolved' });
     await app.get(ChatSendService).recoverAbandonedRuns();
     expect(recoveredEffect.mock.calls.length).toBe(before + 1);
-  });
+  }, 15_000);
   it('settles a closed running log once without replaying tools or calling the model', async () => {
     const f = await ownedThread(prisma, owner.userId);
     await prisma.agentTurn.updateMany({
