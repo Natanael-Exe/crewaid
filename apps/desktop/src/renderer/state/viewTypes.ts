@@ -62,6 +62,7 @@ export interface TranscriptMessage {
   attachments?: MessageAttachment[];
   foldedMessageIds?: readonly string[];
   routineId?: string;
+  initiativeId?: string;
   /**
    * How the reply ended, verbatim from the server. Read only through
    * `incompleteReason` — the raw value is not display text.
