@@ -12,6 +12,7 @@ import { t } from '../i18n/i18n';
 
 export type SettingsPaneId =
   | 'general'
+  | 'proactive'
   | 'connections'
   | 'channels'
   | 'plan'
@@ -45,6 +46,16 @@ export const SETTINGS_PANES: readonly SettingsPane[] = [
     // says the same thing in one row, next to the settings it belongs with.
     get summary() {
       return t('settings.pane.general.summary');
+    },
+  },
+  {
+    id: 'proactive',
+    get label() {
+      return t('settings.pane.proactive');
+    },
+    status: 'ready',
+    get summary() {
+      return t('settings.pane.proactive.summary');
     },
   },
   {

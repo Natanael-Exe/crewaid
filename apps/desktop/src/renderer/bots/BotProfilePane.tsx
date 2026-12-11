@@ -36,11 +36,13 @@ export function BotProfilePane({
   onBack,
   onCollapse,
   onSave,
+  onOpenProactiveSettings,
 }: {
   bot: Bot;
   onBack: () => void;
   onCollapse: () => void;
   onSave: (botId: string, body: ReturnType<typeof toUpdateBody>) => Promise<BotMutation<Bot>>;
+  onOpenProactiveSettings?: (() => void) | undefined;
 }) {
   const t = useT();
   // What this bot remembers opens inside its settings, not over them.
@@ -139,6 +141,27 @@ export function BotProfilePane({
           <BotCodingModelField value={codingModelId} onChange={setCodingModelId} />
 
           <BotVoiceField value={voiceId} onChange={setVoiceId} />
+
+          {bot.kind !== 'MAIN' || onOpenProactiveSettings === undefined ? null : (
+            <div className="flex items-center justify-between gap-3 rounded-[16px] bg-surface/80 px-3.5 py-3">
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="text-footnote font-medium">
+                  {t('bots.botProfilePane.proactiveTitle')}
+                </span>
+                <span className="text-caption text-muted">
+                  {t('bots.botProfilePane.proactiveDescription')}
+                </span>
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                onPress={onOpenProactiveSettings}
+                className="shrink-0 rounded-full"
+              >
+                {t('bots.botProfilePane.proactiveConfigure')}
+              </Button>
+            </div>
+          )}
 
           {issue === null ? null : (
             <p role="alert" className="text-caption text-danger">

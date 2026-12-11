@@ -8,6 +8,7 @@ import {
   IconLogout,
   IconPlugConnected,
   IconSettings,
+  IconSparkles,
   IconTerminal2,
 } from '@tabler/icons-react';
 import type { BillingResponse } from '@crewaid/shared';
@@ -15,6 +16,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ListView, Sheet, SheetButton } from '../components/ui';
 import { ConnectionsPane } from './ConnectionsPane';
 import { GeneralPane } from './GeneralPane';
+import { ProactivePane } from './ProactivePane';
 import { PlanPane } from './PlanPane';
 import { ComputerPane } from './ComputerPane';
 import { LocalHarnessesPane } from './LocalHarnessesPane';
@@ -41,6 +43,7 @@ import { useT } from '../i18n/i18n';
 const PANE_ICONS: Record<SettingsPaneId, typeof IconSettings> = {
   channels: IconBrandTelegram,
   general: IconSettings,
+  proactive: IconSparkles,
   connections: IconPlugConnected,
   plan: IconCreditCard,
   computer: IconDeviceDesktop,
@@ -51,6 +54,7 @@ const PANE_ICONS: Record<SettingsPaneId, typeof IconSettings> = {
 /** The index's main group; Plan has its own card and About its own group. */
 const MAIN_GROUP: readonly SettingsPaneId[] = [
   'general',
+  'proactive',
   'connections',
   'channels',
   'computer',
@@ -78,6 +82,9 @@ export type SettingsModalProps = {
   readonly onSignOut?: () => void;
   /** Bumped on `connector.status` WS frames so Local harnesses refreshes live. */
   readonly connectorsVersion?: number | undefined;
+  /** Bumped on `proactive.updated` WS frames so Proactive refreshes live. */
+  readonly proactiveVersion?: number | undefined;
+  readonly onJumpToMainChat?: (() => void) | undefined;
 };
 
 function rowId(id: SettingsPaneId): string {
@@ -92,6 +99,8 @@ export function SettingsModal({
   account,
   onSignOut,
   connectorsVersion,
+  proactiveVersion,
+  onJumpToMainChat,
 }: SettingsModalProps) {
   const t = useT();
   const edition = useAppEdition();
@@ -181,6 +190,9 @@ export function SettingsModal({
               id={active}
               onCredentialsSaved={onCredentialsSaved}
               connectorsVersion={connectorsVersion}
+              proactiveVersion={proactiveVersion}
+              onOpenConnections={() => open('connections')}
+              onJumpToMainChat={onJumpToMainChat}
             />
           </div>
         )}
@@ -259,16 +271,30 @@ export function SettingsPaneBody({
   id,
   onCredentialsSaved,
   connectorsVersion,
+  proactiveVersion,
+  onOpenConnections,
+  onJumpToMainChat,
 }: {
   id: SettingsPaneId;
   onCredentialsSaved?: (() => void) | undefined;
   connectorsVersion?: number | undefined;
+  proactiveVersion?: number | undefined;
+  onOpenConnections?: (() => void) | undefined;
+  onJumpToMainChat?: (() => void) | undefined;
 }) {
   switch (id) {
     case 'channels':
       return <ChannelsPane />;
     case 'general':
       return <GeneralPane {...(onCredentialsSaved ? { onSaved: onCredentialsSaved } : {})} />;
+    case 'proactive':
+      return (
+        <ProactivePane
+          proactiveVersion={proactiveVersion}
+          onOpenConnections={onOpenConnections}
+          onJumpToMainChat={onJumpToMainChat}
+        />
+      );
     case 'connections':
       return <ConnectionsPane />;
     case 'plan':

@@ -983,6 +983,7 @@ function AppShell({ session }: { session: LaunchSession }) {
               onOpen: () => nav.setProfileBotId(nav.selectedId),
               onClose: () => nav.setProfileBotId(null),
               onSave: chatController.saveBot,
+              onOpenProactiveSettings: modals.openProactiveSettings,
             }}
             work={{
               workView: nav.workView,
@@ -1089,6 +1090,15 @@ function AppShell({ session }: { session: LaunchSession }) {
             session.signOut();
           },
           connectorsVersion: chat.connectorsVersion,
+          proactiveVersion: chat.proactiveVersion,
+          onJumpToMainChat: () => {
+            const mainBot = chat.bots.find((b) => b.kind === 'MAIN');
+            modals.onSettingsOpenChange(false);
+            if (mainBot !== undefined) {
+              nav.closeWorkDetail();
+              nav.selectBot(mainBot.id);
+            }
+          },
           onCredentialsSaved: handleCredentialsSaved,
         }}
         modelSetup={{

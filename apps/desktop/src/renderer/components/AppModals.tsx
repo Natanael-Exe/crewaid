@@ -91,6 +91,8 @@ export interface AppModalsProps {
     readonly account: SettingsAccount;
     readonly onSignOut: () => void;
     readonly connectorsVersion?: number | undefined;
+    readonly proactiveVersion?: number | undefined;
+    readonly onJumpToMainChat?: (() => void) | undefined;
   };
   readonly modelSetup?: {
     readonly isOpen: boolean;
@@ -238,6 +240,8 @@ export function AppModals({
         account={settings.account}
         onSignOut={settings.onSignOut}
         connectorsVersion={settings.connectorsVersion}
+        proactiveVersion={settings.proactiveVersion}
+        onJumpToMainChat={settings.onJumpToMainChat}
       />
       {modelSetup === undefined ? null : (
         <ModelSetupModal
