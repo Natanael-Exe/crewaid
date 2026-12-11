@@ -1081,34 +1081,25 @@ export const ListMcpServersResponseSchema = z.array(McpServerSummarySchema);
 export type ListMcpServersResponse = z.infer<typeof ListMcpServersResponseSchema>;
 
 /**
- * `POST /mcp/servers` — install from directory `{slug}` or private
- * `{name,url,transport}`, optionally with the bearer a private server needs.
- *
- * Why the secret rides on the install
- *
- * A private server used to be installed with `authType: 'NONE'`, because the
- * body carried no credential and nothing else could supply one — so a server
- * behind an API key installed, failed its first listing with the server's own
- * 401, and could never be fixed. One form in front of an operator asks for the
- * URL and the token together, and one round trip is what that form should be:
- * a row created now and authorized in a second call is a row that exists in a
- * state the operator never asked for if the second call never comes.
- *
- * NOTE WHICH DIRECTION THIS TRAVELS. §7.3 forbids token material in a
- * RESPONSE; a request body is how a secret gets in at all, and it is the same
- * direction `ConnectProviderBody` already carries an API key. What the server
- * does with it is not this schema's business, but it is fixed: encrypted
- * before Prisma, written only by `mcp-credentials.ts`, and echoed by nothing.
+ * `POST /mcp/servers` installs a directory entry by slug or a private server
+ * by URL. Private servers can supply a bearer token or choose OAuth for the
+ * browser flow started by `/mcp/servers/:id/connect`. Omitting both installs
+ * a server without authentication.
  */
 export const InstallMcpServerBodySchema = z.union([
   z.object({ slug: SlugSchema }),
-  z.object({
-    name: z.string().min(1),
-    url: z.url(),
-    transport: McpTransportSchema,
-    /** Sent as `Authorization: Bearer …`. Absent means the server needs none. */
-    bearerToken: z.string().min(1).optional(),
-  }),
+  z
+    .object({
+      name: z.string().min(1),
+      url: z.url(),
+      transport: McpTransportSchema,
+      authType: z.literal('OAUTH2').optional(),
+      bearerToken: z.string().min(1).optional(),
+    })
+    .refine(({ authType, bearerToken }) => authType === undefined || bearerToken === undefined, {
+      path: ['bearerToken'],
+      message: 'Choose OAuth or supply a bearer token.',
+    }),
 ]);
 export type InstallMcpServerBody = z.infer<typeof InstallMcpServerBodySchema>;
 

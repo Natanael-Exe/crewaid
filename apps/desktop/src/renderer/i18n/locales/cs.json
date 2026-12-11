@@ -1589,8 +1589,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, pokud dokumentace serveru neuvádí server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Nepovinný. Posílá se jako bearer s každým požadavkem. Nechte ho prázdný, pokud server žádný nepotřebuje — serveru přidanému bez tokenu už ale token později nepřidáte.",
-  "plugins.custom.token.placeholder": "Vložte token, nebo nechte prázdné",
   "plugins.custom.add": "Přidat server",
   "plugins.filterByCategory": "Filtrovat podle kategorie",
   "channels.checkFailed": "Nepodařilo se zkontrolovat propojení s Telegramem. Zkuste Kanály otevřít znovu.",

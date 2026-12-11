@@ -2939,15 +2939,24 @@ const pairs: Record<string, Pair> = {
   },
   InstallMcpServerBodySchema: {
     schema: InstallMcpServerBodySchema,
-    // The private arm WITH its bearer, because that arm is the one D-114
-    // changed and `{slug}` alone would never exercise it.
     valid: {
       name: 'Custom',
       url: 'https://mcp.example.com/mcp',
       transport: 'HTTP',
       bearerToken: 'sk-live-abc',
     },
-    invalid: { name: 'Custom', url: 'not-a-url', transport: 'HTTP' },
+    validEach: [
+      { slug: 'linear' },
+      { name: 'Custom', url: 'https://mcp.example.com/mcp', transport: 'HTTP' },
+      { name: 'Custom', url: 'https://mcp.example.com/mcp', transport: 'HTTP', authType: 'OAUTH2' },
+    ],
+    invalid: {
+      name: 'Custom',
+      url: 'https://mcp.example.com/mcp',
+      transport: 'HTTP',
+      authType: 'OAUTH2',
+      bearerToken: 'sk-live-abc',
+    },
   },
   SetMcpCredentialBodySchema: {
     schema: shared.SetMcpCredentialBodySchema,

@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, medmindre serverens dokumentation siger server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Valgfrit. Sendes som bearer med hver anmodning. Lad feltet stå tomt, hvis serveren ikke skal bruge et — men en server, der er tilføjet uden, kan ikke få et bagefter.",
-  "plugins.custom.token.placeholder": "Indsæt et token, eller lad feltet stå tomt",
   "plugins.custom.add": "Tilføj server",
   "plugins.filterByCategory": "Filtrer efter kategori",
   "channels.checkFailed": "Kunne ikke tjekke din Telegram-forbindelse. Prøv at åbne Kanaler igen.",

@@ -11,6 +11,7 @@ import request from 'supertest';
 import { WebSocket } from 'ws';
 import {
   ListMcpServersResponseSchema,
+  McpServerSummarySchema,
   ServerFrameSchema,
   type McpServerSummary,
   type ServerFrame,
@@ -730,8 +731,15 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       }
     });
 
-    it('connects a server end to end: state, PKCE, credential, tools', async () => {
-      const server = await seedOAuthServer();
+    it('installs and connects a custom OAuth server through the REST API', async () => {
+      const install = await http()
+        .post(api('/mcp/servers'))
+        .set(ACTOR.headers)
+        .send({ name: 'Custom OAuth Stub', url: RESOURCE, transport: 'HTTP', authType: 'OAUTH2' })
+        .expect(201);
+      const server = McpServerSummarySchema.parse(install.body);
+      expect(server).toMatchObject({ isPrivate: true, authType: 'OAUTH2', status: 'DISCONNECTED' });
+      expect(await prisma.mcpCredential.findUnique({ where: { serverId: server.id } })).toBeNull();
 
       const authorize = await connect(server.id);
 

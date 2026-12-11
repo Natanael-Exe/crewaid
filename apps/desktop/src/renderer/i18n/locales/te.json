@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "సర్వర్ డాక్యుమెంటేషన్లో server-sent events అని చెప్పకపోతే Streamable HTTP.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "టోకెన్",
-  "plugins.custom.token.hint": "ఐచ్ఛికం. ప్రతి రిక్వెస్ట్లో బేరర్గా పంపబడుతుంది. సర్వర్కు అవసరం లేకపోతే ఖాళీగా వదిలేయండి — కానీ టోకెన్ లేకుండా జోడించిన సర్వర్కు తర్వాత టోకెన్ ఇవ్వలేరు.",
-  "plugins.custom.token.placeholder": "టోకెన్ పేస్ట్ చేయండి, లేదా ఖాళీగా వదిలేయండి",
   "plugins.custom.add": "సర్వర్ జోడించండి",
   "plugins.filterByCategory": "వర్గం ద్వారా వడపోయండి",
   "channels.checkFailed": "మీ Telegram కనెక్షన్ను తనిఖీ చేయలేకపోయాం. ఛానెల్స్ను మళ్లీ తెరవండి.",

@@ -1523,8 +1523,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, kecuali dokumentasi server menyebut server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Opsional. Dikirim sebagai bearer di setiap permintaan. Biarkan kosong jika server tidak memerlukannya — tetapi server yang ditambahkan tanpa token tidak bisa diberi token belakangan.",
-  "plugins.custom.token.placeholder": "Tempel token, atau biarkan kosong",
   "plugins.custom.add": "Tambah server",
   "plugins.filterByCategory": "Filter menurut kategori",
   "channels.checkFailed": "Tidak bisa memeriksa koneksi Telegram Anda. Coba buka Saluran lagi.",

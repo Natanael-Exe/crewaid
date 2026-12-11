@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Sunucunun belgelerinde server-sent events yazmıyorsa Streamable HTTP kullan.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "İsteğe bağlı. Her istekte bearer olarak gönderilir. Sunucu gerektirmiyorsa boş bırak — ama tokensiz eklenen bir sunucuya sonradan token verilemez.",
-  "plugins.custom.token.placeholder": "Token yapıştır veya boş bırak",
   "plugins.custom.add": "Sunucu ekle",
   "plugins.filterByCategory": "Kategoriye göre filtrele",
   "channels.checkFailed": "Telegram bağlantın kontrol edilemedi. Kanallar’ı yeniden açmayı dene.",

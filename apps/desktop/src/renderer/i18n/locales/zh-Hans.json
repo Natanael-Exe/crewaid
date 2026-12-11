@@ -1523,8 +1523,6 @@
   "plugins.custom.transport.hint": "除非服务器文档说明使用服务器发送事件，否则用 Streamable HTTP。",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "令牌",
-  "plugins.custom.token.hint": "可选。每次请求都会以 Bearer 方式发送。服务器不需要就留空——但添加时未填令牌的服务器，之后无法再补。",
-  "plugins.custom.token.placeholder": "粘贴令牌，或留空",
   "plugins.custom.add": "添加服务器",
   "plugins.filterByCategory": "按分类筛选",
   "channels.checkFailed": "无法检查你的 Telegram 连接。请重新打开“渠道”再试。",

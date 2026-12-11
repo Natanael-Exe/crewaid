@@ -1589,8 +1589,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, если в документации сервера не указаны server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Токен",
-  "plugins.custom.token.hint": "Необязательно. Передаётся как bearer в каждом запросе. Оставьте пустым, если серверу токен не нужен, — но серверу, добавленному без токена, позже его уже не задать.",
-  "plugins.custom.token.placeholder": "Вставьте токен или оставьте пустым",
   "plugins.custom.add": "Добавить сервер",
   "plugins.filterByCategory": "Фильтр по категории",
   "channels.checkFailed": "Не удалось проверить подключение Telegram. Откройте «Мессенджеры» ещё раз.",

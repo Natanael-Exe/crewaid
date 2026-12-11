@@ -399,14 +399,18 @@ describe('CC-57 the custom server form', () => {
       </I18nProvider>,
     );
 
-  it('asks for the four things an install takes and nothing else', () => {
+  it('offers OAuth alongside the token and unauthenticated modes', () => {
     const markup = form();
 
     expect(markup).toContain('custom-mcp-name');
     expect(markup).toContain('custom-mcp-url');
-    expect(markup).toContain('custom-mcp-token');
     expect(markup).toContain('Streamable HTTP');
     expect(markup).toContain('SSE');
+    expect(markup).toContain('Authentication');
+    expect(markup).toContain('None');
+    expect(markup).toContain('Bearer token');
+    expect(markup).toContain('OAuth');
+    expect(markup).not.toContain('custom-mcp-token');
   });
 
   it('does not offer STDIO, because the contract has no such transport', () => {
@@ -414,16 +418,5 @@ describe('CC-57 the custom server form', () => {
     // ['HTTP','SSE'] and v1 is remote-only (PRD §2.5), so a STDIO control
     // would be offering a transport nothing implements.
     expect(form()).not.toContain('STDIO');
-  });
-
-  it('says what leaving the token empty means', () => {
-    // The fork is invisible afterwards — a server installed with no token has
-    // none to rotate — so the field says it rather than letting the absence
-    // decide silently.
-    expect(form()).toContain('cannot be given one later');
-  });
-
-  it('keeps the token out of the markup as a readable value', () => {
-    expect(form()).toContain('type="password"');
   });
 });

@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, außer die Doku des Servers nennt Server-Sent Events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Optional. Wird bei jeder Anfrage als Bearer gesendet. Leer lassen, wenn der Server keinen braucht — ein ohne Token hinzugefügter Server kann später keinen mehr bekommen.",
-  "plugins.custom.token.placeholder": "Token einfügen oder leer lassen",
   "plugins.custom.add": "Server hinzufügen",
   "plugins.filterByCategory": "Nach Kategorie filtern",
   "channels.checkFailed": "Deine Telegram-Verbindung konnte nicht geprüft werden. Öffne Kanäle noch einmal.",

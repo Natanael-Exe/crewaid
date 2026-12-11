@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, hacsak a szerver dokumentációja nem server-sent events-et ír.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Opcionális. Minden kérésnél bearer tokenként megy. Hagyd üresen, ha a szerver nem igényel — de egy token nélkül hozzáadott szervernek később már nem adható meg.",
-  "plugins.custom.token.placeholder": "Illessz be egy tokent, vagy hagyd üresen",
   "plugins.custom.add": "Szerver hozzáadása",
   "plugins.filterByCategory": "Szűrés kategória szerint",
   "channels.checkFailed": "Nem sikerült ellenőrizni a Telegram kapcsolatodat. Próbáld újra megnyitni a Csatornák oldalt.",

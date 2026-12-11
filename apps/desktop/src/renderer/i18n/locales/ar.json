@@ -1633,8 +1633,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP، إلا إذا ذكرت وثائق الخادم server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "الرمز",
-  "plugins.custom.token.hint": "اختياري. يُرسل كـ bearer مع كل طلب. اتركه فارغًا إذا لم يكن الخادم بحاجة إليه — لكن الخادم الذي يُضاف دون رمز لا يمكن منحه رمزًا لاحقًا.",
-  "plugins.custom.token.placeholder": "الصق رمزًا أو اتركه فارغًا",
   "plugins.custom.add": "إضافة خادم",
   "plugins.filterByCategory": "تصفية حسب التصنيف",
   "channels.checkFailed": "تعذّر التحقق من اتصال Telegram. جرّب فتح القنوات مرة أخرى.",

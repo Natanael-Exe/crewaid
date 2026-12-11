@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, εκτός αν η τεκμηρίωση του διακομιστή αναφέρει server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Προαιρετικό. Στέλνεται ως bearer σε κάθε αίτημα. Άφησέ το κενό αν ο διακομιστής δεν χρειάζεται κανένα — αλλά ένας διακομιστής που προστέθηκε χωρίς token δεν μπορεί να αποκτήσει ένα αργότερα.",
-  "plugins.custom.token.placeholder": "Επικόλλησε ένα token ή άφησέ το κενό",
   "plugins.custom.add": "Προσθήκη διακομιστή",
   "plugins.filterByCategory": "Φιλτράρισμα ανά κατηγορία",
   "channels.checkFailed": "Δεν ήταν δυνατός ο έλεγχος της σύνδεσής σου με το Telegram. Δοκίμασε να ανοίξεις ξανά τα Κανάλια.",

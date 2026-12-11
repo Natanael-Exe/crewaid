@@ -1,5 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
-import type { McpAuthType, McpDirectoryEntry, McpTransport } from '@crewaid/shared';
+import type {
+  InstallMcpServerBody,
+  McpAuthType,
+  McpDirectoryEntry,
+  McpTransport,
+} from '@crewaid/shared';
 import type { ComposioService } from '../integrations/composio/composio.service.js';
 import {
   admitEndpoint,
@@ -546,12 +551,7 @@ export async function fromDirectory(slug: string, composio: Pick<ComposioService
  * before persisting any row, and derives its tool namespace slug.
  */
 export async function fromPrivate(
-  body: {
-    name: string;
-    url: string;
-    transport: 'HTTP' | 'SSE';
-    bearerToken?: string | undefined;
-  },
+  body: Extract<InstallMcpServerBody, { name: string }>,
   resolver?: AddressResolver,
 ) {
   let url: string;
@@ -582,7 +582,8 @@ export async function fromPrivate(
     transport: body.transport,
     url,
     isPrivate: true,
-    authType: body.bearerToken === undefined ? ('NONE' as const) : ('HEADER' as const),
+    authType:
+      body.authType ?? (body.bearerToken === undefined ? ('NONE' as const) : ('HEADER' as const)),
   };
 }
 

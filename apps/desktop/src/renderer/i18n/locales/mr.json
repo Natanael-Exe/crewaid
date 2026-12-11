@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "सर्व्हरच्या दस्तऐवजात server-sent events नमूद नसेल तर Streamable HTTP.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "टोकन",
-  "plugins.custom.token.hint": "ऐच्छिक. प्रत्येक विनंतीसोबत bearer म्हणून पाठवले जाते. सर्व्हरला टोकनची गरज नसेल तर हे रिकामे ठेवा — पण टोकनशिवाय जोडलेल्या सर्व्हरला नंतर टोकन जोडता येत नाही.",
-  "plugins.custom.token.placeholder": "टोकन पेस्ट करा, किंवा रिकामे ठेवा",
   "plugins.custom.add": "सर्व्हर जोडा",
   "plugins.filterByCategory": "श्रेणीनुसार फिल्टर करा",
   "channels.checkFailed": "तुमचे Telegram कनेक्शन तपासता आले नाही. चॅनल्स पुन्हा उघडून पहा.",
