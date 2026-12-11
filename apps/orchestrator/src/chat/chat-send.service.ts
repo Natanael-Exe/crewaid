@@ -679,6 +679,9 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       hopCount: trigger.hopCount,
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
       ...(trigger.closing === true ? { closing: true } : {}),
+      ...(trigger.initiativeId === undefined ? {} : { initiativeId: trigger.initiativeId }),
+      ...(trigger.proactiveDelivery === true ? { proactiveDelivery: true } : {}),
+      ...(trigger.stagedPrep === undefined ? {} : { stagedPrep: trigger.stagedPrep }),
     });
     return { settled };
   }

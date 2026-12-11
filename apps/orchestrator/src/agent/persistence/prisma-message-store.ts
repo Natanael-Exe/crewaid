@@ -68,6 +68,7 @@ export type MessageStoreScope = {
    * chain its writer gave it.
    */
   readonly chain?: { readonly chainId: string | null; readonly hopCount: number };
+  readonly initiativeId?: string | null;
   /** Required for a leased run; checked under the same transaction as its write. */
   readonly fence?: (tx: Prisma.TransactionClient) => Promise<void>;
   /** Server-owned composition joins the terminal transaction; never supplied by a client. */
@@ -146,6 +147,8 @@ export function createPrismaMessageStore(
     scope.chain?.chainId == null
       ? {}
       : { chainId: scope.chain.chainId, hopCount: scope.chain.hopCount };
+  const initiativeColumns: { initiativeId?: string } =
+    scope.initiativeId == null ? {} : { initiativeId: scope.initiativeId };
   // Incremental save tracking: maps messageId -> canonical parts JSON + owner
   // runId already known to match Postgres for `syncedThreadId`. Only new or
   // changed messages are queried and decrypted in `saveThread`; `lockOwnedThread`
@@ -330,6 +333,7 @@ export function createPrismaMessageStore(
           stopReason: true,
           taskId: true,
           routineId: true,
+          initiativeId: true,
           chainId: true,
           hopCount: true,
           startsTopic: true,
@@ -483,7 +487,12 @@ export function createPrismaMessageStore(
 
           if (existing === undefined) {
             await tx.message.create({
-              data: { conversationId: threadId, ...row.value, ...chainColumns },
+              data: {
+                conversationId: threadId,
+                ...row.value,
+                ...chainColumns,
+                ...initiativeColumns,
+              },
             });
           } else if (!isDeepStrictEqual(existing.parts, row.value.parts)) {
             // The body only. Author, sender, run and every product column are
@@ -579,7 +588,15 @@ export function createPrismaMessageStore(
       }
       // Insert-if-absent: a reservation never clobbers content a save wrote.
       await tx.message.createMany({
-        data: [{ conversationId: threadId, ...row.value, ...chainColumns, parts: Prisma.DbNull }],
+        data: [
+          {
+            conversationId: threadId,
+            ...row.value,
+            ...chainColumns,
+            ...initiativeColumns,
+            parts: Prisma.DbNull,
+          },
+        ],
         skipDuplicates: true,
       });
     });

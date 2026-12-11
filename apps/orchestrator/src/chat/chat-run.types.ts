@@ -1,4 +1,5 @@
 import type { BotStatus } from '@crewaid/shared';
+import type { StagedPrepAttachment } from '../interbot/prep-policy.js';
 import type { ExecutionResume } from '../agent/execution/execution-backend.port.js';
 import type { StoredTrigger } from '../agent/tanstack-turns.js';
 import type { TurnBot } from '../agent/turn-assembly.js';
@@ -26,6 +27,13 @@ export type ProducedTrigger = {
   readonly closing?: true;
   readonly parentRunId?: string;
   readonly resume?: readonly ExecutionResume[];
+  readonly initiativeId?: string;
+  readonly proactiveDelivery?: true;
+  readonly stagedPrep?: {
+    readonly publisherBotId: string;
+    readonly goalId?: string;
+    readonly attachments: readonly StagedPrepAttachment[];
+  };
 };
 
 export type RunStarter = (lease: RunLease, bot: TurnBot, trigger: ProducedTrigger) => Promise<void>;

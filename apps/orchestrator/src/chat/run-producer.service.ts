@@ -3,6 +3,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ModelResolutionService } from '../models/model-resolution.service.js';
 import { AttachmentsService } from '../attachments/attachments.service.js';
+import { AgentAttachmentService } from '../agent/agent-attachment.service.js';
+import type { ToolSet } from '../agent/tool-contract.js';
 import { MemoryService } from '../memory/memory.service.js';
 import { ToolRegistry } from '../agent/tool-registry.js';
 import { TurnConnectors } from '../agent/turn-connectors.js';
@@ -48,12 +50,52 @@ export type ProducerHooks = {
   readonly postSystemMessage: SystemMessagePoster;
 };
 
+const PROACTIVE_DELIVERY_BLOCKED_EXACT: ReadonlySet<string> = new Set([
+  'use_identity',
+  'shell',
+  'screenshot',
+  'capture_screen',
+  'run_skill',
+  'code_task',
+  'local_code_task',
+  'delegate_task',
+  'send_message',
+  'keyboard',
+]);
+
+const PROACTIVE_DELIVERY_BLOCKED_PREFIXES = [
+  'fs_',
+  'process_',
+  'browser_',
+  'record_screen_',
+  'mouse_',
+];
+
 /**
  * Assembles memory, plugins, tools, and sandbox seats for a leased run, then
  * drives `executeOwned` and disposes run-scoped resources in a `finally` block.
  */
 @Injectable()
 export class RunProducerService {
+  /**
+   * Withholds sandbox/browser/delegation tools during Main Bot proactive delivery
+   * turns so delivery finishes in 1–2 fast steps without waking containers while
+   * retaining `present_visual` for rich handoff previews.
+   */
+  static filterProactiveDeliveryTools(toolSet: ToolSet): ToolSet {
+    const filtered: ToolSet = {};
+    for (const [name, definition] of Object.entries(toolSet)) {
+      if (
+        PROACTIVE_DELIVERY_BLOCKED_EXACT.has(name) ||
+        PROACTIVE_DELIVERY_BLOCKED_PREFIXES.some((prefix) => name.startsWith(prefix))
+      ) {
+        continue;
+      }
+      filtered[name] = definition;
+    }
+    return filtered;
+  }
+
   private readonly memoryBudgetChars = readMemoryBudgetChars(
     process.env['AGENT_MEMORY_BUDGET_CHARS'],
   );
@@ -80,6 +122,9 @@ export class RunProducerService {
     @Optional()
     @Inject(WorkspaceFileCaptureService)
     private readonly fileCapture?: WorkspaceFileCaptureService,
+    @Optional()
+    @Inject(AgentAttachmentService)
+    private readonly agentAttachments?: AgentAttachmentService,
   ) {
     this.leases = new RunLeaseService(prisma);
   }
@@ -153,7 +198,10 @@ export class RunProducerService {
       logger,
       hooks.postSystemMessage,
     );
-    const toolSet = assembled.resolvedTools.toolSet;
+    const toolSet =
+      trigger.proactiveDelivery === true
+        ? RunProducerService.filterProactiveDeliveryTools(assembled.resolvedTools.toolSet)
+        : assembled.resolvedTools.toolSet;
     const instructions =
       memory?.standing == null
         ? assembled.instructions
@@ -165,6 +213,7 @@ export class RunProducerService {
       runId: lease.runId,
       triggerMessageId: trigger.triggerMessageId,
       chain: { chainId: trigger.chainId, hopCount: trigger.hopCount },
+      ...(trigger.initiativeId === undefined ? {} : { initiativeId: trigger.initiativeId }),
       instructions,
       tools: toolSet,
       observationTools: Object.keys(toolSet).filter(
@@ -180,7 +229,11 @@ export class RunProducerService {
       ...(trigger.parentRunId === undefined ? {} : { parentRunId: trigger.parentRunId }),
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
       // D-259: the closing summary answers in one step and can call nothing.
-      ...(trigger.closing === true ? { closing: true, maxSteps: 1 } : {}),
+      ...(trigger.closing === true
+        ? { closing: true, maxSteps: 1 }
+        : trigger.proactiveDelivery === true
+          ? { maxSteps: 4 }
+          : {}),
       language: assembled.language,
       bindDelegatedUsage: assembled.bindDelegatedUsage,
       readPlan: assembled.readPlan,
@@ -207,6 +260,7 @@ export class RunProducerService {
       });
     }
     let outcome: ExecutionOutcome | undefined;
+    let stagedCommitted = false;
     try {
       outcome = await executeOwned({
         prisma: this.prisma,
@@ -226,6 +280,9 @@ export class RunProducerService {
         request,
         ports,
       });
+      if (trigger.proactiveDelivery === true && outcome.status === 'completed') {
+        stagedCommitted = await this.commitProactiveDelivery(lease, trigger);
+      }
       const capture = this.fileCapture;
       if (
         outcome.status === 'completed' &&
@@ -250,6 +307,11 @@ export class RunProducerService {
       logger.info('turn.complete', { stopReason: outcome.finishReason ?? outcome.status });
       return outcome;
     } finally {
+      if (!stagedCommitted && trigger.stagedPrep !== undefined && trigger.stagedPrep.attachments.length > 0) {
+        await this.agentAttachments
+          ?.discardStaged(lease.userId, trigger.stagedPrep.attachments)
+          .catch(() => undefined);
+      }
       try {
         // Leave pending interrupts open when parked for approval; Stop settles them on cancel.
         if (outcome?.status === 'interrupted')
@@ -262,6 +324,57 @@ export class RunProducerService {
         await assembled.dispose();
       }
     }
+  }
+
+  /**
+   * Attaches staged Stage 2 prep deliverables directly onto the Main Bot's
+   * visible reply row and updates the `Initiative` ledger before `run.settled`
+   * notifies Desktop and Telegram.
+   */
+  private async commitProactiveDelivery(
+    lease: RunLease,
+    trigger: ProducedTrigger,
+  ): Promise<boolean> {
+    const reply = await this.prisma.message.findFirst({
+      where: {
+        conversationId: lease.threadId,
+        conversation: { bot: { userId: lease.userId } },
+        runId: lease.runId,
+        author: 'BOT',
+        content: { not: '' },
+      },
+      orderBy: { sequence: 'desc' },
+      select: { id: true },
+    });
+    if (reply === null) return false;
+
+    let deliverableIds: readonly string[] = [];
+    if (
+      trigger.stagedPrep !== undefined &&
+      trigger.stagedPrep.attachments.length > 0 &&
+      this.agentAttachments !== undefined
+    ) {
+      const committed = await this.agentAttachments.commitStagedToReply({
+        userId: lease.userId,
+        replyId: reply.id,
+        triggerMessageId: trigger.triggerMessageId,
+        publisherBotId: trigger.stagedPrep.publisherBotId,
+        goalId: trigger.stagedPrep.goalId,
+        staged: trigger.stagedPrep.attachments,
+      });
+      deliverableIds = committed.deliverableIds;
+    }
+
+    if (trigger.initiativeId !== undefined) {
+      await this.prisma.initiative.updateMany({
+        where: { id: trigger.initiativeId, userId: lease.userId },
+        data: {
+          mainMessageId: reply.id,
+          ...(deliverableIds.length > 0 && { deliverableIds: [...deliverableIds] }),
+        },
+      });
+    }
+    return true;
   }
 
   private async seedFileTracker(
