@@ -20,8 +20,12 @@ import {
 } from '../agent/execution/delegated-turn-runner.js';
 import { createDispatchLedger } from '../agent/policy/dispatch-ledger.js';
 import { createPolicyProposalStore } from '../agent/policy/proposal-store.js';
-import { createPolicyRuntime, type ToolDispatchPort } from '../agent/policy/runtime.js';
+import {
+  createPolicyRuntime as buildPolicyRuntime,
+  type ToolDispatchPort,
+} from '../agent/policy/runtime.js';
 import { ToolPolicyStateService } from '../agent/policy/state.service.js';
+import { AgentAttachmentService } from '../agent/agent-attachment.service.js';
 import { SEAT_TOOL_KINDS } from '../agent/seat-admission.js';
 import type { ToolSet } from '../agent/tool-contract.js';
 import { SEAT_BUILTIN, ToolRegistry, type ToolContext } from '../agent/tool-registry.js';
@@ -57,6 +61,7 @@ import { ChainBudgetService } from './chain-budget.service.js';
 import { CHAIN_LIMITS, type ChainLimits } from './chain.config.js';
 import { PrismaPeerDirectory } from './peer-directory.js';
 import { describePeers, resolvePeer } from './send-message.tool.js';
+import { isPrepToolAllowed, type StagedPrepAttachment } from './prep-policy.js';
 import { WorkflowControlService } from './workflow-control.service.js';
 
 export type DelegateTaskInput = {
@@ -89,8 +94,43 @@ export type DelegateTaskResult =
   | { readonly ok: true; readonly handoff: DelegateTaskHandoff }
   | { readonly ok: false; readonly reason: string };
 
+export type BackgroundPrepInput = {
+  readonly userId: string;
+  readonly targetBotId: string;
+  readonly goal: string;
+  readonly goalId?: string | undefined;
+  readonly maxSteps?: number | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+};
+
+export type BackgroundPrepResult = {
+  readonly status: 'completed' | 'blocked' | 'max_steps' | 'failed';
+  readonly botId: string;
+  readonly botName: string;
+  readonly summary: string;
+  readonly stagedAttachments: readonly StagedPrepAttachment[];
+  readonly files: readonly string[];
+  readonly blockedActions?: readonly string[] | undefined;
+  readonly error?: string | undefined;
+  readonly usage: {
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly steps: number;
+  };
+};
+
 /** Tools excluded from synchronous delegated specialists to prevent nested recursion or user-chat spam. */
 const EXCLUDED_DELEGATED_TOOLS = new Set(['delegate_task', 'send_message']);
+
+const DEFAULT_PREP_MAX_STEPS = 12;
+const DEFAULT_PREP_TIMEOUT_MS = 180_000;
+
+const BACKGROUND_PREP_NOTE =
+  'You are executing bounded, read/draft-only Chief of Staff background preparation before briefing the user. ' +
+  'Research using read-only tools and stage draft files in your workspace with fs_write/attach_file when helpful. ' +
+  'NEVER attempt external side effects (sending messages/emails, posting, clicking/submitting forms, or mutating Work/Memory). ' +
+  'Return a concise, factual summary of findings and any staged filenames/attachmentIds.';
 
 /**
  * A delegated run ends by its own time limit; one still running this long
@@ -218,6 +258,9 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(WorkspaceFileCaptureService)
     private readonly fileCapture?: WorkspaceFileCaptureService,
+    @Optional()
+    @Inject(AgentAttachmentService)
+    private readonly agentAttachments?: AgentAttachmentService,
   ) {}
 
   onModuleInit(): void {
@@ -519,6 +562,100 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Executes bounded Stage 2 Chief of Staff background prep for `targetBotId`
+   * without requiring an active coordinator run or writing into visible chats.
+   * Enforces `isPrepToolAllowed` BEFORE bot approval rules and stages
+   * attachments unclaimed until the Main Bot's final delivery turn commits them.
+   */
+  async runBackgroundPrep(input: BackgroundPrepInput): Promise<BackgroundPrepResult> {
+    const specialist = await this.findSpecialist(input.userId, input.targetBotId);
+    if (specialist === null) {
+      return {
+        status: 'blocked',
+        botId: input.targetBotId,
+        botName: 'Specialist',
+        summary: '',
+        stagedAttachments: [],
+        files: [],
+        blockedActions: ['gone'],
+        usage: { inputTokens: 0, outputTokens: 0, steps: 0 },
+      };
+    }
+
+    const prepRunTag = `proactive-prep:${randomUUID()}`;
+    const claim = await this.claimSpecialist(input.userId, specialist.id, prepRunTag);
+    if (claim.kind !== 'claimed') {
+      return {
+        status: 'blocked',
+        botId: specialist.id,
+        botName: specialist.name,
+        summary: '',
+        stagedAttachments: [],
+        files: [],
+        blockedActions: [claim.kind],
+        usage: { inputTokens: 0, outputTokens: 0, steps: 0 },
+      };
+    }
+
+    const timeoutMs = input.timeoutMs ?? DEFAULT_PREP_TIMEOUT_MS;
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal =
+      input.signal === undefined ? timeoutSignal : AbortSignal.any([input.signal, timeoutSignal]);
+    const stagedAttachments: StagedPrepAttachment[] = [];
+    let runStatus: 'completed' | 'failed' | 'aborted' = 'failed';
+
+    try {
+      const outcome = await this.executeScopedRun({
+        userId: input.userId,
+        parentRunId: prepRunTag,
+        triggerId: `proactive-trig:${randomUUID()}`,
+        chainId: null,
+        hopCount: 0,
+        goal: input.goal,
+        goalId: input.goalId,
+        maxSteps: input.maxSteps ?? DEFAULT_PREP_MAX_STEPS,
+        specialist,
+        claim,
+        mode: 'prep',
+        stagedAttachments,
+        signal,
+      });
+
+      runStatus = signal.aborted
+        ? 'aborted'
+        : outcome.status === 'failed'
+          ? 'failed'
+          : 'completed';
+
+      if (
+        outcome.status === 'failed' ||
+        (outcome.status === 'blocked' && outcome.summary.trim() === '')
+      ) {
+        await this.agentAttachments?.discardStaged(input.userId, stagedAttachments);
+        return {
+          ...outcome,
+          stagedAttachments: [],
+        };
+      }
+
+      return {
+        ...outcome,
+        stagedAttachments,
+      };
+    } catch (error) {
+      await this.agentAttachments?.discardStaged(input.userId, stagedAttachments);
+      throw error;
+    } finally {
+      await this.closeRun(claim, runStatus).catch((error: unknown) => {
+        this.logger.warn('interbot.delegate.close_failed', {
+          botId: specialist.id,
+          detail: error instanceof Error ? error.message : 'unknown',
+        });
+      });
+    }
+  }
+
   private async runClaimed(
     context: ToolContext,
     parentRunId: string,
@@ -528,18 +665,59 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     claim: Extract<SpecialistClaim, { kind: 'claimed' }>,
     options?: { readonly signal?: AbortSignal; readonly parentToolCallId?: string },
   ): Promise<DelegateTaskHandoff> {
+    const defaultFiling = filingIds(input, context.defaultFiling);
+    return this.executeScopedRun({
+      userId: context.userId,
+      parentRunId,
+      triggerId: context.trigger.id,
+      chainId: position.chainId,
+      hopCount: position.hopCount,
+      goal: buildDelegationBrief(context.botName, input),
+      taskId: defaultFiling.taskId,
+      goalId: defaultFiling.goalId,
+      maxSteps: input.maxSteps ?? DEFAULT_DELEGATE_MAX_STEPS,
+      specialist,
+      claim,
+      mode: 'delegate',
+      context,
+      ...(options?.parentToolCallId !== undefined && {
+        parentToolCallId: options.parentToolCallId,
+      }),
+      ...(options?.signal !== undefined && { signal: options.signal }),
+    });
+  }
+
+  private async executeScopedRun(params: {
+    readonly userId: string;
+    readonly parentRunId: string;
+    readonly triggerId: string;
+    readonly chainId: string | null;
+    readonly hopCount: number;
+    readonly goal: string;
+    readonly taskId?: string | undefined;
+    readonly goalId?: string | undefined;
+    readonly maxSteps: number;
+    readonly specialist: NonNullable<Awaited<ReturnType<DelegateTaskService['findSpecialist']>>>;
+    readonly claim: Extract<SpecialistClaim, { kind: 'claimed' }>;
+    readonly mode: 'delegate' | 'prep';
+    readonly context?: ToolContext | undefined;
+    readonly parentToolCallId?: string | undefined;
+    readonly stagedAttachments?: StagedPrepAttachment[] | undefined;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<DelegateTaskHandoff> {
+    const { specialist, claim, mode } = params;
     const specialistLogger = this.logger.child({
       botId: specialist.id,
-      chainId: position.chainId,
+      chainId: params.chainId,
     });
 
     const [resolvedModel, memory, pluginTools, teammateRows] = await Promise.all([
-      this.models.resolveText(context.userId, specialist.modelId),
+      this.models.resolveText(params.userId, specialist.modelId),
       buildMemoryBlock(this.memories, this.memoryBudgetChars, {
-        userId: context.userId,
+        userId: params.userId,
         botId: specialist.id,
         groupId: specialist.group?.id ?? null,
-        triggerContent: input.goal,
+        triggerContent: params.goal,
       }).catch((error: unknown): TurnMemory | undefined => {
         specialistLogger.warn('interbot.delegate.memory_unavailable', {
           detail: error instanceof Error ? error.message : 'unknown',
@@ -547,11 +725,11 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         return undefined;
       }),
       this.plugins
-        .toolsForBot(context.userId, specialist.id)
+        .toolsForBot(params.userId, specialist.id)
         .then((loaded): BotPluginTools => ({ ...NO_PLUGIN_TOOLS, ...loaded }))
         .catch((): BotPluginTools => NO_PLUGIN_TOOLS),
       this.prisma.bot.findMany({
-        where: { userId: context.userId, id: { not: specialist.id } },
+        where: { userId: params.userId, id: { not: specialist.id } },
         select: { id: true, name: true, role: true, sandboxId: true, groupId: true },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
       }),
@@ -559,15 +737,16 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
 
     const computer = createTurnComputer({
       readiness: this.computers,
-      userId: context.userId,
+      userId: params.userId,
       botId: specialist.id,
       logger: specialistLogger,
     });
     const fileTracker = createTurnFileTracker();
-    // Nested tools share the coordinator call's reserved result row, including tool events.
-    const announceToolCallId = context.announceToolCallId ?? options?.parentToolCallId;
-    const attachmentHost = () => context.attachmentHost(options?.parentToolCallId ?? claim.runId);
-    const defaultFiling = filingIds(input, context.defaultFiling);
+    const announceToolCallId = params.context?.announceToolCallId ?? params.parentToolCallId;
+    const attachmentHost = () =>
+      params.context !== undefined
+        ? params.context.attachmentHost(params.parentToolCallId ?? claim.runId)
+        : Promise.resolve(params.triggerId);
     const session = async () => {
       await computer.ensure();
       return this.sessions.restrictedFor(specialist.id);
@@ -582,14 +761,14 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     const blockedActions: string[] = [];
 
     const scope = {
-      userId: context.userId,
+      userId: params.userId,
       botId: specialist.id,
       conversationId: claim.conversationId,
       runId: claim.runId,
     };
     let identitySelected = false;
     const resolvedToolsHolder: { current?: ReturnType<ToolRegistry['resolveFor']> } = {};
-    const policy = createPolicyRuntime({
+    const policy = buildPolicyRuntime({
       stepCache: true,
       project: (name, args) => {
         const resolved = resolvedToolsHolder.current;
@@ -600,14 +779,12 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
       dispatches: createDispatchLedger(this.prisma, scope),
       read: async (call, prepare) => {
         if (prepare && call.behavior?.effect === 'seat') await computer.ensure();
-        return this.policyState.read(context.userId, specialist.id, call, prepare);
+        return this.policyState.read(params.userId, specialist.id, call, prepare);
       },
       preflight: async (name) => {
         const kind = name === 'run_skill' ? 'targeted' : SEAT_TOOL_KINDS[name];
         if (kind === undefined || kind === 'observation') return null;
-        const admitted = await this.seatControl
-          ?.portFor(specialist.id)
-          .admit(kind, options?.signal);
+        const admitted = await this.seatControl?.portFor(specialist.id).admit(kind, params.signal);
         if (admitted === undefined) return null;
         if (!admitted.ok) return `${admitted.refusal.code}: ${admitted.refusal.message}`;
         admitted.release();
@@ -618,19 +795,30 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         await computer.ensure();
         await browser.page();
         return this.policyState.read(
-          context.userId,
+          params.userId,
           specialist.id,
           { name: 'browser_click', args: {}, behavior: SEAT_BUILTIN },
           false,
         );
       },
     });
-    // Call ids come from the model's provider and are unique only within one
-    // run, while the ledger keys them by conversation: the specialist's chat
-    // runs share it.
+
     const callId = (id: string) => `${claim.runId}:${id}`;
     const specialistPolicy: ToolDispatchPort = {
       execute: async (name, args, id, action) => {
+        if (mode === 'prep') {
+          const resolved = resolvedToolsHolder.current;
+          const projected = resolved?.projectCall(name, args) ?? {
+            name,
+            args,
+            behavior: undefined,
+          };
+          const prepVerdict = isPrepToolAllowed(projected.name, projected.behavior);
+          if (!prepVerdict.allowed) {
+            blockedActions.push(`${projected.name} (PREP_READ_ONLY)`);
+            return prepVerdict.reason;
+          }
+        }
         const decision = await policy.decide({
           toolCall: { toolName: name, input: args, toolCallId: callId(id) },
         });
@@ -640,8 +828,6 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
           return decision.reason;
         }
         if (decision === 'user-approval') {
-          // Nobody is there to answer: the proposal is withdrawn, never left
-          // pending where it would block the specialist's own chat.
           const prompt = policy.prompt({
             approvalId: callId(id),
             toolCallId: callId(id),
@@ -651,8 +837,8 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
           await policy.cancel(prompt.toolCallId);
           blockedActions.push(`${prompt.toolName} (APPROVAL_REQUIRED)`);
           return (
-            `APPROVAL_REQUIRED: ${prompt.toolName} needs the user's approval, which a delegated ` +
-            'task cannot ask for. Do not retry it; include this blocked action in your handoff summary.'
+            `APPROVAL_REQUIRED: ${prompt.toolName} needs the user's approval, which a ` +
+            'background run cannot ask for. Do not retry it; note this in your summary.'
           );
         }
         const output = await policy.execute(name, args, callId(id), action);
@@ -663,10 +849,30 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
       skillPermit: (id) => policy.skillPermit(callId(id)),
     };
 
+    const stageAttachment =
+      mode === 'prep' && this.agentAttachments !== undefined
+        ? async (item: {
+            readonly filename: string;
+            readonly bytes: Buffer;
+            readonly sourcePath?: string | undefined;
+            readonly summary?: string | undefined;
+          }) => {
+            const staged = await this.agentAttachments!.stageFromBot({
+              userId: params.userId,
+              filename: item.filename,
+              bytes: item.bytes,
+              sourcePath: item.sourcePath,
+              summary: item.summary,
+            });
+            params.stagedAttachments?.push(staged);
+            return staged;
+          }
+        : undefined;
+
     const preferences = userPreferences(specialist.user?.settings);
     const resolvedTools = this.tools.resolveFor(
       {
-        userId: context.userId,
+        userId: params.userId,
         language: preferences.language,
         policy: specialistPolicy,
         seat: this.seatControl?.portFor(specialist.id),
@@ -680,23 +886,25 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         sandboxId: specialist.sandboxId,
         groupId: specialist.group?.id ?? null,
         attachmentHost,
+        ...(stageAttachment !== undefined && { stageAttachment }),
         announceToolCallId,
         publisherBotId: specialist.id,
-        defaultFiling,
+        defaultFiling: { taskId: params.taskId, goalId: params.goalId },
         fileTracker,
         computerWasRequested: () => computer.wasRequested(),
         trigger: {
-          id: context.trigger.id,
-          chainId: position.chainId,
-          hopCount: position.hopCount,
+          id: params.triggerId,
+          chainId: params.chainId,
+          hopCount: params.hopCount,
         },
         browser: () => browser.page(),
         session,
-        // In the same order as a chat turn's, for the same reasons; the seat
-        // released is this run's own, since the run holds the specialist's key.
         useIdentity: async (identityName: string) => {
+          if (mode === 'prep') {
+            throw new Error('PREP_READ_ONLY: use_identity is forbidden during background prep');
+          }
           identitySelected = false;
-          const granted = await this.identities.grant(context.userId, specialist.id, identityName);
+          const granted = await this.identities.grant(params.userId, specialist.id, identityName);
           try {
             await this.seats.releaseSeatForBot(specialist.id);
           } finally {
@@ -705,9 +913,9 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
           identitySelected = true;
           return granted;
         },
-        ...(context.reportDelegatedUsage === undefined
+        ...(params.context?.reportDelegatedUsage === undefined
           ? {}
-          : { reportDelegatedUsage: context.reportDelegatedUsage }),
+          : { reportDelegatedUsage: params.context.reportDelegatedUsage }),
       },
       pluginTools.tools,
     );
@@ -716,6 +924,13 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     const filteredToolSet: ToolSet = {};
     for (const [toolName, definition] of Object.entries(resolvedTools.toolSet)) {
       if (EXCLUDED_DELEGATED_TOOLS.has(toolName)) continue;
+      if (
+        mode === 'prep' &&
+        toolName !== 'use_plugin_tool' &&
+        !isPrepToolAllowed(toolName, resolvedTools.behaviorOf(toolName)).allowed
+      ) {
+        continue;
+      }
       filteredToolSet[toolName] = definition;
     }
 
@@ -739,6 +954,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
               .map(({ id, name, role, onThisMachine }) => ({ id, name, role, onThisMachine })),
           };
 
+    const note = mode === 'prep' ? BACKGROUND_PREP_NOTE : DELEGATED_SPECIALIST_NOTE;
     const blocks = agentInstructionBlocks({
       identity: { name: specialist.name, role: specialist.role },
       mainAssistant: specialist.kind === 'MAIN',
@@ -750,26 +966,26 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         ...(preferences.language !== null && { languageName: languageName(preferences.language) }),
         ...(preferences.timezone !== null && { timezone: preferences.timezone }),
       },
-      botPrompt: `${specialist.systemPrompt}\n\n${DELEGATED_SPECIALIST_NOTE}`.trim(),
+      botPrompt: `${specialist.systemPrompt}\n\n${note}`.trim(),
       ...(memory?.standing == null ? {} : { memory: memory.standing }),
     });
 
     try {
       const outcome = await this.executeTurn({
-        userId: context.userId,
+        userId: params.userId,
         botId: specialist.id,
         botName: specialist.name,
-        chainId: position.chainId,
-        parentRunId,
+        ...(params.chainId !== null && { chainId: params.chainId }),
+        parentRunId: params.parentRunId,
         resolved: resolvedModel,
         reasoningEffort: readReasoningEffort(specialist.reasoningEffort),
         systemPrefix: blocks.prefix,
         systemMemory: blocks.memory,
         triggeredMemory: memory?.triggered ?? null,
-        userPrompt: buildDelegationBrief(context.botName, input),
+        userPrompt: params.goal,
         toolSet: filteredToolSet,
-        maxSteps: input.maxSteps ?? DEFAULT_DELEGATE_MAX_STEPS,
-        signal: options?.signal,
+        maxSteps: params.maxSteps,
+        signal: params.signal,
         logger: specialistLogger,
         telemetry: this.telemetry,
       });
@@ -784,21 +1000,23 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
             fileTracker,
             workspace,
             session,
-            { includeWritten: true, signal: options?.signal },
+            { includeWritten: true, signal: params.signal },
           );
           const captured = await capture.captureImplicit({
             ...workspace,
-            userId: context.userId,
+            userId: params.userId,
             session,
             candidates,
             tracker: fileTracker,
             computerWasRequested: () => computer.wasRequested(),
             messageId: attachmentHost,
             toolCallId: announceToolCallId,
-            signal: options?.signal,
+            ...(stageAttachment !== undefined && { stageAttachment }),
+            signal: params.signal,
             filing: {
-              ...defaultFiling,
-              triggerMessageId: context.trigger.id,
+              taskId: params.taskId,
+              goalId: params.goalId,
+              triggerMessageId: params.triggerId,
               publisherBotId: specialist.id,
             },
           });
@@ -813,11 +1031,13 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
           });
         }
       }
-      // The specialist tracked its publishes on its own tracker; without this
-      // the coordinator's end-of-turn capture would snapshot a shared file
-      // the specialist already filed a second time, credited to itself.
-      for (const path of fileTracker.attachedPaths) context.fileTracker?.recordAttached(path);
-      context.reportDelegatedUsage?.(outcome.usage);
+
+      if (mode === 'delegate') {
+        for (const path of fileTracker.attachedPaths) {
+          params.context?.fileTracker?.recordAttached(path);
+        }
+        params.context?.reportDelegatedUsage?.(outcome.usage);
+      }
 
       const status: DelegateTaskHandoff['status'] =
         outcome.status === 'failed'

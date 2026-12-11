@@ -213,6 +213,18 @@ export function skillTools(deps: {
               });
               if (bytes === null) throw new Error(`no file at ${targetPath}`);
               const buffer = Buffer.from(bytes);
+              if (context.stageAttachment !== undefined) {
+                const staged = await context.stageAttachment({
+                  filename: posix.basename(targetPath),
+                  bytes: buffer,
+                  sourcePath: targetPath,
+                  ...(note !== undefined && { summary: note }),
+                });
+                context.fileTracker?.recordAttached(targetPath);
+                return `staged ${staged.filename} (${staged.sizeBytes} bytes, attachmentId=${staged.attachmentId})${
+                  note === undefined ? '' : ` — ${note}`
+                }`;
+              }
               const stored = await deps.attachments.storeFromBot({
                 userId: context.userId,
                 // The host this call files under: the reply being

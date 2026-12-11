@@ -10,6 +10,7 @@ import type { ToolSandboxSession } from '@crewaid/sandbox-core';
 import type { TurnFileTracker } from './turn-file-tracker.js';
 import type { BrowserPage } from './browser-page.js';
 import type { IdentityGrant } from '../sandbox/identity.service.js';
+import type { StagedPrepAttachment } from '../interbot/prep-policy.js';
 import type { SeatPort } from './seat-admission.js';
 import { withSeatAdmission } from './seat-admission.js';
 import { withCappedOutputs } from './tool-result-projection.js';
@@ -216,6 +217,19 @@ export type ToolContext = {
    * Computed per call so the execution backend can attach it to the reserved tool result row.
    */
   readonly attachmentHost: (toolCallId: string) => Promise<string>;
+  /**
+   * Present during Stage 2 background prep: `attach_file` and implicit workspace
+   * capture stage unclaimed attachments into memory without creating `Deliverable`s
+   * until the Main Bot's final delivery turn commits them.
+   */
+  readonly stageAttachment?:
+    | ((input: {
+        readonly filename: string;
+        readonly bytes: Buffer;
+        readonly sourcePath?: string | undefined;
+        readonly summary?: string | undefined;
+      }) => Promise<StagedPrepAttachment>)
+    | undefined;
   readonly publisherBotId?: string | undefined;
   readonly announceToolCallId?: string | undefined;
   readonly defaultFiling?:

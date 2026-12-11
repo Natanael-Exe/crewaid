@@ -4,6 +4,7 @@ import { ATTACHMENT_MAX_BYTES, extractWorkspacePaths } from '@crewaid/shared';
 import type { Prisma } from '@prisma/client';
 import type { ToolSandboxSession } from '@crewaid/sandbox-core';
 import { AgentAttachmentService, MIME_BY_EXTENSION } from '../agent/agent-attachment.service.js';
+import type { ToolContext } from '../agent/tool-registry.js';
 import { IMPLICIT_FILE_LIMIT, type TurnFileTracker } from '../agent/turn-file-tracker.js';
 import { MACHINE_HOME } from '../agent/workspace-paths.js';
 import {
@@ -43,6 +44,7 @@ type CaptureHost = AttachmentWorkspace & {
   toolCallId?: string | undefined;
   tracker?: TurnFileTracker | undefined;
   signal?: AbortSignal | undefined;
+  stageAttachment?: ToolContext['stageAttachment'];
 };
 
 type CaptureRequest = CaptureHost & { paths: readonly string[] };
@@ -54,7 +56,7 @@ type ImplicitCaptureRequest = CaptureHost & {
 };
 
 export type CaptureOutcome =
-  | { path: string; filename: string; deliverableId: string | null }
+  | { path: string; filename: string; deliverableId: string | null; attachmentId?: string }
   | { path: string; error: string };
 
 function extension(path: string): string {
@@ -156,7 +158,7 @@ export class WorkspaceFileCaptureService {
         if (file.size <= 0 || file.size > ATTACHMENT_MAX_BYTES) {
           throw new Error(`size must be between 1 and ${ATTACHMENT_MAX_BYTES} bytes`);
         }
-        const outcome = await this.snapshot(input, session, path, file.path);
+        const outcome = await this.snapshot(input, session, path, file.path, input.stageAttachment);
         if (outcome === null) throw new Error('file disappeared or exceeded the attachment limit');
         outcomes.push(outcome);
       } catch (error) {
@@ -213,7 +215,7 @@ export class WorkspaceFileCaptureService {
           }
           if (!outsideRepos) continue;
         }
-        const outcome = await this.snapshot(input, session, path, file.path);
+        const outcome = await this.snapshot(input, session, path, file.path, input.stageAttachment);
         if (outcome !== null) {
           outcomes.push(outcome);
           tracker.implicitCount += 1;
@@ -297,6 +299,7 @@ export class WorkspaceFileCaptureService {
     session: ToolSandboxSession,
     path: string,
     canonicalPath: string,
+    stageAttachment?: ToolContext['stageAttachment'],
   ): Promise<Exclude<CaptureOutcome, { error: string }> | null> {
     const bytes = await session.readBinaryFile({
       path: canonicalPath,
@@ -304,6 +307,21 @@ export class WorkspaceFileCaptureService {
       ...(input.signal === undefined ? {} : { abortSignal: input.signal }),
     });
     if (bytes === null || bytes.length === 0 || bytes.length > ATTACHMENT_MAX_BYTES) return null;
+    if (stageAttachment !== undefined) {
+      const staged = await stageAttachment({
+        filename: posix.basename(path),
+        bytes: Buffer.from(bytes),
+        sourcePath: path,
+        ...(input.filing.summary !== undefined && { summary: input.filing.summary }),
+      });
+      input.tracker?.recordAttached(path);
+      return {
+        path,
+        filename: staged.filename,
+        deliverableId: null,
+        attachmentId: staged.attachmentId,
+      };
+    }
     const stored = await this.attachments.storeFromBot({
       userId: input.userId,
       messageId: await input.messageId(),
