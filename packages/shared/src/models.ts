@@ -240,6 +240,8 @@ export const MessageSchema = z.object({
   taskId: CuidSchema.nullable().default(null),
   /** The routine that posted this message, for filing its outputs. */
   routineId: CuidSchema.nullable().default(null),
+  /** Proactive Chief of Staff initiative that triggered this message. */
+  initiativeId: CuidSchema.nullable().default(null),
   /**
    * A `/new` boundary. A turn's history starts after the newest one;
    * the transcript still shows everything before it.

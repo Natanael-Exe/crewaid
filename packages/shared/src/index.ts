@@ -39,3 +39,4 @@ export * from './templates.js';
 export * from './visuals.js';
 export * from './welcome.js';
 export * from './workspace-paths.js';
+export * from './proactive.js';

@@ -304,6 +304,12 @@ export const BotCancelPayloadSchema = z.object({
   botId: CuidSchema,
 });
 
+export const ProactiveUpdatedPayloadSchema = z.object({
+  initiativeId: CuidSchema.optional(),
+  reason: z.enum(['created', 'resolved', 'settings']),
+});
+export type ProactiveUpdatedPayload = z.infer<typeof ProactiveUpdatedPayloadSchema>;
+
 /**
  * `screen.input` (client → server) carries a raw binary RFB payload and is
  * transported as a binary WS frame, not a JSON envelope (PRD §4.3: "No
@@ -336,6 +342,7 @@ export const ServerEventSchemas = {
   'project.changed': ProjectChangedPayloadSchema,
   'goal.changed': GoalChangedPayloadSchema,
   'deliverable.changed': DeliverableChangedPayloadSchema,
+  'proactive.updated': ProactiveUpdatedPayloadSchema,
   'usage.notice': UsageNoticePayloadSchema,
   error: ErrorPayloadSchema,
 } as const;
@@ -515,6 +522,13 @@ export const ServerFrameSchema = z.discriminatedUnion('type', [
     botId: CuidSchema.optional(),
     ts: EpochMsSchema,
     payload: DeliverableChangedPayloadSchema,
+  }),
+  z.object({
+    id: z.uuid(),
+    type: z.literal('proactive.updated'),
+    botId: CuidSchema.optional(),
+    ts: EpochMsSchema,
+    payload: ProactiveUpdatedPayloadSchema,
   }),
   z.object({
     id: z.uuid(),
