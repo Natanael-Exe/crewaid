@@ -38,6 +38,8 @@ export const OWNED_RESOURCE_KINDS = [
   'voiceCall',
   // D-241 Step 5. A local harness connector is owned directly by its `userId`.
   'localConnector',
+  // Chief of Staff proactive initiative rows are owned directly by `userId`.
+  'initiative',
 ] as const;
 
 export type OwnedResourceKind = (typeof OWNED_RESOURCE_KINDS)[number];

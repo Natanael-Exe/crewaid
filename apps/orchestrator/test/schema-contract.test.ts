@@ -238,6 +238,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'routineId',
     // D-250: the goal propagated across inter-bot delegations for deliverable filing.
     'goalId',
+    'initiativeId',
     // D-147: a `/new` boundary; the history seed starts after the newest one.
     'startsTopic',
     // D-248: live soft-steering inbox target run and consumption timestamp.
@@ -973,6 +974,43 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'createdAt',
     'updatedAt',
   ],
+  ProactiveSettings: [
+    'userId',
+    'enabled',
+    'cadence',
+    'customDays',
+    'preferredHour',
+    'quietStartHour',
+    'quietEndHour',
+    'mode',
+    'maxPerWeek',
+    'pauseAfterIgnored',
+    'mutedBotIds',
+    'lastEvaluatedAt',
+    'lastDeliveredAt',
+    'nextDueAt',
+    'pausedByBackoffAt',
+    'consecutiveIgnored',
+    'updatedAt',
+  ],
+  Initiative: [
+    'id',
+    'userId',
+    'kind',
+    'status',
+    'topicKey',
+    'title',
+    'summary',
+    'rationale',
+    'targetBotId',
+    'goalId',
+    'mainMessageId',
+    'deliverableIds',
+    'feedbackNote',
+    'resolvedAt',
+    'createdAt',
+    'updatedAt',
+  ],
 };
 
 /** PRD §3 enums, name → exact members in declaration order. */
@@ -1062,6 +1100,10 @@ const EXPECTED_ENUMS: Record<string, readonly string[]> = {
   LocalConnectorStatus: ['ONLINE', 'OFFLINE', 'REVOKED'],
   FollowupStatus: ['PENDING', 'FIRED', 'CANCELLED'],
   ProcessWatchStatus: ['ACTIVE', 'EXITED', 'STOPPED'],
+  ProactiveCadence: ['DAILY', 'EVERY_2_DAYS', 'EVERY_3_DAYS', 'WEEKLY', 'CUSTOM_DAYS'],
+  ProactiveMode: ['CHECKIN_ONLY', 'HYBRID'],
+  InitiativeKind: ['CHECK_IN', 'SUGGESTION', 'PREPARED_BRIEF'],
+  InitiativeStatus: ['PROPOSED', 'ACCEPTED', 'ENGAGED', 'SKIPPED', 'DISMISSED_ANGLE', 'IGNORED'],
 };
 
 /** Known model names, used to tell a relation field from a scalar one. */

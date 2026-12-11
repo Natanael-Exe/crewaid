@@ -478,8 +478,7 @@ export function crewaidMetadataOf(
     | 'chainId'
     | 'hopCount'
     | 'startsTopic'
-  > &
-    RunTrigger,
+  > & { readonly initiativeId?: string | null | undefined } & RunTrigger,
   attachments: readonly TranscriptAttachment[],
 ): CrewaidMessageMetadata {
   return {
@@ -491,6 +490,7 @@ export function crewaidMetadataOf(
     stopReason: row.stopReason,
     taskId: row.taskId,
     routineId: row.routineId,
+    initiativeId: row.initiativeId ?? null,
     chainId: row.chainId,
     hopCount: row.hopCount,
     startsTopic: row.startsTopic,
@@ -502,7 +502,7 @@ export function crewaidMetadataOf(
 export type RunTrigger = { readonly run: { readonly triggerMessageId: string } | null };
 
 /** The columns `fromTranscriptRowForOperator` reads. */
-export type OperatorRow = RunTrigger &
+export type OperatorRow = RunTrigger & { readonly initiativeId?: string | null | undefined } &
   Pick<
     Message,
     | 'id'
