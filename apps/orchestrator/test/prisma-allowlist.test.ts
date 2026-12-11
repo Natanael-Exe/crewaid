@@ -7644,6 +7644,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     policy: 'scoped',
     ownershipToken: 'userId',
   },
+  {
+    file: 'apps/orchestrator/src/telegram/telegram-messaging.service.ts',
+    scope: 'TelegramMessagingService.deliver',
+    receiver: 'prisma',
+    model: 'initiative',
+    operation: 'findMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
   ...[
     'project',
     'goal',

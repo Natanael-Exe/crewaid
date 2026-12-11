@@ -16,6 +16,11 @@ export interface TelegramApi {
   me(): Promise<TelegramIdentity>;
   text(chatId: string, text: string, buttons?: TelegramButton[][]): Promise<void>;
   answer(callbackId: string, text: string): Promise<void>;
+  editMessageReplyMarkup?(
+    chatId: string,
+    messageId: number,
+    buttons?: TelegramButton[][],
+  ): Promise<void>;
   download(fileId: string, maxBytes: number): Promise<Buffer>;
   document(chatId: string, bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
   voice?(chatId: string, bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
@@ -136,6 +141,18 @@ export class TelegramApiClient implements TelegramManagerApi {
     await this.call('answerCallbackQuery', {
       callback_query_id: callbackId,
       text: text.slice(0, 180),
+    });
+  }
+
+  async editMessageReplyMarkup(
+    chatId: string,
+    messageId: number,
+    buttons: TelegramButton[][] = [],
+  ): Promise<void> {
+    await this.call('editMessageReplyMarkup', {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: { inline_keyboard: buttons },
     });
   }
 

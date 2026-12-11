@@ -5,6 +5,7 @@ import { ChatDeliveryModule } from '../chat/chat-delivery.module.js';
 import { BotsModule } from '../bots/bots.module.js';
 import { AttachmentsModule } from '../attachments/attachments.module.js';
 import { VoiceModule } from '../voice/voice.module.js';
+import { ProactiveModule } from '../proactive/proactive.module.js';
 import { TELEGRAM_CONFIG, telegramConfig, type TelegramConfig } from './telegram.config.js';
 import { TELEGRAM_CLIENTS, TelegramClientFactory } from './telegram-api.js';
 import { TelegramAccountsService } from './telegram-accounts.service.js';
@@ -21,6 +22,7 @@ import { TelegramController } from './telegram.controller.js';
     BotsModule,
     AttachmentsModule,
     VoiceModule,
+    ProactiveModule,
   ],
   controllers: [TelegramController],
   providers: [

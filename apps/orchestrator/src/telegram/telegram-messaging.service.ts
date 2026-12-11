@@ -1,11 +1,12 @@
-import { Inject, Injectable, HttpException } from '@nestjs/common';
-import type { TelegramConnection } from '@prisma/client';
+import { Inject, Injectable, HttpException, Optional } from '@nestjs/common';
+import type { InitiativeKind, TelegramConnection } from '@prisma/client';
 import {
   PresentVisualInputSchema,
   RUN_DISPLAY_RULE,
   formatVisualSummary,
   resolveVisualForRender,
   toolResultFailed,
+  type ProactiveRespondAction,
 } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ChatSendService } from '../chat/chat-send.service.js';
@@ -17,6 +18,7 @@ import { AttachmentsService } from '../attachments/attachments.service.js';
 import { VoiceService, VOICE_MAX_BYTES } from '../voice/voice.service.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { PolicyProposalSchema } from '../agent/policy/proposal-store.js';
+import { ProactiveService } from '../proactive/proactive.service.js';
 import { TelegramAccountsService } from './telegram-accounts.service.js';
 import { TelegramBotsService } from './telegram-bots.service.js';
 import { TelegramApiError, type TelegramApi } from './telegram-api.js';
@@ -62,6 +64,39 @@ const LOCKED_OUT = 'Too many wrong codes. Start again from Crewaid → Settings 
 const FROM_MANAGER =
   'I create Crewaid bots. To make yours, open Crewaid → Settings → Channels → Connect Telegram.';
 
+const PROACTIVE_ACTION_BY_CODE: Readonly<Record<string, ProactiveRespondAction>> = {
+  a: 'accept',
+  s: 'skip',
+  d: 'dismiss_angle',
+};
+
+function buildProactiveReplyButtons(
+  initiativeId: string | null | undefined,
+  openInitiatives: ReadonlyMap<string, InitiativeKind>,
+  switchButtons: TelegramButton[][] | undefined,
+): TelegramButton[][] | undefined {
+  if (!initiativeId) return switchButtons;
+  const kind = openInitiatives.get(initiativeId);
+  if (kind === undefined) return switchButtons;
+
+  const candidateRow: TelegramButton[] =
+    kind === 'CHECK_IN'
+      ? [
+          { text: 'Not now', callback_data: `p:s:${initiativeId}` },
+          { text: 'Skip angle', callback_data: `p:d:${initiativeId}` },
+        ]
+      : [
+          { text: 'Green-light', callback_data: `p:a:${initiativeId}` },
+          { text: 'Not now', callback_data: `p:s:${initiativeId}` },
+          { text: 'Skip angle', callback_data: `p:d:${initiativeId}` },
+        ];
+  const validRow = candidateRow.filter(
+    (button) => Buffer.byteLength(button.callback_data, 'utf8') <= 64,
+  );
+  if (validRow.length === 0) return switchButtons;
+  return switchButtons === undefined ? [validRow] : [validRow, ...switchButtons];
+}
+
 @Injectable()
 export class TelegramMessagingService {
   constructor(
@@ -74,6 +109,7 @@ export class TelegramMessagingService {
     @Inject(AttachmentsService) private readonly attachments: AttachmentsService,
     @Inject(VoiceService) private readonly voice: VoiceService,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
+    @Optional() @Inject(ProactiveService) private readonly proactive?: ProactiveService,
   ) {}
 
   /** Each person's bot speaks with its own token, opened only for the send. */
@@ -124,7 +160,36 @@ export class TelegramMessagingService {
               ? 'Decision recorded'
               : 'This approval changed or was already answered. Use /approvals.',
           );
-        } else await api.answer(callback.id, 'Use /bots or /approvals for current controls.');
+        } else {
+          const proactiveMatch = /^p:([asd]):([A-Za-z0-9_-]+)$/.exec(callback.data ?? '');
+          if (proactiveMatch !== null) {
+            const action = PROACTIVE_ACTION_BY_CODE[proactiveMatch[1] ?? ''];
+            const initiativeId = proactiveMatch[2] ?? '';
+            if (action === undefined || this.proactive === undefined) {
+              await api.answer(callback.id, 'Proactive controls are unavailable.');
+            } else {
+              const result = await this.proactive.respond(connection.userId, initiativeId, {
+                action,
+              });
+              const replyText = result.idempotent
+                ? 'Already handled'
+                : action === 'accept'
+                  ? 'Green-lit'
+                  : action === 'skip'
+                    ? 'Skipped'
+                    : 'Angle muted';
+              await api.answer(callback.id, replyText);
+              const callbackMsgId = callback.message?.message_id;
+              if (callbackMsgId !== undefined && api.editMessageReplyMarkup !== undefined) {
+                await api
+                  .editMessageReplyMarkup(connection.chatId, callbackMsgId, [])
+                  .catch(() => undefined);
+              }
+            }
+          } else {
+            await api.answer(callback.id, 'Use /bots or /approvals for current controls.');
+          }
+        }
       } catch (error) {
         if (!(error instanceof HttpException)) throw error;
         await api.answer(
@@ -695,19 +760,26 @@ export class TelegramMessagingService {
   private async botsForDelivery(
     connection: TelegramConnection,
     onlyBotId?: string,
-  ): Promise<Array<{ id: string; name: string; conversation: { id: string } }>> {
+  ): Promise<Array<{ id: string; name: string; kind: 'MAIN' | 'STANDARD'; conversation: { id: string } }>> {
     const rows = await this.prisma.bot.findMany({
       where: {
         userId: connection.userId,
         ...(onlyBotId === undefined ? {} : { id: onlyBotId }),
       },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-      select: { id: true, name: true, conversation: { select: { id: true } } },
+      select: { id: true, name: true, kind: true, conversation: { select: { id: true } } },
     });
     const bots = rows.flatMap((row) =>
       row.conversation === null
         ? []
-        : [{ id: row.id, name: row.name, conversation: row.conversation }],
+        : [
+            {
+              id: row.id,
+              name: row.name,
+              kind: ((row as { kind?: 'MAIN' | 'STANDARD' }).kind ?? 'STANDARD'),
+              conversation: row.conversation,
+            },
+          ],
     );
     const selected = bots.findIndex((bot) => bot.id === connection.selectedBotId);
     if (selected > 0) bots.unshift(...bots.splice(selected, 1));
@@ -780,6 +852,7 @@ export class TelegramMessagingService {
             parts: true,
             runId: true,
             sequence: true,
+            initiativeId: true,
             run: {
               select: {
                 status: true,
@@ -792,6 +865,21 @@ export class TelegramMessagingService {
             },
           },
         });
+        const batchInitiativeIds =
+          bot.kind === 'MAIN'
+            ? [...new Set(messages.flatMap((m) => (m.initiativeId ? [m.initiativeId] : [])))]
+            : [];
+        const openInitiatives =
+          batchInitiativeIds.length === 0
+            ? new Map<string, InitiativeKind>()
+            : new Map(
+                (
+                  await this.prisma.initiative.findMany({
+                    where: { userId, id: { in: batchInitiativeIds }, status: 'PROPOSED' },
+                    select: { id: true, kind: true },
+                  })
+                ).map((entry) => [entry.id, entry.kind]),
+              );
         let sent = false;
         let live = false;
         let pendingSkipSequence: number | undefined;
@@ -811,9 +899,14 @@ export class TelegramMessagingService {
           if (body) {
             if (!(await this.accounts.owned(userId, connection.id))) return;
             sent = true;
+            const replyButtons = buildProactiveReplyButtons(
+              message.initiativeId,
+              openInitiatives,
+              switchButtons,
+            );
             if (
               !(await this.send(() =>
-                api.text(connection.chatId, `[${bot.name}]\n\n${body}`, switchButtons),
+                api.text(connection.chatId, `[${bot.name}]\n\n${body}`, replyButtons),
               ))
             ) {
               await this.text(
