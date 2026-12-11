@@ -183,7 +183,7 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
   exports: [
     BotsService,
     MessagesService,
-    AgentAttachmentService,
+    AttachmentsModule,
     TurnEventsModule,
     TurnControlService,
     ToolRegistry,
