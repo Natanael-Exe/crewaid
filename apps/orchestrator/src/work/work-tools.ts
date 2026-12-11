@@ -106,7 +106,7 @@ export function workTools(
     contained('task_update', (context) =>
       tool({
         description:
-          'Update a task; pass files to publish deliverables, add a note on status change. repeat: null stops it.',
+          'Update a task; pass files only for finished user deliverables, add a note on status change. repeat: null stops it.',
         inputSchema: NativeToolInputs.task_update,
         execute: (input: TaskUpdateInput, options) =>
           answer(async () => {
