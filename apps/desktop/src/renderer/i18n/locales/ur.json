@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP، الا یہ کہ سرور کی دستاویزات میں server-sent events لکھا ہو۔",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "ٹوکن",
-  "plugins.custom.token.hint": "اختیاری۔ ہر درخواست کے ساتھ bearer کے طور پر بھیجا جاتا ہے۔ اگر سرور کو اس کی ضرورت نہ ہو تو خالی چھوڑ دیں — لیکن جو سرور بغیر ٹوکن شامل کیا گیا ہو، اسے بعد میں ٹوکن نہیں دیا جا سکتا۔",
-  "plugins.custom.token.placeholder": "ٹوکن پیسٹ کریں، یا خالی چھوڑ دیں",
   "plugins.custom.add": "سرور شامل کریں",
   "plugins.filterByCategory": "زمرے کے مطابق فلٹر کریں",
   "channels.checkFailed": "آپ کا Telegram کنکشن چیک نہیں ہو سکا۔ چینلز دوبارہ کھول کر دیکھیں۔",

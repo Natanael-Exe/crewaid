@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "সার্ভারের ডকুমেন্টে server-sent events না বলা থাকলে Streamable HTTP।",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "টোকেন",
-  "plugins.custom.token.hint": "ঐচ্ছিক। প্রতিটি রিকোয়েস্টে বেয়ারার হিসেবে পাঠানো হয়। সার্ভারের প্রয়োজন না থাকলে খালি রাখুন — তবে টোকেন ছাড়া যোগ করা সার্ভারে পরে আর টোকেন দেওয়া যাবে না।",
-  "plugins.custom.token.placeholder": "টোকেন পেস্ট করুন, বা খালি রাখুন",
   "plugins.custom.add": "সার্ভার যোগ করুন",
   "plugins.filterByCategory": "ক্যাটাগরি দিয়ে ফিল্টার করুন",
   "channels.checkFailed": "আপনার Telegram সংযোগ যাচাই করা যায়নি। চ্যানেল আবার খুলে দেখুন।",

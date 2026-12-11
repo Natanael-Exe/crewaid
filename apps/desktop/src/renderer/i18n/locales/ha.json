@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, sai dai idan takardun uwar garken sun ce server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Na zaɓi. Ana aika shi a matsayin bearer a kowace buƙata. Bar shi fanko idan uwar garken ba ta buƙatar shi — amma uwar garken da aka ƙara ba tare da shi ba, ba za a iya ba ta ɗaya daga baya ba.",
-  "plugins.custom.token.placeholder": "Manna token, ko bar shi fanko",
   "plugins.custom.add": "Ƙara uwar garke",
   "plugins.filterByCategory": "Tace bisa rukuni",
   "channels.checkFailed": "Ba a iya duba haɗin Telegram ɗinku ba. Gwada sake buɗe Tashoshi.",

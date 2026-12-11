@@ -1567,8 +1567,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, אלא אם התיעוד של השרת מציין server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "טוקן",
-  "plugins.custom.token.hint": "אופציונלי. נשלח כ־Bearer בכל בקשה. השאר ריק אם השרת לא צריך טוקן — אבל אם השרת נוסף בלי טוקן, לא ניתן להוסיף לו אחד אחר כך.",
-  "plugins.custom.token.placeholder": "הדבק טוקן או השאר ריק",
   "plugins.custom.add": "הוסף שרת",
   "plugins.filterByCategory": "סינון לפי קטגוריה",
   "channels.checkFailed": "לא הצלחנו לבדוק את החיבור שלך ל-Telegram. נסה לפתוח את ערוצים מחדש.",

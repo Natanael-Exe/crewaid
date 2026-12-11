@@ -1523,8 +1523,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, trừ khi tài liệu máy chủ ghi server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Không bắt buộc. Được gửi dạng bearer trong mọi yêu cầu. Để trống nếu máy chủ không cần — nhưng nếu thêm máy chủ mà không có token thì sau này không bổ sung được.",
-  "plugins.custom.token.placeholder": "Dán token, hoặc để trống",
   "plugins.custom.add": "Thêm máy chủ",
   "plugins.filterByCategory": "Lọc theo danh mục",
   "channels.checkFailed": "Không kiểm tra được kết nối Telegram của bạn. Hãy thử mở lại Kênh.",

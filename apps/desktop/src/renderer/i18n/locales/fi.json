@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, ellei palvelimen ohjeissa puhuta server-sent eventsistä.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Valinnainen. Lähetetään bearer-tokenina jokaisessa pyynnössä. Jätä tyhjäksi, jos palvelin ei tarvitse sitä – mutta ilman tokenia lisätylle palvelimelle ei voi antaa sitä myöhemmin.",
-  "plugins.custom.token.placeholder": "Liitä token tai jätä tyhjäksi",
   "plugins.custom.add": "Lisää palvelin",
   "plugins.filterByCategory": "Suodata luokan mukaan",
   "channels.checkFailed": "Telegram-yhteyden tarkistus ei onnistunut. Avaa Kanavat uudelleen.",

@@ -11,6 +11,7 @@ import request from 'supertest';
 import { WebSocket } from 'ws';
 import {
   ListMcpServersResponseSchema,
+  McpServerSummarySchema,
   ServerFrameSchema,
   type McpServerSummary,
   type ServerFrame,
@@ -108,6 +109,8 @@ type StubBehavior = {
   registrations: number;
   lastTokenForm: URLSearchParams | undefined;
   lastRegistration: Record<string, unknown> | undefined;
+  holdTokenExchange: Promise<void> | undefined;
+  onTokenExchangeStarted: (() => void) | undefined;
 
   // ── The refresh grant (M6-BE-05) ────────────────────────────────────────
   /** Refuse the REFRESH grant (only) with this status. */
@@ -300,6 +303,10 @@ async function startStub(): Promise<StubAuthorizationServer> {
             error_description: 'PKCE verification failed',
           });
           return;
+        }
+        behavior.onTokenExchangeStarted?.();
+        if (behavior.holdTokenExchange !== undefined) {
+          await behavior.holdTokenExchange;
         }
         behavior.bearer = ACCESS_TOKEN;
         behavior.expectedRefreshToken = REFRESH_TOKEN;
@@ -571,6 +578,8 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         registrations: 0,
         lastTokenForm: undefined,
         lastRegistration: undefined,
+        holdTokenExchange: undefined,
+        onTokenExchangeStarted: undefined,
         refuseRefreshWith: undefined,
         refreshRequests: 0,
         mcpRequests: 0,
@@ -730,8 +739,15 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       }
     });
 
-    it('connects a server end to end: state, PKCE, credential, tools', async () => {
-      const server = await seedOAuthServer();
+    it('installs and connects a custom OAuth server through the REST API', async () => {
+      const install = await http()
+        .post(api('/mcp/servers'))
+        .set(ACTOR.headers)
+        .send({ name: 'Custom OAuth Stub', url: RESOURCE, transport: 'HTTP', authType: 'OAUTH2' })
+        .expect(201);
+      const server = McpServerSummarySchema.parse(install.body);
+      expect(server).toMatchObject({ isPrivate: true, authType: 'OAUTH2', status: 'DISCONNECTED' });
+      expect(await prisma.mcpCredential.findUnique({ where: { serverId: server.id } })).toBeNull();
 
       const authorize = await connect(server.id);
 
@@ -1109,7 +1125,79 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect((await completeTrip(server.id)).status).toBe(200);
 
       const cached = await prisma.mcpTool.findMany({ where: { serverId: server.id } });
+      expect((await row(server.id))?.status).toBe('CONNECTED');
       expect(cached).toHaveLength(3);
+    });
+
+    it('keeps CONNECTING during token exchange and tool discovery (including reconnect from NEEDS_REAUTH) while refusing replays', async () => {
+      const install = await http()
+        .post(api('/mcp/servers'))
+        .set(ACTOR.headers)
+        .send({ name: 'Inflight OAuth', url: RESOURCE, transport: 'HTTP', authType: 'OAUTH2' })
+        .expect(201);
+      const custom = McpServerSummarySchema.parse(install.body);
+      const reconnect = await seedOAuthServer({
+        status: 'NEEDS_REAUTH',
+        lastError: 'previous failure',
+      });
+
+      for (const target of [custom, reconnect]) {
+        const authorize = await connect(target.id);
+        const state = authorize.searchParams.get('state') as string;
+        behavior.pendingChallenge = authorize.searchParams.get('code_challenge') ?? undefined;
+
+        let releaseExchange!: () => void;
+        let exchangeStarted!: () => void;
+        behavior.holdTokenExchange = new Promise<void>((resolve) => {
+          releaseExchange = resolve;
+        });
+        const started = new Promise<void>((resolve) => {
+          exchangeStarted = resolve;
+        });
+        behavior.onTokenExchangeStarted = exchangeStarted;
+
+        const pendingCallback = arrive({ state, code: `code-inflight-${target.id}` }).then(
+          (res) => res,
+        );
+        await started;
+
+        expect((await row(target.id))?.status).toBe('CONNECTING');
+
+        const concurrentReplay = await arrive({ state, code: 'replay-during-exchange' }).expect(
+          200,
+        );
+        expect(concurrentReplay.headers['x-crewaid-mcp-connect']).toBe('failed:unknown-state');
+
+        const redeemedProbe = await arrive({ state: 'redeemed:forged', code: 'x' }).expect(200);
+        expect(redeemedProbe.headers['x-crewaid-mcp-connect']).toBe('failed:unknown-state');
+
+        releaseExchange();
+        const completed = await pendingCallback;
+        expect(completed.status).toBe(200);
+        expect(completed.headers['x-crewaid-mcp-connect']).toBe('ok');
+
+        const settled = await row(target.id);
+        expect(settled?.status).toBe('CONNECTED');
+        expect(settled?.lastError).toBeNull();
+        expect(await prisma.mcpOAuthFlow.count({ where: { serverId: target.id } })).toBe(0);
+      }
+    });
+
+    it('rejects authType OAUTH2 combined with bearerToken on POST /mcp/servers', async () => {
+      const before = await prisma.mcpServer.count({ where: { userId: ACTOR.userId } });
+      await http()
+        .post(api('/mcp/servers'))
+        .set(ACTOR.headers)
+        .send({
+          name: 'Conflicting OAuth',
+          url: RESOURCE,
+          transport: 'HTTP',
+          authType: 'OAUTH2',
+          bearerToken: 'sk-test',
+        })
+        .expect(400);
+
+      expect(await prisma.mcpServer.count({ where: { userId: ACTOR.userId } })).toBe(before);
     });
 
     // ── M6-BE-05 — the bearer after the trip ────────────────────────────────

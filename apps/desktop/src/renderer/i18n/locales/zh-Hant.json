@@ -1523,8 +1523,6 @@
   "plugins.custom.transport.hint": "除非伺服器文件指定 server-sent events，否則請用 Streamable HTTP。",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "權杖",
-  "plugins.custom.token.hint": "選填。每次請求都會以 Bearer 權杖送出。伺服器不需要就留空——但若新增伺服器時未提供，之後就無法再補上。",
-  "plugins.custom.token.placeholder": "貼上權杖，或留空",
   "plugins.custom.add": "新增伺服器",
   "plugins.filterByCategory": "依分類篩選",
   "channels.checkFailed": "無法檢查你的 Telegram 連結。請再開啟一次「頻道」。",

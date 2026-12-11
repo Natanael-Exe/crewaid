@@ -98,7 +98,7 @@ export type PluginActions = {
   readonly retry: (serverId: string) => Promise<void>;
   readonly setEnabled: (serverIds: readonly string[]) => Promise<void>;
   /** Install a server this build does not curate. */
-  readonly addCustom: (draft: CustomServerDraft) => Promise<void>;
+  readonly addCustom: (draft: CustomServerDraft) => Promise<McpServerSummary>;
   /** Replace a header server's bearer. */
   readonly setToken: (serverId: string, token: string) => Promise<void>;
 };
@@ -162,9 +162,7 @@ export function liveActions(client: ApiClient, botId: string | null): PluginActi
       if (botId === null) return;
       await setBotPlugins(client, botId, serverIds);
     },
-    addCustom: async (draft) => {
-      await installServer(client, customServerBody(draft));
-    },
+    addCustom: (draft) => installServer(client, customServerBody(draft)),
     setToken: async (serverId, token) => {
       await setServerCredential(client, serverId, token);
     },
@@ -243,18 +241,17 @@ export function PluginsPane({
 
   const actions = useMemo(() => act ?? liveActions(client, botId), [act, client, botId]);
 
-  /** Returns whether the work succeeded, for the callers that branch on it. */
+  /** Returns the refreshed rows after a successful action. */
   const run = useCallback(
-    async (key: string, work: () => Promise<void>): Promise<boolean> => {
+    async (key: string, work: () => Promise<void>): Promise<readonly PluginRow[] | null> => {
       setBusyKey(key);
       setProblems((current) => ({ ...current, [key]: '' }));
       try {
         await work();
-        await reload();
-        return true;
+        return await reload();
       } catch (error: unknown) {
         setProblems((current) => ({ ...current, [key]: failureOf(error).message }));
-        return false;
+        return null;
       } finally {
         setBusyKey(null);
       }
@@ -269,11 +266,10 @@ export function PluginsPane({
    * The trip finishes in a browser this app does not own, minutes later, so
    * the only thing the pane can do is ask again. It stops asking after
    * `CONNECT_POLL_TIMEOUT_MS` — an abandoned tab must not cost a request every
-   * two seconds until the app closes — and the flow's own row expires
-   * server-side well before that.
+   * two seconds until the app closes.
    */
   const pollUntilSettled = useCallback(
-    async (serverId: string): Promise<void> => {
+    async (serverId: string, key: string): Promise<void> => {
       // Starting over while a trip is out begins a second poll for the same
       // server. The older loop steps aside rather than running beside it —
       // otherwise its deadline, counted from the FIRST click, would report the
@@ -291,31 +287,32 @@ export function PluginsPane({
           if (superseded()) return;
           const rows = await reload();
           if (superseded()) return;
-          const status = rows.find((row) => row.server?.id === serverId)?.server?.status;
-          // Anything but CONNECTING is an answer — including the row being
-          // gone, which is what an uninstall mid-trip looks like.
-          if (status !== 'CONNECTING') return;
+          setProblems((current) => (current[key] ? { ...current, [key]: '' } : current));
+          const server = rows.find((row) => row.server?.id === serverId)?.server;
+          if (server?.status !== 'CONNECTING') return;
           if (Date.now() > deadline) {
             setProblems((current) => ({
               ...current,
-              [serverId]: t('plugins.signInLost'),
+              [key]: t('plugins.signInLost'),
             }));
             return;
           }
         }
+      } catch (error: unknown) {
+        if (!superseded())
+          setProblems((current) => ({ ...current, [key]: failureOf(error).message }));
       } finally {
         if (!superseded()) setAwaiting((current) => current.filter((id) => id !== serverId));
       }
     },
-    [reload],
+    [reload, t],
   );
 
   const connect = useCallback(
-    async (row: PluginRow): Promise<void> => {
-      const server = row.server;
-      if (server === null) return;
-      const connected = await run(row.key, async () => {
-        const authorizeUrl = await actions.connect(server.id);
+    async (serverId: string, key: string): Promise<void> => {
+      let browserOpened = false;
+      await run(key, async () => {
+        const authorizeUrl = await actions.connect(serverId);
         if (authorizeUrl === null) return;
         const open = openBrowser ?? systemBrowser.open;
         const result = await open(authorizeUrl);
@@ -325,10 +322,11 @@ export function PluginsPane({
           // still be told.
           throw new Error(t('plugins.browserFailed'));
         }
+        browserOpened = true;
       });
-      if (connected) void pollUntilSettled(server.id);
+      if (browserOpened && mountedRef.current) void pollUntilSettled(serverId, key);
     },
-    [actions, openBrowser, pollUntilSettled, run],
+    [actions, openBrowser, pollUntilSettled, run, t],
   );
 
   const toggleForBot = useCallback(
@@ -425,11 +423,19 @@ export function PluginsPane({
       onCancelAdd={() => setAdding(null)}
       onSubmitAdd={(draft) => {
         void (async () => {
-          // The grid closes only on success: a refused install leaves the form
-          // open with everything the operator typed still in it, because the
-          // fix is usually one character in the URL.
-          const ok = await run(ADD_KEY, () => actions.addCustom(draft));
-          if (ok) setAdding(null);
+          let installed: McpServerSummary | undefined;
+          const refreshed = await run(ADD_KEY, async () => {
+            installed = await actions.addCustom(draft);
+          });
+          if (installed === undefined || !mountedRef.current) return;
+          setAdding(null);
+          // Show the new card even when the catalog was filtered before adding it.
+          setQuery('');
+          setCategory(null);
+          if (installed.authType !== 'OAUTH2') return;
+          const { id } = installed;
+          const key = refreshed?.find((row) => row.server?.id === id)?.key ?? id;
+          await connect(id, key);
         })();
       }}
       onSetToken={(row, token) => {
@@ -447,7 +453,7 @@ export function PluginsPane({
       problems={problems}
       onInstall={(row) => void run(row.key, () => actions.install(row))}
       onUninstall={(row) => void withServer(row, (id) => run(row.key, () => actions.uninstall(id)))}
-      onConnect={(row) => void connect(row)}
+      onConnect={(row) => void withServer(row, (id) => connect(id, row.key))}
       onRetry={(row) => void withServer(row, (id) => run(row.key, () => actions.retry(id)))}
       onToggle={(row) => void toggleForBot(rows, row)}
     />
@@ -948,24 +954,7 @@ function PluginCard({
   );
 }
 
-/**
- * Connect a server this build does not curate.
- *
- * Stdio is not offered, and that is the contract rather than a choice
- *
- * `McpTransportSchema` is `['HTTP', 'SSE']`: v1 is remote-only, so
- * there is no STDIO to offer and no toggle to grey out. The references this
- * screen follows show STDIO beside Streamable HTTP because their builds run a
- * local process; this one would be offering a transport nothing implements.
- *
- * The token is optional and the form says why
- *
- * A blank token installs the server with `authType: NONE` and a filled one
- * makes it `HEADER`. That is a real fork with a consequence an
- * operator cannot see later — a NONE server has no token to rotate — so the
- * field says what leaving it empty means rather than letting the absence
- * decide silently.
- */
+/** Connect a custom remote MCP server. */
 export function CustomServerFormView({
   busy,
   problem,
@@ -988,6 +977,7 @@ export function CustomServerFormView({
       <Button
         size="sm"
         variant="ghost"
+        isDisabled={busy}
         onPress={onCancel}
         className="mb-3 -ms-2 h-7 px-2 text-caption text-muted"
       >
@@ -1007,6 +997,7 @@ export function CustomServerFormView({
               type="text"
               autoComplete="off"
               spellCheck={false}
+              disabled={busy}
               placeholder={NAME_EXAMPLE}
               value={draft.name}
               onChange={(event) => setDraft({ ...draft, name: event.target.value })}
@@ -1026,6 +1017,7 @@ export function CustomServerFormView({
               type="url"
               autoComplete="off"
               spellCheck={false}
+              disabled={busy}
               placeholder={URL_EXAMPLE}
               value={draft.url}
               onChange={(event) => setDraft({ ...draft, url: event.target.value })}
@@ -1041,6 +1033,7 @@ export function CustomServerFormView({
               size="sm"
               aria-label={t('plugins.custom.transport')}
               selectedKey={draft.transport}
+              isDisabled={busy}
               onSelectionChange={(value) => {
                 if (value === 'HTTP' || value === 'SSE') setDraft({ ...draft, transport: value });
               }}
@@ -1051,24 +1044,50 @@ export function CustomServerFormView({
           }
         />
         <SettingsRow
-          label={t('plugins.custom.token')}
-          htmlFor="custom-mcp-token"
+          label={t('plugins.custom.auth')}
           stacked
-          description={t('plugins.custom.token.hint')}
+          description={
+            draft.authType === 'OAUTH2' ? t('plugins.custom.auth.oauth.hint') : undefined
+          }
           control={
-            <Input
-              id="custom-mcp-token"
-              variant="secondary"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={t('plugins.custom.token.placeholder')}
-              value={draft.bearerToken}
-              onChange={(event) => setDraft({ ...draft, bearerToken: event.target.value })}
-              className="w-full"
-            />
+            <Segment
+              size="sm"
+              aria-label={t('plugins.custom.auth')}
+              selectedKey={draft.authType}
+              isDisabled={busy}
+              onSelectionChange={(authType) => {
+                if (authType === 'NONE' || authType === 'HEADER' || authType === 'OAUTH2') {
+                  setDraft({ ...draft, authType });
+                }
+              }}
+            >
+              <Segment.Item id="NONE">{t('plugins.custom.auth.none')}</Segment.Item>
+              <Segment.Item id="HEADER">{t('plugins.custom.auth.token')}</Segment.Item>
+              <Segment.Item id="OAUTH2">{t('plugins.custom.auth.oauth')}</Segment.Item>
+            </Segment>
           }
         />
+        {draft.authType === 'HEADER' ? (
+          <SettingsRow
+            label={t('plugins.custom.token')}
+            htmlFor="custom-mcp-token"
+            stacked
+            control={
+              <Input
+                id="custom-mcp-token"
+                variant="secondary"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={busy}
+                placeholder={t('plugins.token.placeholder')}
+                value={draft.bearerToken}
+                onChange={(event) => setDraft({ ...draft, bearerToken: event.target.value })}
+                className="w-full"
+              />
+            }
+          />
+        ) : null}
       </SettingsSection>
 
       {touched && problems.name !== undefined ? (
@@ -1076,6 +1095,9 @@ export function CustomServerFormView({
       ) : null}
       {touched && problems.url !== undefined ? (
         <p className="mb-2 px-1 text-caption text-danger">{problems.url}</p>
+      ) : null}
+      {touched && problems.bearerToken !== undefined ? (
+        <p className="mb-2 px-1 text-caption text-danger">{problems.bearerToken}</p>
       ) : null}
       {problem === '' ? null : (
         <Alert status="danger" role="alert" className="mb-3">
@@ -1100,7 +1122,7 @@ export function CustomServerFormView({
           }}
           data-testid="custom-mcp-submit"
         >
-          {t('plugins.custom.add')}
+          {t(draft.authType === 'OAUTH2' ? 'plugins.custom.signIn' : 'plugins.custom.add')}
         </Button>
       </div>
     </div>

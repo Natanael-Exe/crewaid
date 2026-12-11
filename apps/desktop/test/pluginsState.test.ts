@@ -335,20 +335,40 @@ describe('CC-57 the custom server draft', () => {
     expect(validateCustomServer(draft({ url: 'mcp.acme.test' })).url).toBeDefined();
   });
 
-  it('omits the token entirely when it is blank, rather than sending empty', () => {
-    // The field's ABSENCE is what makes the server NONE instead of a HEADER
-    // server holding a blank secret (D-114) — and the schema refuses '' too.
-    expect(customServerBody(draft({ bearerToken: '   ' }))).toEqual({
+  it('omits credentials for unauthenticated servers', () => {
+    expect(customServerBody(draft({ bearerToken: 'previous choice' }))).toEqual({
       name: 'Acme',
       url: 'https://mcp.acme.test/mcp',
       transport: 'HTTP',
     });
   });
 
+  it('sends only the OAuth choice after switching away from a token', () => {
+    expect(customServerBody(draft({ authType: 'OAUTH2', bearerToken: 'previous choice' }))).toEqual(
+      {
+        name: 'Acme',
+        url: 'https://mcp.acme.test/mcp',
+        transport: 'HTTP',
+        authType: 'OAUTH2',
+      },
+    );
+  });
+
+  it('requires a nonblank bearer token when that mode is selected', () => {
+    expect(
+      validateCustomServer(draft({ authType: 'HEADER', bearerToken: '   ' })).bearerToken,
+    ).toBeDefined();
+  });
+
   it('trims what it sends', () => {
     expect(
       customServerBody(
-        draft({ name: '  Acme  ', url: '  https://x.test/mcp  ', bearerToken: ' t ' }),
+        draft({
+          name: '  Acme  ',
+          url: '  https://x.test/mcp  ',
+          authType: 'HEADER',
+          bearerToken: ' t ',
+        }),
       ),
     ).toEqual({
       name: 'Acme',

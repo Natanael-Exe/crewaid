@@ -240,7 +240,8 @@ export class McpServersService {
       );
     }
 
-    const bearerToken = 'slug' in body ? undefined : body.bearerToken;
+    const bearerToken =
+      'slug' in body || draft.authType !== 'HEADER' ? undefined : body.bearerToken;
 
     try {
       const created = await this.prisma.mcpServer.create({ data: { userId, ...draft } });

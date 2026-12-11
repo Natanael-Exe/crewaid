@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, tensy die server se dokumentasie server-sent events aandui.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Token",
-  "plugins.custom.token.hint": "Opsioneel. Dit word by elke versoek as 'n Bearer gestuur. Laat dit leeg as die server nie een nodig het nie — maar 'n server wat sonder een bygevoeg is, kan later nie een kry nie.",
-  "plugins.custom.token.placeholder": "Plak 'n token, of laat leeg",
   "plugins.custom.add": "Voeg server by",
   "plugins.filterByCategory": "Filtreer op kategorie",
   "channels.checkFailed": "Kon nie jou Telegram-koppeling nagaan nie. Probeer Kanale weer oopmaak.",

@@ -463,6 +463,7 @@ export const settings = {
   'plugins.custom.urlInvalid':
     'That is not a URL. It should look like https://mcp.example.com/mcp.',
   'plugins.custom.httpsOnly': 'It has to be https.',
+  'plugins.custom.tokenMissing': 'Paste the server’s bearer token.',
   'plugins.signInLost':
     'The sign-in did not come back. Connect again when you are ready to finish it.',
   'plugins.browserFailed':
@@ -509,11 +510,14 @@ export const settings = {
   'plugins.custom.transport.hint':
     'Streamable HTTP unless the server’s docs say server-sent events.',
   'plugins.custom.transport.http': 'Streamable HTTP',
+  'plugins.custom.auth': 'Authentication',
+  'plugins.custom.auth.none': 'None',
+  'plugins.custom.auth.token': 'Bearer token',
+  'plugins.custom.auth.oauth': 'OAuth',
+  'plugins.custom.auth.oauth.hint': 'Sign in to the service in your browser.',
   'plugins.custom.token': 'Token',
-  'plugins.custom.token.hint':
-    'Optional. Sent as a bearer on every request. Leave it empty if the server needs none — but a server added without one cannot be given one later.',
-  'plugins.custom.token.placeholder': 'Paste a token, or leave empty',
   'plugins.custom.add': 'Add server',
+  'plugins.custom.signIn': 'Add and sign in',
   'plugins.filterByCategory': 'Filter by category',
   'channels.checkFailed': 'Couldn’t check your Telegram connection. Try opening Channels again.',
   'channels.codeExpired': 'Your code expired. Connect Telegram to get a new one.',

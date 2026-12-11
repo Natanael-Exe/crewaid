@@ -1523,8 +1523,6 @@
   "plugins.custom.transport.hint": "서버 문서에 server-sent events라고 되어 있지 않다면 Streamable HTTP를 쓰세요.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "토큰",
-  "plugins.custom.token.hint": "선택 사항이에요. 모든 요청에 bearer로 전송돼요. 서버에 필요 없다면 비워 두세요. 다만 토큰 없이 추가한 서버에는 나중에 토큰을 넣을 수 없어요.",
-  "plugins.custom.token.placeholder": "토큰을 붙여넣거나 비워 두세요",
   "plugins.custom.add": "서버 추가",
   "plugins.filterByCategory": "카테고리로 필터",
   "channels.checkFailed": "Telegram 연결을 확인하지 못했어요. 채널을 다시 열어 보세요.",

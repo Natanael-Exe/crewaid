@@ -1523,8 +1523,6 @@
   "plugins.custom.transport.hint": "サーバーのドキュメントでserver-sent eventsと指定されていない限り、Streamable HTTPを選びます。",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "トークン",
-  "plugins.custom.token.hint": "任意です。すべてのリクエストでBearerとして送信されます。不要な場合は空欄にしてください。ただし、トークンなしで追加したサーバーには後から設定できません。",
-  "plugins.custom.token.placeholder": "トークンを貼り付けるか、空欄のまま",
   "plugins.custom.add": "サーバーを追加",
   "plugins.filterByCategory": "カテゴリで絞り込む",
   "channels.checkFailed": "Telegramの連携を確認できませんでした。チャンネルをもう一度開いてみてください。",

@@ -1567,8 +1567,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP, sauf si la doc du serveur indique server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Jeton",
-  "plugins.custom.token.hint": "Facultatif. Envoyé en bearer à chaque requête. Laissez vide si le serveur n’en a pas besoin — mais un serveur ajouté sans jeton ne pourra plus en recevoir un ensuite.",
-  "plugins.custom.token.placeholder": "Collez un jeton ou laissez vide",
   "plugins.custom.add": "Ajouter le serveur",
   "plugins.filterByCategory": "Filtrer par catégorie",
   "channels.checkFailed": "Impossible de vérifier votre connexion Telegram. Rouvrez Messageries et réessayez.",

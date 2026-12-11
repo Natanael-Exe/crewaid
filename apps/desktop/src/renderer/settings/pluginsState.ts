@@ -1,4 +1,10 @@
-import type { BotPlugin, McpDirectoryEntry, McpServerSummary } from '@crewaid/shared';
+import type {
+  BotPlugin,
+  InstallMcpServerBody,
+  McpAuthType,
+  McpDirectoryEntry,
+  McpServerSummary,
+} from '@crewaid/shared';
 import { t } from '../i18n/i18n';
 
 /**
@@ -309,9 +315,8 @@ export function authorizeUrlOf(
  * A browser trip can simply not come back: the person closes the tab, or
  * chooses "no". §6/M6 wants the modal to update "with no manual refresh", not
  * to poll forever — a pane that polls an abandoned flow until the app closes
- * spends a request every two seconds on a question nobody is waiting for. The
- * flow's own row expires server-side, so the poll gives up a little
- * after that and says so.
+ * spends a request every two seconds on a question nobody is waiting for.
+ * The server expires abandoned flows independently of this polling window.
  */
 export const CONNECT_POLL_INTERVAL_MS = 2_000;
 export const CONNECT_POLL_TIMEOUT_MS = 5 * 60_000;
@@ -422,7 +427,7 @@ export type CustomServerDraft = {
   readonly name: string;
   readonly url: string;
   readonly transport: 'HTTP' | 'SSE';
-  /** Blank means the server needs none — `authType` follows this. */
+  readonly authType: McpAuthType;
   readonly bearerToken: string;
 };
 
@@ -430,6 +435,7 @@ export const EMPTY_CUSTOM_SERVER: CustomServerDraft = {
   name: '',
   url: '',
   transport: 'HTTP',
+  authType: 'NONE',
   bearerToken: '',
 };
 
@@ -449,12 +455,14 @@ export const EMPTY_CUSTOM_SERVER: CustomServerDraft = {
  * https because that is what `admitEndpoint` requires. Saying it here turns a
  * 400 into a sentence next to the box that caused it.
  */
-export function validateCustomServer(draft: CustomServerDraft): {
-  readonly name?: string;
-  readonly url?: string;
-} {
-  const problems: { name?: string; url?: string } = {};
+export function validateCustomServer(
+  draft: CustomServerDraft,
+): Partial<Record<'name' | 'url' | 'bearerToken', string>> {
+  const problems: Partial<Record<'name' | 'url' | 'bearerToken', string>> = {};
   if (draft.name.trim() === '') problems.name = t('plugins.custom.nameMissing');
+  if (draft.authType === 'HEADER' && draft.bearerToken.trim() === '') {
+    problems.bearerToken = t('plugins.custom.tokenMissing');
+  }
 
   const url = draft.url.trim();
   if (url === '') {
@@ -473,20 +481,13 @@ export function validateCustomServer(draft: CustomServerDraft): {
 }
 
 /** The body `POST /mcp/servers` takes, built from a draft. */
-export function customServerBody(draft: CustomServerDraft): {
-  name: string;
-  url: string;
-  transport: 'HTTP' | 'SSE';
-  bearerToken?: string;
-} {
-  const token = draft.bearerToken.trim();
-  return {
+export function customServerBody(draft: CustomServerDraft): InstallMcpServerBody {
+  const body = {
     name: draft.name.trim(),
     url: draft.url.trim(),
     transport: draft.transport,
-    // Omitted rather than sent empty: the field's absence is what makes the
-    // server `NONE` instead of a `HEADER` server with a blank secret, and the
-    // schema refuses `''` anyway.
-    ...(token === '' ? {} : { bearerToken: token }),
   };
+  if (draft.authType === 'OAUTH2') return { ...body, authType: 'OAUTH2' };
+  if (draft.authType === 'HEADER') return { ...body, bearerToken: draft.bearerToken.trim() };
+  return body;
 }

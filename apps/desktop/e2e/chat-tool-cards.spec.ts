@@ -240,7 +240,11 @@ test('chat output cards retain their identity, safe previews and existing action
       await expect(attachment.getByText('Spreadsheet', { exact: false })).toBeVisible();
       await attachment.getByRole('button', { name: 'Preview Launch tracker.csv' }).click();
       const preview = page.getByRole('dialog', { name: 'Preview of Launch tracker.csv' });
-      await expect(preview.getByText(/Launch,Review draft/)).toBeVisible();
+      await expect(preview.locator('[data-csv-table]')).toBeVisible();
+      await expect(preview.getByRole('columnheader', { name: /name/i })).toBeVisible();
+      await expect(preview.getByRole('columnheader', { name: /next step/i })).toBeVisible();
+      await expect(preview.getByRole('cell', { name: 'Launch', exact: true })).toBeVisible();
+      await expect(preview.getByRole('cell', { name: 'Review draft', exact: true })).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(preview).toHaveCount(0);
     }

@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "Streamable HTTP isipokuwa nyaraka za seva ziseme server-sent events.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "Tokeni",
-  "plugins.custom.token.hint": "Hiari. Hutumwa kama bearer kwenye kila ombi. Iache wazi ikiwa seva haihitaji — lakini seva iliyoongezwa bila tokeni haiwezi kupewa baadaye.",
-  "plugins.custom.token.placeholder": "Bandika tokeni, au acha wazi",
   "plugins.custom.add": "Ongeza seva",
   "plugins.filterByCategory": "Chuja kwa kategoria",
   "channels.checkFailed": "Imeshindwa kuangalia muunganisho wako wa Telegram. Jaribu kufungua Chaneli tena.",

@@ -28,6 +28,10 @@ import {
 /** A safe refusal carried out of the credential transaction before status is written. */
 export class McpRefreshRefusedError extends Error {}
 
+const REDEEMED_STATE_PREFIX = 'redeemed:';
+/** Covers token exchange (25s) + tool listing (10s) with margin; bounds crash leftovers. */
+const COMPLETION_TTL_MS = 60_000;
+
 export type RefreshableCredential = {
   readonly accessToken: string;
   readonly refreshToken: string | null;
@@ -262,89 +266,112 @@ export async function completeOAuthCallback(
       detail: 'The redirect carried no state parameter.',
     };
   }
-
-  const flow = await prisma.mcpOAuthFlow.delete({ where: { state } }).catch((error: unknown) => {
-    if (isMissingRow(error)) return null;
-    throw error;
-  });
-  if (flow === null) return { ok: false, code: 'unknown-state' };
-  if (flow.expiresAt.getTime() <= Date.now()) return { ok: false, code: 'expired' };
-
-  const server = await prisma.mcpServer.findUnique({ where: { id: flow.serverId } });
-  if (server === null) return { ok: false, code: 'unknown-state' };
-
-  // Refuse when the approving browser is signed in as a different user.
-  if (browserUserId !== null && browserUserId !== server.userId) {
-    return { ok: false, code: 'other-account' };
+  if (state.startsWith(REDEEMED_STATE_PREFIX)) {
+    return { ok: false, code: 'unknown-state' };
   }
 
-  const denial = refusalText(query['error'], query['error_description']);
-  if (denial !== undefined) {
-    await deps.recordConnectFailure(
-      server,
-      `the authorization server refused the request: ${denial}`,
-    );
-    return { ok: false, code: 'denied', detail: denial };
-  }
-
-  const code = asString(query['code']);
-  if (code === undefined) {
-    return {
-      ok: false,
-      code: 'invalid-request',
-      detail: 'The redirect carried no code.',
-    };
-  }
-
-  let tokens: McpOAuthTokens;
-  try {
-    tokens = await exchangeAuthorizationCode(
-      {
-        tokenEndpoint: flow.tokenEndpoint,
-        clientId: flow.clientId,
-        redirectUri: flow.redirectUri,
-        code,
-        codeVerifier: flow.codeVerifier,
-        resource: flow.resource,
-        clientSecret: clientSecretFor(server, flow.clientId),
+  const now = new Date();
+  const flow = await prisma.mcpOAuthFlow
+    .update({
+      where: { state, expiresAt: { gt: now } },
+      data: {
+        state: `${REDEEMED_STATE_PREFIX}${createOAuthState()}`,
+        expiresAt: new Date(now.getTime() + COMPLETION_TTL_MS),
       },
-      deps.connectionDeps,
-    );
-  } catch (error: unknown) {
-    const message = describeFailure(error);
-    await deps.recordConnectFailure(server, message);
-    return { ok: false, code: 'exchange-failed', detail: message };
-  }
-
-  try {
-    await deps.storeCredential({
-      userId: server.userId,
-      serverId: server.id,
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      expiresAt: tokens.expiresAt,
-      scopes: tokens.scopes,
-      authMetadata: {
-        tokenEndpoint: flow.tokenEndpoint,
-        clientId: flow.clientId,
-        resource: flow.resource,
-      },
+    })
+    .catch((error: unknown) => {
+      if (isMissingRow(error)) return null;
+      throw error;
     });
-  } catch (error: unknown) {
-    // Prisma errors can include write arguments; surface only safe configuration errors.
-    const message =
-      error instanceof KeyringConfigError
-        ? error.message
-        : 'The credential could not be saved. Start Connect again from Crewaid.';
-    await deps.recordConnectFailure(server, message);
-    return { ok: false, code: 'storage-failed', detail: message };
+  if (flow === null) {
+    const expired = await prisma.mcpOAuthFlow
+      .delete({ where: { state, expiresAt: { lte: now } } })
+      .catch((error: unknown) => {
+        if (isMissingRow(error)) return null;
+        throw error;
+      });
+    return expired === null ? { ok: false, code: 'unknown-state' } : { ok: false, code: 'expired' };
   }
 
   try {
-    const summary = await deps.refreshTools(server.userId, server.id);
-    return { ok: true, serverName: summary.name, toolCount: summary.toolCount };
-  } catch (error: unknown) {
-    return { ok: false, code: 'tools-failed', detail: describeFailure(error) };
+    const server = await prisma.mcpServer.findUnique({ where: { id: flow.serverId } });
+    if (server === null) return { ok: false, code: 'unknown-state' };
+
+    // Refuse when the approving browser is signed in as a different user.
+    if (browserUserId !== null && browserUserId !== server.userId) {
+      return { ok: false, code: 'other-account' };
+    }
+
+    const denial = refusalText(query['error'], query['error_description']);
+    if (denial !== undefined) {
+      await deps.recordConnectFailure(
+        server,
+        `the authorization server refused the request: ${denial}`,
+      );
+      return { ok: false, code: 'denied', detail: denial };
+    }
+
+    const code = asString(query['code']);
+    if (code === undefined) {
+      return {
+        ok: false,
+        code: 'invalid-request',
+        detail: 'The redirect carried no code.',
+      };
+    }
+
+    let tokens: McpOAuthTokens;
+    try {
+      tokens = await exchangeAuthorizationCode(
+        {
+          tokenEndpoint: flow.tokenEndpoint,
+          clientId: flow.clientId,
+          redirectUri: flow.redirectUri,
+          code,
+          codeVerifier: flow.codeVerifier,
+          resource: flow.resource,
+          clientSecret: clientSecretFor(server, flow.clientId),
+        },
+        deps.connectionDeps,
+      );
+    } catch (error: unknown) {
+      const message = describeFailure(error);
+      await deps.recordConnectFailure(server, message);
+      return { ok: false, code: 'exchange-failed', detail: message };
+    }
+
+    try {
+      await deps.storeCredential({
+        userId: server.userId,
+        serverId: server.id,
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        expiresAt: tokens.expiresAt,
+        scopes: tokens.scopes,
+        authMetadata: {
+          tokenEndpoint: flow.tokenEndpoint,
+          clientId: flow.clientId,
+          resource: flow.resource,
+        },
+      });
+    } catch (error: unknown) {
+      // Prisma errors can include write arguments; surface only safe configuration errors.
+      const message =
+        error instanceof KeyringConfigError
+          ? error.message
+          : 'The credential could not be saved. Start Connect again from Crewaid.';
+      await deps.recordConnectFailure(server, message);
+      return { ok: false, code: 'storage-failed', detail: message };
+    }
+
+    try {
+      const summary = await deps.refreshTools(server.userId, server.id);
+      return { ok: true, serverName: summary.name, toolCount: summary.toolCount };
+    } catch (error: unknown) {
+      return { ok: false, code: 'tools-failed', detail: describeFailure(error) };
+    }
+  } finally {
+    await prisma.mcpOAuthFlow.deleteMany({ where: { id: flow.id } }).catch(() => undefined);
   }
 }
 

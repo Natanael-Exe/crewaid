@@ -1523,8 +1523,6 @@
   "plugins.custom.transport.hint": "ใช้ Streamable HTTP เว้นแต่เอกสารของเซิร์ฟเวอร์จะระบุว่าเป็น server-sent events",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "โทเคน",
-  "plugins.custom.token.hint": "ไม่บังคับ ระบบจะส่งเป็น bearer ในทุกคำขอ ถ้าเซิร์ฟเวอร์ไม่ต้องใช้ให้เว้นว่างไว้ — แต่เซิร์ฟเวอร์ที่เพิ่มโดยไม่ใส่โทเคนจะใส่โทเคนภายหลังไม่ได้",
-  "plugins.custom.token.placeholder": "วางโทเคน หรือเว้นว่างไว้",
   "plugins.custom.add": "เพิ่มเซิร์ฟเวอร์",
   "plugins.filterByCategory": "กรองตามหมวดหมู่",
   "channels.checkFailed": "ตรวจสอบการเชื่อมต่อ Telegram ไม่สำเร็จ ลองเปิดช่องทางอีกครั้ง",

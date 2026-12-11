@@ -1545,8 +1545,6 @@
   "plugins.custom.transport.hint": "சேவையகத்தின் ஆவணங்களில் server-sent events எனக் கூறாவிட்டால் Streamable HTTP.",
   "plugins.custom.transport.http": "Streamable HTTP",
   "plugins.custom.token": "டோக்கன்",
-  "plugins.custom.token.hint": "விருப்பத்தேர்வு. ஒவ்வொரு கோரிக்கையிலும் bearer ஆக அனுப்பப்படும். சேவையகத்திற்கு எதுவும் தேவையில்லை என்றால் காலியாக விடுங்கள் — ஆனால் ஒன்றும் இல்லாமல் சேர்க்கப்பட்ட சேவையகத்திற்குப் பின்னர் ஒன்றைச் சேர்க்க முடியாது.",
-  "plugins.custom.token.placeholder": "டோக்கனை ஒட்டவும் அல்லது காலியாக விடுங்கள்",
   "plugins.custom.add": "சேவையகத்தைச் சேர்",
   "plugins.filterByCategory": "வகைப்படி வடிகட்டவும்",
   "channels.checkFailed": "உங்கள் Telegram இணைப்பைச் சரிபார்க்க முடியவில்லை. சேனல்களை மீண்டும் திறந்து பாருங்கள்.",
