@@ -41,13 +41,116 @@ export type VisualTimelineStatus = z.infer<typeof VisualTimelineStatusSchema>;
 export const VisualSourceSchema = z
   .object({
     file: z.string().min(1).max(240),
-    x: z.string().min(1).optional(),
-    y: z.array(z.string().min(1)).min(1).max(VISUAL_MAX_SERIES).optional(),
-    cols: z.array(z.string().min(1)).min(1).max(VISUAL_MAX_TABLE_COLS).optional(),
-    limit: z.number().int().min(1).max(VISUAL_MAX_CHART_POINTS).optional(),
+    x: z.string().min(1).nullish(),
+    y: z.array(z.string().min(1)).min(1).max(VISUAL_MAX_SERIES).nullish(),
+    cols: z.array(z.string().min(1)).min(1).max(VISUAL_MAX_TABLE_COLS).nullish(),
+    limit: z.number().int().min(1).max(VISUAL_MAX_CHART_POINTS).nullish(),
   })
   .strict();
 export type VisualSource = z.infer<typeof VisualSourceSchema>;
+
+const PRESENT_VISUAL_BLOCK_KEY_LIST = [
+  'kind',
+  'title',
+  'items',
+  'chartType',
+  'unit',
+  'stacked',
+  'x',
+  'series',
+  'cols',
+  'rows',
+  'align',
+  'source',
+  'options',
+  'criteria',
+  'tone',
+  'body',
+  'points',
+  'outcome',
+  'revision',
+  'readyToReview',
+  'stillOpen',
+  'waitingOnYou',
+  'path',
+  'language',
+  'diff',
+] as const;
+
+const PRESENT_VISUAL_BLOCK_KEYS: ReadonlySet<string> = new Set(PRESENT_VISUAL_BLOCK_KEY_LIST);
+
+/**
+ * Check keys on a flat-schema block input without transforming or stripping
+ * supplied values (D-175). Unused sibling-kind keys from the flat JSON schema
+ * are tolerated only when `null`; non-null wrong-kind keys and unknown keys fail
+ * with a message naming the rejected keys and the block's allowed keys.
+ */
+function checkBlockKeys(
+  block: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+  ctx: z.RefinementCtx,
+): void {
+  const rejected: string[] = [];
+  for (const [key, value] of Object.entries(block)) {
+    if (allowedKeys.has(key)) continue;
+    if (PRESENT_VISUAL_BLOCK_KEYS.has(key) && value === null) continue;
+    rejected.push(key);
+  }
+  if (rejected.length > 0) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `Unrecognized key${rejected.length === 1 ? '' : 's'} for "${String(block['kind'])}" block: ${rejected.map((k) => `"${k}"`).join(', ')}. Allowed keys: ${[...allowedKeys].join(', ')}.`,
+    });
+  }
+}
+
+const METRICS_BLOCK_KEYS = new Set(['kind', 'title', 'items']);
+const CHART_BLOCK_KEYS = new Set([
+  'kind',
+  'chartType',
+  'title',
+  'unit',
+  'stacked',
+  'x',
+  'series',
+  'source',
+]);
+const TABLE_BLOCK_KEYS = new Set(['kind', 'title', 'cols', 'rows', 'align', 'source']);
+const COMPARISON_BLOCK_KEYS = new Set(['kind', 'title', 'options', 'criteria']);
+const TIMELINE_BLOCK_KEYS = new Set(['kind', 'title', 'items']);
+const CALLOUT_BLOCK_KEYS = new Set(['kind', 'tone', 'title', 'body', 'points']);
+const HANDOFF_BLOCK_KEYS = new Set([
+  'kind',
+  'revision',
+  'outcome',
+  'readyToReview',
+  'stillOpen',
+  'waitingOnYou',
+]);
+const CHECKS_BLOCK_KEYS = new Set(['kind', 'title', 'items']);
+const DIFF_BLOCK_KEYS = new Set(['kind', 'path', 'language', 'diff']);
+
+const VisualMetricItemInputSchema = z
+  .object({
+    label: z.string().min(1),
+    value: z.union([z.string().min(1), z.number().finite()]),
+    delta: z.string().nullish(),
+    trend: VisualTrendSchema.nullish(),
+    note: z.string().nullish(),
+    sparkline: z.array(z.number().finite()).min(2).max(24).nullish(),
+  })
+  .strict();
+
+const VisualMetricsBlockInputSchema = z
+  .object({
+    kind: z.literal('metrics'),
+    title: z.string().nullish(),
+    items: z.array(VisualMetricItemInputSchema).min(1).max(6),
+  })
+  .loose()
+  .superRefine((block, ctx) => {
+    checkBlockKeys(block, METRICS_BLOCK_KEYS, ctx);
+  });
 
 const VisualMetricItemSchema = z
   .object({
@@ -86,14 +189,14 @@ export type VisualChartSeries = z.infer<typeof VisualChartSeriesSchema>;
 function checkChartShape(
   block: {
     readonly chartType: VisualChartType;
-    readonly x?: readonly string[] | undefined;
-    readonly series?: readonly { readonly y: readonly (number | null)[] }[] | undefined;
+    readonly x?: readonly (string | number)[] | null | undefined;
+    readonly series?: readonly { readonly y: readonly (number | null)[] }[] | null | undefined;
   },
   ctx: z.RefinementCtx,
 ): void {
   if (
     block.chartType === 'hbar' &&
-    block.x !== undefined &&
+    block.x != null &&
     block.x.length > VISUAL_MAX_HBAR_POINTS
   ) {
     ctx.addIssue({
@@ -102,7 +205,7 @@ function checkChartShape(
       path: ['x'],
     });
   }
-  if (block.chartType !== 'donut' || block.series === undefined) return;
+  if (block.chartType !== 'donut' || block.series == null) return;
   if (block.series.length !== 1) {
     ctx.addIssue({
       code: 'custom',
@@ -123,18 +226,23 @@ const VisualChartBlockInputSchema = z
   .object({
     kind: z.literal('chart'),
     chartType: VisualChartTypeSchema,
-    title: BlockTitleSchema.optional(),
-    unit: UnitSchema.optional(),
-    stacked: z.boolean().optional(),
-    x: z.array(LabelSchema).min(1).max(VISUAL_MAX_CHART_POINTS).optional(),
-    series: z.array(VisualChartSeriesSchema).min(1).max(VISUAL_MAX_SERIES).optional(),
-    source: VisualSourceSchema.optional(),
+    title: BlockTitleSchema.nullish(),
+    unit: UnitSchema.nullish(),
+    stacked: z.boolean().nullish(),
+    x: z
+      .array(z.union([LabelSchema, z.number().finite()]))
+      .min(1)
+      .max(VISUAL_MAX_CHART_POINTS)
+      .nullish(),
+    series: z.array(VisualChartSeriesSchema).min(1).max(VISUAL_MAX_SERIES).nullish(),
+    source: VisualSourceSchema.nullish(),
   })
-  .strict()
+  .loose()
   .superRefine((block, ctx) => {
+    checkBlockKeys(block, CHART_BLOCK_KEYS, ctx);
     checkChartShape(block, ctx);
-    if (block.source !== undefined) {
-      if (block.source.x === undefined || block.source.y === undefined) {
+    if (block.source != null) {
+      if (block.source.x == null || block.source.y == null) {
         ctx.addIssue({
           code: 'custom',
           message: 'Chart source requires both x and y column names.',
@@ -149,7 +257,7 @@ const VisualChartBlockInputSchema = z
       }
       return;
     }
-    if (block.x === undefined || block.series === undefined) {
+    if (block.x == null || block.series == null) {
       ctx.addIssue({
         code: 'custom',
         message: 'Chart requires inline x and series, or a source file.',
@@ -198,19 +306,20 @@ export type VisualChartBlock = z.infer<typeof VisualChartBlockResolvedSchema>;
 const VisualTableBlockInputSchema = z
   .object({
     kind: z.literal('table'),
-    title: BlockTitleSchema.optional(),
-    cols: z.array(LabelSchema).min(1).max(VISUAL_MAX_TABLE_COLS).optional(),
+    title: BlockTitleSchema.nullish(),
+    cols: z.array(LabelSchema).min(1).max(VISUAL_MAX_TABLE_COLS).nullish(),
     rows: z
       .array(z.array(VisualCellSchema).max(VISUAL_MAX_TABLE_COLS))
       .max(VISUAL_MAX_TABLE_ROWS)
-      .optional(),
-    align: z.array(VisualAlignSchema).max(VISUAL_MAX_TABLE_COLS).optional(),
-    source: VisualSourceSchema.optional(),
+      .nullish(),
+    align: z.array(VisualAlignSchema).max(VISUAL_MAX_TABLE_COLS).nullish(),
+    source: VisualSourceSchema.nullish(),
   })
-  .strict()
+  .loose()
   .superRefine((block, ctx) => {
-    if (block.source !== undefined) return;
-    if (block.cols === undefined || block.rows === undefined) {
+    checkBlockKeys(block, TABLE_BLOCK_KEYS, ctx);
+    if (block.source != null) return;
+    if (block.cols == null || block.rows == null) {
       ctx.addIssue({
         code: 'custom',
         message: 'Table requires inline cols and rows, or a source file.',
@@ -252,6 +361,47 @@ const VisualTableBlockResolvedSchema = z
     }
   });
 export type VisualTableBlock = z.infer<typeof VisualTableBlockResolvedSchema>;
+
+const VisualComparisonOptionInputSchema = z
+  .object({
+    name: z.string().min(1),
+    badge: z.string().nullish(),
+    highlight: z.boolean().nullish(),
+    summary: z.string().nullish(),
+    pros: z.array(z.string().min(1)).max(6).nullish(),
+    cons: z.array(z.string().min(1)).max(6).nullish(),
+  })
+  .strict();
+
+const VisualComparisonCriterionInputSchema = z
+  .object({
+    label: z.string().min(1),
+    values: z.array(VisualCellSchema).min(2).max(4),
+  })
+  .strict();
+
+const VisualComparisonBlockInputSchema = z
+  .object({
+    kind: z.literal('comparison'),
+    title: z.string().nullish(),
+    options: z.array(VisualComparisonOptionInputSchema).min(2).max(4),
+    criteria: z.array(VisualComparisonCriterionInputSchema).max(12).nullish(),
+  })
+  .loose()
+  .superRefine((block, ctx) => {
+    checkBlockKeys(block, COMPARISON_BLOCK_KEYS, ctx);
+    if (block.criteria == null) return;
+    for (let i = 0; i < block.criteria.length; i += 1) {
+      const criterion = block.criteria[i];
+      if (criterion !== undefined && criterion.values.length !== block.options.length) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Criterion "${criterion.label}" has ${criterion.values.length} values; expected ${block.options.length}.`,
+          path: ['criteria', i, 'values'],
+        });
+      }
+    }
+  });
 
 const VisualComparisonOptionSchema = z
   .object({
@@ -296,6 +446,26 @@ const VisualComparisonBlockSchema = z
   });
 export type VisualComparisonBlock = z.infer<typeof VisualComparisonBlockSchema>;
 
+const VisualTimelineItemInputSchema = z
+  .object({
+    date: z.string().min(1),
+    title: z.string().min(1),
+    detail: z.string().nullish(),
+    status: VisualTimelineStatusSchema.nullish(),
+  })
+  .strict();
+
+const VisualTimelineBlockInputSchema = z
+  .object({
+    kind: z.literal('timeline'),
+    title: z.string().nullish(),
+    items: z.array(VisualTimelineItemInputSchema).min(1).max(16),
+  })
+  .loose()
+  .superRefine((block, ctx) => {
+    checkBlockKeys(block, TIMELINE_BLOCK_KEYS, ctx);
+  });
+
 const VisualTimelineItemSchema = z
   .object({
     date: z.string().min(1),
@@ -315,6 +485,19 @@ const VisualTimelineBlockSchema = z
   .strict();
 export type VisualTimelineBlock = z.infer<typeof VisualTimelineBlockSchema>;
 
+const VisualCalloutBlockInputSchema = z
+  .object({
+    kind: z.literal('callout'),
+    tone: VisualToneSchema,
+    title: z.string().min(1),
+    body: z.string().min(1),
+    points: z.array(z.string().min(1)).max(6).nullish(),
+  })
+  .loose()
+  .superRefine((block, ctx) => {
+    checkBlockKeys(block, CALLOUT_BLOCK_KEYS, ctx);
+  });
+
 const VisualCalloutBlockSchema = z
   .object({
     kind: z.literal('callout'),
@@ -329,6 +512,18 @@ export type VisualCalloutBlock = z.infer<typeof VisualCalloutBlockSchema>;
 export const VisualHandoffItemStatusSchema = z.enum(['published', 'unpublished', 'superseded']);
 export type VisualHandoffItemStatus = z.infer<typeof VisualHandoffItemStatusSchema>;
 
+const VisualHandoffItemInputSchema = z
+  .object({
+    label: z.string().min(1).max(160),
+    deliverableId: z.string().min(1).max(128).nullish(),
+    attachmentId: z.string().min(1).max(128).nullish(),
+    status: VisualHandoffItemStatusSchema.nullish(),
+    owner: z.string().min(1).max(80).nullish(),
+    version: z.number().int().positive().nullish(),
+    note: z.string().max(300).nullish(),
+  })
+  .strict();
+
 export const VisualHandoffItemSchema = z
   .object({
     label: z.string().min(1).max(160),
@@ -341,6 +536,14 @@ export const VisualHandoffItemSchema = z
   })
   .strict();
 export type VisualHandoffItem = z.infer<typeof VisualHandoffItemSchema>;
+
+const VisualHandoffOpenItemInputSchema = z
+  .object({
+    item: z.string().min(1).max(240),
+    owner: z.string().min(1).max(80).nullish(),
+    blocker: z.string().max(240).nullish(),
+  })
+  .strict();
 
 export const VisualHandoffOpenItemSchema = z
   .object({
@@ -360,6 +563,16 @@ export const VisualDecisionOptionSchema = z
   .strict();
 export type VisualDecisionOption = z.infer<typeof VisualDecisionOptionSchema>;
 
+const VisualHandoffDecisionInputSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    question: z.string().min(1).max(300),
+    recommendation: z.string().min(1).max(300).nullish(),
+    consequence: z.string().min(1).max(300).nullish(),
+    options: z.array(VisualDecisionOptionSchema).min(1).max(5),
+  })
+  .strict();
+
 export const VisualHandoffDecisionSchema = z
   .object({
     id: z.string().min(1).max(64),
@@ -370,6 +583,20 @@ export const VisualHandoffDecisionSchema = z
   })
   .strict();
 export type VisualHandoffDecision = z.infer<typeof VisualHandoffDecisionSchema>;
+
+const VisualHandoffBlockInputSchema = z
+  .object({
+    kind: z.literal('handoff'),
+    revision: z.number().int().positive().nullish(),
+    outcome: z.string().min(1).max(600),
+    readyToReview: z.array(VisualHandoffItemInputSchema).max(24).nullish(),
+    stillOpen: z.array(VisualHandoffOpenItemInputSchema).max(24).nullish(),
+    waitingOnYou: z.array(VisualHandoffDecisionInputSchema).max(12).nullish(),
+  })
+  .loose()
+  .superRefine((block, ctx) => {
+    checkBlockKeys(block, HANDOFF_BLOCK_KEYS, ctx);
+  });
 
 /**
  * First-class structured handoff block rendered in strict section order:
@@ -390,6 +617,15 @@ export type VisualHandoffBlock = z.infer<typeof VisualHandoffBlockSchema>;
 export const VisualCheckStatusSchema = z.enum(['done', 'warning', 'failed', 'pending', 'skipped']);
 export type VisualCheckStatus = z.infer<typeof VisualCheckStatusSchema>;
 
+const VisualCheckItemInputSchema = z
+  .object({
+    label: z.string().min(1).max(160),
+    /** Short outcome shown after an arrow, e.g. "27 pulled" or "27 matched". */
+    result: z.string().min(1).max(240).nullish(),
+    status: VisualCheckStatusSchema.nullish(),
+  })
+  .strict();
+
 export const VisualCheckItemSchema = z
   .object({
     label: z.string().min(1).max(160),
@@ -399,6 +635,17 @@ export const VisualCheckItemSchema = z
   })
   .strict();
 export type VisualCheckItem = z.infer<typeof VisualCheckItemSchema>;
+
+const VisualChecksBlockInputSchema = z
+  .object({
+    kind: z.literal('checks'),
+    title: z.string().min(1).max(120).nullish(),
+    items: z.array(VisualCheckItemInputSchema).min(1).max(16),
+  })
+  .loose()
+  .superRefine((block, ctx) => {
+    checkBlockKeys(block, CHECKS_BLOCK_KEYS, ctx);
+  });
 
 /**
  * Compact completed-steps / verification checklist block, e.g.:
@@ -413,6 +660,18 @@ export const VisualChecksBlockSchema = z
   })
   .strict();
 export type VisualChecksBlock = z.infer<typeof VisualChecksBlockSchema>;
+
+const VisualDiffBlockInputSchema = z
+  .object({
+    kind: z.literal('diff'),
+    path: z.string().min(1).max(240),
+    language: z.string().min(1).max(40).nullish(),
+    diff: z.string().min(1).max(VISUAL_MAX_DIFF_CHARS),
+  })
+  .loose()
+  .superRefine((block, ctx) => {
+    checkBlockKeys(block, DIFF_BLOCK_KEYS, ctx);
+  });
 
 /**
  * One file's change as a unified diff, e.g. "what changed" at the end of a
@@ -430,15 +689,15 @@ export const VisualDiffBlockSchema = z
 export type VisualDiffBlock = z.infer<typeof VisualDiffBlockSchema>;
 
 export const VisualBlockInputSchema = z.discriminatedUnion('kind', [
-  VisualMetricsBlockSchema,
+  VisualMetricsBlockInputSchema,
   VisualChartBlockInputSchema,
   VisualTableBlockInputSchema,
-  VisualComparisonBlockSchema,
-  VisualTimelineBlockSchema,
-  VisualCalloutBlockSchema,
-  VisualHandoffBlockSchema,
-  VisualChecksBlockSchema,
-  VisualDiffBlockSchema,
+  VisualComparisonBlockInputSchema,
+  VisualTimelineBlockInputSchema,
+  VisualCalloutBlockInputSchema,
+  VisualHandoffBlockInputSchema,
+  VisualChecksBlockInputSchema,
+  VisualDiffBlockInputSchema,
 ]);
 export type VisualBlockInput = z.infer<typeof VisualBlockInputSchema>;
 
@@ -463,15 +722,15 @@ export type VisualSourceResolvedBlock = z.infer<typeof VisualSourceResolvedBlock
 
 export const PresentVisualInputSchema = z
   .object({
-    title: z.string().min(1).max(160).optional(),
-    subtitle: z.string().min(1).max(300).optional(),
+    title: z.string().min(1).max(160).nullish(),
+    subtitle: z.string().min(1).max(300).nullish(),
     blocks: z.array(VisualBlockInputSchema).min(1).max(VISUAL_MAX_BLOCKS),
   })
   .strict();
 export type PresentVisualInput = z.infer<typeof PresentVisualInputSchema>;
 
 /**
- * Compact provider-facing JSON Schema (~1.9 KB vs ~7.4 KB expanded discriminated
+ * Compact provider-facing JSON Schema (~3.1 KB vs ~7.4+ KB expanded discriminated
  * union) sent to model APIs on every turn. Runtime validation still enforces the
  * full strict `PresentVisualInputSchema` Zod contract.
  */
@@ -487,16 +746,17 @@ export const PRESENT_VISUAL_JSON_SCHEMA: Readonly<Record<string, unknown>> = {
       minItems: 1,
       maxItems: VISUAL_MAX_BLOCKS,
       description:
-        'Blocks by kind: metrics({items:[{label,value,delta?,trend?,note?,sparkline?}]}), ' +
-        'chart({chartType:"bar"|"hbar"|"line"|"area"|"donut",unit?,stacked?,x?,series?:[{name,y}],source?}), ' +
-        'table({cols?,rows?,align?,source?}), ' +
-        'comparison({options:[{name,badge?,highlight?,summary?,pros?,cons?}],criteria?:[{label,values}]}), ' +
-        'timeline({items:[{date,title,detail?,status?}]}), ' +
-        'callout({tone:"info"|"success"|"warning"|"danger",title,body,points?}), ' +
-        'handoff({outcome,revision?,readyToReview?,stillOpen?,waitingOnYou?}), ' +
-        'checks({items:[{label,result?,status?}]}), ' +
+        'Each block has kind + only its own fields (no extra keys; subtitle is top-level only). ' +
+        'metrics({title?,items:[{label,value,delta?,trend?:"up"|"down"|"neutral",note?,sparkline?:number[](2-24)}],max 6}); ' +
+        'chart({chartType:"bar"|"hbar"|"line"|"area"|"donut",title?,unit?(<=20 chars),stacked?,x?,series?:[{name,y}],source?:{file,x,y,limit?}}); ' +
+        'table({title?,cols?,rows?:cell[][],align?:("l"|"c"|"r")[],source?:{file,cols?,limit?}}); ' +
+        'comparison({title?,options:[{name,badge?,highlight?,summary?,pros?,cons?}](2-4),criteria?:[{label,values}]}); ' +
+        'timeline({title?,items:[{date,title,detail?,status?:"done"|"active"|"upcoming"|"blocked"}]}); ' +
+        'callout({tone:"info"|"success"|"warning"|"danger",title,body,points?}); ' +
+        'handoff({outcome,revision?,readyToReview?:[{label,deliverableId?,attachmentId?,status?:"published"|"unpublished"|"superseded",owner?,version?,note?}],stillOpen?:[{item,owner?,blocker?}],waitingOnYou?:[{id,question,recommendation?,consequence?,options:[{label,replyText}]}]}); ' +
+        'checks({title?,items:[{label,result?,status?:"done"|"warning"|"failed"|"pending"|"skipped"}]}); ' +
         'diff({path,diff,language?}). ' +
-        'Limits: x labels and cols <= 80 chars; each series.y matches x and each row matches cols in length; criteria.values has one per option.',
+        'Rules: x labels & cols <=80 chars; series.y length == x length; table rows are arrays matching cols length; criteria.values matches options length; donut takes 1 non-negative series; hbar <=30 x; handoff/diff have no title.',
       items: {
         type: 'object',
         required: ['kind'],
@@ -592,7 +852,7 @@ export type VisualPayload = z.infer<typeof VisualPayloadSchema>;
 /** True when any block in the tool input references a workspace file. */
 export function hasVisualSource(input: PresentVisualInput): boolean {
   return input.blocks.some(
-    (block) => (block.kind === 'chart' || block.kind === 'table') && block.source !== undefined,
+    (block) => (block.kind === 'chart' || block.kind === 'table') && block.source != null,
   );
 }
 
@@ -627,51 +887,155 @@ export function resolveVisualForRender(input: unknown, output?: unknown): Visual
   for (let i = 0; i < data.blocks.length; i += 1) {
     const block = data.blocks[i];
     if (block === undefined) continue;
-    if (block.kind === 'chart') {
-      if (block.source !== undefined) {
-        const resolved = resolvedOutput?.resolved[String(i)];
-        if (resolved === undefined || resolved.kind !== 'chart') return null;
-        blocks.push(resolved);
-      } else if (block.x !== undefined && block.series !== undefined) {
+    switch (block.kind) {
+      case 'metrics':
         blocks.push({
-          kind: 'chart',
-          chartType: block.chartType,
-          ...(block.title !== undefined && { title: block.title }),
-          ...(block.unit !== undefined && { unit: block.unit }),
-          ...(block.stacked !== undefined && { stacked: block.stacked }),
-          x: block.x,
-          series: block.series,
+          kind: 'metrics',
+          ...(block.title != null && { title: block.title }),
+          items: block.items.map((item) => ({
+            label: item.label,
+            value: item.value,
+            ...(item.delta != null && { delta: item.delta }),
+            ...(item.trend != null && { trend: item.trend }),
+            ...(item.note != null && { note: item.note }),
+            ...(item.sparkline != null && { sparkline: item.sparkline }),
+          })),
         });
-      } else {
-        return null;
-      }
-      continue;
-    }
-    if (block.kind === 'table') {
-      if (block.source !== undefined) {
-        const resolved = resolvedOutput?.resolved[String(i)];
-        if (resolved === undefined || resolved.kind !== 'table') return null;
-        blocks.push(resolved);
-      } else if (block.cols !== undefined && block.rows !== undefined) {
+        break;
+      case 'chart':
+        if (block.source != null) {
+          const resolved = resolvedOutput?.resolved[String(i)];
+          if (resolved === undefined || resolved.kind !== 'chart') return null;
+          blocks.push(resolved);
+        } else if (block.x != null && block.series != null) {
+          blocks.push({
+            kind: 'chart',
+            chartType: block.chartType,
+            ...(block.title != null && { title: block.title }),
+            ...(block.unit != null && { unit: block.unit }),
+            ...(block.stacked != null && { stacked: block.stacked }),
+            x: block.x.map((value) => String(value)),
+            series: block.series.map((series) => ({ name: series.name, y: series.y })),
+          });
+        } else {
+          return null;
+        }
+        break;
+      case 'table':
+        if (block.source != null) {
+          const resolved = resolvedOutput?.resolved[String(i)];
+          if (resolved === undefined || resolved.kind !== 'table') return null;
+          blocks.push(resolved);
+        } else if (block.cols != null && block.rows != null) {
+          blocks.push({
+            kind: 'table',
+            ...(block.title != null && { title: block.title }),
+            cols: block.cols,
+            rows: block.rows,
+            ...(block.align != null && { align: block.align }),
+          });
+        } else {
+          return null;
+        }
+        break;
+      case 'comparison':
         blocks.push({
-          kind: 'table',
-          ...(block.title !== undefined && { title: block.title }),
-          cols: block.cols,
-          rows: block.rows,
-          ...(block.align !== undefined && { align: block.align }),
+          kind: 'comparison',
+          ...(block.title != null && { title: block.title }),
+          options: block.options.map((option) => ({
+            name: option.name,
+            ...(option.badge != null && { badge: option.badge }),
+            ...(option.highlight != null && { highlight: option.highlight }),
+            ...(option.summary != null && { summary: option.summary }),
+            ...(option.pros != null && { pros: option.pros }),
+            ...(option.cons != null && { cons: option.cons }),
+          })),
+          ...(block.criteria != null && {
+            criteria: block.criteria.map((criterion) => ({
+              label: criterion.label,
+              values: criterion.values,
+            })),
+          }),
         });
-      } else {
-        return null;
-      }
-      continue;
+        break;
+      case 'timeline':
+        blocks.push({
+          kind: 'timeline',
+          ...(block.title != null && { title: block.title }),
+          items: block.items.map((item) => ({
+            date: item.date,
+            title: item.title,
+            ...(item.detail != null && { detail: item.detail }),
+            ...(item.status != null && { status: item.status }),
+          })),
+        });
+        break;
+      case 'callout':
+        blocks.push({
+          kind: 'callout',
+          tone: block.tone,
+          title: block.title,
+          body: block.body,
+          ...(block.points != null && { points: block.points }),
+        });
+        break;
+      case 'handoff':
+        blocks.push({
+          kind: 'handoff',
+          ...(block.revision != null && { revision: block.revision }),
+          outcome: block.outcome,
+          readyToReview: (block.readyToReview ?? []).map((item) => ({
+            label: item.label,
+            ...(item.deliverableId != null && { deliverableId: item.deliverableId }),
+            ...(item.attachmentId != null && { attachmentId: item.attachmentId }),
+            status: item.status ?? 'published',
+            ...(item.owner != null && { owner: item.owner }),
+            ...(item.version != null && { version: item.version }),
+            ...(item.note != null && { note: item.note }),
+          })),
+          stillOpen: (block.stillOpen ?? []).map((open) => ({
+            item: open.item,
+            ...(open.owner != null && { owner: open.owner }),
+            ...(open.blocker != null && { blocker: open.blocker }),
+          })),
+          waitingOnYou: (block.waitingOnYou ?? []).map((decision) => ({
+            id: decision.id,
+            question: decision.question,
+            ...(decision.recommendation != null && { recommendation: decision.recommendation }),
+            ...(decision.consequence != null && { consequence: decision.consequence }),
+            options: decision.options.map((option) => ({
+              label: option.label,
+              replyText: option.replyText,
+            })),
+          })),
+        });
+        break;
+      case 'checks':
+        blocks.push({
+          kind: 'checks',
+          ...(block.title != null && { title: block.title }),
+          items: block.items.map((item) => ({
+            label: item.label,
+            ...(item.result != null && { result: item.result }),
+            status: item.status ?? 'done',
+          })),
+        });
+        break;
+      case 'diff':
+        blocks.push({
+          kind: 'diff',
+          path: block.path,
+          ...(block.language != null && { language: block.language }),
+          diff: block.diff,
+        });
+        break;
     }
-    blocks.push(block);
   }
 
   const payload: VisualPayload = {
     version: 1,
-    ...(data.title !== undefined && { title: data.title }),
-    ...(data.subtitle !== undefined && { subtitle: data.subtitle }),
+    ...(data.title != null && { title: data.title }),
+    ...(data.subtitle != null && { subtitle: data.subtitle }),
     blocks,
     ...(resolvedOutput !== undefined && { sources: resolvedOutput.sources }),
     ...(resolvedOutput?.notes !== undefined &&

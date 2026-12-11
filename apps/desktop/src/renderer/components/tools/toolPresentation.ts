@@ -152,8 +152,8 @@ export function displayStatus(row: FoldedToolPart, context?: PartRenderContext):
     return 'incomplete';
   if (row.status !== 'ok') return row.status;
   const value = resultValue(row.output);
+  if (toolResultFailed(row.toolName, value, row.input)) return 'error';
   const object = record(value);
-  if (object !== undefined && toolResultFailed(row.toolName, object, row.input)) return 'error';
   if (row.toolName === 'local_code_task' && object !== undefined) {
     const outcome = record(object['outcome']);
     const inner = record(object['output']);

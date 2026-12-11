@@ -117,7 +117,7 @@ export function visualTools(): RegisteredTool[] {
               const block = input.blocks[i];
               if (block === undefined) continue;
               if (block.kind !== 'chart' && block.kind !== 'table') continue;
-              if (block.source === undefined) continue;
+              if (block.source === undefined || block.source === null) continue;
 
               const loaded = await loadDataset(block.source.file);
               if (!loaded.ok) return loaded.message;

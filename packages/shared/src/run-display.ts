@@ -20,7 +20,7 @@ import { PresentVisualInputSchema } from './visuals.js';
  * Bumped whenever the rule's answer for stored rows changes, so runs decided by
  * an older rule are decided again on their next read.
  */
-export const RUN_DISPLAY_RULE = 1;
+export const RUN_DISPLAY_RULE = 2;
 
 export type RunDisplayStatus = 'running' | 'interrupted' | 'completed' | 'failed' | 'aborted';
 
@@ -126,7 +126,9 @@ export function visualAsksPerson(input: unknown): boolean {
   const parsed = PresentVisualInputSchema.safeParse(input);
   return (
     parsed.success &&
-    parsed.data.blocks.some((block) => block.kind === 'handoff' && block.waitingOnYou.length > 0)
+    parsed.data.blocks.some(
+      (block) => block.kind === 'handoff' && (block.waitingOnYou?.length ?? 0) > 0,
+    )
   );
 }
 
@@ -196,6 +198,34 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
+ * Historical runs persisted raw ZodError.message strings (JSON arrays of
+ * `{ code, path, message }` issues) when `parseToolInput` threw before
+ * formatting. Recognizing them marks those results as failures across
+ * display decisions, Desktop receipts, and Telegram delivery.
+ */
+function isZodIssueArray(value: unknown): boolean {
+  let target = value;
+  if (typeof target === 'string') {
+    if (target.length > 16_000 || !target.trimStart().startsWith('[')) return false;
+    try {
+      target = JSON.parse(target) as unknown;
+    } catch {
+      return false;
+    }
+  }
+  if (!Array.isArray(target) || target.length === 0) return false;
+  return target.every((item) => {
+    const obj = asRecord(item);
+    return (
+      obj !== undefined &&
+      typeof obj['code'] === 'string' &&
+      Array.isArray(obj['path']) &&
+      typeof obj['message'] === 'string'
+    );
+  });
+}
+
+/**
  * Whether a tool's result reports a failure, from the result alone: the
  * structured error flags, and the explicit failure formats emitted by Crewaid's
  * tool adapters. Stored results may be JSON-encoded objects or strings.
@@ -223,6 +253,7 @@ export function toolResultFailed(name: string, output: unknown, input?: unknown)
     }
     return false;
   }
+  if (isZodIssueArray(value)) return true;
   if (typeof value !== 'string') return false;
   if (
     value.startsWith('INVALID_ARGUMENTS: ') ||

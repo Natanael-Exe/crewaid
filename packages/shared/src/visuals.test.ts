@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PRESENT_VISUAL_JSON_SCHEMA,
   PresentVisualInputSchema,
   VISUAL_INLINE_ACK,
   formatVisualSummary,
@@ -326,5 +327,205 @@ describe('visuals shared contract', () => {
     expect(summary).toContain('• Mon: $400');
     expect(summary).toContain('• Pro — Users: 120, MRR: 4,800, Churn: 1.2%');
     expect(summary).toContain('[WARNING] Watchlist');
+  });
+
+  it('accepts null optional fields, null sibling-kind keys, and numeric x labels and normalizes them', () => {
+    const input = {
+      title: null,
+      subtitle: null,
+      blocks: [
+        {
+          kind: 'metrics',
+          title: null,
+          items: [
+            {
+              label: 'Confirmed',
+              value: 5,
+              delta: null,
+              trend: null,
+              note: null,
+              sparkline: null,
+            },
+          ],
+        },
+        {
+          kind: 'chart',
+          chartType: 'bar',
+          title: null,
+          unit: null,
+          stacked: null,
+          source: null,
+          x: [2024, 2025],
+          series: [{ name: 'Count', y: [3, 5] }],
+          cols: null,
+          rows: null,
+          items: null,
+          options: null,
+          outcome: null,
+          diff: null,
+        },
+        {
+          kind: 'table',
+          title: null,
+          cols: ['Company', 'Status'],
+          rows: [['Reddit', 'Confirmed']],
+          align: null,
+          source: null,
+        },
+        {
+          kind: 'comparison',
+          title: null,
+          options: [
+            { name: 'A', badge: null, highlight: null, summary: null, pros: null, cons: null },
+            { name: 'B', badge: null, highlight: null, summary: null, pros: null, cons: null },
+          ],
+          criteria: null,
+        },
+        {
+          kind: 'timeline',
+          title: null,
+          items: [{ date: '2026-12-10', title: 'Submitted', detail: null, status: null }],
+        },
+        {
+          kind: 'handoff',
+          revision: null,
+          outcome: '5 confirmed.',
+          readyToReview: [
+            {
+              label: 'summary.csv',
+              deliverableId: null,
+              attachmentId: null,
+              status: null,
+              owner: null,
+              version: null,
+              note: null,
+            },
+          ],
+          stillOpen: [{ item: 'Verify captcha', owner: null, blocker: null }],
+          waitingOnYou: [
+            {
+              id: 'd1',
+              question: 'Retry?',
+              recommendation: null,
+              consequence: null,
+              options: [{ label: 'Yes', replyText: 'Yes, retry.' }],
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(PresentVisualInputSchema.safeParse(input).success).toBe(true);
+    const resolved = resolveVisualForRender(input, VISUAL_INLINE_ACK);
+    expect(resolved).not.toBeNull();
+    expect(resolved?.title).toBeUndefined();
+    expect(resolved?.subtitle).toBeUndefined();
+    expect(resolved?.blocks[1]).toEqual({
+      kind: 'chart',
+      chartType: 'bar',
+      x: ['2024', '2025'],
+      series: [{ name: 'Count', y: [3, 5] }],
+    });
+    expect(resolved?.blocks[5]).toEqual({
+      kind: 'handoff',
+      outcome: '5 confirmed.',
+      readyToReview: [{ label: 'summary.csv', status: 'published' }],
+      stillOpen: [{ item: 'Verify captcha' }],
+      waitingOnYou: [
+        {
+          id: 'd1',
+          question: 'Retry?',
+          options: [{ label: 'Yes', replyText: 'Yes, retry.' }],
+        },
+      ],
+    });
+
+    const nullChecks = PresentVisualInputSchema.safeParse({
+      blocks: [
+        {
+          kind: 'checks',
+          title: null,
+          items: [{ label: 'Validate', result: null, status: null }],
+        },
+        {
+          kind: 'callout',
+          tone: 'info',
+          title: 'Note',
+          body: 'Done.',
+          points: null,
+        },
+        {
+          kind: 'diff',
+          path: 'a.ts',
+          language: null,
+          diff: '+x\n',
+        },
+      ],
+    });
+    expect(nullChecks.success).toBe(true);
+    const resolvedChecks = resolveVisualForRender(nullChecks.data, VISUAL_INLINE_ACK);
+    expect(resolvedChecks?.blocks[0]).toEqual({
+      kind: 'checks',
+      items: [{ label: 'Validate', status: 'done' }],
+    });
+  });
+
+  it('rejects non-null wrong-kind keys with allowed keys and rejects unknown keys even if null', () => {
+    const schemaProps = (
+      PRESENT_VISUAL_JSON_SCHEMA as {
+        properties: { blocks: { items: { properties: Record<string, unknown> } } };
+      }
+    ).properties.blocks.items.properties;
+    const allSchemaKeysNull = Object.fromEntries(
+      Object.keys(schemaProps)
+        .filter((k) => k !== 'kind' && k !== 'chartType' && k !== 'x' && k !== 'series')
+        .map((k) => [k, null]),
+    );
+    expect(
+      PresentVisualInputSchema.safeParse({
+        blocks: [
+          {
+            kind: 'chart',
+            chartType: 'bar',
+            x: ['A'],
+            series: [{ name: 'S', y: [1] }],
+            ...allSchemaKeysNull,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    const wrongKind = PresentVisualInputSchema.safeParse({
+      blocks: [
+        {
+          kind: 'chart',
+          chartType: 'bar',
+          subtitle: 'Should be top-level',
+          cols: ['A'],
+          x: ['A'],
+          series: [{ name: 'S', y: [1] }],
+        },
+      ],
+    });
+    expect(wrongKind.success).toBe(false);
+    if (!wrongKind.success) {
+      const msg = wrongKind.error.issues.map((i) => i.message).join(' ');
+      expect(msg).toContain('"subtitle"');
+      expect(msg).toContain('"cols"');
+      expect(msg).toContain('Allowed keys:');
+    }
+
+    const unknownNull = PresentVisualInputSchema.safeParse({
+      blocks: [
+        {
+          kind: 'chart',
+          chartType: 'bar',
+          x: ['A'],
+          series: [{ name: 'S', y: [1] }],
+          bogusProp: null,
+        },
+      ],
+    });
+    expect(unknownNull.success).toBe(false);
   });
 });

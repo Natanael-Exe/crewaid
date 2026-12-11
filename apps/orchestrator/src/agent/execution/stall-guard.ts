@@ -112,11 +112,25 @@ function resultFingerprint(name: string, content: string): string {
 const FAILURE_PATTERN =
   /^(?:TOOL_FAILED|TOOL_OUTPUT_UNAVAILABLE|POLICY_DENIED|APPROVAL_STALE|APPROVAL_REQUIRED|GRANT_REVOKED|SEAT_UNAVAILABLE|INVALID_ARGUMENTS|STALE_REFERENCE|ACTION_UNCERTAIN|TOOL_CANCELLED|OUTCOME_UNKNOWN|REFUSED)\b/i;
 
+function isZodIssueArray(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  return value.every((item: unknown) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return false;
+    const obj = item as Record<string, unknown>;
+    return (
+      typeof obj['code'] === 'string' &&
+      Array.isArray(obj['path']) &&
+      typeof obj['message'] === 'string'
+    );
+  });
+}
+
 function looksLikeFailure(name: string, content: string): boolean {
   let text = content;
   try {
     const value: unknown = JSON.parse(content);
     if (typeof value === 'string') text = value;
+    else if (isZodIssueArray(value)) return true;
     else if (value !== null && typeof value === 'object')
       return (
         ('error' in value && typeof value.error === 'string') ||

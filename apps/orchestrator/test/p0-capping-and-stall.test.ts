@@ -243,6 +243,41 @@ describe('P0 Commit 6: output capping completeness and stall-guard failure detec
         });
       }
     });
+
+    it('detects repeated present_visual INVALID_ARGUMENTS and raw Zod issue array failures', () => {
+      const failurePayloads = [
+        'INVALID_ARGUMENTS: blocks.0.unit: Too big: expected string to have <=20 characters',
+        JSON.stringify([{ code: 'invalid_type', path: ['subtitle'], message: 'Invalid input' }]),
+      ];
+
+      for (const content of failurePayloads) {
+        const messages: ModelMessage[] = [{ role: 'user', content: 'Show chart' }];
+        for (let i = 0; i < STALL_TOOL_FAILURE_BLOCK; i += 1) {
+          const id = `pv_${i}`;
+          messages.push({
+            role: 'assistant',
+            content: '',
+            toolCalls: [
+              {
+                id,
+                type: 'function',
+                function: {
+                  name: 'present_visual',
+                  arguments: JSON.stringify({ attempt: i }),
+                },
+              },
+            ],
+          });
+          messages.push({ role: 'tool', toolCallId: id, content });
+        }
+        expect(scanForStall(messages), content).toEqual({
+          worst: 'block',
+          tool: 'present_visual',
+          repeats: STALL_TOOL_FAILURE_BLOCK,
+          why: 'same-tool-failures',
+        });
+      }
+    });
   });
 
   describe('D-259: the closing summary run', () => {
