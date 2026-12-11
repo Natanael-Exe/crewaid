@@ -69,7 +69,7 @@ function isTagEndpointUnsupported(error) {
   const code = 'code' in error ? error.code : undefined;
   return (
     (status === 501 && code === 'not_implemented') ||
-    (status === 404 && (code === 'not_found' || code === undefined))
+    (status === 404 && (code === 'route_not_found' || code === 'not_found' || code === undefined))
   );
 }
 
@@ -147,6 +147,10 @@ export async function publishRuntimeImage(
       versionTagApplied = true;
     } catch (error) {
       if (!isTagEndpointUnsupported(error)) throw error;
+      const current = await images.resolve(`${IMAGE_NAME}:latest`, requestOptions);
+      if (current.id !== image.id) {
+        throw new Error(`${IMAGE_NAME}:latest points to ${current.id} instead of ${image.id}.`);
+      }
       onWarn(
         `Runtime does not expose post-build image tagging yet; ${IMAGE_NAME}:latest points to ${image.id} (label ${RELEASE_LABEL}=${tag}) without a separate ${tag} tag.`,
       );

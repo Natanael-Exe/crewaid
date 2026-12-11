@@ -284,8 +284,12 @@ for (const reloadBeforeApproval of [false, true]) {
       // first window.
       const firstTranscript = first.getByRole('region', { name: 'Transcript' });
       const secondTranscript = second.getByRole('region', { name: 'Transcript' });
-      await expect(firstTranscript.getByText(approvalReply!, { exact: true })).toBeVisible();
-      await expect(secondTranscript.getByText(approvalReply!, { exact: true })).toBeVisible();
+      for (const transcript of [firstTranscript, secondTranscript]) {
+        const reply = transcript
+          .locator('[data-message-bubble="bot"]')
+          .getByText(approvalReply!, { exact: true });
+        await expect(reply).toBeVisible();
+      }
 
       // The answered question is gone from the window that answered it and from
       // the one that did not. A prompt left standing in the second window is an
