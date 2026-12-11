@@ -14,6 +14,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { USER_PREFERENCES_SELECT, writingLanguage } from '../providers/user-preferences.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { toTranscriptRow } from '../agent/persistence/transcript.js';
+import { effectiveTimezone, initialNextDueAt } from '../proactive/proactive-schedule.js';
 import { VOICE_KIND } from '../models/voice/voice-provider.js';
 import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../voice/voice.config.js';
 
@@ -108,6 +109,15 @@ export class OnboardingService {
         },
       });
       await tx.conversation.create({ data: { botId: bot.id } });
+      await tx.proactiveSettings.upsert({
+        where: { userId },
+        create: {
+          userId,
+          enabled: true,
+          nextDueAt: initialNextDueAt(userId, new Date(), effectiveTimezone(person?.settings)),
+        },
+        update: {},
+      });
       if (!onboarding.welcomeSeen) await this.greet(tx, userId, language, firstName);
       return {
         bot: { ...bot, voiceId: null },

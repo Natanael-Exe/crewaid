@@ -344,6 +344,7 @@ export class ProactiveRunnerService {
     const visibleReply = await this.prisma.message.findFirst({
       where: {
         conversationId: mainBot.conversationId,
+        conversation: { bot: { userId } },
         initiativeId: initiative.id,
         author: 'BOT',
         content: { not: '' },
@@ -362,9 +363,12 @@ export class ProactiveRunnerService {
       include: { targetBot: { select: { name: true } } },
     });
     if (delivered !== null && delivered.mainMessageId === null) {
-      delivered = await this.prisma.initiative.update({
-        where: { id: initiative.id },
+      await this.prisma.initiative.updateMany({
+        where: { id: initiative.id, userId, mainMessageId: null },
         data: { mainMessageId: visibleReply.id },
+      });
+      delivered = await this.prisma.initiative.findFirst({
+        where: { id: initiative.id, userId },
         include: { targetBot: { select: { name: true } } },
       });
     }
@@ -433,7 +437,11 @@ export class ProactiveRunnerService {
       this.agentAttachments?.discardStaged(userId, staged).catch(() => undefined),
       this.prisma.initiative.deleteMany({ where: { id: initiativeId, userId } }),
       ...(triggerId !== null
-        ? [this.prisma.message.deleteMany({ where: { id: triggerId, conversationId } })]
+        ? [
+            this.prisma.message.deleteMany({
+              where: { id: triggerId, conversationId, conversation: { bot: { userId } } },
+            }),
+          ]
         : []),
     ]);
   }

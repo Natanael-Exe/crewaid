@@ -162,6 +162,7 @@ export class CrewDigestService {
         : await this.prisma.message.findMany({
             where: {
               conversationId: { in: observableConvIds },
+              conversation: { bot: { userId } },
               author: { in: ['USER', 'BOT'] },
               content: { not: '' },
               createdAt: { gte: fourteenDaysAgo },

@@ -42,6 +42,7 @@ import { VoiceConfigModule } from './voice/voice-config.module.js';
 import { VoiceModule } from './voice/voice.module.js';
 import { TelegramModule } from './telegram/telegram.module.js';
 import { AccountModule } from './account/account.module.js';
+import { ProactiveModule } from './proactive/proactive.module.js';
 
 /**
  * Where the auth tree mounts, RELATIVE to the global prefix Nest adds back.
@@ -142,6 +143,8 @@ if (!AUTH_BASE_PATH.startsWith(`${API_PREFIX}/`)) {
     VoiceConfigModule,
     // Dictation, voice messages and spoken replies, in both editions.
     VoiceModule,
+    // Proactive Chief of Staff reflections, background prep, and sweep scheduling.
+    ProactiveModule,
     // The hosted service's plans are not here: they live in ee/ and are
     // added by CloudAppModule (D-238), which imports this module.
   ],

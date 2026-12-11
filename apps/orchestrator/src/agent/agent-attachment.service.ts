@@ -348,7 +348,7 @@ export class AgentAttachmentService {
     if (claimedIds.length > 0) {
       try {
         const rows = await this.prisma.attachment.findMany({
-          where: { id: { in: claimedIds }, messageId: input.replyId },
+          where: { id: { in: claimedIds }, ownerId: input.userId, messageId: input.replyId },
           select: {
             id: true,
             messageId: true,
@@ -358,8 +358,8 @@ export class AgentAttachmentService {
             storageKey: true,
           },
         });
-        const owner = await this.prisma.message.findUnique({
-          where: { id: input.replyId },
+        const owner = await this.prisma.message.findFirst({
+          where: { id: input.replyId, conversation: { bot: { userId: input.userId } } },
           select: { conversation: { select: { botId: true } } },
         });
         if (rows.length > 0 && owner !== null) {

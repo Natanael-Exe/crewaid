@@ -9,6 +9,7 @@ import { AttachmentsModule } from '../attachments/attachments.module.js';
 import { MemoryModule } from '../memory/memory.module.js';
 import { LoggingModule } from '../logging/logging.module.js';
 import { VoiceModule } from '../voice/voice.module.js';
+import { ProactiveModule } from '../proactive/proactive.module.js';
 import { ChatDeliveryController } from './chat-delivery.controller.js';
 import { ChatDeliveryService } from './chat-delivery.service.js';
 import { ChatSendService } from './chat-send.service.js';
@@ -36,6 +37,7 @@ import { RunSettlementService } from './run-settlement.service.js';
     AttachmentsModule,
     MemoryModule,
     VoiceModule,
+    ProactiveModule,
   ],
   controllers: [ChatDeliveryController],
   providers: [

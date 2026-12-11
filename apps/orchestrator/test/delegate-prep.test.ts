@@ -340,7 +340,7 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
       $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
       attachment: tx.attachment,
       message: {
-        findUnique: vi.fn(async () => ({ conversation: { botId: 'bot-main' } })),
+        findFirst: vi.fn(async () => ({ conversation: { botId: 'bot-main' } })),
       },
     };
 

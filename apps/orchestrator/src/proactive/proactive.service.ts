@@ -504,6 +504,7 @@ export class ProactiveService {
         : await this.prisma.message.findMany({
             where: {
               conversationId: mainBot.conversation.id,
+              conversation: { bot: { userId } },
               author: 'USER',
               createdAt: { gt: earliest.createdAt },
             },

@@ -12,6 +12,7 @@ import {
 import { Prisma, type Attachment, type Message } from '@prisma/client';
 import {
   ChatForwardedPropsSchema,
+  isHiddenOperatorMessage,
   ToolApprovalAnswerSchema,
   type BotStatus,
 } from '@crewaid/shared';
@@ -39,6 +40,7 @@ import { InterruptStoreError } from '../agent/persistence/prisma-interrupt-store
 import { RunEventLogError, type RunEventWakeups } from '../agent/persistence/run-event-log.js';
 import { failedRunContinuationInstruction } from '../agent/turn-retry.js';
 import type { AdmittedTurn, ProducedTrigger } from './chat-run.types.js';
+import { ProactiveService } from '../proactive/proactive.service.js';
 import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import { RunProducerService } from './run-producer.service.js';
 import { RunRecoveryService, type RecoveryHooks } from './run-recovery.service.js';
@@ -100,6 +102,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     @Inject(RunSettlementService) private readonly settlement: RunSettlementService,
     @Inject(RunRecoveryService) private readonly recovery: RunRecoveryService,
     @Optional() @Inject(RunEventWakeupsService) private readonly wakeups?: RunEventWakeups,
+    @Optional() @Inject(ProactiveService) private readonly proactive?: ProactiveService,
   ) {
     this.leases = new RunLeaseService(prisma);
   }
@@ -496,6 +499,9 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     }
     if (admitted.stored !== null) {
       this.events.emitCreated(botId, admitted.stored);
+      if (bot.kind === 'MAIN' && !isHiddenOperatorMessage('USER', content)) {
+        void this.proactive?.noteUserReplyToMain(userId).catch(() => undefined);
+      }
     }
     if (admitted.kind === 'steered') {
       return { kind: 'steered', messageId: admitted.messageId, targetRunId: admitted.targetRunId };
