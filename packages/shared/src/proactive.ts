@@ -97,10 +97,6 @@ export const UpdateProactiveSettingsBodySchema = z
     (body) =>
       body.cadence !== 'CUSTOM_DAYS' || (body.customDays !== undefined && body.customDays.length > 0),
     'customDays must be non-empty when cadence is CUSTOM_DAYS',
-  )
-  .refine(
-    (body) => body.customDays === undefined || body.cadence !== 'CUSTOM_DAYS' || body.customDays.length > 0,
-    'customDays must not be empty',
   );
 export type UpdateProactiveSettingsBody = z.infer<typeof UpdateProactiveSettingsBodySchema>;
 
