@@ -67,6 +67,7 @@ export class OwnershipService {
     voiceCall: (userId, id) => this.prisma.voiceCall.findFirst({ where: { id, userId } }),
     localConnector: (userId, id) =>
       this.prisma.localConnector.findFirst({ where: { id, userId } }),
+    initiative: (userId, id) => this.prisma.initiative.findFirst({ where: { id, userId } }),
   } satisfies Record<OwnedResourceKind, OwnershipFinder>;
 
   /**

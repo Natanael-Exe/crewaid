@@ -43,6 +43,11 @@ export function useShellModals() {
     setSettingsOpen(true);
   }, []);
 
+  const openProactiveSettings = useCallback(() => {
+    setSettingsPane('proactive');
+    setSettingsOpen(true);
+  }, []);
+
   const bumpCatalog = useCallback(() => {
     setCatalogVersion((version) => version + 1);
   }, []);
@@ -75,6 +80,7 @@ export function useShellModals() {
     openSettings,
     openModels,
     openPlan,
+    openProactiveSettings,
     onSettingsOpenChange,
     pluginsOpen,
     setPluginsOpen,

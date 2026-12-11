@@ -37,6 +37,7 @@ const OPERATOR_ROW = {
   stopReason: true,
   taskId: true,
   routineId: true,
+  initiativeId: true,
   chainId: true,
   hopCount: true,
   startsTopic: true,

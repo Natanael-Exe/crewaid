@@ -30,6 +30,7 @@ import type { CodingTaskProgress } from '../chat/codingProgress';
 import type { TurnPlanStep } from '../chat/turnPlan';
 import { ApprovalPromptList } from './tools/ApprovalPrompt';
 import { TranscriptRow, type TranscriptWork } from './transcript/MessageGroup';
+import type { TranscriptProactiveProps } from './transcript/ProactiveInitiativeBar';
 import {
   ConversationLoading,
   EmptyConversation,
@@ -157,6 +158,7 @@ export interface TranscriptProps {
   onViewComputer?: (() => void) | undefined;
   receiptSteps?: PartRenderContext['receiptSteps'];
   catalogVersion?: number | undefined;
+  proactive?: TranscriptProactiveProps | undefined;
 }
 
 export function Transcript({
@@ -231,6 +233,7 @@ export function Transcript({
   pendingVoiceNotes,
   onRetryVoiceNote,
   onDiscardVoiceNote,
+  proactive,
 }: TranscriptProps) {
   const t = useT();
 
@@ -509,6 +512,7 @@ export function Transcript({
                     focused={visibleFocusId === msg.id}
                     handoffDecisionsResolved={answeredHandoffs.has(msg.id)}
                     onOpenPeerExchange={onOpenPeerExchange}
+                    proactive={proactive}
                   />
                 </Fragment>
               );

@@ -58,6 +58,7 @@ export async function openOwnedTanStackPersistence(
   lease: RunLease,
   /** The inter-bot chain the run answers; its transcript rows carry it. */
   chain?: { readonly chainId: string | null; readonly hopCount: number },
+  initiativeId?: string,
 ): Promise<TanStackExecutionPersistence> {
   const { budget, ancestors, parentRunId } = await readChainBudget(prisma, lease);
   const boundary = new OwnedRunBoundary(prisma, lease);
@@ -68,6 +69,7 @@ export async function openOwnedTanStackPersistence(
     fence: boundary.fence,
     transaction: boundary.transaction,
     ...(chain === undefined ? {} : { chain }),
+    ...(initiativeId === undefined ? {} : { initiativeId }),
   });
   const runs = createPrismaRunStore(prisma, scope, {
     transaction: boundary.transaction,
@@ -330,7 +332,12 @@ export async function executeOwned(input: {
     request.model.userId !== lease.userId
   )
     throw new RunOwnershipError('RUN_NOT_OWNED');
-  const persistence = await openOwnedTanStackPersistence(input.prisma, lease, request.chain);
+  const persistence = await openOwnedTanStackPersistence(
+    input.prisma,
+    lease,
+    request.chain,
+    request.initiativeId,
+  );
   const controller = new AbortController();
   const forward = () => controller.abort(ports.signal?.reason);
   ports.signal?.addEventListener('abort', forward, { once: true });

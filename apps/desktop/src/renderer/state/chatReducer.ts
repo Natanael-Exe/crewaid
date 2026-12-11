@@ -325,6 +325,8 @@ export interface ChatState {
   readonly work: WorkRevisions;
   /** Bumped on `connector.status` WS events so Settings → Local harnesses refreshes live. */
   readonly connectorsVersion: number;
+  /** Bumped on `proactive.updated` WS events so Proactive settings & transcript refresh live. */
+  readonly proactiveVersion: number;
   /**
    * The latest plan-use notice this window saw, until dismissed. One
    * slot, not a list — a newer crossing (100% after 80%, or the other meter)
@@ -349,6 +351,7 @@ export const initialChatState: ChatState = {
   viewedBotId: null,
   work: { tasks: 0, projects: 0, goals: 0, deliverables: 0 },
   connectorsVersion: 0,
+  proactiveVersion: 0,
   usageNotice: null,
 };
 
@@ -1293,6 +1296,8 @@ function applyFrame(state: ChatState, frame: ServerFrame): ChatState {
       return state;
     case 'connector.status':
       return { ...state, connectorsVersion: state.connectorsVersion + 1 };
+    case 'proactive.updated':
+      return { ...state, proactiveVersion: state.proactiveVersion + 1 };
     // D-159 §3.8. The run's events arrive on its own delivery log, which the
     // TanStack chat client joins; this reducer holds no run state. What it
     // does hold is the last failure's sentence, and a new run is the moment it

@@ -220,6 +220,7 @@ function row(
     ...(attachments.length > 0 ? { attachments } : {}),
     ...(crewaid.taskId !== null ? { taskId: crewaid.taskId } : {}),
     ...(crewaid.routineId !== null ? { routineId: crewaid.routineId } : {}),
+    ...(crewaid.initiativeId !== null ? { initiativeId: crewaid.initiativeId } : {}),
     ...(related.length > 0 ? { foldedMessageIds: related.map((item) => item.id) } : {}),
     ...(crewaid.chainId !== null ? { chainId: crewaid.chainId } : {}),
     ...(crewaid.startsTopic ? { startsTopic: true as const } : {}),

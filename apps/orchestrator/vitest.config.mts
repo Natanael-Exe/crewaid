@@ -72,6 +72,7 @@ export default defineConfig({
       // routines in the shared Redis. The routine suites drive their own.
       ROUTINE_WORKER: 'false',
       TELEGRAM_WORKER: 'false',
+      PROACTIVE_SWEEP_INTERVAL_MS: '0',
       TELEGRAM_PUBLIC_URL: '',
       TELEGRAM_MANAGER_BOT_TOKEN: '',
       TELEGRAM_MANAGER_WEBHOOK_SECRET: '',

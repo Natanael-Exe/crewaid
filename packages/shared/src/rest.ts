@@ -555,6 +555,7 @@ export const CrewaidMessageMetadataSchema = z.object({
   stopReason: z.string().nullable(),
   taskId: CuidSchema.nullable(),
   routineId: CuidSchema.nullable(),
+  initiativeId: CuidSchema.nullable().default(null),
   chainId: z.string().min(1).max(128).nullable(),
   hopCount: z.number().int().nonnegative(),
   startsTopic: z.boolean(),
@@ -578,6 +579,7 @@ export type CrewaidMessageMetadata = z.infer<typeof CrewaidMessageMetadataSchema
 export const RUN_TRIGGER_EVENT = 'crewaid.run.trigger';
 export const RunTriggerEventValueSchema = z.object({
   triggerMessageId: z.string().min(1).max(128),
+  initiativeId: CuidSchema.optional(),
 });
 export type RunTriggerEventValue = z.infer<typeof RunTriggerEventValueSchema>;
 
@@ -1906,6 +1908,14 @@ export const API_ROUTES = {
     update: 'PATCH /routines/:id',
     remove: 'DELETE /routines/:id',
     runNow: 'POST /routines/:id/run-now',
+  },
+  proactive: {
+    settings: 'GET /proactive/settings',
+    updateSettings: 'PATCH /proactive/settings',
+    run: 'POST /proactive/run',
+    initiatives: 'GET /proactive/initiatives',
+    respond: 'POST /proactive/initiatives/:id/respond',
+    handoff: 'POST /proactive/initiatives/:id/handoff',
   },
   /**
    * V1-05 / D-082. Connections are addressed by ROW ID, never by kind or

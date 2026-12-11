@@ -28,6 +28,10 @@ import {
   type PeerSummary,
 } from './MessageBubble';
 import { IncompleteNote } from './TranscriptStates';
+import {
+  ProactiveInitiativeBar,
+  type TranscriptProactiveProps,
+} from './ProactiveInitiativeBar';
 
 /**
  * Callbacks bridging the transcript to Work items and message mutations.
@@ -159,6 +163,7 @@ export function MessageGroup({
   focused = false,
   handoffDecisionsResolved = false,
   onOpenPeerExchange,
+  proactive,
 }: {
   msg: TranscriptMessage;
   peers?: readonly PeerSummary[] | undefined;
@@ -175,6 +180,7 @@ export function MessageGroup({
   handoffDecisionsResolved?: boolean;
   /** Opens the originating peer's thread at this exact exchange. */
   onOpenPeerExchange?: ((peerBotId: string, msg: TranscriptMessage) => void) | undefined;
+  proactive?: TranscriptProactiveProps | undefined;
 }) {
   const t = useT();
   const [peerExpanded, setPeerExpanded] = useState(focused);
@@ -379,6 +385,9 @@ export function MessageGroup({
           <IncompleteNote text={incomplete} />
         </Aside>
       )}
+      {author === 'BOT' && settled && msg.initiativeId !== undefined && proactive !== undefined ? (
+        <ProactiveInitiativeBar initiativeId={msg.initiativeId} proactive={proactive} />
+      ) : null}
     </div>
   );
 }
@@ -405,6 +414,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   focused = false,
   handoffDecisionsResolved = false,
   onOpenPeerExchange,
+  proactive,
 }: {
   msg: TranscriptMessage;
   dayLabel: string | null;
@@ -419,6 +429,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   focused?: boolean;
   handoffDecisionsResolved?: boolean;
   onOpenPeerExchange?: ((peerBotId: string, msg: TranscriptMessage) => void) | undefined;
+  proactive?: TranscriptProactiveProps | undefined;
 }) {
   return (
     <div
@@ -441,6 +452,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           focused={focused}
           handoffDecisionsResolved={handoffDecisionsResolved}
           onOpenPeerExchange={onOpenPeerExchange}
+          proactive={proactive}
         />
       </div>
     </div>

@@ -122,7 +122,10 @@ export class TanStackExecutionBackend implements ExecutionBackend {
     await append({
       type: EventType.CUSTOM,
       name: RUN_TRIGGER_EVENT,
-      value: { triggerMessageId: request.triggerMessageId },
+      value: {
+        triggerMessageId: request.triggerMessageId,
+        ...(request.initiativeId === undefined ? {} : { initiativeId: request.initiativeId }),
+      },
       timestamp: Date.now(),
     });
 

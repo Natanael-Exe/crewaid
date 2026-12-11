@@ -720,6 +720,16 @@ export class BotsService {
     });
     await tx.attachment.deleteMany({ where: held });
     await tx.bot.delete({ where: { id: bot.id, userId } });
+    const proactive = await tx.proactiveSettings.findUnique({
+      where: { userId },
+      select: { mutedBotIds: true },
+    });
+    if (proactive !== null && proactive.mutedBotIds.includes(bot.id)) {
+      await tx.proactiveSettings.update({
+        where: { userId },
+        data: { mutedBotIds: proactive.mutedBotIds.filter((id) => id !== bot.id) },
+      });
+    }
     if (deleteSandboxId !== null) {
       await tx.sandbox.delete({ where: { id: deleteSandboxId } });
     }

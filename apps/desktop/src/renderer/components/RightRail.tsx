@@ -60,6 +60,7 @@ export interface RightRailProfileProps {
   readonly onOpen: () => void;
   readonly onClose: () => void;
   readonly onSave: ChatController['saveBot'];
+  readonly onOpenProactiveSettings?: (() => void) | undefined;
 }
 
 export interface RightRailWorkProps {
@@ -259,6 +260,7 @@ export function RightRail({
             onBack={profile.onClose}
             onCollapse={onToggle}
             onSave={profile.onSave}
+            onOpenProactiveSettings={profile.onOpenProactiveSettings}
           />
         ) : (
           <aside

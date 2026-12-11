@@ -48,8 +48,12 @@ export class MessagesService {
     userId: string,
     botId: string,
     input: SendMessageBody,
-    /** The routine posting this message, which files what its turn produces. */
-    provenance: { readonly routineId?: string } = {},
+    /** The routine or proactive initiative posting this message. */
+    provenance: {
+      readonly routineId?: string;
+      readonly goalId?: string;
+      readonly initiativeId?: string;
+    } = {},
   ): Promise<Message & { attachments: Attachment[] }> {
     await this.findOwnedBot(userId, botId);
 
@@ -88,6 +92,8 @@ export class MessagesService {
           // posted it, which files it claims — stay in their columns.
           ...triggerRowColumns(botId, input.content ?? ''),
           routineId: provenance.routineId ?? null,
+          goalId: provenance.goalId ?? null,
+          initiativeId: provenance.initiativeId ?? null,
           ...(attachments.length > 0 && {
             attachments: {
               // Claim the uploads (messageId was null).
@@ -129,6 +135,8 @@ export class MessagesService {
     routineId?: string | null;
     /** The goal provenance propagated across hops, already owner-checked by delivery. */
     goalId?: string | null;
+    /** Optional Chief of Staff initiative linked to a specialist handoff message. */
+    initiativeId?: string | null;
     /** False for durable FYI notices that should not trigger a turn or deferred wakeup. */
     expectReply?: boolean;
     /** Idempotency key so BullMQ retries never persist a duplicate inbound message. */
@@ -162,6 +170,7 @@ export class MessagesService {
             taskId: input.taskId ?? null,
             routineId: input.routineId ?? null,
             goalId: input.goalId ?? null,
+            initiativeId: input.initiativeId ?? null,
           },
           include: { attachments: true },
         });

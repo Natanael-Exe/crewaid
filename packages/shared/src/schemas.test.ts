@@ -1720,7 +1720,26 @@ const pairs: Record<string, Pair> = {
       type: 'bot.status',
       payload: { botId: CUID, status: 'IDLE' },
     },
+    validEach: [
+      {
+        ...wsEnvelope,
+        type: 'proactive.updated',
+        payload: { initiativeId: CUID, reason: 'created' },
+      },
+      {
+        ...wsEnvelope,
+        type: 'proactive.updated',
+        payload: { reason: 'settings' },
+      },
+    ],
     invalid: { ...wsEnvelope, type: 'message.unknown', payload: {} },
+  },
+  ProactiveUpdatedPayloadSchema: {
+    schema: shared.ProactiveUpdatedPayloadSchema,
+    valid: { initiativeId: CUID, reason: 'created' },
+    validEach: [{ reason: 'resolved' }, { reason: 'settings' }],
+    invalid: { reason: 'deleted' },
+    invalidEach: [{ initiativeId: '', reason: 'created' }],
   },
   ClientFrameSchema: {
     schema: ClientFrameSchema,
@@ -2690,7 +2709,9 @@ const pairs: Record<string, Pair> = {
   RunTriggerEventValueSchema: {
     schema: shared.RunTriggerEventValueSchema,
     valid: { triggerMessageId: 'clz1234567890abcdefghijkl' },
+    validEach: [{ triggerMessageId: 'clz1234567890abcdefghijkl', initiativeId: CUID }],
     invalid: { triggerMessageId: '' },
+    invalidEach: [{ triggerMessageId: 'clz1234567890abcdefghijkl', initiativeId: '' }],
   },
   SendMessageBodySchema: {
     schema: SendMessageBodySchema,
@@ -4073,6 +4094,225 @@ const pairs: Record<string, Pair> = {
     valid: { type: 'task.cancel', sessionId: 'code_1234' },
     invalid: { type: 'permission.respond' },
   },
+  // ── Proactive Chief of Staff ────────────────────────────────────────────
+  ProactiveCadenceSchema: {
+    schema: shared.ProactiveCadenceSchema,
+    valid: 'DAILY',
+    validEach: ['EVERY_2_DAYS', 'EVERY_3_DAYS', 'WEEKLY', 'CUSTOM_DAYS'],
+    invalid: 'HOURLY',
+  },
+  ProactiveModeSchema: {
+    schema: shared.ProactiveModeSchema,
+    valid: 'HYBRID',
+    validEach: ['CHECKIN_ONLY'],
+    invalid: 'AUTOPILOT',
+  },
+  InitiativeKindSchema: {
+    schema: shared.InitiativeKindSchema,
+    valid: 'PREPARED_BRIEF',
+    validEach: ['CHECK_IN', 'SUGGESTION'],
+    invalid: 'SPAM',
+  },
+  InitiativeStatusSchema: {
+    schema: shared.InitiativeStatusSchema,
+    valid: 'PROPOSED',
+    validEach: ['ACCEPTED', 'ENGAGED', 'SKIPPED', 'DISMISSED_ANGLE', 'IGNORED'],
+    invalid: 'DELETED',
+  },
+  ProactiveRespondActionSchema: {
+    schema: shared.ProactiveRespondActionSchema,
+    valid: 'accept',
+    validEach: ['skip', 'dismiss_angle', 'undismiss'],
+    invalid: 'ignore',
+  },
+  ProactiveRunOutcomeSchema: {
+    schema: shared.ProactiveRunOutcomeSchema,
+    valid: 'delivered',
+    validEach: ['silent', 'suppressed', 'prep_empty', 'busy', 'no_model'],
+    invalid: 'error',
+  },
+  ProactiveSettingsSchema: {
+    schema: shared.ProactiveSettingsSchema,
+    valid: {
+      userId: CUID,
+      enabled: true,
+      cadence: 'DAILY',
+      customDays: [1, 3, 5],
+      preferredHour: 9,
+      quietStartHour: 22,
+      quietEndHour: 8,
+      mode: 'HYBRID',
+      maxPerWeek: 5,
+      pauseAfterIgnored: 2,
+      mutedBotIds: [CUID_2],
+      lastEvaluatedAt: NOW,
+      lastDeliveredAt: null,
+      nextDueAt: NOW,
+      pausedByBackoffAt: null,
+      consecutiveIgnored: 0,
+      updatedAt: NOW,
+    },
+    invalid: {
+      userId: CUID,
+      enabled: true,
+      cadence: 'DAILY',
+      customDays: [1, 3, 5],
+      preferredHour: 25,
+      quietStartHour: 22,
+      quietEndHour: 8,
+      mode: 'HYBRID',
+      maxPerWeek: 5,
+      pauseAfterIgnored: 2,
+      mutedBotIds: [],
+      lastEvaluatedAt: null,
+      lastDeliveredAt: null,
+      nextDueAt: null,
+      pausedByBackoffAt: null,
+      consecutiveIgnored: 0,
+      updatedAt: NOW,
+    },
+  },
+  UpdateProactiveSettingsBodySchema: {
+    schema: shared.UpdateProactiveSettingsBodySchema,
+    valid: {
+      enabled: false,
+      cadence: 'CUSTOM_DAYS',
+      customDays: [1, 3, 5],
+      preferredHour: 10,
+      quietStartHour: 22,
+      quietEndHour: 8,
+      mode: 'CHECKIN_ONLY',
+      maxPerWeek: 7,
+      pauseAfterIgnored: 3,
+      mutedBotIds: [CUID],
+      resumeBackoff: true,
+    },
+    validEach: [{ enabled: true }, { cadence: 'WEEKLY' }, { pauseAfterIgnored: 0 }],
+    invalid: { cadence: 'CUSTOM_DAYS', customDays: [] },
+    invalidEach: [
+      { preferredHour: 24 },
+      { preferredHour: -1 },
+      { quietStartHour: 24 },
+      { maxPerWeek: 0 },
+      { maxPerWeek: 15 },
+      { pauseAfterIgnored: 6 },
+      { customDays: [0, 8] },
+      { customDays: [1, 1] },
+      { allowSandboxPrep: false },
+      { resumeBackoff: false },
+    ],
+  },
+  ProactiveSettingsResponseSchema: {
+    schema: shared.ProactiveSettingsResponseSchema,
+    valid: {
+      settings: {
+        userId: CUID,
+        enabled: true,
+        cadence: 'DAILY',
+        customDays: [1, 3, 5],
+        preferredHour: 9,
+        quietStartHour: 22,
+        quietEndHour: 8,
+        mode: 'HYBRID',
+        maxPerWeek: 5,
+        pauseAfterIgnored: 2,
+        mutedBotIds: [],
+        lastEvaluatedAt: null,
+        lastDeliveredAt: null,
+        nextDueAt: NOW,
+        pausedByBackoffAt: null,
+        consecutiveIgnored: 0,
+        updatedAt: NOW,
+      },
+      effectiveTimezone: 'America/New_York',
+      modelReady: true,
+      crew: [{ id: CUID_2, name: 'Quill', role: 'Marketing' }],
+    },
+    invalid: { settings: {}, effectiveTimezone: '', modelReady: 'yes', crew: [] },
+  },
+  InitiativeSummarySchema: {
+    schema: shared.InitiativeSummarySchema,
+    valid: {
+      id: CUID,
+      kind: 'PREPARED_BRIEF',
+      status: 'PROPOSED',
+      topicKey: 'competitor-launch-watch',
+      title: 'Competitor X launched self-serve plans',
+      summary: 'Drafted three counter-positioning angles and five prospect DMs.',
+      rationale: 'Aligns with active Q4 growth goal.',
+      targetBotId: CUID_2,
+      targetBotName: 'Quill',
+      goalId: CUID,
+      mainMessageId: CUID_2,
+      deliverableIds: [CUID],
+      feedbackNote: null,
+      resolvedAt: null,
+      createdAt: NOW,
+    },
+    invalid: {
+      id: CUID,
+      kind: 'PREPARED_BRIEF',
+      status: 'UNKNOWN',
+      topicKey: '',
+      title: '',
+      summary: '',
+    },
+  },
+  ProactiveInitiativesQuerySchema: {
+    schema: shared.ProactiveInitiativesQuerySchema,
+    valid: { limit: 10, status: 'PROPOSED' },
+    validEach: [{}],
+    invalid: { limit: 100 },
+  },
+  ProactiveInitiativesResponseSchema: {
+    schema: shared.ProactiveInitiativesResponseSchema,
+    valid: { initiatives: [] },
+    invalid: { initiatives: 'none' },
+  },
+  ProactiveRespondBodySchema: {
+    schema: shared.ProactiveRespondBodySchema,
+    valid: { action: 'dismiss_angle', note: 'Skip cold DMs for now.' },
+    validEach: [{ action: 'accept' }, { action: 'skip' }, { action: 'undismiss' }],
+    invalid: { action: 'accept', note: 'x'.repeat(501) },
+    invalidEach: [{ action: 'accept', extra: true }],
+  },
+  ProactiveRespondResponseSchema: {
+    schema: shared.ProactiveRespondResponseSchema,
+    valid: { ok: true, status: 'ACCEPTED', idempotent: false },
+    invalid: { ok: false, status: 'ACCEPTED', idempotent: false },
+  },
+  ProactiveRunResponseSchema: {
+    schema: shared.ProactiveRunResponseSchema,
+    valid: { outcome: 'silent' },
+    validEach: [
+      {
+        outcome: 'delivered',
+        initiative: {
+          id: CUID,
+          kind: 'CHECK_IN',
+          status: 'PROPOSED',
+          topicKey: 'weekly-checkin',
+          title: 'Weekly goal check-in',
+          summary: 'Checking what matters most this week.',
+          rationale: null,
+          targetBotId: null,
+          targetBotName: null,
+          goalId: null,
+          mainMessageId: CUID_2,
+          deliverableIds: [],
+          feedbackNote: null,
+          resolvedAt: null,
+          createdAt: NOW,
+        },
+      },
+    ],
+    invalid: { outcome: 'failed' },
+  },
+  ProactiveHandoffResponseSchema: {
+    schema: shared.ProactiveHandoffResponseSchema,
+    valid: { botId: CUID, threadId: CUID_2, messageId: CUID },
+    invalid: { botId: '', threadId: CUID_2, messageId: CUID },
+  },
 };
 
 describe('M0-08 — every exported schema round-trips and rejects', () => {
@@ -4139,6 +4379,7 @@ describe('contract invariants', () => {
         'message.attachments',
         'message.created',
         'message.deleted',
+        'proactive.updated',
         'project.changed',
         'recording.event',
         'recording.state',
@@ -4381,5 +4622,37 @@ describe('deliverable tool inputs', () => {
   it('asks the bot to attach outputs and send review-needed work to Review', () => {
     expect(shared.startBriefClosing(CUID)).toContain('attach_file');
     expect(shared.startBriefClosing(CUID)).toContain('Review');
+  });
+});
+
+describe('proactive chief of staff contracts', () => {
+  it('defaults MessageSchema and CrewaidMessageMetadataSchema initiativeId to null', () => {
+    expect(MessageSchema.parse(messageFixture).initiativeId).toBeNull();
+    expect(
+      shared.CrewaidMessageMetadataSchema.parse({
+        author: 'BOT',
+        fromBotId: CUID,
+        runId: null,
+        sequence: 1,
+        stopReason: null,
+        taskId: null,
+        routineId: null,
+        chainId: null,
+        hopCount: 0,
+        startsTopic: false,
+        attachments: [],
+      }).initiativeId,
+    ).toBeNull();
+  });
+
+  it('defines proactive API_ROUTES entries', () => {
+    expect(API_ROUTES.proactive).toEqual({
+      settings: 'GET /proactive/settings',
+      updateSettings: 'PATCH /proactive/settings',
+      run: 'POST /proactive/run',
+      initiatives: 'GET /proactive/initiatives',
+      respond: 'POST /proactive/initiatives/:id/respond',
+      handoff: 'POST /proactive/initiatives/:id/handoff',
+    });
   });
 });

@@ -154,4 +154,8 @@ export const bots = {
   'bots.group.deleteTitle': 'Delete {name}?',
   'bots.group.deleteFallback': 'Delete group?',
   'bots.group.label': '{name} group',
+  'bots.botProfilePane.proactiveTitle': 'Proactive check-ins',
+  'bots.botProfilePane.proactiveDescription':
+    'Tune frequency, quiet hours, background research, and crew digest filters.',
+  'bots.botProfilePane.proactiveConfigure': 'Configure',
 } as const;

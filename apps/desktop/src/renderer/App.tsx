@@ -1,14 +1,23 @@
 import { Button } from '@heroui/react';
 import { IconLayoutGrid } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Skill, ToolInfo, WorkflowChainSummary } from '@crewaid/shared';
+import type {
+  InitiativeSummary,
+  ProactiveRespondBody,
+  Skill,
+  ToolInfo,
+  WorkflowChainSummary,
+} from '@crewaid/shared';
 import { welcomeCopy } from '@crewaid/shared';
 import {
   fetchModelCatalog,
   getDeliverable,
+  handoffInitiative,
   listDeliverables,
+  listProactiveInitiatives,
   listTools,
   listWorkflows,
+  respondToInitiative,
   stopWorkflow,
   transcribe,
   useApiClient,
@@ -622,6 +631,87 @@ function AppShell({ session }: { session: LaunchSession }) {
     onSelectBot: nav.selectBot,
     onFocusSearch: modals.focusSearch,
   });
+  const [initiativesById, setInitiativesById] = useState<ReadonlyMap<string, InitiativeSummary>>(
+    () => new Map(),
+  );
+  const [busyInitiativeId, setBusyInitiativeId] = useState<string | null>(null);
+  const isMainSelected = selected?.kind === 'MAIN';
+  const loadProactiveInitiatives = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!isMainSelected) {
+        setInitiativesById(new Map());
+        return;
+      }
+      try {
+        const res = await listProactiveInitiatives(client, { limit: 50 }, signal);
+        if (signal?.aborted) return;
+        setInitiativesById(new Map(res.initiatives.map((item) => [item.id, item])));
+      } catch {
+        // Non-fatal: the transcript still renders messages without the proactive action bar.
+      }
+    },
+    [client, isMainSelected],
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadProactiveInitiatives(controller.signal);
+    return () => controller.abort();
+  }, [loadProactiveInitiatives, selected?.id, chat.proactiveVersion]);
+
+  const livePeerIds = useMemo(
+    () => new Set(chat.bots.filter((candidate) => candidate.kind !== 'MAIN').map((b) => b.id)),
+    [chat.bots],
+  );
+
+  const handleRespondInitiative = useCallback(
+    (initiativeId: string, body: ProactiveRespondBody) => {
+      setBusyInitiativeId(initiativeId);
+      void respondToInitiative(client, initiativeId, body)
+        .then(() => loadProactiveInitiatives())
+        .catch(() => undefined)
+        .finally(() => setBusyInitiativeId(null));
+    },
+    [client, loadProactiveInitiatives],
+  );
+
+  const handleHandoffInitiative = useCallback(
+    (initiativeId: string) => {
+      setBusyInitiativeId(initiativeId);
+      void handoffInitiative(client, initiativeId)
+        .then(async (res) => {
+          await loadProactiveInitiatives();
+          nav.closeWorkDetail();
+          nav.selectBot(res.botId);
+        })
+        .catch(() => undefined)
+        .finally(() => setBusyInitiativeId(null));
+    },
+    [client, loadProactiveInitiatives, nav],
+  );
+
+  const proactiveProps = useMemo(
+    () =>
+      isMainSelected
+        ? {
+            initiativesById,
+            livePeerIds,
+            busyInitiativeId,
+            onRespond: handleRespondInitiative,
+            onHandoff: handleHandoffInitiative,
+            onOpenSettings: modals.openProactiveSettings,
+          }
+        : undefined,
+    [
+      isMainSelected,
+      initiativesById,
+      livePeerIds,
+      busyInitiativeId,
+      handleRespondInitiative,
+      handleHandoffInitiative,
+      modals.openProactiveSettings,
+    ],
+  );
+
   useBotAccent(selected?.avatarColor);
 
   return (
@@ -878,6 +968,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     onViewComputer={nav.viewComputer}
                     receiptSteps={view.receiptSteps}
                     catalogVersion={modals.catalogVersion}
+                    proactive={proactiveProps}
                     onOpenModels={modals.openModels}
                     onSend={(text, attachmentIds) => {
                       if (selected.kind === 'MAIN' && welcoming) {
@@ -983,6 +1074,7 @@ function AppShell({ session }: { session: LaunchSession }) {
               onOpen: () => nav.setProfileBotId(nav.selectedId),
               onClose: () => nav.setProfileBotId(null),
               onSave: chatController.saveBot,
+              onOpenProactiveSettings: modals.openProactiveSettings,
             }}
             work={{
               workView: nav.workView,
@@ -1089,6 +1181,15 @@ function AppShell({ session }: { session: LaunchSession }) {
             session.signOut();
           },
           connectorsVersion: chat.connectorsVersion,
+          proactiveVersion: chat.proactiveVersion,
+          onJumpToMainChat: () => {
+            const mainBot = chat.bots.find((b) => b.kind === 'MAIN');
+            modals.onSettingsOpenChange(false);
+            if (mainBot !== undefined) {
+              nav.closeWorkDetail();
+              nav.selectBot(mainBot.id);
+            }
+          },
           onCredentialsSaved: handleCredentialsSaved,
         }}
         modelSetup={{

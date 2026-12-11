@@ -321,6 +321,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
             stopReason: row.stopReason,
             taskId: row.taskId,
             routineId: row.routineId,
+            initiativeId: row.initiativeId,
             chainId: row.chainId,
             hopCount: row.hopCount,
             startsTopic: row.startsTopic,

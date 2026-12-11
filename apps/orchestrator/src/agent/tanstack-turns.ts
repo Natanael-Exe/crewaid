@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { StagedPrepAttachment } from '../interbot/prep-policy.js';
 
 /**
  * A stored trigger, as a background caller already has it.
@@ -14,6 +15,13 @@ export type StoredTrigger = {
   readonly chainId: string | null;
   readonly hopCount: number;
   readonly workflowCloseout?: true;
+  readonly initiativeId?: string;
+  readonly proactiveDelivery?: true;
+  readonly stagedPrep?: {
+    readonly publisherBotId: string;
+    readonly goalId?: string;
+    readonly attachments: readonly StagedPrepAttachment[];
+  };
 };
 
 /** Whatever can serve a TanStack thread. One implementation: `ChatSendService`. */

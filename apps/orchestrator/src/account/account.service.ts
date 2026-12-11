@@ -16,6 +16,8 @@ import { ConnectorWsHost } from '../connectors/connector-ws.host.js';
 import { ComposioService } from '../integrations/composio/composio.service.js';
 import { lockMemoryDistillation } from '../memory/memory.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { USER_PREFERENCES_SELECT } from '../providers/user-preferences.js';
+import { effectiveTimezone, initialNextDueAt } from '../proactive/proactive-schedule.js';
 import { ROUTINE_SCHEDULER, type RoutineScheduler } from '../routines/routine.queue.js';
 import { SandboxRetentionService } from '../sandbox/sandbox-retention.service.js';
 import { TelegramAccountsService } from '../telegram/telegram-accounts.service.js';
@@ -192,6 +194,13 @@ export class AccountService {
     }
     // Attachment and RecordingEvent delete triggers already queued deleted keys in ArtifactDeletion.
     if (items.has('bots') || items.has('work')) void this.artifacts.drainQueuedDeletions();
+    if (items.has('bots') || items.has('memories')) {
+      try {
+        this.events.emitProactiveUpdated(userId, { reason: 'settings' });
+      } catch {
+        /* Best-effort notification for other open desktop windows. */
+      }
+    }
     if (cleanup.computers) void this.sandboxes.purgeQueued();
     // The ComposioConnection delete trigger queued the remote account and session.
     if (items.has('plugins')) void this.composio.sweepAccountCleanup();
@@ -224,11 +233,32 @@ export class AccountService {
     await tx.workflowChainState.deleteMany({ where: { userId } });
     await tx.boardEntry.deleteMany({ where: { userId } });
     await tx.boardRevision.deleteMany({ where: { userId } });
+    await tx.initiative.deleteMany({ where: { userId } });
+    const preferences = await tx.userSettings.findFirst({
+      where: { userId },
+      select: USER_PREFERENCES_SELECT,
+    });
+    await tx.proactiveSettings.updateMany({
+      where: { userId },
+      data: {
+        mutedBotIds: [],
+        consecutiveIgnored: 0,
+        pausedByBackoffAt: null,
+        lastEvaluatedAt: null,
+        lastDeliveredAt: null,
+        nextDueAt: initialNextDueAt(userId, new Date(), effectiveTimezone(preferences)),
+      },
+    });
   }
 
   private async eraseMemories(tx: Prisma.TransactionClient, userId: string): Promise<void> {
     await tx.memory.deleteMany({ where: { userId } });
     await tx.memoryTombstone.deleteMany({ where: { userId } });
+    await tx.initiative.deleteMany({ where: { userId, status: 'DISMISSED_ANGLE' } });
+    await tx.initiative.updateMany({
+      where: { userId, feedbackNote: { not: null } },
+      data: { feedbackNote: null },
+    });
     // Kept chats still hold what those memories came from, and the forget
     // records that blocked relearning it just went. Marking each chat as read
     // to its end is what stops the next memory pass, or one already waiting on

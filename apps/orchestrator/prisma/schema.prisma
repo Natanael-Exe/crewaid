@@ -206,6 +206,10 @@ model User {
   followups      BotFollowup[]
   processWatches ManagedProcessWatch[]
   webhooks       BotWebhook[]
+
+  // Chief of Staff proactive reflection settings and initiative ledger.
+  proactiveSettings ProactiveSettings?
+  initiatives       Initiative[]
 }
 
 /// D-233: a person's own Telegram bot, linked to the Telegram account that confirmed it.
@@ -478,9 +482,10 @@ model Bot {
   voiceCalls     VoiceCall[] // D-222
   voices         BotVoice[] // D-243
   codingRuns     CodingRun[] // D-241
-  followups      BotFollowup[] // D-249
-  processWatches ManagedProcessWatch[] // D-249
-  webhooks       BotWebhook[] // D-249
+  followups           BotFollowup[] // D-249
+  processWatches      ManagedProcessWatch[] // D-249
+  webhooks            BotWebhook[] // D-249
+  targetedInitiatives Initiative[] @relation("InitiativeTargetBot")
 
   @@index([sandboxId])
   @@index([groupId])
@@ -581,6 +586,9 @@ model Message {
   // D-250: the goal propagated across inter-bot delegations so routine/goal deliverables file cleanly.
   goalId         String?
   goal           Goal?         @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  // Chief of Staff: links proactive trigger/reply rows to their Initiative ledger row.
+  initiativeId   String?
+  initiative     Initiative?   @relation(fields: [initiativeId], references: [id], onDelete: SetNull)
   // D-147: a `/new` boundary. The turn's history seed reads only what comes
   // after the newest one, so an old subject stops riding along in every prompt
   // while the transcript keeps it. Deleting the row restores the context.
@@ -604,6 +612,7 @@ model Message {
   @@index([conversationId, steeredByRunId, steeredAt])
   @@index([taskId])
   @@index([goalId])
+  @@index([initiativeId])
   @@index([runId])
 }
 
@@ -1705,6 +1714,7 @@ model Goal {
   routines     Routine[]
   messages     Message[]
   deliverables Deliverable[]
+  initiatives  Initiative[]
 
   @@index([userId, status])
 }
@@ -2372,4 +2382,89 @@ model BotWebhook {
 
   @@index([botId])
   @@index([userId])
+}
+
+// ── Proactive Chief of Staff ─────────────────────────────────────────────────
+
+enum ProactiveCadence {
+  DAILY
+  EVERY_2_DAYS
+  EVERY_3_DAYS
+  WEEKLY
+  CUSTOM_DAYS
+}
+
+enum ProactiveMode {
+  CHECKIN_ONLY
+  HYBRID
+}
+
+enum InitiativeKind {
+  CHECK_IN
+  SUGGESTION
+  PREPARED_BRIEF
+}
+
+enum InitiativeStatus {
+  PROPOSED
+  ACCEPTED
+  ENGAGED
+  SKIPPED
+  DISMISSED_ANGLE
+  IGNORED
+}
+
+/// Per-user Chief of Staff cadence, quiet-window, and backoff controls.
+model ProactiveSettings {
+  userId             String           @id
+  user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  enabled            Boolean          @default(true)
+  cadence            ProactiveCadence @default(DAILY)
+  customDays         Int[]            @default([1, 3, 5])
+  preferredHour      Int              @default(9)
+  quietStartHour     Int              @default(22)
+  quietEndHour       Int              @default(8)
+  mode               ProactiveMode    @default(HYBRID)
+  maxPerWeek         Int              @default(5)
+  pauseAfterIgnored  Int              @default(2)
+  mutedBotIds        String[]         @default([])
+  lastEvaluatedAt    DateTime?
+  lastDeliveredAt    DateTime?
+  nextDueAt          DateTime?
+  pausedByBackoffAt  DateTime?
+  consecutiveIgnored Int              @default(0)
+  updatedAt          DateTime         @updatedAt
+
+  @@index([enabled, pausedByBackoffAt, nextDueAt])
+}
+
+/// Server-side ledger of Chief of Staff check-ins, suggestions, and prepared briefs.
+model Initiative {
+  id             String           @id @default(cuid())
+  userId         String
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind           InitiativeKind
+  status         InitiativeStatus @default(PROPOSED)
+  topicKey       String
+  title          String
+  summary        String           @db.Text
+  rationale      String?          @db.Text
+  targetBotId    String?
+  targetBot      Bot?             @relation("InitiativeTargetBot", fields: [targetBotId], references: [id], onDelete: SetNull)
+  goalId         String?
+  goal           Goal?            @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  /// Plain indexed reference to the primary visible Main Bot reply (no circular FK).
+  mainMessageId  String?
+  deliverableIds String[]         @default([])
+  feedbackNote   String?          @db.Text
+  resolvedAt     DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  messages Message[]
+
+  @@index([userId, createdAt])
+  @@index([userId, status])
+  @@index([userId, topicKey])
+  @@index([mainMessageId])
 }

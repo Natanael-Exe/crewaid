@@ -32,6 +32,12 @@ import { parseKeyring } from '../credentials/keyring.js';
 import { parseMcpCredentialKey } from '../credentials/mcp-keyring.js';
 import { describeDeliveryConfig } from '../interbot/bot-message.queue.js';
 import { readChainLimits } from '../interbot/chain.config.js';
+import {
+  readProactiveManualCooldownMs,
+  readProactivePrepMaxSteps,
+  readProactivePrepTimeoutMs,
+  readProactiveSweepIntervalMs,
+} from '../proactive/proactive.config.js';
 import { readRateLimitPerMinute } from '../rate-limit/rate-limit.config.js';
 import { describeRoutineConfig } from '../routines/routine.queue.js';
 import {
@@ -148,6 +154,11 @@ export const ENVIRONMENT_VARIABLES = [
   'SEAT_CONTROL_LEASE_MS',
   'SEAT_CONTROL_DRAIN_MS',
   'SEAT_CONTROL_AGENT_WAIT_MS',
+  // Proactive Chief of Staff
+  'PROACTIVE_SWEEP_INTERVAL_MS',
+  'PROACTIVE_PREP_MAX_STEPS',
+  'PROACTIVE_PREP_TIMEOUT_MS',
+  'PROACTIVE_MANUAL_COOLDOWN_MS',
 ] as const;
 
 export type EnvironmentVariable = (typeof ENVIRONMENT_VARIABLES)[number];
@@ -273,6 +284,13 @@ const CHECKS: ReadonlyArray<readonly [EnvironmentVariable, (env: Env) => unknown
     (env) => readWorkspaceRetentionMs(env['SANDBOX_WORKSPACE_RETENTION_DAYS']),
   ],
   ['SEAT_CONTROL_LEASE_MS', (env) => readSeatControlConfig(env)],
+  ['PROACTIVE_SWEEP_INTERVAL_MS', (env) => readProactiveSweepIntervalMs(env['PROACTIVE_SWEEP_INTERVAL_MS'])],
+  ['PROACTIVE_PREP_MAX_STEPS', (env) => readProactivePrepMaxSteps(env['PROACTIVE_PREP_MAX_STEPS'])],
+  ['PROACTIVE_PREP_TIMEOUT_MS', (env) => readProactivePrepTimeoutMs(env['PROACTIVE_PREP_TIMEOUT_MS'])],
+  [
+    'PROACTIVE_MANUAL_COOLDOWN_MS',
+    (env) => readProactiveManualCooldownMs(env['PROACTIVE_MANUAL_COOLDOWN_MS']),
+  ],
 ];
 
 /**

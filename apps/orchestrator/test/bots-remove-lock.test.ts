@@ -48,6 +48,9 @@ describe('BotsService.remove — out-of-transaction sandbox teardown', () => {
         findMany: vi.fn(async () => []),
         deleteMany: vi.fn(async () => ({ count: 0 })),
       },
+      proactiveSettings: {
+        findUnique: vi.fn(async () => null),
+      },
     };
 
     const prisma = {

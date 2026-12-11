@@ -53,6 +53,7 @@ export type ExecutionRequest = {
    * nobody chained answers `undefined`.
    */
   readonly chain?: { readonly chainId: string | null; readonly hopCount: number };
+  readonly initiativeId?: string;
   readonly instructions: AgentInstructionsInput;
   readonly tools: ToolSet;
   /** Server-classified read tools; action acknowledgements do not prove a stall. */

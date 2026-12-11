@@ -10,6 +10,7 @@ import {
   type ApprovalBinding,
   type ConnectorStatusPayload,
   type McpStatus,
+  type ProactiveUpdatedPayload,
   type RunSettledOutcome,
   type ServerEventType,
   type ServerFrame,
@@ -471,6 +472,14 @@ export class TurnEventBus {
    */
   emitConnectorStatus(userId: string, payload: ConnectorStatusPayload): void {
     this.dispatch('connector.status', { payload }, { userId });
+  }
+
+  /**
+   * Account-scoped proactive status/ledger change (`proactive.updated`).
+   * Keeps Settings → Proactive and Main Bot transcripts synchronized.
+   */
+  emitProactiveUpdated(userId: string, payload: ProactiveUpdatedPayload): void {
+    this.dispatch('proactive.updated', { payload }, { userId });
   }
 
   /** The parse-then-deliver half, shared by every door above. */

@@ -12,6 +12,7 @@ const EMPTY_METADATA: CrewaidMessageMetadata = {
   routineId: null,
   chainId: null,
   hopCount: 0,
+  initiativeId: null,
   startsTopic: false,
   attachments: [],
 };
