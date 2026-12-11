@@ -523,18 +523,20 @@ export class ProactiveService {
     for (const item of pending) {
       const engaged = visibleReplyTimes.some((ts) => ts > item.createdAt.getTime());
       if (engaged) {
-        await this.prisma.initiative.updateMany({
+        const updated = await this.prisma.initiative.updateMany({
           where: { id: item.id, userId, status: 'PROPOSED' },
           data: { status: 'ENGAGED', resolvedAt: now },
         });
+        if (updated.count === 0) continue;
         consecutiveIgnored = 0;
         pausedByBackoffAt = null;
         changed = true;
       } else {
-        await this.prisma.initiative.updateMany({
+        const updated = await this.prisma.initiative.updateMany({
           where: { id: item.id, userId, status: 'PROPOSED' },
           data: { status: 'IGNORED', resolvedAt: now },
         });
+        if (updated.count === 0) continue;
         consecutiveIgnored += 1;
         changed = true;
         if (settings.pauseAfterIgnored > 0 && consecutiveIgnored >= settings.pauseAfterIgnored) {

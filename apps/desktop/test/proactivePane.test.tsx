@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '@heroui/react';
-import type { ProactiveSettingsResponse, InitiativeSummary } from '@crewaid/shared';
-import { ProactivePaneView } from '../src/renderer/settings/ProactivePane';
+import {
+  UpdateProactiveSettingsBodySchema,
+  type InitiativeSummary,
+  type ProactiveSettingsResponse,
+} from '@crewaid/shared';
+import { ProactivePaneView, cadencePatchPayload } from '../src/renderer/settings/ProactivePane';
 
 function makeResponse(overrides?: Partial<ProactiveSettingsResponse>): ProactiveSettingsResponse {
   return {
     settings: {
+      userId: 'user-1',
       enabled: true,
       cadence: 'CUSTOM_DAYS',
       customDays: [1, 3, 5],
@@ -22,6 +27,7 @@ function makeResponse(overrides?: Partial<ProactiveSettingsResponse>): Proactive
       nextDueAt: new Date('2026-12-11T09:12:00Z'),
       pausedByBackoffAt: null,
       consecutiveIgnored: 0,
+      updatedAt: new Date('2026-12-10T09:00:00Z'),
       ...(overrides?.settings ?? {}),
     },
     effectiveTimezone: overrides?.effectiveTimezone ?? 'America/New_York',
@@ -136,5 +142,17 @@ describe('ProactivePane', () => {
     expect(html).toContain('Resume now');
     expect(html).toContain('Open Models');
     expect(html).toContain('Open conversation');
+  });
+
+  it('produces valid UpdateProactiveSettingsBody when switching cadence to CUSTOM_DAYS', () => {
+    const fallbackPatch = cadencePatchPayload('CUSTOM_DAYS', []);
+    expect(fallbackPatch).toEqual({ cadence: 'CUSTOM_DAYS', customDays: [1, 3, 5] });
+    expect(UpdateProactiveSettingsBodySchema.safeParse(fallbackPatch).success).toBe(true);
+
+    const preservedPatch = cadencePatchPayload('CUSTOM_DAYS', [2, 4]);
+    expect(preservedPatch).toEqual({ cadence: 'CUSTOM_DAYS', customDays: [2, 4] });
+    expect(UpdateProactiveSettingsBodySchema.safeParse(preservedPatch).success).toBe(true);
+
+    expect(cadencePatchPayload('DAILY', [1, 3, 5])).toEqual({ cadence: 'DAILY' });
   });
 });

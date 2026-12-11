@@ -2,6 +2,7 @@ import { Alert, Button, Chip, ListBox, ListBoxItem, Select, Skeleton, Switch } f
 import { IconAlertTriangle, IconCheck, IconPlayerPlay } from '@tabler/icons-react';
 import type {
   InitiativeSummary,
+  ProactiveCadence,
   ProactiveMode,
   ProactiveRunResponse,
   ProactiveSettingsResponse,
@@ -35,6 +36,19 @@ import {
   toggleMutedBotId,
 } from './proactiveState';
 import { SettingsRow, SettingsSection } from './SettingsLayout';
+
+export function cadencePatchPayload(
+  cadence: ProactiveCadence,
+  currentCustomDays: readonly number[],
+): UpdateProactiveSettingsBody {
+  if (cadence === 'CUSTOM_DAYS') {
+    return {
+      cadence: 'CUSTOM_DAYS',
+      customDays: currentCustomDays.length > 0 ? [...currentCustomDays] : [1, 3, 5],
+    };
+  }
+  return { cadence };
+}
 
 function CompactSelect({
   ariaLabel,
@@ -239,7 +253,7 @@ export function ProactivePaneView({
                     size="sm"
                     variant={selected ? 'primary' : 'secondary'}
                     isDisabled={controlsDisabled}
-                    onPress={() => onPatch({ cadence })}
+                    onPress={() => onPatch(cadencePatchPayload(cadence, settings.customDays))}
                     className="rounded-full"
                   >
                     {cadenceLabel(cadence)}
@@ -363,6 +377,7 @@ export function ProactivePaneView({
             <Segment
               aria-label={t('settings.proactive.mode.label')}
               selectedKey={settings.mode}
+              isDisabled={controlsDisabled}
               onSelectionChange={(key) => onPatch({ mode: String(key) as ProactiveMode })}
             >
               {MODE_OPTIONS.map((mode) => (
@@ -415,7 +430,11 @@ export function ProactivePaneView({
               <SettingsRow
                 key={bot.id}
                 label={bot.name}
-                description={bot.role ?? t('settings.proactive.crew.noRole')}
+                description={
+                  bot.role !== null && bot.role.trim().length > 0
+                    ? bot.role
+                    : t('settings.proactive.crew.noRole')
+                }
                 control={
                   <Switch
                     size="sm"

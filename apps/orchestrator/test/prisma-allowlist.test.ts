@@ -7661,17 +7661,21 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     'bot',
     'agentTurn',
     'memory',
-    'initiative',
-    'message',
-  ].map((model): ScopedAllowlistEntry => ({
-    file: 'apps/orchestrator/src/proactive/crew-digest.service.ts',
-    scope: 'CrewDigestService.build',
-    receiver: 'prisma',
-    model,
-    operation: 'findMany',
-    policy: 'scoped',
-    ownershipToken: 'userId',
-  })),
+    { model: 'initiative', operation: 'findMany' },
+    { model: 'initiative', operation: 'findMany', occurrence: 2 },
+    { model: 'message', operation: 'findMany' },
+  ].map((modelOrEntry): ScopedAllowlistEntry => {
+    const entry = typeof modelOrEntry === 'string' ? { model: modelOrEntry } : modelOrEntry;
+    return {
+      file: 'apps/orchestrator/src/proactive/crew-digest.service.ts',
+      scope: 'CrewDigestService.build',
+      receiver: 'prisma',
+      operation: 'findMany',
+      policy: 'scoped',
+      ownershipToken: 'userId',
+      ...entry,
+    };
+  }),
   ...[
     ...Array.from({ length: 10 }, (_, idx): number | undefined =>
       idx === 0 ? undefined : idx + 1,
@@ -7684,6 +7688,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     { model: 'initiative', operation: 'findMany' },
     { model: 'initiative', operation: 'create' },
     { model: 'message', operation: 'findFirst' },
+    { model: 'agentTurn', operation: 'findFirst' },
     { model: 'initiative', operation: 'findFirst' },
     { model: 'initiative', operation: 'findFirst', occurrence: 2 },
     { model: 'initiative', operation: 'updateMany' },

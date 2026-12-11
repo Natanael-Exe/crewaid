@@ -8,6 +8,7 @@ function makeRunnerHarness(overrides?: {
   gateDecision?: Record<string, unknown>;
   prepResult?: () => Promise<unknown>;
   mainStatusAfterPrep?: 'IDLE' | 'THINKING';
+  triggerTurnStatus?: 'completed' | 'failed' | 'aborted' | null;
   startStoredBehavior?: (trigger: Record<string, unknown>) => Promise<void>;
 }) {
   const userId = 'user-1';
@@ -56,7 +57,13 @@ function makeRunnerHarness(overrides?: {
       })),
     },
     agentTurn: {
-      findFirst: vi.fn(async () => null),
+      findFirst: vi.fn(async ({ where }: { where?: Record<string, unknown> }) => {
+        if (where?.['triggerMessageId'] !== undefined) {
+          const status = overrides?.triggerTurnStatus === undefined ? 'completed' : overrides.triggerTurnStatus;
+          return status === null ? null : { status };
+        }
+        return null;
+      }),
     },
     runInterrupt: {
       count: vi.fn(async () => 0),
@@ -274,6 +281,41 @@ describe('ProactiveRunnerService & RunProducerService proactive delivery (Review
     expect(blockedEmpty.getInitiative()).toBeNull();
   });
 
+  it('rejects blocked-only prep prose refusal when zero attachments were staged', async () => {
+    const blockedProse = makeRunnerHarness({
+      prepResult: async () => ({
+        status: 'blocked',
+        botId: 'bot-spec',
+        botName: 'Nova',
+        summary: 'Sorry, shell is disabled in prep mode so I could not finish.',
+        stagedAttachments: [],
+        files: [],
+        blockedActions: ['shell (PREP_READ_ONLY)'],
+        usage: { inputTokens: 5, outputTokens: 12, steps: 1 },
+      }),
+    });
+    const res = await blockedProse.runner.runForUser('user-1', {
+      now: new Date('2026-12-10T10:00:00Z'),
+    });
+    expect(res).toEqual({ outcome: 'prep_empty' });
+    expect(blockedProse.getInitiative()).toBeNull();
+    expect(blockedProse.turns.startStored).not.toHaveBeenCalled();
+  });
+
+  it('rolls back partial visible reply if AgentTurn failed without reaching completed status', async () => {
+    const partialFailed = makeRunnerHarness({
+      triggerTurnStatus: 'failed',
+    });
+    const res = await partialFailed.runner.runForUser('user-1', {
+      now: new Date('2026-12-10T10:00:00Z'),
+    });
+    expect(res).toEqual({ outcome: 'busy' });
+    expect(partialFailed.prisma.initiative.deleteMany).toHaveBeenCalledTimes(1);
+    expect(partialFailed.prisma.message.deleteMany).toHaveBeenCalledTimes(1);
+    expect(partialFailed.agentAttachments.discardStaged).toHaveBeenCalledTimes(1);
+    expect(partialFailed.events.emitProactiveUpdated).not.toHaveBeenCalled();
+  });
+
   it('aborts silently and cleans up if MAIN becomes busy mid-prep or delivery produces no visible reply', async () => {
     const busyMidPrep = makeRunnerHarness({
       mainStatusAfterPrep: 'THINKING',
@@ -338,6 +380,9 @@ describe('ProactiveRunnerService & RunProducerService proactive delivery (Review
       fs_write: { description: 'write' },
       delegate_task: { description: 'del' },
       send_message: { description: 'msg' },
+      attach_file: { description: 'attach' },
+      send_email: { description: 'email' },
+      use_plugin_tool: { description: 'plugin' },
       present_visual: { description: 'vis' },
       memory_read: { description: 'mem' },
     })).toEqual({

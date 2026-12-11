@@ -2,27 +2,42 @@ import type { Message } from '@ag-ui/core';
 import { RUN_TRIGGER_EVENT, RunTriggerEventValueSchema } from '@crewaid/shared';
 import { crewaidMetadataIn } from './messageMetadata';
 
-/** The trigger a `crewaid.run.trigger` CUSTOM event names, or undefined for any other event. */
-export function parseRunTrigger(eventName: unknown, value: unknown): string | undefined {
+export type RunTriggerEvent = {
+  readonly triggerMessageId: string;
+  readonly initiativeId?: string;
+};
+
+/** The trigger (and optional proactive initiative) named by a `crewaid.run.trigger` CUSTOM event. */
+export function parseRunTriggerEvent(eventName: unknown, value: unknown): RunTriggerEvent | undefined {
   if (eventName !== RUN_TRIGGER_EVENT) return undefined;
   const parsed = RunTriggerEventValueSchema.safeParse(value);
-  return parsed.success ? parsed.data.triggerMessageId : undefined;
+  if (!parsed.success) return undefined;
+  return {
+    triggerMessageId: parsed.data.triggerMessageId,
+    ...(parsed.data.initiativeId === undefined ? {} : { initiativeId: parsed.data.initiativeId }),
+  };
+}
+
+/** The trigger a `crewaid.run.trigger` CUSTOM event names, or undefined for any other event. */
+export function parseRunTrigger(eventName: unknown, value: unknown): string | undefined {
+  return parseRunTriggerEvent(eventName, value)?.triggerMessageId;
 }
 
 /**
- * Gives each streamed bot step the trigger, and the run, that streamed it.
+ * Gives each streamed bot step the trigger, run, and proactive initiative that streamed it.
  *
  * A run's steps arrive with no metadata, while the same steps read back from
- * history carry `triggerId`. Without it a live transcript cannot tell a
- * wakeup's run from more of the request before it, and folds that request's
- * reply away. A step that already names its trigger keeps it.
+ * history carry `triggerId` and `initiativeId`. Without them a live transcript
+ * cannot separate a wakeup's run from the request before it or render inline
+ * proactive controls immediately. A step that already carries a field keeps it.
  */
 export function stampRunTriggers(
   messages: Message[],
   triggers: ReadonlyMap<string, string>,
   runs: ReadonlyMap<string, string> = new Map(),
+  initiatives: ReadonlyMap<string, string> = new Map(),
 ): Message[] {
-  if (triggers.size === 0 && runs.size === 0) return messages;
+  if (triggers.size === 0 && runs.size === 0 && initiatives.size === 0) return messages;
   let stamped: Message[] | undefined;
   messages.forEach((message, index) => {
     if (message.role !== 'assistant') return;
@@ -31,7 +46,9 @@ export function stampRunTriggers(
     const triggerId = knownTrigger ? undefined : triggers.get(message.id);
     // D-259: the run a step came from decides what it shows once that run ends.
     const runId = crewaid.runId !== null ? undefined : runs.get(message.id);
-    if (triggerId === undefined && runId === undefined) return;
+    const initiativeId =
+      crewaid.initiativeId !== null ? undefined : initiatives.get(message.id);
+    if (triggerId === undefined && runId === undefined && initiativeId === undefined) return;
     const metadata: unknown = message.metadata;
     const fields =
       typeof metadata === 'object' && metadata !== null
@@ -46,6 +63,7 @@ export function stampRunTriggers(
           ...crewaid,
           ...(triggerId === undefined ? {} : { triggerId }),
           ...(runId === undefined ? {} : { runId }),
+          ...(initiativeId === undefined ? {} : { initiativeId }),
         },
       },
     };

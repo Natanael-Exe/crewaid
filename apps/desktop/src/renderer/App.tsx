@@ -689,6 +689,29 @@ function AppShell({ session }: { session: LaunchSession }) {
     [client, loadProactiveInitiatives, nav],
   );
 
+  const proactiveProps = useMemo(
+    () =>
+      isMainSelected
+        ? {
+            initiativesById,
+            livePeerIds,
+            busyInitiativeId,
+            onRespond: handleRespondInitiative,
+            onHandoff: handleHandoffInitiative,
+            onOpenSettings: modals.openProactiveSettings,
+          }
+        : undefined,
+    [
+      isMainSelected,
+      initiativesById,
+      livePeerIds,
+      busyInitiativeId,
+      handleRespondInitiative,
+      handleHandoffInitiative,
+      modals.openProactiveSettings,
+    ],
+  );
+
   useBotAccent(selected?.avatarColor);
 
   return (
@@ -945,18 +968,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     onViewComputer={nav.viewComputer}
                     receiptSteps={view.receiptSteps}
                     catalogVersion={modals.catalogVersion}
-                    proactive={
-                      selected.kind === 'MAIN'
-                        ? {
-                            initiativesById,
-                            livePeerIds,
-                            busyInitiativeId,
-                            onRespond: handleRespondInitiative,
-                            onHandoff: handleHandoffInitiative,
-                            onOpenSettings: modals.openProactiveSettings,
-                          }
-                        : undefined
-                    }
+                    proactive={proactiveProps}
                     onOpenModels={modals.openModels}
                     onSend={(text, attachmentIds) => {
                       if (selected.kind === 'MAIN' && welcoming) {

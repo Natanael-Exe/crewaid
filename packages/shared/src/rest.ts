@@ -579,6 +579,7 @@ export type CrewaidMessageMetadata = z.infer<typeof CrewaidMessageMetadataSchema
 export const RUN_TRIGGER_EVENT = 'crewaid.run.trigger';
 export const RunTriggerEventValueSchema = z.object({
   triggerMessageId: z.string().min(1).max(128),
+  initiativeId: CuidSchema.optional(),
 });
 export type RunTriggerEventValue = z.infer<typeof RunTriggerEventValueSchema>;
 

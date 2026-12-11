@@ -253,7 +253,8 @@ export class ProactiveRunnerService {
       const emptyPrep =
         prep.status === 'failed' ||
         (prep.summary.trim() === '' && prep.stagedAttachments.length === 0) ||
-        (prep.status === 'blocked' && prep.summary.trim() === '');
+        (prep.status === 'blocked' &&
+          (prep.summary.trim() === '' || prep.stagedAttachments.length === 0));
 
       if (emptyPrep) {
         await this.agentAttachments?.discardStaged(userId, prep.stagedAttachments);
@@ -341,19 +342,32 @@ export class ProactiveRunnerService {
       return { outcome: prep !== undefined ? 'prep_empty' : 'busy' };
     }
 
-    const visibleReply = await this.prisma.message.findFirst({
-      where: {
-        conversationId: mainBot.conversationId,
-        conversation: { bot: { userId } },
-        initiativeId: initiative.id,
-        author: 'BOT',
-        content: { not: '' },
-      },
-      orderBy: { sequence: 'desc' },
-      select: { id: true },
-    });
+    const [visibleReply, triggerTurn] = await Promise.all([
+      this.prisma.message.findFirst({
+        where: {
+          conversationId: mainBot.conversationId,
+          conversation: { bot: { userId } },
+          initiativeId: initiative.id,
+          author: 'BOT',
+          content: { not: '' },
+        },
+        orderBy: { sequence: 'desc' },
+        select: { id: true },
+      }),
+      triggerId === null
+        ? Promise.resolve(null)
+        : this.prisma.agentTurn.findFirst({
+            where: {
+              triggerMessageId: triggerId,
+              conversationId: mainBot.conversationId,
+              bot: { userId },
+            },
+            orderBy: { sequence: 'desc' },
+            select: { status: true },
+          }),
+    ]);
 
-    if (visibleReply === null) {
+    if (visibleReply === null || triggerTurn?.status !== 'completed') {
       await this.rollbackTentativeDelivery(userId, mainBot.conversationId, initiative.id, triggerId, stagedList);
       return { outcome: 'busy' };
     }
@@ -436,13 +450,13 @@ export class ProactiveRunnerService {
     await Promise.all([
       this.agentAttachments?.discardStaged(userId, staged).catch(() => undefined),
       this.prisma.initiative.deleteMany({ where: { id: initiativeId, userId } }),
-      ...(triggerId !== null
-        ? [
-            this.prisma.message.deleteMany({
-              where: { id: triggerId, conversationId, conversation: { bot: { userId } } },
-            }),
-          ]
-        : []),
+      this.prisma.message.deleteMany({
+        where: {
+          conversationId,
+          conversation: { bot: { userId } },
+          OR: [{ initiativeId }, ...(triggerId !== null ? [{ id: triggerId }] : [])],
+        },
+      }),
     ]);
   }
 }

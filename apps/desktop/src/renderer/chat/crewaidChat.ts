@@ -23,7 +23,7 @@ import { parseTurnPlan, type TurnPlanStep } from './turnPlan';
 import { parseTurnSteered } from './turnSteered';
 import { parseTextWithdrawn } from './textWithdrawn';
 import { ChatTranscript, type AttachmentOverlay } from './chatTranscript';
-import { parseRunTrigger, stampRunTriggers } from './runTrigger';
+import { parseRunTriggerEvent, stampRunTriggers } from './runTrigger';
 import { t } from '../i18n/i18n';
 import { crewaidMetadataIn } from './messageMetadata';
 
@@ -188,11 +188,13 @@ export class CrewaidChat {
   // The run each streamed bot step came from, kept for the same reason: a
   // streamed step names no run, and its run's end decides what it shows.
   private readonly streamedRuns = new Map<string, string>();
+  private readonly streamedInitiatives = new Map<string, string>();
   private runStatuses: ReadonlyMap<string, RunDisplayStatus> = new Map();
   private runDurations: ReadonlyMap<string, number> = new Map();
   private readonly receiptsByTrigger = new Map<string, RequestReceipt>();
   private receipts: readonly RequestReceipt[] = [];
   private readingTrigger: string | undefined;
+  private readingInitiativeId: string | undefined;
   private readingFrom: ReadonlySet<string> = new Set();
   private readonly runStarts = new Map<string, number>();
   private readonly codingProgressByCall = new Map<string, CodingTaskProgress>();
@@ -247,18 +249,26 @@ export class CrewaidChat {
   private recordStreamedTriggers(): void {
     const trigger = this.readingTrigger;
     const runId = this.readingRunId;
-    if (trigger === undefined && runId === undefined) return;
+    const initiativeId = this.readingInitiativeId;
+    if (trigger === undefined && runId === undefined && initiativeId === undefined) return;
     for (const message of this.transcript.rows()) {
       if (message.role !== 'assistant' || this.readingFrom.has(message.id)) continue;
       if (trigger !== undefined && !this.streamedTriggers.has(message.id))
         this.streamedTriggers.set(message.id, trigger);
       if (runId !== undefined && !this.streamedRuns.has(message.id))
         this.streamedRuns.set(message.id, runId);
+      if (initiativeId !== undefined && !this.streamedInitiatives.has(message.id))
+        this.streamedInitiatives.set(message.id, initiativeId);
     }
   }
   private visibleMessages(): Message[] {
     this.recordStreamedTriggers();
-    return stampRunTriggers(this.transcript.rows(), this.streamedTriggers, this.streamedRuns);
+    return stampRunTriggers(
+      this.transcript.rows(),
+      this.streamedTriggers,
+      this.streamedRuns,
+      this.streamedInitiatives,
+    );
   }
   /** A run this window read has ended: how, decides what its steps show (D-259). */
   private ended(runId: string, status: RunDisplayStatus): void {
@@ -760,7 +770,13 @@ export class CrewaidChat {
       if (plan !== undefined) this.activeTurnPlan = plan;
       const steered = parseTurnSteered(chunk.name, chunk.value);
       if (steered !== undefined) for (const id of steered.messageIds) this.steeredIds.add(id);
-      this.readingTrigger = parseRunTrigger(chunk.name, chunk.value) ?? this.readingTrigger;
+      const triggerEvent = parseRunTriggerEvent(chunk.name, chunk.value);
+      if (triggerEvent !== undefined) {
+        this.readingTrigger = triggerEvent.triggerMessageId;
+        if (triggerEvent.initiativeId !== undefined) {
+          this.readingInitiativeId = triggerEvent.initiativeId;
+        }
+      }
     }
     this.changed();
   }
@@ -826,6 +842,7 @@ export class CrewaidChat {
         const next = this.waiting.shift()!;
         this.readingRunId = next.runId;
         this.readingTrigger = undefined;
+        this.readingInitiativeId = undefined;
         this.readingFrom = new Set(this.transcript.rows().map((message) => message.id));
         const reader = next.controller ?? new AbortController();
         this.reader = reader;
@@ -852,6 +869,7 @@ export class CrewaidChat {
           this.recordStreamedTriggers();
           this.readingRunId = undefined;
           this.readingTrigger = undefined;
+          this.readingInitiativeId = undefined;
           this.activeTurnPlan = EMPTY_TURN_PLAN;
           this.steeredIds.clear();
           this.changed(true);

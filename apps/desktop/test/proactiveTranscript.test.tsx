@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '@heroui/react';
-import type { CrewaidMessageMetadata, InitiativeSummary } from '@crewaid/shared';
+import { RUN_TRIGGER_EVENT, type CrewaidMessageMetadata, type InitiativeSummary } from '@crewaid/shared';
 import type { Message } from '@ag-ui/core';
+import { parseRunTriggerEvent, stampRunTriggers } from '../src/renderer/chat/runTrigger';
 import { toTranscriptMessage } from '../src/renderer/chat/uiMessage';
 import {
   ProactiveInitiativeBar,
@@ -82,12 +83,37 @@ describe('Proactive transcript badge and action bar (Task 10)', () => {
       },
     };
 
-    expect(toTranscriptMessage(msgWithInit, 'bot-main', undefined, []).initiativeId).toBe(
+    expect(toTranscriptMessage(msgWithInit, 'bot-main', false).initiativeId).toBe(
       'clinit000000000000000001',
     );
-    expect(
-      toTranscriptMessage(msgPlain, 'bot-main', undefined, []).initiativeId,
-    ).toBeUndefined();
+    expect(toTranscriptMessage(msgPlain, 'bot-main', false).initiativeId).toBeUndefined();
+  });
+
+  it('stamps live streamed assistant steps with initiativeId from RUN_TRIGGER_EVENT', () => {
+    const parsed = parseRunTriggerEvent(RUN_TRIGGER_EVENT, {
+      triggerMessageId: 'trig-proactive-1',
+      initiativeId: 'clinit000000000000000001',
+    });
+    expect(parsed).toEqual({
+      triggerMessageId: 'trig-proactive-1',
+      initiativeId: 'clinit000000000000000001',
+    });
+
+    const streamed: Message = {
+      id: 'streamed-reply-1',
+      role: 'assistant',
+      content: 'Live proactive update.',
+    };
+    const [stamped] = stampRunTriggers(
+      [streamed],
+      new Map([['streamed-reply-1', 'trig-proactive-1']]),
+      new Map([['streamed-reply-1', 'run-live-1']]),
+      new Map([['streamed-reply-1', 'clinit000000000000000001']]),
+    );
+    expect(stamped).toBeDefined();
+    expect(toTranscriptMessage(stamped!, 'bot-main', true).initiativeId).toBe(
+      'clinit000000000000000001',
+    );
   });
 
   it('renders Proactive badge, Settings button, Green-light, Continue with [Specialist], Not now, and Skip this angle for open PREPARED_BRIEF', () => {

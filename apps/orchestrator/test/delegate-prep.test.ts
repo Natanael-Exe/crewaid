@@ -385,4 +385,128 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
       expect.any(Number),
     );
   });
+
+  it('marks background prep blocked when only blocked tools ran and zero deliverables or staged files were produced even with apology prose', async () => {
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'shell',
+      behavior: CONTAINED_BUILTIN,
+      build: () =>
+        tool({
+          description: 'shell',
+          inputSchema: z.object({ command: z.string() }),
+          execute: async () => 'should not execute',
+        }),
+    });
+
+    const policyState = {
+      read: vi.fn(async () => ({
+        snapshot: {
+          mode: 'FULL' as const,
+          rules: [],
+          grantRevision: '0'.repeat(64),
+          grantValid: true,
+          seat: null,
+          resourceRevision: null,
+        },
+      })),
+    } as unknown as ToolPolicyStateService;
+
+    let capturedContext: ToolContext | undefined;
+    const executeTurn = vi.fn(async () => {
+      await capturedContext?.policy?.execute(
+        'shell',
+        { command: 'ls' },
+        'tc-shell-only',
+        async () => 'never',
+      );
+      return {
+        status: 'completed' as const,
+        summary: 'I tried to run shell but PREP_READ_ONLY prevented it.',
+        steps: 1,
+        usage: { inputTokens: 10, outputTokens: 12, cachedInputTokens: 0, cacheCreationTokens: 0 },
+      };
+    });
+    const spyResolveFor = vi.spyOn(registry, 'resolveFor');
+    spyResolveFor.mockImplementation((ctx, extras) => {
+      capturedContext = ctx;
+      return ToolRegistry.prototype.resolveFor.call(registry, ctx, extras);
+    });
+
+    const botRow = {
+      id: 'bot-spec',
+      userId: 'user-1',
+      name: 'Nova',
+      role: 'Marketing',
+      kind: 'STANDARD',
+      modelId: 'default',
+      codingModelId: null,
+      reasoningEffort: null,
+      systemPrompt: 'You are Nova.',
+      sandboxId: null,
+      group: null,
+      approvalMode: 'FULL',
+      user: { settings: { language: 'en', timezone: 'UTC', codingModelId: null } },
+    };
+    const txClient = {
+      $queryRaw: vi.fn(async () => [{ id: 'bot-spec' }]),
+      conversation: { findFirst: vi.fn(async () => ({ id: 'conv-spec' })) },
+      agentTurn: {
+        findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
+          where['id'] === 'run-prep-blocked' ? { id: 'run-prep-blocked', resumesRunId: null } : null,
+        ),
+        create: vi.fn(async () => ({ id: 'run-prep-blocked', startedAt: new Date() })),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      runInterrupt: { count: vi.fn(async () => 0), findMany: vi.fn(async () => []) },
+      toolDispatch: {
+        createMany: vi.fn(async () => ({ count: 1 })),
+        findFirstOrThrow: vi.fn(async () => ({ id: 'td-1', status: 'DISPATCHED' })),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      bot: { updateMany: vi.fn(async () => ({ count: 1 })) },
+    };
+    const prisma = {
+      bot: { findFirst: vi.fn(async () => botRow), findMany: vi.fn(async () => []) },
+      conversation: txClient.conversation,
+      agentTurn: txClient.agentTurn,
+      runInterrupt: txClient.runInterrupt,
+      toolDispatch: txClient.toolDispatch,
+      $transaction: vi.fn(async (fn: (tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+    };
+
+    const service = new DelegateTaskService(
+      prisma as never,
+      { resolveText: vi.fn(async () => ({ modelId: 'm1' })) } as never,
+      { candidatesForInjection: vi.fn(async () => []), search: vi.fn(async () => []) } as never,
+      registry,
+      { toolsForBot: vi.fn(async () => ({ servers: [], tools: [] })) } as never,
+      { ensureReady: vi.fn() } as never,
+      { connect: vi.fn() } as never,
+      { restrictedFor: vi.fn() } as never,
+      { grant: vi.fn() } as never,
+      { releaseSeatForBot: vi.fn() } as never,
+      policyState,
+      { peers: vi.fn(async () => []) } as never,
+      { spentTokens: vi.fn(async () => 0) } as never,
+      { maxHops: 4, maxTokens: 0, maxRepeatSends: 0 },
+      { record: vi.fn() } as never,
+      { child: vi.fn(() => ({ log: vi.fn(), warn: vi.fn(), info: vi.fn() })), warn: vi.fn() } as never,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      executeTurn,
+      undefined,
+      { stageFromBot: vi.fn(), discardStaged: vi.fn() } as never,
+    );
+
+    const res = await service.runBackgroundPrep({
+      userId: 'user-1',
+      targetBotId: 'bot-spec',
+      goal: 'Run shell check',
+    });
+    expect(res.status).toBe('blocked');
+    expect(res.blockedActions).toEqual(['shell (PREP_READ_ONLY)']);
+  });
 });

@@ -196,4 +196,113 @@ describe('CrewDigestService (Review Focus #4)', () => {
     expect(digest.cooldownTopicKeys).toEqual(['podcast-tour']);
     expect(digest.activeGoalIds).toEqual(['goal-1']);
   });
+
+  it('never leaks unredacted Goal.title secrets, preserves DISMISSED_ANGLE beyond 30 initiatives, and bounds messages per conversation', async () => {
+    const now = new Date('2026-12-10T10:00:00Z');
+    const thirtyRecent = Array.from({ length: 30 }, (_, idx) => ({
+      topicKey: `recent-topic-${String(idx)}`,
+      title: `Recent initiative ${String(idx)}`,
+      kind: 'SUGGESTION',
+      status: 'ACCEPTED',
+      targetBotId: 'bot-growth',
+      feedbackNote: null,
+      createdAt: new Date(now.getTime() - idx * 3_600_000),
+      resolvedAt: new Date(now.getTime() - idx * 3_600_000),
+    }));
+    const legacyDismissed = {
+      topicKey: 'legacy-banned-angle',
+      title: 'Old banned angle',
+      kind: 'SUGGESTION',
+      status: 'DISMISSED_ANGLE',
+      targetBotId: 'bot-growth',
+      feedbackNote: 'Never ask again',
+      createdAt: new Date('2026-10-01T10:00:00Z'),
+      resolvedAt: new Date('2026-10-01T12:00:00Z'),
+    };
+
+    const noisyGrowthMsgs = Array.from({ length: 150 }, (_, idx) => ({
+      conversationId: 'conv-growth',
+      author: 'USER',
+      content: `Noisy specialist update #${String(idx)}`,
+      createdAt: now,
+    }));
+    const mainMsg = {
+      conversationId: 'conv-main',
+      author: 'USER',
+      content: 'Main conversation priority context must survive noisy peer',
+      createdAt: new Date(now.getTime() - 60_000),
+    };
+
+    const messageFindMany = vi.fn(async (args: { where?: { conversationId?: unknown }; take?: number }) => {
+      const convFilter = args.where?.conversationId;
+      if (convFilter === 'conv-main') return [mainMsg].slice(0, args.take ?? 140);
+      if (convFilter === 'conv-growth') return noisyGrowthMsgs.slice(0, args.take ?? 140);
+      return [...noisyGrowthMsgs.slice(0, 140)];
+    });
+
+    const prisma = {
+      project: { findMany: vi.fn(async () => []) },
+      goal: {
+        findMany: vi.fn(async () => [
+          {
+            id: 'goal-secret',
+            title: 'sk-proj-secret1234567890abcdefghijklmnop',
+            outcome: '492817',
+            targetOn: null,
+          },
+        ]),
+      },
+      task: { findMany: vi.fn(async () => []) },
+      deliverable: { findMany: vi.fn(async () => []) },
+      bot: {
+        findMany: vi.fn(async () => [
+          {
+            id: 'bot-main',
+            name: 'Crewaid',
+            role: 'Chief of Staff',
+            kind: 'MAIN',
+            status: 'IDLE',
+            updatedAt: now,
+            conversation: { id: 'conv-main' },
+          },
+          {
+            id: 'bot-growth',
+            name: 'Nova',
+            role: 'Growth',
+            kind: 'STANDARD',
+            status: 'IDLE',
+            updatedAt: now,
+            conversation: { id: 'conv-growth' },
+          },
+        ]),
+      },
+      agentTurn: { findMany: vi.fn(async () => []) },
+      memory: { findMany: vi.fn(async () => []) },
+      initiative: {
+        findMany: vi.fn(async (args: { where?: { status?: string }; take?: number }) => {
+          if (args.where?.status === 'DISMISSED_ANGLE') {
+            return [legacyDismissed];
+          }
+          return args.take !== undefined ? thirtyRecent.slice(0, args.take) : [...thirtyRecent, legacyDismissed];
+        }),
+      },
+      message: {
+        findMany: messageFindMany,
+      },
+    };
+
+    const service = new CrewDigestService(prisma as never);
+    const digest = await service.build('user-1', { mutedBotIds: [] }, 'UTC', now);
+
+    // Goal title secret must be replaced, never fallen back raw
+    expect(digest.digestText).not.toContain('sk-proj-secret1234567890abcdefghijklmnop');
+    expect(digest.digestText).toContain('- goal-secret: Goal');
+
+    // Older DISMISSED_ANGLE beyond 30 rows must stay permanently blocked
+    expect(digest.blockedTopicKeys).toContain('legacy-banned-angle');
+
+    // Per-conversation message queries keep MAIN thread context despite 150 noisy specialist messages
+    expect(digest.digestText).toContain('Main conversation priority context must survive noisy peer');
+    expect(messageFindMany.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
 });

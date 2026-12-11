@@ -759,6 +759,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     const files = new Set<string>();
     const deliverableIds = new Set<string>();
     const blockedActions: string[] = [];
+    let allowedToolCalls = 0;
 
     const scope = {
       userId: params.userId,
@@ -842,6 +843,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
           );
         }
         const output = await policy.execute(name, args, callId(id), action);
+        allowedToolCalls += 1;
         const parsed = JsonSchema.safeParse(args ?? null);
         if (parsed.success) recordToolArtifacts(name, parsed.data, output, files, deliverableIds);
         return output;
@@ -1039,10 +1041,18 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         params.context?.reportDelegatedUsage?.(outcome.usage);
       }
 
+      const blockedOnlyPrep =
+        mode === 'prep' &&
+        blockedActions.length > 0 &&
+        allowedToolCalls === 0 &&
+        deliverableIds.size === 0 &&
+        files.size === 0 &&
+        (params.stagedAttachments?.length ?? 0) === 0;
+
       const status: DelegateTaskHandoff['status'] =
         outcome.status === 'failed'
           ? 'failed'
-          : blockedActions.length > 0 && outcome.summary === ''
+          : blockedOnlyPrep || (blockedActions.length > 0 && outcome.summary === '')
             ? 'blocked'
             : outcome.status;
 

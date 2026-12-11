@@ -94,6 +94,16 @@ describe('Proactive Chief of Staff (Task 7 unit & contract suite)', () => {
         outcome: 'silent',
       });
       expect(runForUser).toHaveBeenCalledTimes(3);
+
+      // u-3 returns 'busy' -> must NOT start cooldown lockout
+      runForUser.mockResolvedValueOnce({ outcome: 'busy' as never });
+      await expect(controller.run({ userId: 'u-3' } as never)).resolves.toEqual({
+        outcome: 'busy',
+      });
+      runForUser.mockResolvedValueOnce({ outcome: 'no_model' as never });
+      await expect(controller.run({ userId: 'u-3' } as never)).resolves.toEqual({
+        outcome: 'no_model',
+      });
     } finally {
       vi.useRealTimers();
     }

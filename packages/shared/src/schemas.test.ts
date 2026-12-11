@@ -2709,7 +2709,9 @@ const pairs: Record<string, Pair> = {
   RunTriggerEventValueSchema: {
     schema: shared.RunTriggerEventValueSchema,
     valid: { triggerMessageId: 'clz1234567890abcdefghijkl' },
+    validEach: [{ triggerMessageId: 'clz1234567890abcdefghijkl', initiativeId: CUID }],
     invalid: { triggerMessageId: '' },
+    invalidEach: [{ triggerMessageId: 'clz1234567890abcdefghijkl', initiativeId: '' }],
   },
   SendMessageBodySchema: {
     schema: SendMessageBodySchema,

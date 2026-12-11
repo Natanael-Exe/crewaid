@@ -62,8 +62,17 @@ export class CrewDigestService {
     const fourteenDaysAgo = new Date(now.getTime() - 14 * DAY_MS);
     const cooldownCutoff = new Date(now.getTime() - DISMISSED_OR_SKIPPED_COOLDOWN_MS);
 
-    const [projects, goals, tasks, deliverables, bots, activeTurns, memories, initiatives] =
-      await Promise.all([
+    const [
+      projects,
+      goals,
+      tasks,
+      deliverables,
+      bots,
+      activeTurns,
+      memories,
+      initiatives,
+      dismissedInitiatives,
+    ] = await Promise.all([
         this.prisma.project.findMany({
           where: { userId, status: 'ACTIVE' },
           orderBy: { updatedAt: 'desc' },
@@ -136,6 +145,12 @@ export class CrewDigestService {
             resolvedAt: true,
           },
         }),
+        this.prisma.initiative.findMany({
+          where: { userId, status: 'DISMISSED_ANGLE' },
+          distinct: ['topicKey'],
+          orderBy: [{ resolvedAt: 'desc' }, { createdAt: 'desc' }],
+          select: { topicKey: true, status: true },
+        }),
       ]);
 
     const mainBot = bots.find((b) => b.kind === 'MAIN') ?? null;
@@ -156,28 +171,40 @@ export class CrewDigestService {
       ),
     ];
 
-    const recentMessages =
-      observableConvIds.length === 0
-        ? []
-        : await this.prisma.message.findMany({
-            where: {
-              conversationId: { in: observableConvIds },
-              conversation: { bot: { userId } },
-              author: { in: ['USER', 'BOT'] },
-              content: { not: '' },
-              createdAt: { gte: fourteenDaysAgo },
-            },
-            orderBy: [{ createdAt: 'desc' }, { sequence: 'desc' }],
-            take: 140,
-            select: { conversationId: true, author: true, content: true, createdAt: true },
-          });
-
-    const messagesByConv = new Map<string, typeof recentMessages>();
-    for (const msg of recentMessages) {
-      const bucket = messagesByConv.get(msg.conversationId) ?? [];
-      bucket.push(msg);
-      messagesByConv.set(msg.conversationId, bucket);
-    }
+    const boundedConvIds = observableConvIds.slice(0, 16);
+    const messagesByConv = new Map<
+      string,
+      Array<{
+        conversationId: string;
+        author: string;
+        content: string;
+        createdAt: Date;
+      }>
+    >();
+    const perConvLists = await Promise.all(
+      boundedConvIds.map(async (conversationId) => {
+        const rows = await this.prisma.message.findMany({
+          where: {
+            conversationId,
+            conversation: { bot: { userId } },
+            author: { in: ['USER', 'BOT'] },
+            content: { not: '' },
+            createdAt: { gte: fourteenDaysAgo },
+          },
+          orderBy: [{ createdAt: 'desc' }, { sequence: 'desc' }],
+          take: 24,
+          select: { conversationId: true, author: true, content: true, createdAt: true },
+        });
+        return rows.filter((msg) => msg.conversationId === conversationId);
+      }),
+    );
+    boundedConvIds.forEach((conversationId, index) => {
+      const bucket = perConvLists[index];
+      if (bucket !== undefined && bucket.length > 0) {
+        messagesByConv.set(conversationId, bucket);
+      }
+    });
+    const recentMessages = perConvLists.flat();
 
     const vault = new PrivacyVault();
     const local = localPartsInZone(now, timezone);
@@ -187,12 +214,18 @@ export class CrewDigestService {
     const contextLines: string[] = [
       `## Context`,
       `Now: ${now.toISOString()} (${weekdayNames[local.isoWeekday] ?? 'Day'} ${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')} ${timezone})`,
-      `Active Projects: ${projects.length > 0 ? projects.map((p) => p.name).join(', ') : '(none)'}`,
+      `Active Projects: ${
+        projects.length > 0
+          ? projects.map((p) => scrubExcerpt(vault, p.name, 80) ?? 'Project').join(', ')
+          : '(none)'
+      }`,
       `Active Goals (${String(goals.length)}):`,
       ...goals.map((g) => {
         const due = g.targetOn ? ` [target: ${g.targetOn}]` : '';
-        const outcome = g.outcome ? ` — ${scrubExcerpt(vault, g.outcome, 160) ?? ''}` : '';
-        return `- ${g.id}: ${scrubExcerpt(vault, g.title, 120) ?? g.title}${due}${outcome}`;
+        const cleanOutcome = g.outcome ? scrubExcerpt(vault, g.outcome, 160) : null;
+        const outcome = cleanOutcome !== null ? ` — ${cleanOutcome}` : '';
+        const cleanTitle = scrubExcerpt(vault, g.title, 120) ?? 'Goal';
+        return `- ${g.id}: ${cleanTitle}${due}${outcome}`;
       }),
     ];
     if (tasks.length > 0) {
@@ -211,14 +244,18 @@ export class CrewDigestService {
       contextLines.push(`Recent Deliverables (14d):`);
       for (const d of deliverables) {
         const author = d.botId !== null ? (botNameById.get(d.botId) ?? d.botId) : 'crew';
-        contextLines.push(`- ${d.title} (${d.kind}, by ${author})`);
+        contextLines.push(`- ${scrubExcerpt(vault, d.title, 120) ?? 'Deliverable'} (${d.kind}, by ${author})`);
       }
     }
     const contextSection = capSection(contextLines.join('\n'), 3_500);
 
     // 2. Initiative History & Hard Constraints (~2,500 chars)
     const blockedTopicKeys = [
-      ...new Set(initiatives.filter((i) => i.status === 'DISMISSED_ANGLE').map((i) => i.topicKey)),
+      ...new Set(
+        [...dismissedInitiatives, ...initiatives]
+          .filter((i) => i.status === 'DISMISSED_ANGLE')
+          .map((i) => i.topicKey),
+      ),
     ];
     const blockedSet = new Set(blockedTopicKeys);
     const cooldownTopicKeys = [
@@ -247,9 +284,11 @@ export class CrewDigestService {
     for (const item of initiatives.slice(0, 15)) {
       const target =
         item.targetBotId !== null ? (botNameById.get(item.targetBotId) ?? item.targetBotId) : 'none';
-      const note = item.feedbackNote ? ` | note: ${item.feedbackNote}` : '';
+      const safeTitle = scrubExcerpt(vault, item.title, 120) ?? 'Initiative';
+      const safeNote = item.feedbackNote ? scrubExcerpt(vault, item.feedbackNote, 120) : null;
+      const note = safeNote !== null ? ` | note: ${safeNote}` : '';
       historyLines.push(
-        `- [${item.status}] ${item.kind} "${item.title}" (${item.topicKey}) target=${target}${note}`,
+        `- [${item.status}] ${item.kind} "${safeTitle}" (${item.topicKey}) target=${target}${note}`,
       );
     }
     const historySection = capSection(historyLines.join('\n'), 2_500);

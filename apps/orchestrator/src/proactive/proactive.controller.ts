@@ -57,7 +57,7 @@ export class ProactiveController {
   }
 
   @Post('run')
-  run(@CurrentUser() principal: Principal) {
+  async run(@CurrentUser() principal: Principal) {
     const nowMs = Date.now();
     const lastMs = this.lastManualRunMs.get(principal.userId);
     if (this.manualCooldownMs > 0 && lastMs !== undefined) {
@@ -76,15 +76,19 @@ export class ProactiveController {
       }
     }
 
-    if (this.lastManualRunMs.size >= MAX_TRACKED_COOLDOWNS) {
-      for (const [uid, ts] of this.lastManualRunMs) {
-        if (nowMs - ts >= this.manualCooldownMs) {
-          this.lastManualRunMs.delete(uid);
+    const res = await this.runner.runForUser(principal.userId, { manual: true });
+    if (res.outcome !== 'busy' && res.outcome !== 'no_model') {
+      const recordedMs = Date.now();
+      if (this.lastManualRunMs.size >= MAX_TRACKED_COOLDOWNS) {
+        for (const [uid, ts] of this.lastManualRunMs) {
+          if (recordedMs - ts >= this.manualCooldownMs) {
+            this.lastManualRunMs.delete(uid);
+          }
         }
       }
+      this.lastManualRunMs.set(principal.userId, recordedMs);
     }
-    this.lastManualRunMs.set(principal.userId, nowMs);
-    return this.runner.runForUser(principal.userId, { manual: true });
+    return res;
   }
 
   @Get('initiatives')

@@ -499,4 +499,35 @@ describe('ProactiveService', () => {
       }),
     );
   });
+
+  it('does not increment consecutiveIgnored when concurrent resolve claims PROPOSED before reconcile updateMany', async () => {
+    const h = makeHarness({
+      initiativeRow: {
+        id: 'init-1',
+        userId: 'user-1',
+        kind: 'SUGGESTION',
+        status: 'PROPOSED',
+        topicKey: 'seo-audit',
+        title: 'Run SEO check',
+        summary: 'Want me to inspect rankings?',
+        rationale: null,
+        targetBotId: 'bot-spec',
+        goalId: null,
+        mainMessageId: 'msg-main-1',
+        deliverableIds: [],
+        feedbackNote: null,
+        resolvedAt: null,
+        createdAt: new Date('2026-12-08T09:00:00Z'),
+        updatedAt: new Date('2026-12-08T09:00:00Z'),
+      },
+    });
+    h.prisma.initiative.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const res = await h.service.reconcilePendingInitiatives(
+      'user-1',
+      new Date('2026-12-10T10:00:00Z'),
+    );
+    expect(res.backoffPaused).toBe(false);
+    expect(h.prisma.proactiveSettings.update).not.toHaveBeenCalled();
+  });
 });

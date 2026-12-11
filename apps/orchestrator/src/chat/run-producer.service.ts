@@ -60,6 +60,9 @@ const PROACTIVE_DELIVERY_BLOCKED_EXACT: ReadonlySet<string> = new Set([
   'local_code_task',
   'delegate_task',
   'send_message',
+  'attach_file',
+  'send_email',
+  'use_plugin_tool',
   'keyboard',
 ]);
 
