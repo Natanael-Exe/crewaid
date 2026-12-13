@@ -30,6 +30,8 @@ import { readEdition } from '../common/edition.config.js';
 import {
   hasTurnConsumers,
   readDbPoolMax,
+  readWorkerMaxActiveRuns,
+  readWorkerShutdownTimeoutMs,
   resolveProcessPolicy,
   type ProcessPolicy,
 } from '../common/process-policy.js';
@@ -238,6 +240,14 @@ const CHECKS: Checks = [
   ['CREWAID_EDITION', (env) => readEdition(env)],
   ['DATABASE_URL', required('DATABASE_URL')],
   ['DATABASE_POOL_MAX', (env) => readDbPoolMax(env['DATABASE_POOL_MAX'])],
+  [
+    'CREWAID_WORKER_MAX_ACTIVE_RUNS',
+    (env) => readWorkerMaxActiveRuns(env['CREWAID_WORKER_MAX_ACTIVE_RUNS']),
+  ],
+  [
+    'WORKER_SHUTDOWN_TIMEOUT_MS',
+    (env) => readWorkerShutdownTimeoutMs(env['WORKER_SHUTDOWN_TIMEOUT_MS']),
+  ],
   [
     'LOG_LEVEL',
     (env) => {

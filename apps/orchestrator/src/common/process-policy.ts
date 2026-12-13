@@ -68,6 +68,23 @@ export function readDbPoolMax(raw: string | undefined): number {
   return positiveInteger('DATABASE_POOL_MAX', raw, 10);
 }
 
+export function readWorkerMaxActiveRuns(raw: string | undefined): number {
+  return positiveInteger('CREWAID_WORKER_MAX_ACTIVE_RUNS', raw, 4);
+}
+
+export function readWorkerShutdownTimeoutMs(
+  raw: string | undefined,
+  groups: ReadonlySet<WorkerGroup> = new Set(),
+): number {
+  // The watchdog runs five seconds later. Node turns timer overflow into a 1ms delay.
+  return positiveInteger(
+    'WORKER_SHUTDOWN_TIMEOUT_MS',
+    raw,
+    defaultShutdownTimeoutMs(groups),
+    2_147_483_647 - 5_000,
+  );
+}
+
 function externalGroups(name: string, raw: string | undefined): Set<WorkerGroup> {
   const groups = new Set<WorkerGroup>();
   if (!raw?.trim()) return groups;
@@ -140,16 +157,10 @@ export function resolveProcessPolicy(env: Env = process.env): ProcessPolicy {
     ownsMaintenance: httpEnabled,
     consumerGroups,
     disabledGroups,
-    maxActiveDetachedRuns: positiveInteger(
-      'CREWAID_WORKER_MAX_ACTIVE_RUNS',
-      env['CREWAID_WORKER_MAX_ACTIVE_RUNS'],
-      4,
-    ),
-    shutdownTimeoutMs: positiveInteger(
-      'WORKER_SHUTDOWN_TIMEOUT_MS',
+    maxActiveDetachedRuns: readWorkerMaxActiveRuns(env['CREWAID_WORKER_MAX_ACTIVE_RUNS']),
+    shutdownTimeoutMs: readWorkerShutdownTimeoutMs(
       env['WORKER_SHUTDOWN_TIMEOUT_MS'],
-      defaultShutdownTimeoutMs(consumerGroups),
-      2_147_483_647, // Node turns larger timer delays into a 1ms timeout.
+      consumerGroups,
     ),
   };
 }

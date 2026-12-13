@@ -102,6 +102,14 @@ describe('worker process policy', () => {
     expect(defaultShutdownTimeoutMs(new Set(['skills', 'work']))).toBe(600_000);
   });
 
+  it('leaves five seconds for the watchdog before Node overflows its timer', () => {
+    const max = 2_147_483_647 - 5_000;
+    const policy = (ms: number) =>
+      resolveProcessPolicy({ ...worker, WORKER_SHUTDOWN_TIMEOUT_MS: String(ms) });
+    expect(policy(max).shutdownTimeoutMs).toBe(max);
+    expect(() => policy(max + 1)).toThrow(/WORKER_SHUTDOWN_TIMEOUT_MS/);
+  });
+
   it.each(['interbot', 'routines', 'proactive', 'telegram'] as const)(
     'allows time for the longest running group including %s',
     (group) => {

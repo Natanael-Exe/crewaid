@@ -112,9 +112,13 @@ describe('the environment schema checks with the readers', () => {
       ...minimal,
       CREWAID_DISABLED_WORKER_GROUPS: 'skills',
       DATABASE_POOL_MAX: '0',
+      CREWAID_WORKER_MAX_ACTIVE_RUNS: '0',
+      WORKER_SHUTDOWN_TIMEOUT_MS: '-1',
     });
     expect(problems.join('\n')).toContain('REDIS_URL');
     expect(problems.join('\n')).toContain('DATABASE_POOL_MAX');
+    expect(problems.join('\n')).toContain('CREWAID_WORKER_MAX_ACTIVE_RUNS');
+    expect(problems.join('\n')).toContain('WORKER_SHUTDOWN_TIMEOUT_MS');
     expect(problems.join('\n')).toContain('CREWAID_CREDENTIAL_KEYRING');
     expect(problems.join('\n')).toContain('ARTIFACT_SHARED_FS');
   });
