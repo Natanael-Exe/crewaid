@@ -8,18 +8,30 @@
  * reachable only by importing the skills feature from somewhere that has
  * nothing to do with skills.
  *
- * Pure and environment-free: every one of them takes the raw value. The one
- * reader of `process.env` is each queue's own `describe*Config`, so a test can
- * exercise the parsing without touching the real environment.
+ * Readers take raw values so policy and queue tests can exercise the parsing
+ * without touching the real environment.
  */
 
-/** What `BullModule.forRoot` is given, and what a worker connects with. */
-export function redisConnection(redisUrl: string): { url: string; maxRetriesPerRequest: null } {
+/** A request must not hang or buffer an enqueue for later publication while disconnected. */
+export function producerRedisConnection(redisUrl: string): {
+  url: string;
+  maxRetriesPerRequest: 1;
+  enableOfflineQueue: false;
+} {
+  return { url: redisUrl, maxRetriesPerRequest: 1, enableOfflineQueue: false };
+}
+
+export function workerRedisConnection(redisUrl: string): {
+  url: string;
+  maxRetriesPerRequest: null;
+} {
   // `maxRetriesPerRequest: null` is required by BullMQ for a blocking
   // connection: with ioredis's default, a reconnect aborts the blocking
   // command a worker sits on and the worker stops consuming without saying so.
   return { url: redisUrl, maxRetriesPerRequest: null };
 }
+
+export { workerRedisConnection as redisConnection };
 
 /**
  * Whether this deployment has a queue at all.

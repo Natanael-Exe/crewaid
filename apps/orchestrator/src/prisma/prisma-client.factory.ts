@@ -1,5 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/client';
+import { readDbPoolMax } from '../common/process-policy.js';
 
 /**
  * How a Prisma client is wired, in one place.
@@ -29,6 +30,7 @@ export function prismaClientOptions(): ConstructorParameters<typeof PrismaClient
     adapter: new PrismaPg(
       {
         connectionString: url,
+        max: readDbPoolMax(process.env['DATABASE_POOL_MAX']),
         // Every stored time is UTC without saying so, but SQL that compares one
         // with the database clock uses the session's time zone, and the driver
         // adapter drops the offset from a clock it returns. On a server set to

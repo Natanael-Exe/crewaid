@@ -18,7 +18,6 @@ import {
   readMemoryDistillIntervalMs,
   readMemoryDistillMinMessages,
 } from '../agent/agent-loop.config.js';
-import { describeReapScheduling } from '../attachments/artifact-reap.queue.js';
 import { readArtifactStorage } from '../attachments/artifact-store.config.js';
 import {
   readArtifactMaxTotalBytes,
@@ -28,9 +27,15 @@ import {
   readReapOnBoot,
 } from '../attachments/attachments.config.js';
 import { readEdition } from '../common/edition.config.js';
+import {
+  hasTurnConsumers,
+  readDbPoolMax,
+  resolveProcessPolicy,
+  type ProcessPolicy,
+} from '../common/process-policy.js';
+import { readWorkerEnabled } from '../common/queue-config.js';
 import { parseKeyring } from '../credentials/keyring.js';
 import { parseMcpCredentialKey } from '../credentials/mcp-keyring.js';
-import { describeDeliveryConfig } from '../interbot/bot-message.queue.js';
 import { readChainLimits } from '../interbot/chain.config.js';
 import {
   readProactiveManualCooldownMs,
@@ -39,7 +44,6 @@ import {
   readProactiveSweepIntervalMs,
 } from '../proactive/proactive.config.js';
 import { readRateLimitPerMinute } from '../rate-limit/rate-limit.config.js';
-import { describeRoutineConfig } from '../routines/routine.queue.js';
 import {
   readIdleStopMs,
   readMaxRunning,
@@ -47,7 +51,6 @@ import {
   readWorkspaceRetentionMs,
 } from '../sandbox/sandbox.config.js';
 import { readSeatControlConfig } from '../screen/seat-control.service.js';
-import { describeQueueConfig } from '../skills/skill-compile.queue.js';
 import { telegramConfig } from '../telegram/telegram.config.js';
 import { readVoiceConfig } from '../voice/voice.config.js';
 
@@ -72,7 +75,15 @@ export const ENVIRONMENT_VARIABLES = [
   'CREWAID_VERSION',
   'RATE_LIMIT_PER_MINUTE',
   'DATABASE_URL',
+  'DATABASE_POOL_MAX',
   'REDIS_URL',
+  'CREWAID_PROCESS_ROLE',
+  'CREWAID_WORKER_GROUPS',
+  'CREWAID_DISABLED_WORKER_GROUPS',
+  'CREWAID_BULL_PREFIX',
+  'CREWAID_REDIS_BUS_PREFIX',
+  'CREWAID_WORKER_MAX_ACTIVE_RUNS',
+  'WORKER_SHUTDOWN_TIMEOUT_MS',
   // Sign-in
   'BETTER_AUTH_SECRET',
   'BETTER_AUTH_URL',
@@ -89,6 +100,7 @@ export const ENVIRONMENT_VARIABLES = [
   'CREDENTIAL_KEY',
   // Attachments and artifacts
   'ARTIFACT_DIR',
+  'ARTIFACT_SHARED_FS',
   'ARTIFACT_MAX_TOTAL_MB',
   'ARTIFACT_MAX_USER_MB',
   'ARTIFACT_MIN_FREE_MB',
@@ -180,13 +192,12 @@ function required(name: EnvironmentVariable): (env: Env) => void {
  * at the first request that reaches it. Variables a feature treats leniently
  * (a flag compared to `'true'`, an optional key) have no check, on purpose.
  *
- * The two credential vaults are checked only when set: unset, they are a
- * supported install that answers 503 where a credential is needed, and that
- * stays true.
+ * A split deployment must share its provider keys and artifact store so
+ * workers can decrypt credentials and read screenshots written by the server.
  */
-const CHECKS: ReadonlyArray<readonly [EnvironmentVariable, (env: Env) => unknown]> = [
-  ['CREWAID_EDITION', (env) => readEdition(env)],
-  ['DATABASE_URL', required('DATABASE_URL')],
+type Checks = ReadonlyArray<readonly [EnvironmentVariable, (env: Env, split: boolean) => unknown]>;
+
+const HTTP_CHECKS: Checks = [
   ['BETTER_AUTH_SECRET', required('BETTER_AUTH_SECRET')],
   [
     'BETTER_AUTH_URL',
@@ -208,6 +219,25 @@ const CHECKS: ReadonlyArray<readonly [EnvironmentVariable, (env: Env) => unknown
       }
     },
   ],
+  ['RATE_LIMIT_PER_MINUTE', (env) => readRateLimitPerMinute(env['RATE_LIMIT_PER_MINUTE'])],
+  // Check switches separately to report all invalid values even without Redis.
+  [
+    'SKILL_COMPILE_WORKER',
+    (env) => readWorkerEnabled('SKILL_COMPILE_WORKER', env['SKILL_COMPILE_WORKER']),
+  ],
+  [
+    'BOT_MESSAGE_WORKER',
+    (env) => readWorkerEnabled('BOT_MESSAGE_WORKER', env['BOT_MESSAGE_WORKER']),
+  ],
+  ['ROUTINE_WORKER', (env) => readWorkerEnabled('ROUTINE_WORKER', env['ROUTINE_WORKER'])],
+  ['TELEGRAM_MANAGER_BOT_TOKEN', (env) => telegramConfig(env)],
+  ['CREWAID_SPEECH_PROVIDER', (env) => readVoiceConfig(env)],
+];
+
+const CHECKS: Checks = [
+  ['CREWAID_EDITION', (env) => readEdition(env)],
+  ['DATABASE_URL', required('DATABASE_URL')],
+  ['DATABASE_POOL_MAX', (env) => readDbPoolMax(env['DATABASE_POOL_MAX'])],
   [
     'LOG_LEVEL',
     (env) => {
@@ -219,10 +249,11 @@ const CHECKS: ReadonlyArray<readonly [EnvironmentVariable, (env: Env) => unknown
       }
     },
   ],
-  ['RATE_LIMIT_PER_MINUTE', (env) => readRateLimitPerMinute(env['RATE_LIMIT_PER_MINUTE'])],
   [
     'CREWAID_CREDENTIAL_KEYRING',
-    (env) => ((env['CREWAID_CREDENTIAL_KEYRING'] ?? '').trim() === '' ? null : parseKeyring(env)),
+    (env, split) => {
+      if (split || env['CREWAID_CREDENTIAL_KEYRING']?.trim()) parseKeyring(env);
+    },
   ],
   [
     'CREDENTIAL_KEY',
@@ -235,11 +266,21 @@ const CHECKS: ReadonlyArray<readonly [EnvironmentVariable, (env: Env) => unknown
   ['ARTIFACT_REAP_ON_BOOT', (env) => readReapOnBoot(env['ARTIFACT_REAP_ON_BOOT'])],
   [
     'ARTIFACT_R2_BUCKET',
-    (env) => {
+    (env, split) => {
       // Storage depends on the edition; an invalid edition is reported once,
       // by its own check above, rather than again from here.
       const edition = EditionSchema.safeParse((env['CREWAID_EDITION'] ?? '').trim());
-      return edition.success ? readArtifactStorage(env, edition.data) : null;
+      if (!edition.success) return;
+      const storage = readArtifactStorage(env, edition.data);
+      if (
+        split &&
+        storage.kind === 'disk' &&
+        (!env['ARTIFACT_DIR']?.trim() || env['ARTIFACT_SHARED_FS'] !== 'true')
+      ) {
+        throw new Error(
+          'Split processes require a shared ARTIFACT_DIR with ARTIFACT_SHARED_FS=true or complete ARTIFACT_R2_* settings',
+        );
+      }
     },
   ],
   ['AGENT_MAX_STEPS', (env) => readMaxSteps(env['AGENT_MAX_STEPS'])],
@@ -261,12 +302,22 @@ const CHECKS: ReadonlyArray<readonly [EnvironmentVariable, (env: Env) => unknown
   ['AGENT_CODING_MAX_MS', (env) => readCodingMaxMs(env['AGENT_CODING_MAX_MS'])],
   ['AGENT_CODING_MAX_TOKENS', (env) => readCodingMaxTokens(env['AGENT_CODING_MAX_TOKENS'])],
   ['CHAIN_MAX_HOPS', (env) => readChainLimits(env)],
-  ['SKILL_COMPILE_WORKER', (env) => describeQueueConfig(env)],
-  ['BOT_MESSAGE_WORKER', (env) => describeDeliveryConfig(env)],
-  ['ROUTINE_WORKER', (env) => describeRoutineConfig(env)],
-  ['ARTIFACT_REAP_INTERVAL_MS', (env) => describeReapScheduling(env)],
-  ['TELEGRAM_MANAGER_BOT_TOKEN', (env) => telegramConfig(env)],
-  ['CREWAID_SPEECH_PROVIDER', (env) => readVoiceConfig(env)],
+  [
+    'PROACTIVE_SWEEP_INTERVAL_MS',
+    (env) => readProactiveSweepIntervalMs(env['PROACTIVE_SWEEP_INTERVAL_MS']),
+  ],
+  ['PROACTIVE_PREP_MAX_STEPS', (env) => readProactivePrepMaxSteps(env['PROACTIVE_PREP_MAX_STEPS'])],
+  [
+    'PROACTIVE_PREP_TIMEOUT_MS',
+    (env) => readProactivePrepTimeoutMs(env['PROACTIVE_PREP_TIMEOUT_MS']),
+  ],
+  [
+    'PROACTIVE_MANUAL_COOLDOWN_MS',
+    (env) => readProactiveManualCooldownMs(env['PROACTIVE_MANUAL_COOLDOWN_MS']),
+  ],
+];
+
+const SANDBOX_CHECKS: Checks = [
   [
     'SANDBOX_PROVIDER',
     (env) =>
@@ -284,13 +335,6 @@ const CHECKS: ReadonlyArray<readonly [EnvironmentVariable, (env: Env) => unknown
     (env) => readWorkspaceRetentionMs(env['SANDBOX_WORKSPACE_RETENTION_DAYS']),
   ],
   ['SEAT_CONTROL_LEASE_MS', (env) => readSeatControlConfig(env)],
-  ['PROACTIVE_SWEEP_INTERVAL_MS', (env) => readProactiveSweepIntervalMs(env['PROACTIVE_SWEEP_INTERVAL_MS'])],
-  ['PROACTIVE_PREP_MAX_STEPS', (env) => readProactivePrepMaxSteps(env['PROACTIVE_PREP_MAX_STEPS'])],
-  ['PROACTIVE_PREP_TIMEOUT_MS', (env) => readProactivePrepTimeoutMs(env['PROACTIVE_PREP_TIMEOUT_MS'])],
-  [
-    'PROACTIVE_MANUAL_COOLDOWN_MS',
-    (env) => readProactiveManualCooldownMs(env['PROACTIVE_MANUAL_COOLDOWN_MS']),
-  ],
 ];
 
 /**
@@ -313,9 +357,28 @@ export const environmentSchema = z
   // Every other variable passes through as the string it is, untouched.
   .catchall(z.string().optional())
   .superRefine((env, ctx) => {
-    for (const [name, check] of CHECKS) {
+    let policy: ProcessPolicy | undefined;
+    try {
+      policy = resolveProcessPolicy(env);
+    } catch (error) {
+      ctx.addIssue({
+        code: 'custom',
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    // Keep reporting independent errors even if a queue setting is invalid.
+    const httpEnabled = policy?.httpEnabled ?? env['CREWAID_PROCESS_ROLE']?.trim() !== 'worker';
+    const split =
+      !httpEnabled ||
+      Boolean(policy?.disabledGroups.size ?? env['CREWAID_DISABLED_WORKER_GROUPS']?.trim());
+    const checks = [...CHECKS];
+    if (httpEnabled) checks.push(...HTTP_CHECKS);
+    if (httpEnabled || (policy && hasTurnConsumers(policy.consumerGroups))) {
+      checks.push(...SANDBOX_CHECKS);
+    }
+    for (const [name, check] of checks) {
       try {
-        check(env);
+        check(env, split);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         // The readers name their variable already; a path would say it twice.
