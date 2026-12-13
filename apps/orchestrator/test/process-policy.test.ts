@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { defaultShutdownTimeoutMs, readDbPoolMax, resolveProcessPolicy } from './process-policy.js';
-import { producerRedisConnection, redisConnection, workerRedisConnection } from './queue-config.js';
+import { defaultShutdownTimeoutMs, readDbPoolMax, resolveProcessPolicy } from '../src/common/process-policy.js';
+import { producerRedisConnection, redisConnection, workerRedisConnection } from '../src/common/queue-config.js';
 
 const REDIS_URL = 'redis://127.0.0.1:6379';
 const worker = { REDIS_URL, CREWAID_PROCESS_ROLE: 'worker', CREWAID_WORKER_GROUPS: 'skills' };
@@ -151,6 +151,7 @@ it('bounds producer retries and keeps blocking workers connected through reconne
     url: REDIS_URL,
     maxRetriesPerRequest: 1,
     enableOfflineQueue: false,
+    autoResendUnfulfilledCommands: false,
   });
   expect(workerRedisConnection(REDIS_URL)).toEqual({ url: REDIS_URL, maxRetriesPerRequest: null });
   expect(redisConnection(REDIS_URL)).toEqual(workerRedisConnection(REDIS_URL));

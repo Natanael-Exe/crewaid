@@ -1,3 +1,7 @@
+import {
+  QueueNotReadyError,
+  QueueOutcomeUnknownError,
+} from '../src/common/producer-queues.service.js';
 import 'reflect-metadata';
 import { describe, expect, it, vi } from 'vitest';
 import type { Recording } from '@prisma/client';
@@ -331,6 +335,29 @@ describe('recording hard limits', () => {
     await until(() => rows.get('new')!.state !== 'RECORDING');
 
     expect(events.emitRecordingState).toHaveBeenCalledWith('bot', 'new', 'COMPILING');
+  });
+
+  it('leaves an unacknowledged compile pending on stop and at recovery', async () => {
+    const { service, rows, queueControl, begin, enqueued } = setup();
+    begin('new');
+    queueControl.fail = new QueueOutcomeUnknownError('skill.compile');
+    expect((await service.stop('user', 'new')).state).toBe('COMPILING');
+    expect(await service.recoverStrandedCompilations()).toBe(0);
+    expect(rows.get('new')!.state).toBe('COMPILING');
+    expect(enqueued).toEqual(['new', 'new']);
+  });
+
+  it('fails a newly stopped recording on pre-send QueueNotReadyError, but preserves an already COMPILING row during boot recovery', async () => {
+    const { service, rows, queueControl, begin } = setup();
+    begin('new');
+    queueControl.fail = new QueueNotReadyError('skill.compile');
+    const stopped = await service.stop('user', 'new');
+    expect(stopped.state).toBe('FAILED');
+    expect(stopped.error).toMatch(/not ready/);
+
+    rows.get('old')!.state = 'COMPILING';
+    expect(await service.recoverStrandedCompilations()).toBe(0);
+    expect(rows.get('old')!.state).toBe('COMPILING');
   });
 
   it('fails a recording it cannot queue, rather than leaving it COMPILING', async () => {

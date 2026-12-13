@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
-import { getQueueToken } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
 import request from 'supertest';
 import {
   CreateTaskResponseSchema,
@@ -12,7 +10,7 @@ import {
 } from '@crewaid/shared';
 
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { TASK_SERIES_JOB } from '../src/work/task-series.queue.js';
+import { TASK_SERIES_SCHEDULER, type TaskSeriesScheduler } from '../src/work/task-series.queue.js';
 import { TaskSeriesService } from '../src/work/task-series.service.js';
 import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
 
@@ -29,7 +27,7 @@ const REDIS_URL = process.env['REDIS_URL'];
 let app: INestApplication;
 let prisma: PrismaService;
 let series: TaskSeriesService;
-let queue: Queue;
+let scheduler: TaskSeriesScheduler;
 let ACTOR: SignedInUser;
 let FOREIGN: SignedInUser;
 
@@ -48,7 +46,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('M10-BE-05 — recurring tasks', ()
 
     prisma = app.get(PrismaService);
     series = app.get(TaskSeriesService);
-    queue = app.get<Queue>(getQueueToken(TASK_SERIES_JOB));
+    scheduler = app.get<TaskSeriesScheduler>(TASK_SERIES_SCHEDULER);
     ACTOR = await signIn(prisma, { label: 'work-series' });
     FOREIGN = await signIn(prisma, { label: 'work-series-foreign' });
   }, 60_000);
@@ -59,7 +57,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('M10-BE-05 — recurring tasks', ()
         where: { userId: { in: [ACTOR.userId, FOREIGN.userId] } },
         select: { id: true },
       });
-      for (const row of mine) await queue.removeJobScheduler(row.id);
+      for (const row of mine) await scheduler.unschedule(row.id);
       await signOutAndDelete(prisma, ACTOR.userId);
       await signOutAndDelete(prisma, FOREIGN.userId);
     }
@@ -78,7 +76,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('M10-BE-05 — recurring tasks', ()
     return parsed.series;
   }
 
-  const schedulerIds = async () => (await queue.getJobSchedulers()).map((row) => row.key);
+  const schedulerIds = async () => (await scheduler.scheduled()).map((row) => row.routineId);
 
   it('creates a series, schedules it in Redis, and fires ordinary occurrences dated in its zone', async () => {
     const goal = await prisma.goal.create({ data: { userId: ACTOR.userId, title: 'Lose 8 kg' } });
@@ -192,7 +190,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('M10-BE-05 — recurring tasks', ()
     expect((await prisma.task.findFirstOrThrow({ where: { seriesId: plants.id } })).title).toBe(
       'Water plants',
     );
-    expect((await queue.getJobSchedulers()).find((row) => row.key === plants.id)?.pattern).toBe(
+    expect((await scheduler.scheduled()).find((row) => row.routineId === plants.id)?.pattern).toBe(
       '0 9 * * *',
     );
 

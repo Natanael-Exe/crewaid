@@ -7,6 +7,10 @@ import type {
   StartRecordingResponse,
 } from '@crewaid/shared';
 
+import {
+  QueueNotReadyError,
+  QueueOutcomeUnknownError,
+} from '../common/producer-queues.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SeatControlService } from '../screen/seat-control.service.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
@@ -123,6 +127,12 @@ export class RecordingsService {
         await this.compiles.enqueue(recording.id);
         requeued += 1;
       } catch (error: unknown) {
+        if (error instanceof QueueOutcomeUnknownError || error instanceof QueueNotReadyError) {
+          this.logger.warn(
+            `recording ${recording.id} re-queue deferred: ${error.message}`,
+          );
+          continue;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         this.logger.error(
           `recording ${recording.id} could not be re-queued for compilation: ${detail}`,
@@ -286,6 +296,11 @@ export class RecordingsService {
       await this.compiles.enqueue(recording.id);
       return this.describe(compiling);
     } catch (error: unknown) {
+      // A worker can already own this job even when its acknowledgement was lost.
+      if (error instanceof QueueOutcomeUnknownError) {
+        this.logger.warn(`recording ${recording.id} enqueue was not acknowledged`);
+        return this.describe(compiling);
+      }
       // A `COMPILING` row with nothing behind it is a state nothing can
       // advance, which reads to the UI as a recording stuck forever. Failing
       // it here is what §6 asks for — "a FAILED recording with a readable

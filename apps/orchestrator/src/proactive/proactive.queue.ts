@@ -7,8 +7,8 @@ import {
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
-import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
+import { ProducerQueuesService, type ProducerQueues } from '../common/producer-queues.service.js';
 import { queueRedisUrl } from '../common/queue-config.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { readProactiveSweepIntervalMs } from './proactive.config.js';
@@ -210,7 +210,7 @@ export class ProactiveSweepScheduler implements OnApplicationBootstrap {
   private readonly logger = new Logger(ProactiveSweepScheduler.name);
 
   constructor(
-    @InjectQueue(PROACTIVE_SWEEP_JOB) private readonly queue: Queue,
+    @Inject(ProducerQueuesService) private readonly queues: ProducerQueues,
     @Inject(PROACTIVE_SWEEP_INTERVAL) private readonly intervalMs: number,
   ) {}
 
@@ -228,15 +228,20 @@ export class ProactiveSweepScheduler implements OnApplicationBootstrap {
 
   async apply(): Promise<void> {
     if (this.intervalMs === 0) {
-      await this.queue.removeJobScheduler(PROACTIVE_SWEEP_SCHEDULER_ID);
-      await this.queue.drain(true);
+      await this.queues.withReadyQueue(PROACTIVE_SWEEP_JOB, (queue) =>
+        queue.removeJobScheduler(PROACTIVE_SWEEP_SCHEDULER_ID),
+      );
+      await this.queues.withReadyQueue(PROACTIVE_SWEEP_JOB, (queue) => queue.drain(true));
       this.logger.log('periodic proactive sweep disabled');
       return;
     }
-    await this.queue.upsertJobScheduler(
-      PROACTIVE_SWEEP_SCHEDULER_ID,
-      { every: this.intervalMs },
-      { name: PROACTIVE_SWEEP_JOB, data: {} },
+    await this.queues.withReadyQueue(PROACTIVE_SWEEP_JOB, (queue) => queue.setGlobalConcurrency(1));
+    await this.queues.withReadyQueue(PROACTIVE_SWEEP_JOB, (queue) =>
+      queue.upsertJobScheduler(
+        PROACTIVE_SWEEP_SCHEDULER_ID,
+        { every: this.intervalMs },
+        { name: PROACTIVE_SWEEP_JOB, data: {} },
+      ),
     );
   }
 }

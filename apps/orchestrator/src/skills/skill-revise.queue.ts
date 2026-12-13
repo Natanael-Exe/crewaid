@@ -1,6 +1,4 @@
-import { Injectable } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
+import type { ProducerQueues } from '../common/producer-queues.service.js';
 
 /**
  * The `skill.revise` job (D-252).
@@ -25,19 +23,19 @@ export const SKILL_REVISE_QUEUE = 'SKILL_REVISE_QUEUE';
 /** The string is the contract with the worker. */
 export const SKILL_REVISE_JOB = 'skill.revise';
 
-@Injectable()
 export class BullSkillReviseQueue implements SkillReviseQueue {
-  // An explicit token, for the reason `BullSkillCompileQueue` gives.
-  constructor(@InjectQueue(SKILL_REVISE_JOB) private readonly queue: Queue) {}
+  constructor(private readonly queues: ProducerQueues) {}
 
   enqueue = async (revisionId: string): Promise<void> => {
     // The revision id is the job id, so a double enqueue cannot run one
     // revision twice; both retentions are on so the dedupe lasts exactly as
     // long as the job (see `BullSkillCompileQueue.enqueue`).
-    await this.queue.add(
-      SKILL_REVISE_JOB,
-      { revisionId },
-      { jobId: revisionId, removeOnComplete: true, removeOnFail: true },
+    await this.queues.withReadyQueue(SKILL_REVISE_JOB, (queue) =>
+      queue.add(
+        SKILL_REVISE_JOB,
+        { revisionId },
+        { jobId: revisionId, removeOnComplete: true, removeOnFail: true },
+      ),
     );
   };
 }

@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 
+import { QueueOutcomeUnknownError } from '../common/producer-queues.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SKILL_REVISE_QUEUE, type SkillReviseQueue } from './skill-revise.queue.js';
 import { withVersionWriteRetry } from './skill-version-write.js';
@@ -98,6 +99,10 @@ export class SkillReviseService {
       await this.queue.enqueue(revision.id);
       return revision;
     } catch (error: unknown) {
+      if (error instanceof QueueOutcomeUnknownError) {
+        this.logger.warn(`revision ${revision.id} enqueue was not acknowledged`);
+        return revision;
+      }
       await this.fail(
         { id: revision.id, status: 'PENDING' },
         `the revision could not be queued: ${messageOf(error)}`,

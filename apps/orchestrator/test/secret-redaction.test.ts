@@ -1,3 +1,4 @@
+import { isolatedProducer } from './isolated-producer.js';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -180,12 +181,14 @@ describe('V1-16 — a provider key never reaches the queue', () => {
     // and asks the vault itself (V1-10); the payload carries no credential
     // because it carries almost nothing.
     const added: unknown[] = [];
-    const queue = new BullSkillCompileQueue({
-      add: (name: string, data: unknown) => {
-        added.push({ name, data });
-        return Promise.resolve();
-      },
-    } as never);
+    const queue = new BullSkillCompileQueue(
+      isolatedProducer({
+        add: (name: string, data: unknown) => {
+          added.push({ name, data });
+          return Promise.resolve();
+        },
+      } as never),
+    );
 
     await queue.enqueue('cmu5jk2nw00021f3b4p313zg6');
 

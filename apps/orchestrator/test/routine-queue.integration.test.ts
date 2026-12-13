@@ -1,3 +1,4 @@
+import { isolatedProducer } from './isolated-producer.js';
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -42,7 +43,7 @@ describe.skipIf(REDIS_URL === undefined || REDIS_URL === '')(
       const queue = new Queue<RoutineJobData>(name, { connection: redisConnection(REDIS_URL!) });
       opened.push(queue);
       queues.push(queue);
-      return { queue, scheduler: new BullRoutineScheduler(queue) };
+      return { queue, scheduler: new BullRoutineScheduler(isolatedProducer(queue)) };
     }
 
     const routine = (id: string, cron = '*/5 * * * *', timezone = NY) => ({ id, cron, timezone });

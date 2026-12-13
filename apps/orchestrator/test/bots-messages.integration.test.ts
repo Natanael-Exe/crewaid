@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { SANDBOX_PROVIDER } from '../src/sandbox/sandbox.provider.js';
 import { FakeProvider } from './sandbox-fakes.js';
 import { randomUUID } from 'node:crypto';
@@ -36,7 +37,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     beforeAll(async () => {
       const { Test } = await import('@nestjs/testing');
       const moduleRef = await Test.createTestingModule({
-        imports: [(await import('../src/bots/bots.module.js')).BotsModule],
+        imports: [
+          QueueCoreModule.forPolicy(),
+          (await import('../src/bots/bots.module.js')).BotsModule,
+        ],
       })
         .overrideProvider(SANDBOX_PROVIDER)
         .useValue(new FakeProvider())

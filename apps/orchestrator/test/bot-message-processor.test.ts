@@ -1,3 +1,4 @@
+import { isolatedProducer } from './isolated-producer.js';
 import { describe, expect, it } from 'vitest';
 
 import { BotMessageProcessor } from '../src/interbot/bot-message.processor.js';
@@ -82,11 +83,13 @@ describe('the delivery queue retries the machinery, not the refusals', () => {
     // unbounded queue would make every real failure a message that lands
     // twice. The bound is the whole design.
     const options: Array<Record<string, unknown>> = [];
-    const queue = new BullBotMessageQueue({
-      add: async (_name: string, _data: unknown, opts: Record<string, unknown>) => {
-        options.push(opts);
-      },
-    } as never);
+    const queue = new BullBotMessageQueue(
+      isolatedProducer({
+        add: async (_name: string, _data: unknown, opts: Record<string, unknown>) => {
+          options.push(opts);
+        },
+      } as never),
+    );
 
     await queue.enqueue(JOB_DATA);
 

@@ -1,3 +1,4 @@
+import { isolatedProducer } from './isolated-producer.js';
 import 'reflect-metadata';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Queue, Worker, type Job } from 'bullmq';
@@ -76,125 +77,18 @@ describe('SKILL_COMPILE_WORKER — whether this process consumes', () => {
   });
 });
 
-describe('SkillsModule — what the flags actually wire', () => {
-  /**
-   * Re-import the module under a given environment.
-   *
-   * The conditions are read at module DEFINITION, because they select which
-   * providers exist rather than how one behaves — so this is the only way to
-   * see them decide anything. Class identities differ across a module reset,
-   * hence the comparison by name.
-   */
-  async function providersOf(env: Record<string, string | undefined>): Promise<string[]> {
-    const saved = { ...process.env };
-    for (const [key, value] of Object.entries(env)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    vi.resetModules();
-    try {
-      const loaded = (await import('../src/skills/skills.module.js')) as Record<string, unknown>;
-      const module = loaded['SkillsModule'] as object;
-      const providers = (Reflect.getMetadata('providers', module) ?? []) as unknown[];
-      return providers.map((provider) =>
-        typeof provider === 'function'
-          ? provider.name
-          : String((provider as { provide: string }).provide),
-      );
-    } finally {
-      process.env = saved;
-      vi.resetModules();
-    }
-  }
-
-  /**
-   * The modules `SkillsModule` imports under a given environment, by name.
-   *
-   * A `BullModule.registerQueue(...)` entry arrives as `{module: BullModule,
-   * …}` — a dynamic module wrapper rather than the class — so this unwraps it
-   * the same way `providersOf` reads named token providers, or the queue
-   * branch would be invisible to a name list.
-   */
-  async function importsOf(env: Record<string, string | undefined>): Promise<string[]> {
-    const saved = { ...process.env };
-    for (const [key, value] of Object.entries(env)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    vi.resetModules();
-    try {
-      const loaded = (await import('../src/skills/skills.module.js')) as Record<string, unknown>;
-      const imports = (Reflect.getMetadata('imports', loaded['SkillsModule'] as object) ??
-        []) as unknown[];
-      return imports.map((entry) => {
-        const target = typeof entry === 'function' ? entry : (entry as { module: unknown }).module;
-        return (target as { name?: string }).name ?? String(target);
-      });
-    } finally {
-      process.env = saved;
-      vi.resetModules();
-    }
-  }
-
-  it('runs a worker when there is a queue and nothing says otherwise', async () => {
-    const names = await providersOf({
-      REDIS_URL: 'redis://localhost:6379',
-      SKILL_COMPILE_WORKER: undefined,
-    });
-
-    expect(names).toContain('SkillCompileProcessor');
-    expect(names).toContain('BullSkillCompileQueue');
-  });
-
-  it('registers no processor when the worker is turned off', async () => {
-    const names = await providersOf({
-      REDIS_URL: 'redis://localhost:6379',
-      SKILL_COMPILE_WORKER: 'false',
-    });
-
-    // This is the guard that keeps thirteen application-booting suites from
-    // consuming each other's compile jobs off one shared Redis. Reading the
-    // flag correctly is not the same as acting on it.
-    expect(names).not.toContain('SkillCompileProcessor');
-    expect(names).toContain('BullSkillCompileQueue');
-  });
-
-  it('registers neither when there is no queue to work against', async () => {
-    const names = await providersOf({ REDIS_URL: undefined, SKILL_COMPILE_WORKER: 'true' });
-
-    // A worker without a queue would open a Redis connection that retries
-    // forever in a deployment that never asked for one.
-    expect(names).not.toContain('SkillCompileProcessor');
-    expect(names).not.toContain('BullSkillCompileQueue');
-    expect(names).toContain('SKILL_COMPILE_QUEUE');
-  });
-
-  it('imports BullModule only when there is a queue', async () => {
-    const withoutQueue = await importsOf({ REDIS_URL: undefined });
-    const withQueue = await importsOf({ REDIS_URL: 'redis://localhost:6379' });
-
-    // SandboxModule rode in with M3-BE-09: the run path reaches the bot's
-    // computer through the one entry point §16 gives every caller, so it is
-    // part of the module whether or not a queue exists. AttachmentsModule
-    // rode in with M5-BE-06's `attach_file`, and is listed explicitly even
-    // though it is @Global — a global provider only exists once its module is
-    // LOADED, so a suite importing SkillsModule alone would fail to resolve
-    // it at boot.
-    // ModelsModule rode in with V1-06: the compiler resolves its model per
-    // recording OWNER now (D-086), so it needs the service rather than the
-    // module-level `resolveModel` it used to call from anywhere.
-    expect(withoutQueue).toEqual([
-      'ToolPolicyModule',
-      'SeatControlModule',
-      'PrismaModule',
-      'BotsModule',
-      'SandboxModule',
-      'ModelsModule',
-      'AttachmentsModule',
-    ]);
-    expect(withQueue).toContain('BullModule');
-    expect(withoutQueue).not.toContain('BullModule');
-  });
+it('keeps the static SkillsModule independent of Redis and worker flags', async () => {
+  const { SkillsModule } = await import('../src/skills/skills.module.js');
+  const imports = Reflect.getMetadata('imports', SkillsModule) as Array<{ name: string }>;
+  expect(imports.map((entry) => entry.name)).toEqual([
+    'ToolPolicyModule',
+    'SeatControlModule',
+    'PrismaModule',
+    'BotsModule',
+    'SandboxModule',
+    'ModelsModule',
+    'AttachmentsModule',
+  ]);
 });
 
 describe('the connection BullMQ is given', () => {
@@ -298,7 +192,7 @@ describe.skipIf(REDIS_URL === undefined || REDIS_URL === '')(
     } {
       const queue = new Queue(name, { connection: redisConnection(REDIS_URL!) });
       opened.push(queue);
-      return { queue, port: new BullSkillCompileQueue(queue) };
+      return { queue, port: new BullSkillCompileQueue(isolatedProducer(queue)) };
     }
 
     /** A queue name no other case — and no real orchestrator — is working. */

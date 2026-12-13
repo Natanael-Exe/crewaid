@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { SeatControlService } from '../src/screen/seat-control.service.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -177,7 +178,10 @@ describe.skipIf(SKIP)(
       const moduleRef = await Test.createTestingModule({
         // The real module graph with the REAL providers, ScreenModule included:
         // the §4.3 input entry is the path this suite drives.
-        imports: [(await import('../src/screen/screen.module.js')).ScreenModule],
+        imports: [
+          QueueCoreModule.forPolicy(),
+          (await import('../src/screen/screen.module.js')).ScreenModule,
+        ],
       })
         .overrideProvider(SKILL_COMPILE_QUEUE)
         .useValue({ enqueue: () => Promise.resolve() })

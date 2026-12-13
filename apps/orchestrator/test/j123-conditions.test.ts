@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -88,6 +89,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const { AuthGuard } = await import('../src/auth/auth.guard.js');
       const moduleRef = await Test.createTestingModule({
         imports: [
+          QueueCoreModule.forPolicy(),
           (await import('../src/bots/bots.module.js')).BotsModule,
           (await import('../src/attachments/attachments.module.js')).AttachmentsModule,
         ],

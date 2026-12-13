@@ -1,3 +1,7 @@
+import {
+  QueueNotReadyError,
+  QueueOutcomeUnknownError,
+} from '../src/common/producer-queues.service.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockLanguageModelV4 } from './model-resolution-fake.js';
 import type { MockLanguageModelV4 as LanguageModel } from './model-resolution-fake.js';
@@ -313,4 +317,39 @@ describe('SkillReviseService — what a revision may become', () => {
     });
     expect(created).toHaveLength(0);
   });
+});
+
+it('keeps a revision pending when its queue acknowledgement is lost', async () => {
+  const revision = { id: 'revision', status: 'PENDING' };
+  const updateMany = vi.fn();
+  const prisma = {
+    skill: { findFirst: () => Promise.resolve(storedSkill()) },
+    skillRevision: { create: () => Promise.resolve(revision), updateMany },
+  } as unknown as PrismaService;
+  const enqueue = vi.fn().mockRejectedValue(new QueueOutcomeUnknownError('skill.revise'));
+  const service = new SkillReviseService(prisma, models(), { enqueue });
+  expect(await service.request('user', 'skill-1', 'use Firefox')).toEqual(revision);
+  expect(enqueue).toHaveBeenCalledWith(revision.id);
+  expect(updateMany).not.toHaveBeenCalled();
+});
+
+it('fails a revision on a pre-send QueueNotReadyError', async () => {
+  const revision = { id: 'revision-not-ready', status: 'PENDING' };
+  const failed = { ...revision, status: 'FAILED', error: 'the revision could not be queued: Queue skill.revise is not ready. No operation was sent.' };
+  const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+  const prisma = {
+    skill: { findFirst: () => Promise.resolve(storedSkill()) },
+    skillRevision: {
+      create: () => Promise.resolve(revision),
+      updateMany,
+      findFirstOrThrow: () => Promise.resolve(failed),
+    },
+  } as unknown as PrismaService;
+  const enqueue = vi.fn().mockRejectedValue(new QueueNotReadyError('skill.revise'));
+  const service = new SkillReviseService(prisma, models(), { enqueue });
+  expect(await service.request('user', 'skill-1', 'use Firefox')).toEqual(failed);
+  expect(enqueue).toHaveBeenCalledWith(revision.id);
+  expect(updateMany).toHaveBeenCalledWith(
+    expect.objectContaining({ where: { id: revision.id, status: 'PENDING' } }),
+  );
 });

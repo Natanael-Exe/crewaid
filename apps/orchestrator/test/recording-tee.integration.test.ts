@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { privateComputerBot } from './computer-fixtures.js';
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
@@ -132,7 +133,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const moduleRef = await Test.createTestingModule({
         // ScreenModule pulls in RecordingsModule, which is the wiring under
         // test: the tee has to be reachable from the input path.
-        imports: [(await import('../src/screen/screen.module.js')).ScreenModule],
+        imports: [
+          QueueCoreModule.forPolicy(),
+          (await import('../src/screen/screen.module.js')).ScreenModule,
+        ],
       })
         .overrideProvider(SANDBOX_PROVIDER)
         .useValue(new FakeProvider())

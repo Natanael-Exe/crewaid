@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -217,7 +218,10 @@ describe.skipIf(SKIP)('M4-BE-02 capture script (real Docker, real Chrome)', () =
     const moduleRef = await Test.createTestingModule({
       // The real module graph with the REAL providers: the whole point is
       // that nothing between the lifecycle and Chrome is substituted.
-      imports: [(await import('../src/recordings/recordings.module.js')).RecordingsModule],
+      imports: [
+        QueueCoreModule.forPolicy(),
+        (await import('../src/recordings/recordings.module.js')).RecordingsModule,
+      ],
     }).compile();
     app = moduleRef.createNestApplication();
     await app.init();

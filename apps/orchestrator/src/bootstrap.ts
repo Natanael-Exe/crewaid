@@ -8,7 +8,8 @@ import { RecordingsService } from './recordings/recordings.service.js';
 import { SkillRunService } from './skills/skill-run.service.js';
 import { ChatSendService } from './chat/chat-send.service.js';
 import { MachineProcessService } from './sandbox/machine-process.service.js';
-import { describeQueueConfig } from './skills/skill-compile.queue.js';
+import { PROCESS_POLICY } from './common/queue-core.module.js';
+import type { ProcessPolicy } from './common/process-policy.js';
 import { configureApp } from './configure-app.js';
 import type { Environment } from './config/environment.js';
 import { StructuredLogger } from './logging/structured-logger.js';
@@ -83,19 +84,12 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
       );
     });
 
-  // The `skill.compile` queue and worker are wired by `SkillsModule`, and
-  // BullModule closes both through `enableShutdownHooks` above. Said once here
-  // rather than discovered per recording: everything else in the orchestrator
-  // works without Redis, and an operator should learn that this feature does
-  // not before they teach a task rather than from a failed recording.
   const bootLogger = new Logger('Bootstrap');
-  const compiles = describeQueueConfig();
-  if (compiles.redisUrl === null) {
+  const policy = app.get<ProcessPolicy>(PROCESS_POLICY);
+  if (policy.redisUrl === null) {
     bootLogger.warn('REDIS_URL is not set: recordings will not compile into skills');
-  } else if (!compiles.workerEnabled) {
-    bootLogger.warn(
-      'SKILL_COMPILE_WORKER is false: this process queues compiles but runs none of them',
-    );
+  } else if (!policy.consumerGroups.has('skills')) {
+    bootLogger.warn('This process queues skill compiles and revisions but runs none of them');
   }
 
   // A `COMPILING` row left by a previous process has no job behind it until

@@ -1,7 +1,7 @@
 import { Logger, Module } from '@nestjs/common';
-import { BullModule } from '@nestjs/bullmq';
+import { PROCESS_POLICY } from '../common/queue-core.module.js';
+import type { ProcessPolicy } from '../common/process-policy.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
-import { redisConnection } from '../common/queue-config.js';
 import { TurnEventsModule } from '../agent/turn-events.module.js';
 import { AttachmentsController } from './attachments.controller.js';
 import { AttachmentsService } from './attachments.service.js';
@@ -11,22 +11,7 @@ import { AttachmentReaperService } from './reaper.service.js';
 import { ARTIFACT_STORE } from './artifact-store.js';
 import { createArtifactStore, readArtifactStorage } from './artifact-store.config.js';
 import { readEdition } from '../common/edition.config.js';
-import { ArtifactReapProcessor } from './artifact-reap.processor.js';
-import {
-  ARTIFACT_REAP_INTERVAL,
-  ARTIFACT_REAP_JOB,
-  ARTIFACT_REAP_ON_QUEUE,
-  ArtifactReapScheduler,
-  describeReapScheduling,
-} from './artifact-reap.queue.js';
-
-/**
- * Read once, at definition, because it selects which providers EXIST: with
- * Redis the reap pass is a BullMQ job, without it the reaper keeps
- * its own timer. A zero interval registers no worker in either case.
- */
-const reap = describeReapScheduling();
-const reapOnQueue = reap.redisUrl !== null;
+import { ARTIFACT_REAP_ON_QUEUE } from './artifact-reap.queue.js';
 
 /**
  * Where artifact bytes live, decided once at boot. A production cloud
@@ -49,10 +34,6 @@ function artifactStoreFactory() {
  * D-019 upload/download, D-031 retention and capacity, and the D-220 store
  * every artifact reader and writer goes through.
  *
- * The `forRoot` repeated here is deliberate for the reason `InterbotModule`
- * gives: this module must boot on its own, not only when another feature
- * that happens to open the shared connection is loaded.
- *
  * Not global: every module that injects the store or one of these services
  * imports this module, so the dependency is written where it is taken and a
  * module boots in a test without relying on this one being loaded elsewhere.
@@ -66,12 +47,6 @@ function artifactStoreFactory() {
     // that owns it — importing it here is the same dependency the turn service
     // declares, not a new one.
     TurnEventsModule,
-    ...(reap.redisUrl === null
-      ? []
-      : [
-          BullModule.forRoot({ connection: redisConnection(reap.redisUrl) }),
-          BullModule.registerQueue({ name: ARTIFACT_REAP_JOB }),
-        ]),
   ],
   controllers: [AttachmentsController],
   providers: [
@@ -80,10 +55,11 @@ function artifactStoreFactory() {
     AttachmentReaperService,
     AgentAttachmentService,
     WorkspaceFileCaptureService,
-    { provide: ARTIFACT_REAP_ON_QUEUE, useValue: reapOnQueue },
-    { provide: ARTIFACT_REAP_INTERVAL, useValue: reap.intervalMs },
-    ...(reapOnQueue ? [ArtifactReapScheduler] : []),
-    ...(reapOnQueue && reap.intervalMs > 0 ? [ArtifactReapProcessor] : []),
+    {
+      provide: ARTIFACT_REAP_ON_QUEUE,
+      inject: [PROCESS_POLICY],
+      useFactory: (policy: ProcessPolicy) => policy.redisUrl !== null,
+    },
   ],
   exports: [
     ARTIFACT_STORE,

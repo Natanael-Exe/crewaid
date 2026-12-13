@@ -1,3 +1,4 @@
+import { isolatedProducer } from './isolated-producer.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Queue, Worker, type Job } from 'bullmq';
@@ -48,7 +49,7 @@ class SeriesClock {
     vi.useFakeTimers({ toFake: ['Date'], now: start });
     this.connection = redisConnection(redisUrl);
     this.queue = new Queue(this.name, { connection: this.connection });
-    this.scheduler = new BullTaskSeriesScheduler(this.queue);
+    this.scheduler = new BullTaskSeriesScheduler(isolatedProducer(this.queue));
     this.redis = new Redis(redisUrl);
   }
 
@@ -69,7 +70,7 @@ class SeriesClock {
     await this.queue.close();
     await whileDown();
     this.queue = new Queue(this.name, { connection: this.connection });
-    this.scheduler = new BullTaskSeriesScheduler(this.queue);
+    this.scheduler = new BullTaskSeriesScheduler(isolatedProducer(this.queue));
   }
 
   async advanceTo(at: number): Promise<void> {

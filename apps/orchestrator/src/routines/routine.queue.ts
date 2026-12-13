@@ -1,7 +1,5 @@
 import type { RoutineRunSource } from '@prisma/client';
-import { Injectable } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
+import type { ProducerQueues } from '../common/producer-queues.service.js';
 
 import { queueRedisUrl, readWorkerEnabled } from '../common/queue-config.js';
 import { parseRoutineSchedule, routineEndDate } from './routine-schedule.js';
@@ -147,12 +145,8 @@ export const UNCONFIGURED_SCHEDULER: RoutineScheduler = {
   cancelFollowup: () => Promise.resolve(),
 };
 
-/** The real scheduler, over the `Queue` `BullModule.registerQueue` provides. */
-@Injectable()
 export class BullRoutineScheduler implements RoutineScheduler {
-  // `InjectQueue` resolves by an explicit token, which is what makes it work
-  // under vitest/esbuild — no design:paramtypes is emitted there.
-  constructor(@InjectQueue(ROUTINE_JOB) private readonly queue: Queue<RoutineQueueJobData>) {}
+  constructor(private readonly queues: ProducerQueues) {}
 
   schedule = async (routine: SchedulableRoutine): Promise<void> => {
     const { pattern, tz } = parseRoutineSchedule(routine.cron, routine.timezone);
@@ -161,53 +155,63 @@ export class BullRoutineScheduler implements RoutineScheduler {
       await this.unschedule(routine.id);
       return;
     }
-    await this.queue.upsertJobScheduler(
-      routine.id,
-      { pattern, tz, ...(endDate !== null && { endDate }) },
-      {
-        name: ROUTINE_JOB,
-        data: { routineId: routine.id, source: 'SCHEDULED' },
-        // History is kept in Postgres. Redis does not keep completed jobs.
-        opts: { removeOnComplete: true, removeOnFail: true },
-      },
+    await this.queues.withReadyQueue(ROUTINE_JOB, (queue) =>
+      queue.upsertJobScheduler(
+        routine.id,
+        { pattern, tz, ...(endDate !== null && { endDate }) },
+        {
+          name: ROUTINE_JOB,
+          data: { routineId: routine.id, source: 'SCHEDULED' },
+          // History is kept in Postgres. Redis does not keep completed jobs.
+          opts: { removeOnComplete: true, removeOnFail: true },
+        },
+      ),
     );
   };
 
   unschedule = async (routineId: string): Promise<void> => {
-    await this.queue.removeJobScheduler(routineId);
+    await this.queues.withReadyQueue(ROUTINE_JOB, (queue) => queue.removeJobScheduler(routineId));
   };
 
   runNow = async (routineId: string): Promise<void> => {
     // No `jobId`: two presses of run-now are two requests, and deduping them
     // here would hide the second rather than let overlap suppression decide
     // about it with a log line. Kept out of Redis once finished, as above.
-    await this.queue.add(
-      ROUTINE_JOB,
-      { routineId, source: 'MANUAL' },
-      { removeOnComplete: true, removeOnFail: true },
+    await this.queues.withReadyQueue(ROUTINE_JOB, (queue) =>
+      queue.add(
+        ROUTINE_JOB,
+        { routineId, source: 'MANUAL' },
+        { removeOnComplete: true, removeOnFail: true },
+      ),
     );
   };
 
   scheduleFollowup = async (followupId: string, delayMs: number): Promise<void> => {
-    await this.queue.add(
-      FOLLOWUP_JOB,
-      { followupId },
-      {
-        jobId: `followup_${followupId}`,
-        delay: Math.max(0, Math.round(delayMs)),
-        removeOnComplete: true,
-        removeOnFail: true,
-      },
+    await this.queues.withReadyQueue(ROUTINE_JOB, (queue) =>
+      queue.add(
+        FOLLOWUP_JOB,
+        { followupId },
+        {
+          jobId: `followup_${followupId}`,
+          delay: Math.max(0, Math.round(delayMs)),
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
+      ),
     );
   };
 
   cancelFollowup = async (followupId: string): Promise<void> => {
-    const job = await this.queue.getJob(`followup_${followupId}`);
-    if (job !== undefined) await job.remove();
+    await this.queues.withReadyQueue(ROUTINE_JOB, async (queue) => {
+      const job = await queue.getJob(`followup_${followupId}`);
+      if (job !== undefined) await job.remove();
+    });
   };
 
   scheduled = async (): Promise<ScheduledRoutine[]> => {
-    const schedulers = await this.queue.getJobSchedulers();
+    const schedulers = await this.queues.withReadyQueue(ROUTINE_JOB, (queue) =>
+      queue.getJobSchedulers(),
+    );
     return schedulers.map((scheduler) => ({
       routineId: scheduler.key,
       pattern: scheduler.pattern ?? null,

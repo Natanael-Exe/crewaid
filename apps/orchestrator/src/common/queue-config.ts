@@ -17,8 +17,16 @@ export function producerRedisConnection(redisUrl: string): {
   url: string;
   maxRetriesPerRequest: 1;
   enableOfflineQueue: false;
+  autoResendUnfulfilledCommands: false;
 } {
-  return { url: redisUrl, maxRetriesPerRequest: 1, enableOfflineQueue: false };
+  return {
+    url: redisUrl,
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
+    // Offline buffering and replay of already-written commands are independent
+    // options. Replaying a lost acknowledgement can duplicate an interbot send.
+    autoResendUnfulfilledCommands: false,
+  };
 }
 
 export function workerRedisConnection(redisUrl: string): {

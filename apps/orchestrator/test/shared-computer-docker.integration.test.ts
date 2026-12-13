@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -23,7 +24,7 @@ describe.skipIf(!process.env['DATABASE_URL'] || !process.env['CREWAID_DOCKER_TES
     beforeAll(async () => {
       const { Test } = await import('@nestjs/testing');
       const module = await Test.createTestingModule({
-        imports: [SandboxModule, BotsModule],
+        imports: [QueueCoreModule.forPolicy(), SandboxModule, BotsModule],
       }).compile();
       app = module.createNestApplication();
       await app.init();

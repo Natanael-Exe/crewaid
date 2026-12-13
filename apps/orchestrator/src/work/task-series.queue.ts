@@ -1,6 +1,4 @@
-import { Injectable } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
+import type { ProducerQueues } from '../common/producer-queues.service.js';
 
 import { parseRoutineSchedule, routineEndDate } from '../routines/routine-schedule.js';
 import {
@@ -48,9 +46,8 @@ export const UNCONFIGURED_SERIES_SCHEDULER: TaskSeriesScheduler = {
   runNow: () => Promise.reject(new RoutineQueueUnavailableError()),
 };
 
-@Injectable()
 export class BullTaskSeriesScheduler implements TaskSeriesScheduler {
-  constructor(@InjectQueue(TASK_SERIES_JOB) private readonly queue: Queue<TaskSeriesJobData>) {}
+  constructor(private readonly queues: ProducerQueues) {}
 
   schedule = async (series: SchedulableRoutine): Promise<void> => {
     const { pattern, tz } = parseRoutineSchedule(series.cron, series.timezone);
@@ -59,31 +56,37 @@ export class BullTaskSeriesScheduler implements TaskSeriesScheduler {
       await this.unschedule(series.id);
       return;
     }
-    await this.queue.upsertJobScheduler(
-      series.id,
-      { pattern, tz, ...(endDate !== null && { endDate }) },
-      {
-        name: TASK_SERIES_JOB,
-        data: { seriesId: series.id },
-        // Retries of one firing carry the same scheduled instant, and
-        // @@unique([seriesId, occursAt]) absorbs them — so a transient
-        // database error is worth a retry rather than a missed occurrence.
-        opts: {
-          removeOnComplete: true,
-          removeOnFail: true,
-          attempts: 3,
-          backoff: { type: 'exponential', delay: 1000 },
+    await this.queues.withReadyQueue(TASK_SERIES_JOB, (queue) =>
+      queue.upsertJobScheduler(
+        series.id,
+        { pattern, tz, ...(endDate !== null && { endDate }) },
+        {
+          name: TASK_SERIES_JOB,
+          data: { seriesId: series.id },
+          // Retries of one firing carry the same scheduled instant, and
+          // @@unique([seriesId, occursAt]) absorbs them — so a transient
+          // database error is worth a retry rather than a missed occurrence.
+          opts: {
+            removeOnComplete: true,
+            removeOnFail: true,
+            attempts: 3,
+            backoff: { type: 'exponential', delay: 1000 },
+          },
         },
-      },
+      ),
     );
   };
 
   unschedule = async (seriesId: string): Promise<void> => {
-    await this.queue.removeJobScheduler(seriesId);
+    await this.queues.withReadyQueue(TASK_SERIES_JOB, (queue) =>
+      queue.removeJobScheduler(seriesId),
+    );
   };
 
   scheduled = async (): Promise<ScheduledRoutine[]> => {
-    const schedulers = await this.queue.getJobSchedulers();
+    const schedulers = await this.queues.withReadyQueue(TASK_SERIES_JOB, (queue) =>
+      queue.getJobSchedulers(),
+    );
     return schedulers.map((scheduler) => ({
       routineId: scheduler.key,
       pattern: scheduler.pattern ?? null,
@@ -93,10 +96,8 @@ export class BullTaskSeriesScheduler implements TaskSeriesScheduler {
   };
 
   runNow = async (seriesId: string): Promise<void> => {
-    await this.queue.add(
-      TASK_SERIES_JOB,
-      { seriesId },
-      { removeOnComplete: true, removeOnFail: true },
+    await this.queues.withReadyQueue(TASK_SERIES_JOB, (queue) =>
+      queue.add(TASK_SERIES_JOB, { seriesId }, { removeOnComplete: true, removeOnFail: true }),
     );
   };
 }

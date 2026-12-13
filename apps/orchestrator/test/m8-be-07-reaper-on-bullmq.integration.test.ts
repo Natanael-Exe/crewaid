@@ -1,3 +1,4 @@
+import { isolatedProducer } from './isolated-producer.js';
 import { randomUUID } from 'node:crypto';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -143,7 +144,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('the reaper on BullMQ (real db, rea
 
   it('writes one scheduler with the configured interval, and one pending pass', async () => {
     const queue = isolatedQueue();
-    const scheduler = new ArtifactReapScheduler(queue, 3_600_000);
+    const scheduler = new ArtifactReapScheduler(isolatedProducer(queue), 3_600_000);
 
     await scheduler.apply();
     await scheduler.apply(); // every process does this at boot
@@ -158,10 +159,10 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('the reaper on BullMQ (real db, rea
 
   it('removes the scheduler when the interval is 0, so reaping actually stops', async () => {
     const queue = isolatedQueue();
-    await new ArtifactReapScheduler(queue, 3_600_000).apply();
+    await new ArtifactReapScheduler(isolatedProducer(queue), 3_600_000).apply();
     expect(await queue.getJobScheduler(ARTIFACT_REAP_SCHEDULER_ID)).toBeDefined();
 
-    await new ArtifactReapScheduler(queue, 0).apply();
+    await new ArtifactReapScheduler(isolatedProducer(queue), 0).apply();
 
     expect(await queue.getJobScheduler(ARTIFACT_REAP_SCHEDULER_ID)).toBeUndefined();
     expect(await pending(queue)).toBe(0);
@@ -169,7 +170,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('the reaper on BullMQ (real db, rea
 
   it('a scheduled pass, run by the worker, keeps D-031: expired goes, young and claimed stay', async () => {
     const queue = isolatedQueue();
-    await new ArtifactReapScheduler(queue, 3_600_000).apply();
+    await new ArtifactReapScheduler(isolatedProducer(queue), 3_600_000).apply();
     const expired = await seed(25);
     const young = await seed(1);
     const claimed = await seed(25, true);

@@ -1,3 +1,4 @@
+import { isolatedProducer } from './isolated-producer.js';
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { Queue, Worker, type Job } from 'bullmq';
@@ -39,7 +40,7 @@ export class SchedulerHarness {
     vi.useFakeTimers({ toFake: ['Date'], now: start });
     this.connection = redisConnection(redisUrl);
     this.queue = new Queue<RoutineJobData>(this.name, { connection: this.connection });
-    this.scheduler = new BullRoutineScheduler(this.queue);
+    this.scheduler = new BullRoutineScheduler(isolatedProducer(this.queue));
     this.redis = new Redis(redisUrl);
   }
 
@@ -70,7 +71,7 @@ export class SchedulerHarness {
     await this.queue.close();
     await whileDown();
     this.queue = new Queue<RoutineJobData>(this.name, { connection: this.connection });
-    this.scheduler = new BullRoutineScheduler(this.queue);
+    this.scheduler = new BullRoutineScheduler(isolatedProducer(this.queue));
   }
 
   /** The schedule slot each processed firing was for, from its job id. */

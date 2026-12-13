@@ -26,6 +26,9 @@ import { KeyringConfigFilter } from './credentials/keyring-config.filter.js';
 import { createValidationPipe } from './common/schema-validation.js';
 import { rateLimitOptions } from './rate-limit/rate-limit.config.js';
 import { environmentSchema } from './config/environment.js';
+import { resolveProcessPolicy } from './common/process-policy.js';
+import { QueueCoreModule } from './common/queue-core.module.js';
+import { QueueConsumersModule } from './common/queue-consumers.module.js';
 import { NoStoreMiddleware } from './common/no-store.middleware.js';
 import { HttpHardeningMiddleware } from './common/http-hardening.middleware.js';
 import { RequestLoggingMiddleware } from './logging/request-logging.middleware.js';
@@ -59,6 +62,8 @@ if (!AUTH_BASE_PATH.startsWith(`${API_PREFIX}/`)) {
       'for the Better Auth middleware to mount under the global prefix.',
   );
 }
+
+const policy = resolveProcessPolicy();
 
 /**
  * Root module. AuthGuard registers as a global APP_GUARD so every
@@ -95,6 +100,8 @@ if (!AUTH_BASE_PATH.startsWith(`${API_PREFIX}/`)) {
       ignoreEnvFile: true,
       validationSchema: environmentSchema,
     }),
+    QueueCoreModule.forPolicy(policy),
+    QueueConsumersModule.forPolicy(policy),
     // Per-user request budgets. Options are built when the app is created,
     // not on import, so a suite can set RATE_LIMIT_PER_MINUTE before it boots.
     ThrottlerModule.forRootAsync({ useFactory: () => rateLimitOptions() }),
