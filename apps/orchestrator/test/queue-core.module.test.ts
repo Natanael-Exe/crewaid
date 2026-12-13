@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { connect, createServer, type Socket } from 'node:net';
 import { BullRegistrar, getQueueToken, getSharedConfigToken } from '@nestjs/bullmq';
+import { Logger } from '@nestjs/common';
 import { ModulesContainer } from '@nestjs/core';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { Queue, Worker } from 'bullmq';
@@ -610,9 +611,218 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
     const closed = new Promise<void>((resolve) => warm.once('ioredis:close', resolve));
     proxy.reconnect();
     await closed;
-    expect(await sent).toBeInstanceOf(QueueOutcomeUnknownError);
+    const outcome = await sent;
+    expect(outcome).toBeInstanceOf(QueueOutcomeUnknownError);
+    expect((outcome as QueueOutcomeUnknownError).cause).toBeInstanceOf(Error);
     await proxy.readyQueue();
     await port.enqueue(message);
     expect(await proxy.observer.getWaitingCount()).toBe(2);
   }, 12_000);
+
+  it('preserves Redis ReplyError and client-side validation errors so callers fail rows instead of stranding them', async () => {
+    const bullPrefix = randomUUID();
+    const service = new ProducerQueuesService(
+      resolveProcessPolicy({ REDIS_URL, CREWAID_BULL_PREFIX: bullPrefix }),
+    );
+    cleanups.push(() => service.onApplicationShutdown());
+
+    // 1. Genuine Redis ReplyError (WRONGTYPE on the queue wait list key).
+    const compileQueue = await service.withReadyQueue(SKILL_COMPILE_JOB, (q) => Promise.resolve(q));
+    cleanups.push(() => compileQueue.obliterate({ force: true }));
+    const client = await compileQueue.getBackend().client;
+    await client.set(compileQueue.toKey('wait'), 'corrupted-not-a-list');
+    cleanups.push(() => client.del(compileQueue.toKey('wait')));
+
+    const recordingRow: {
+      id: string;
+      botId: string;
+      state: 'RECORDING' | 'COMPILING' | 'FAILED';
+      intent: string | null;
+      cdpAvailable: boolean;
+      warning: null;
+      error: string | null;
+      startedAt: Date;
+      endedAt: Date | null;
+    } = {
+      id: 'rec-reply-err',
+      botId: 'bot-1',
+      state: 'RECORDING',
+      intent: 'test',
+      cdpAvailable: true,
+      warning: null,
+      error: null,
+      startedAt: new Date(),
+      endedAt: null,
+    };
+    const recordingPrisma = {
+      recording: {
+        findFirst: () => Promise.resolve(recordingRow),
+        update: ({ data }: { data: Partial<typeof recordingRow> }) => {
+          Object.assign(recordingRow, data);
+          return Promise.resolve({ ...recordingRow });
+        },
+      },
+      recordingEvent: { groupBy: () => Promise.resolve([]) },
+      skill: { findFirst: () => Promise.resolve(null) },
+    } as unknown as PrismaService;
+    const recordings = new RecordingsService(
+      recordingPrisma,
+      {
+        onLimitReached: () => undefined,
+        end: () => Promise.resolve({ flushedEvents: 1, lostEvents: 0 }),
+      } as never,
+      { onUnavailable: () => undefined, detach: () => Promise.resolve() } as never,
+      { disarm: () => Promise.resolve() } as never,
+      { correlate: () => Promise.resolve(0) } as never,
+      {} as never,
+      { emitRecordingState: vi.fn() } as never,
+      new BullSkillCompileQueue(service),
+    );
+
+    const compileError = await new BullSkillCompileQueue(service)
+      .enqueue('direct-reply-err')
+      .catch((error: unknown) => error);
+    expect(compileError).toBeInstanceOf(Error);
+    expect(compileError).not.toBeInstanceOf(QueueOutcomeUnknownError);
+    expect(compileError).not.toBeInstanceOf(QueueNotReadyError);
+    expect((compileError as Error).name).toBe('ReplyError');
+    expect((compileError as Error).message).toMatch(/WRONGTYPE/i);
+
+    const stopped = await recordings.stop('user-1', recordingRow.id);
+    expect(stopped.state).toBe('FAILED');
+    expect(stopped.error).toMatch(/WRONGTYPE/i);
+
+    // 2. Definite ReplyError on skill.revise settles the revision FAILED instead of PENDING.
+    const reviseQueue = await service.withReadyQueue(SKILL_REVISE_JOB, (q) => Promise.resolve(q));
+    cleanups.push(() => reviseQueue.obliterate({ force: true }));
+    const reviseClient = await reviseQueue.getBackend().client;
+    await reviseClient.set(reviseQueue.toKey('wait'), 'corrupted-not-a-list');
+    cleanups.push(() => reviseClient.del(reviseQueue.toKey('wait')));
+
+    const revisionRow: { id: string; status: 'PENDING' | 'FAILED'; error: string | null } = {
+      id: 'rev-reply-err',
+      status: 'PENDING',
+      error: null,
+    };
+    const revisePrisma = {
+      skill: { findFirst: () => Promise.resolve({ id: 'skill-1', botId: 'bot-1' }) },
+      skillRevision: {
+        create: () => Promise.resolve({ ...revisionRow }),
+        updateMany: ({ data }: { data: { status: 'FAILED'; error: string } }) => {
+          revisionRow.status = data.status;
+          revisionRow.error = data.error;
+          return Promise.resolve({ count: 1 });
+        },
+        findFirstOrThrow: () => Promise.resolve({ ...revisionRow }),
+      },
+    } as unknown as PrismaService;
+    const revisions = new SkillReviseService(
+      revisePrisma,
+      {} as never,
+      new BullSkillReviseQueue(service),
+    );
+    const requested = await revisions.request('user-1', 'skill-1', 'use Firefox');
+    expect(requested.status).toBe('FAILED');
+    expect(requested.error).toMatch(/WRONGTYPE/i);
+
+    // 3. Client-side validation errors (BullMQ invalid jobId, TypeError, RangeError) are preserved.
+    const invalidIdError = await service
+      .withReadyQueue(BOT_MESSAGE_JOB, (q) => q.add('bad', {}, { jobId: 'bad:id' }))
+      .catch((error: unknown) => error);
+    expect(invalidIdError).toBeInstanceOf(Error);
+    expect(invalidIdError).not.toBeInstanceOf(QueueOutcomeUnknownError);
+    expect((invalidIdError as Error).message).toMatch(/Custom Id cannot contain :/);
+
+    await expect(
+      service.withReadyQueue(BOT_MESSAGE_JOB, () => Promise.reject(new TypeError('bad input'))),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      service.withReadyQueue(BOT_MESSAGE_JOB, () => Promise.reject(new RangeError('out of bounds'))),
+    ).rejects.toThrow(RangeError);
+  });
+
+  it('maps pre-send ioredis enableOfflineQueue errors to QueueNotReadyError with cause', async () => {
+    const bullPrefix = randomUUID();
+    const service = new ProducerQueuesService(
+      resolveProcessPolicy({ REDIS_URL, CREWAID_BULL_PREFIX: bullPrefix }),
+    );
+    cleanups.push(() => service.onApplicationShutdown());
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    // Simulate the race window where the socket drops after the readiness check
+    // and before the command is written: ioredis rejects locally with enableOfflineQueue.
+    const error = await service
+      .withReadyQueue(BOT_MESSAGE_JOB, async (q) => {
+        const client = await q.getBackend().client;
+        client.disconnect(false);
+        return q.add('never-sent', {});
+      })
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(QueueNotReadyError);
+    expect(error).not.toBeInstanceOf(QueueOutcomeUnknownError);
+    expect((error as QueueNotReadyError).cause).toBeInstanceOf(Error);
+    expect(((error as QueueNotReadyError).cause as Error).message).toContain('enableOfflineQueue');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(BOT_MESSAGE_JOB));
+  });
+
+  it('logs credential-safe warnings on post-dispatch timeouts and preserves cause', async () => {
+    const proxy = await redisProxy();
+    const warm = await proxy.readyQueue();
+    await warm.getWaitingCount();
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    proxy.dropReplies();
+    const error = await proxy.service
+      .withReadyQueue(BOT_MESSAGE_JOB, (q) => q.add('timed-out', {}))
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(QueueOutcomeUnknownError);
+    expect((error as QueueOutcomeUnknownError).cause).toBeInstanceOf(Error);
+    expect(((error as QueueOutcomeUnknownError).cause as Error).name).toBe('QueueDeadlineError');
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(new RegExp(`${BOT_MESSAGE_JOB}.*QueueDeadlineError`)),
+    );
+    for (const [message] of warn.mock.calls) {
+      expect(String(message)).not.toContain('redis://');
+    }
+  });
+
+  it('rejects post-shutdown calls without leaking new sockets and closes sibling queues when one close fails', async () => {
+    const bullPrefix = randomUUID();
+    const service = new ProducerQueuesService(
+      resolveProcessPolicy({ REDIS_URL, CREWAID_BULL_PREFIX: bullPrefix }),
+    );
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const first = await service.withReadyQueue(SKILL_COMPILE_JOB, (q) => Promise.resolve(q));
+    const second = await service.withReadyQueue(SKILL_REVISE_JOB, (q) => Promise.resolve(q));
+    const firstBackend = first.getBackend();
+    const realFirstClose = firstBackend.close.bind(firstBackend);
+    let failOnce = true;
+    vi.spyOn(firstBackend, 'close').mockImplementation((force?: boolean) => {
+      if (failOnce) {
+        failOnce = false;
+        return Promise.reject(new Error('non-connection close failure'));
+      }
+      return realFirstClose(force);
+    });
+    cleanups.push(() => realFirstClose(true));
+
+    // Promise.allSettled must still close the sibling queue even when the first rejects.
+    await expect(service.onApplicationShutdown()).resolves.toBeUndefined();
+    expect((await second.getBackend().client).status).toBe('end');
+    expect(second.closing).toBeDefined();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(new RegExp(`${SKILL_COMPILE_JOB}.*Error`)),
+    );
+
+    // Calling withReadyQueue after shutdown must reject without opening a new Queue socket.
+    const operation = vi.fn((q: Queue) => q.add('post-shutdown', {}));
+    await expect(service.withReadyQueue(BOT_MESSAGE_JOB, operation)).rejects.toBeInstanceOf(
+      QueueNotReadyError,
+    );
+    expect(operation).not.toHaveBeenCalled();
+    expect((service as unknown as { queues: Map<string, Queue> }).queues.size).toBe(0);
+  });
 });
