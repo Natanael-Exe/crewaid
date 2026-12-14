@@ -42,6 +42,52 @@ describe('isVersionWriteConflict', () => {
     expect(isVersionWriteConflict({ code: 'P2025' })).toBe(false);
     expect(isVersionWriteConflict(new Error('boom'))).toBe(false);
   });
+
+  it('recognises raw DriverAdapterError commit conflicts surfaced without a Prisma error code', () => {
+    const commitConflict = Object.assign(new Error('TransactionWriteConflict'), {
+      name: 'DriverAdapterError',
+      cause: { kind: 'TransactionWriteConflict' },
+    });
+    expect(isVersionWriteConflict(commitConflict)).toBe(true);
+    expect(
+      isVersionWriteConflict({
+        name: 'DriverAdapterError',
+        message: 'UniqueConstraintViolation',
+        cause: { kind: 'UniqueConstraintViolation' },
+      }),
+    ).toBe(true);
+    expect(
+      isVersionWriteConflict({
+        name: 'DriverAdapterError',
+        cause: { originalCode: '40001' },
+      }),
+    ).toBe(true);
+    expect(
+      isVersionWriteConflict({
+        name: 'DriverAdapterError',
+        cause: { kind: 'TableDoesNotExist' },
+      }),
+    ).toBe(false);
+  });
+
+  it('retries withVersionWriteRetry when a Serializable commit surfaces a bare DriverAdapterError', async () => {
+    let calls = 0;
+    const prismaStub = {
+      $transaction: async <T>(work: (tx: never) => Promise<T>): Promise<T> => {
+        calls += 1;
+        if (calls === 1) {
+          throw Object.assign(new Error('TransactionWriteConflict'), {
+            name: 'DriverAdapterError',
+            cause: { kind: 'TransactionWriteConflict' },
+          });
+        }
+        return work({} as never);
+      },
+    };
+    const result = await withVersionWriteRetry(prismaStub as never, async () => 'committed');
+    expect(result).toBe('committed');
+    expect(calls).toBe(2);
+  });
 });
 
 const connectionString = process.env['DATABASE_URL'];

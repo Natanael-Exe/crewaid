@@ -54,24 +54,30 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
 }
 
-/**
- * P2002 (unique key) and P2034 (serialization) from model queries, plus P2010
- * when a raw lease fence (`$executeRaw`) inside the Serializable transaction
- * hits PostgreSQL 40001/40P01/23505.
- */
-export function isVersionWriteConflict(error: unknown): boolean {
-  const record = asRecord(error);
-  if (record === null) return false;
-  if (record['code'] === 'P2002' || record['code'] === 'P2034') return true;
-  if (record['code'] !== 'P2010') return false;
-  const meta = asRecord(record['meta']);
-  if (meta === null) return false;
-  if (typeof meta['code'] === 'string' && CONFLICT_SQLSTATES.has(meta['code'])) return true;
-  const adapterError = asRecord(meta['driverAdapterError']);
-  const cause = asRecord(adapterError?.['cause']);
+function isConflictCause(value: unknown): boolean {
+  const cause = asRecord(value);
   if (cause === null) return false;
   return (
     (typeof cause['originalCode'] === 'string' && CONFLICT_SQLSTATES.has(cause['originalCode'])) ||
     (typeof cause['kind'] === 'string' && CONFLICT_ADAPTER_KINDS.has(cause['kind']))
   );
+}
+
+/**
+ * P2002 (unique key) and P2034 (serialization) from model queries, raw
+ * `DriverAdapterError` commit conflicts surfaced directly from `@prisma/adapter-pg`
+ * without a Prisma error code, plus P2010 when a raw lease fence (`$executeRaw`)
+ * inside the Serializable transaction hits PostgreSQL 40001/40P01/23505.
+ */
+export function isVersionWriteConflict(error: unknown): boolean {
+  const record = asRecord(error);
+  if (record === null) return false;
+  if (record['code'] === 'P2002' || record['code'] === 'P2034') return true;
+  if (isConflictCause(record['cause'])) return true;
+  if (record['code'] !== 'P2010') return false;
+  const meta = asRecord(record['meta']);
+  if (meta === null) return false;
+  if (typeof meta['code'] === 'string' && CONFLICT_SQLSTATES.has(meta['code'])) return true;
+  const adapterError = asRecord(meta['driverAdapterError']);
+  return isConflictCause(adapterError?.['cause']);
 }
