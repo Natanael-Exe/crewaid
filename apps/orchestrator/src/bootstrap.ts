@@ -5,6 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { NEST_APP_OPTIONS } from './nest-app-options.js';
 import { TaskStartService } from './work/task-start.service.js';
 import { RecordingsService } from './recordings/recordings.service.js';
+import { SkillJobReconciler } from './skills/skill-job-reconciler.service.js';
 import { SkillRunService } from './skills/skill-run.service.js';
 import { ChatSendService } from './chat/chat-send.service.js';
 import { MachineProcessService } from './sandbox/machine-process.service.js';
@@ -92,22 +93,11 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
     bootLogger.warn('This process queues skill compiles and revisions but runs none of them');
   }
 
-  // A `COMPILING` row left by a previous process has no job behind it until
-  // one is added again, so the sweep re-queues them — or settles the ones the
-  // queue refuses FAILED, with the refusal as the reason.
-  // Deliberately not awaited: the sweep talks to Redis, and a queue that is
-  // slow to come up must not hold the whole orchestrator at the door — every
-  // other feature works without Redis. It finishes when Redis answers.
-  void app
-    .get(RecordingsService)
-    .recoverStrandedCompilations()
-    .catch((error: unknown) => {
-      bootLogger.error(
-        `stranded compile recovery failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    });
+  // Keep recovery on the server even when all skill consumers are remote.
+  if (policy.ownsMaintenance) {
+    if (policy.redisUrl !== null) app.get(SkillJobReconciler).start();
+    else await app.get(RecordingsService).failUnqueuedCompilations();
+  }
 
   // New messages are sealed as they are written. Rows from before that,
   // or still under a key since rotated out, are sealed here, so the promise

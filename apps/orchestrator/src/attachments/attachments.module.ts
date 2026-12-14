@@ -1,4 +1,4 @@
-import { Logger, Module } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { PROCESS_POLICY } from '../common/queue-core.module.js';
 import type { ProcessPolicy } from '../common/process-policy.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
@@ -8,27 +8,8 @@ import { AttachmentsService } from './attachments.service.js';
 import { WorkspaceFileCaptureService } from '../work/workspace-file-capture.service.js';
 import { AgentAttachmentService } from '../agent/agent-attachment.service.js';
 import { AttachmentReaperService } from './reaper.service.js';
-import { ARTIFACT_STORE } from './artifact-store.js';
-import { createArtifactStore, readArtifactStorage } from './artifact-store.config.js';
-import { readEdition } from '../common/edition.config.js';
+import { ArtifactStoreModule } from './artifact-store.module.js';
 import { ARTIFACT_REAP_ON_QUEUE } from './artifact-reap.queue.js';
-
-/**
- * Where artifact bytes live, decided once at boot. A production cloud
- * server without R2, or any server with only some of its keys, refuses to
- * start here rather than at its first upload.
- */
-function artifactStoreFactory() {
-  const choice = readArtifactStorage(process.env, readEdition(process.env));
-  const logger = new Logger('AttachmentsModule');
-  if (choice.kind === 'r2') logger.log(`artifacts are stored in R2 bucket ${choice.bucket}`);
-  else if (choice.cloudOutsideProduction)
-    logger.warn(
-      'cloud edition without R2: artifacts go under ARTIFACT_DIR outside production only',
-    );
-  else logger.log('artifacts are stored under ARTIFACT_DIR');
-  return createArtifactStore(choice);
-}
 
 /**
  * D-019 upload/download, D-031 retention and capacity, and the D-220 store
@@ -41,6 +22,7 @@ function artifactStoreFactory() {
 @Module({
   imports: [
     PrismaModule,
+    ArtifactStoreModule,
     // `AgentAttachmentService` announces a bot-side claim on the §4.2 bus the
     // moment it lands (`message.attachments`), so the bus has to be resolvable
     // where the service is provided. TurnEventsModule is the extracted leaf
@@ -50,7 +32,6 @@ function artifactStoreFactory() {
   ],
   controllers: [AttachmentsController],
   providers: [
-    { provide: ARTIFACT_STORE, useFactory: artifactStoreFactory },
     AttachmentsService,
     AttachmentReaperService,
     AgentAttachmentService,
@@ -62,7 +43,7 @@ function artifactStoreFactory() {
     },
   ],
   exports: [
-    ARTIFACT_STORE,
+    ArtifactStoreModule,
     AttachmentsService,
     AttachmentReaperService,
     AgentAttachmentService,

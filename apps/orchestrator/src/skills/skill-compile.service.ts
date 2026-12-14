@@ -30,6 +30,7 @@ import {
   type CompilabilityDecision,
 } from './skill-compile.contract.js';
 import { validateCompiled, type ValidatedSkill } from './skill-validator.js';
+import { SkillJobLease } from './skill-job-lease.js';
 import { withVersionWriteRetry } from './skill-version-write.js';
 import {
   budgetTrace,
@@ -49,13 +50,6 @@ import { computerOfBot } from '../sandbox/attached-computer.js';
  * two facts that decide its cache breakpoints and its telemetry line.
  */
 type TextModel = Pick<ResolvedTextModel, 'adapter' | 'kind' | 'upstreamModelId'>;
-/**
- * Background `skill.compile` job.
- *
- * Runs asynchronously outside `RecordingsService`'s per-recording lock; every
- * write is fenced by a compare-and-set on `state: 'COMPILING'` so duplicate or
- * retried deliveries settle cleanly at most once.
- */
 @Injectable()
 export class SkillCompileService {
   private readonly logger = new Logger(SkillCompileService.name);
@@ -85,18 +79,9 @@ export class SkillCompileService {
     private readonly telemetry?: AiTelemetrySink,
   ) {}
 
-  /**
-   * Compile one recording into a `DRAFT` skill.
-   *
-   * Never throws: a job gets a single attempt — BullMQ's default — so a
-   * rejection is the job's last word. A failure is written to the row
-   * instead, where §6 asks for it ("a FAILED recording with a readable
-   * error", D-044), and the operator can see it. That includes the read this
-   * job starts with: a transient database error on it settles the row with a
-   * reason rather than rejecting with nothing written — the queue does not
-   * retry, so nothing else would revisit it.
-   */
   async run(recordingId: string): Promise<void> {
+    const lease = new SkillJobLease(this.prisma, 'compile', recordingId);
+    if (!(await lease.claim())) return;
     try {
       const recording = await this.loadRecording(recordingId);
       if (recording === null) {
@@ -113,7 +98,7 @@ export class SkillCompileService {
         return;
       }
 
-      const compiled = await this.compile(recordingId, recording.botId, recording.intent, {
+      const compiled = await this.compile(lease, recording.botId, recording.intent, {
         // V1-10 in miniature: the owner is read from the ROW, not from a live
         // connection. A compile is authorized when the recording is stopped
         // and runs on a worker that may have no one connected to it.
@@ -121,21 +106,15 @@ export class SkillCompileService {
         modelId: recording.bot.modelId,
         warning: recording.warning,
       });
-      await this.persist(recording.id, recording.botId, compiled);
+      await this.persist(lease, recording.botId, compiled);
     } catch (error: unknown) {
-      await this.fail(recordingId, readableError(error));
+      if (!lease.signal.aborted) await this.fail(lease, readableError(error));
+    } finally {
+      lease.stop();
     }
   }
 
-  /**
-   * The row this job was queued for.
-   *
-   * The read is inside the job's error handling on purpose: it is the one
-   * error that could otherwise reject with NO row write — a transient
-   * database error, not a verdict on the recording — and a rejection with
-   * nothing written leaves the row `COMPILING` for good. Turning it into a
-   * `CompileRefused` is what puts an operator sentence on the row instead.
-   */
+  /** Turn a read failure after the claim into a readable operator error. */
   private async loadRecording(recordingId: string) {
     try {
       return await this.prisma.recording.findUnique({
@@ -156,11 +135,12 @@ export class SkillCompileService {
 
   /** Everything between a settled trace and a model's answer. */
   private async compile(
-    recordingId: string,
+    lease: SkillJobLease,
     botId: string,
     intent: string | null,
     options: { userId: string; modelId: string; warning: RecordingWarning | null },
   ): Promise<ValidatedSkill> {
+    const recordingId = lease.id;
     const [screen, rows] = await Promise.all([
       this.screenOf(botId),
       this.prisma.recordingEvent.findMany({
@@ -204,7 +184,7 @@ export class SkillCompileService {
 
     const resolved = await this.models.resolveText(options.userId, options.modelId);
     const model = resolved;
-    const call = { botId, recordingId };
+    const call = { botId, recordingId, lease };
     // A trace a hard limit cut off is decided, never silently compiled.
     if (options.warning !== null) {
       await this.judgeTruncated(recordingId, model, intent, screen, folded, options.warning, call);
@@ -319,7 +299,7 @@ ${answerInstructions(CompiledSkillSchema)}`,
           prompt: input.task,
           ...(followUp === undefined ? {} : { followUp }),
           images: input.images.map((image) => ({ data: image, mimeType: 'image/png' })),
-          signal,
+          signal: AbortSignal.any([signal, input.call.lease.signal]),
           cache: true,
           onUsage,
         }),
@@ -339,6 +319,7 @@ ${answerInstructions(CompiledSkillSchema)}`,
     call: CompileCall,
     work: (onUsage: (usage: NormalizedUsage | null) => void) => Promise<T>,
   ): Promise<T> {
+    await call.lease.beforeDispatch();
     const started = Date.now();
     let usage: NormalizedUsage | null = null;
     let outcome: 'success' | 'error' = 'error';
@@ -431,7 +412,7 @@ ${answerInstructions(CompilabilitySchema)}`,
             // task, which the trace answers by itself; the crops disambiguate
             // individual clicks and would only be noise here.
             prompt: describeTask(intent, screen, trace, 0),
-            signal,
+            signal: AbortSignal.any([signal, call.lease.signal]),
             onUsage,
           }),
         ),
@@ -541,14 +522,16 @@ ${answerInstructions(CompilabilitySchema)}`,
    * corrective retry can still act on a refusal.
    */
   private async persist(
-    recordingId: string,
+    lease: SkillJobLease,
     botId: string,
     compiled: ValidatedSkill,
   ): Promise<void> {
+    const recordingId = lease.id;
     // Serializable and retried like every version write: a compile and an
     // edit of the same name read the same highest version (D-252). A retry
     // re-runs the fence too, so a row someone settled meanwhile still wins.
     const skill = await withVersionWriteRetry(this.prisma, async (tx) => {
+      await lease.fence(tx);
       // The fence. `updateMany` rather than `update` so a row someone else
       // already settled reports zero rows instead of throwing.
       const settled = await tx.recording.updateMany({
@@ -609,15 +592,19 @@ ${answerInstructions(CompilabilitySchema)}`,
    * with it. The botId is read afterwards because the fence deliberately
    * moves a row without returning it, and only the frame needs one.
    */
-  private async fail(recordingId: string, message: string): Promise<void> {
+  private async fail(lease: SkillJobLease, message: string): Promise<void> {
+    const recordingId = lease.id;
     let settled: number;
     try {
-      settled = (
-        await this.prisma.recording.updateMany({
-          where: { id: recordingId, state: 'COMPILING' },
-          data: { state: 'FAILED', error: message },
-        })
-      ).count;
+      settled = await this.prisma.$transaction(async (tx) => {
+        await lease.fence(tx);
+        return (
+          await tx.recording.updateMany({
+            where: { id: recordingId, state: 'COMPILING' },
+            data: { state: 'FAILED', error: message },
+          })
+        ).count;
+      });
     } catch (error: unknown) {
       // The database is the only place this could be reported, so there is
       // nowhere left to put it but the log. The row stays COMPILING and
@@ -645,23 +632,11 @@ ${answerInstructions(CompilabilitySchema)}`,
       // settled row unsettled.
     }
   }
-
-  /**
-   * Settle a recording whose job the machinery abandoned.
-   *
-   * Called from the worker's `failed` event by `SkillCompileProcessor` — a
-   * stall past its allowance, a worker gone mid-job, a connection lost —
-   * paths `run` never sees an error for because they never reach it. The
-   * compare-and-set inside `fail` leaves a row someone else already settled
-   * untouched.
-   */
-  async settleAbandoned(recordingId: string, reason: string): Promise<void> {
-    await this.fail(recordingId, `the compile job failed: ${reason}`);
-  }
 }
 
 /** Which compile a model call belongs to, for its telemetry line. */
 interface CompileCall {
+  readonly lease: SkillJobLease;
   readonly botId: string;
   readonly recordingId: string;
 }

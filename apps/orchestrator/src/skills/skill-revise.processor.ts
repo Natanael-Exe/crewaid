@@ -26,18 +26,14 @@ export class SkillReviseProcessor extends WorkerHost {
     super();
   }
 
-  /** `process` settles its own row and never rejects; the job gets one attempt. */
   async process(job: Job<SkillReviseJobData>): Promise<void> {
     await this.revisions.process(job.data.revisionId);
   }
 
-  /** The machinery failed, not the revision: settle it with that reason. */
+  // Bull only supplies a job ID. It cannot prove which attempt owns the row.
   @OnWorkerEvent('failed')
-  async onFailed(job: Job<SkillReviseJobData> | undefined, error: Error): Promise<void> {
+  onFailed(job: Job<SkillReviseJobData> | undefined, error: Error): void {
     this.logger.error(`skill.revise job ${job?.id ?? 'unknown'} failed: ${error.message}`);
-    const revisionId = job?.data.revisionId;
-    if (revisionId === undefined) return;
-    await this.revisions.settleAbandoned(revisionId, error.message);
   }
 
   @OnWorkerEvent('error')

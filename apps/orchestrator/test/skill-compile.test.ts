@@ -206,6 +206,7 @@ function setup(
   });
 
   const client = {
+    $executeRaw: vi.fn().mockResolvedValue(1),
     recording: {
       findUnique: vi.fn(() =>
         Promise.resolve(row.id === 'gone' ? null : { ...row, bot: { modelId: 'default' } }),

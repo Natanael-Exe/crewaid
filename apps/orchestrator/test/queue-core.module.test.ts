@@ -26,6 +26,7 @@ import {
 import { RecordingsService } from '../src/recordings/recordings.service.js';
 import { RoutineProcessor } from '../src/routines/routine.processor.js';
 import { ROUTINE_JOB } from '../src/routines/routine.queue.js';
+import { SkillJobReconciler } from '../src/skills/skill-job-reconciler.service.js';
 import { SkillCompileProcessor } from '../src/skills/skill-compile.processor.js';
 import {
   BullSkillCompileQueue,
@@ -42,6 +43,7 @@ import {
   type SkillReviseQueue,
 } from '../src/skills/skill-revise.queue.js';
 import { SkillReviseService } from '../src/skills/skill-revise.service.js';
+import { SkillsCoreModule } from '../src/skills/skills-core.module.js';
 import { SkillsModule } from '../src/skills/skills.module.js';
 import { TaskSeriesProcessor } from '../src/work/task-series.processor.js';
 import { TASK_SERIES_JOB } from '../src/work/task-series.queue.js';
@@ -90,6 +92,11 @@ async function features(policy: ProcessPolicy) {
     .compile();
   cleanups.push(() => root.close());
   expect(root.get(PROCESS_POLICY)).toBe(policy);
+  if (policy.ownsMaintenance && policy.redisUrl !== null) {
+    expect(root.get(SkillJobReconciler)).toBeInstanceOf(SkillJobReconciler);
+  } else {
+    expect(() => root.get(SkillJobReconciler)).toThrow();
+  }
   expect(providerCount(root, SKILL_COMPILE_QUEUE)).toBe(1);
   return root;
 }
@@ -143,7 +150,19 @@ describe.skipIf(!REDIS_URL)('Nest worker registration', () => {
       CREWAID_PROCESS_ROLE: 'worker',
       CREWAID_WORKER_GROUPS: 'skills',
     });
-    const root = await features(policy);
+    const root = await Test.createTestingModule({
+      imports: [QueueCoreModule.forPolicy(policy), SkillsCoreModule.forPolicy(policy)],
+    })
+      .overrideProvider(PrismaService)
+      .useValue({})
+      .compile();
+    cleanups.push(() => root.close());
+    expect(
+      [...root.get(ModulesContainer).values()].flatMap((m) => [...m.controllers.keys()]),
+    ).toEqual([]);
+    expect(() => root.get(SkillJobReconciler)).toThrow();
+    expect(providerCount(root, SKILL_COMPILE_QUEUE)).toBe(1);
+    expect(providerCount(root, SKILL_REVISE_QUEUE)).toBe(1);
     expect(providerCount(root, getSharedConfigToken())).toBe(1);
     const registrar = root.get(BullRegistrar);
     const register = vi.spyOn(registrar, 'register');
@@ -187,7 +206,9 @@ describe.skipIf(!REDIS_URL)('Nest worker registration', () => {
     }
     const compilePort = root.get<SkillCompileQueue>(SKILL_COMPILE_QUEUE);
     const service = root.get(ProducerQueuesService);
-    const producerQueue = await service.withReadyQueue(SKILL_COMPILE_JOB, (q) => Promise.resolve(q));
+    const producerQueue = await service.withReadyQueue(SKILL_COMPILE_JOB, (q) =>
+      Promise.resolve(q),
+    );
     cleanups.push(() => producerQueue.obliterate({ force: true }));
     await compilePort.enqueue('handed-off-recording');
     expect(await producerQueue.getWaitingCount()).toBe(1);
@@ -235,7 +256,9 @@ describe.skipIf(!REDIS_URL)('Nest worker registration', () => {
       resolveProcessPolicy({ REDIS_URL, CREWAID_BULL_PREFIX: bullPrefix }),
     );
     cleanups.push(() => setupService.onApplicationShutdown());
-    const reapQueue = await setupService.withReadyQueue(ARTIFACT_REAP_JOB, (q) => Promise.resolve(q));
+    const reapQueue = await setupService.withReadyQueue(ARTIFACT_REAP_JOB, (q) =>
+      Promise.resolve(q),
+    );
     const sweepQueue = await setupService.withReadyQueue(PROACTIVE_SWEEP_JOB, (q) =>
       Promise.resolve(q),
     );
@@ -412,8 +435,9 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
     await warm.getWaitingCount();
     proxy.dropReplies();
     const start = performance.now();
-    await expect(proxy.service.withReadyQueue(BOT_MESSAGE_JOB, (q) => q.add('first', {})))
-      .rejects.toBeInstanceOf(QueueOutcomeUnknownError);
+    await expect(
+      proxy.service.withReadyQueue(BOT_MESSAGE_JOB, (q) => q.add('first', {})),
+    ).rejects.toBeInstanceOf(QueueOutcomeUnknownError);
     expect(performance.now() - start).toBeLessThan(2_000);
     expect(await proxy.observer.getWaitingCount()).toBe(1);
     proxy.restoreReplies();
@@ -465,10 +489,14 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
       endedAt: null,
     };
     const recordingPrisma = {
+      $queryRaw: (sql: TemplateStringsArray) =>
+        Promise.resolve(
+          sql.join('').includes('FROM "Recording"') && recordingRow.state === 'COMPILING'
+            ? [{ id: recordingRow.id, expires: null }]
+            : [],
+        ),
       recording: {
         findFirst: () => Promise.resolve(recordingRow),
-        findMany: ({ where }: { where: { state: string } }) =>
-          Promise.resolve(recordingRow.state === where.state ? [recordingRow] : []),
         update: ({ data }: { data: Partial<typeof recordingRow> }) => {
           Object.assign(recordingRow, data);
           return Promise.resolve({ ...recordingRow });
@@ -513,7 +541,14 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
 
     // Retained job: restore replies and retry by recordingId -> deduped to 1 job.
     proxy.restoreReplies();
-    expect(await recordings.recoverStrandedCompilations()).toBe(1);
+    const recovery = new SkillJobReconciler(
+      recordingPrisma,
+      {} as never,
+      proxy.service,
+      new BullSkillCompileQueue(proxy.service),
+      new BullSkillReviseQueue(proxy.service),
+    );
+    await recovery.sweep();
     expect(await compileObserver.getWaitingCount()).toBe(1);
 
     // Completed & removed job: worker settles DB row READY and removeOnComplete clears Redis.
@@ -532,7 +567,7 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
       expect(await compileObserver.getWaitingCount()).toBe(0);
     });
     // Rechecking durable state skips retry so the removed job is not re-enqueued.
-    expect(await recordings.recoverStrandedCompilations()).toBe(0);
+    await recovery.sweep();
     expect(await compileObserver.getWaitingCount()).toBe(0);
 
     // 2. Skill revision: lose reply after add, keep PENDING, retry retained job,
@@ -543,6 +578,12 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
     };
     const revisionUpdateMany = vi.fn();
     const revisePrisma = {
+      $queryRaw: (sql: TemplateStringsArray) =>
+        Promise.resolve(
+          sql.join('').includes('FROM "SkillRevision"') && revisionRow.status === 'PENDING'
+            ? [{ id: revisionRow.id, expires: null }]
+            : [],
+        ),
       skill: { findFirst: () => Promise.resolve({ id: 'skill-1', botId: 'bot-1' }) },
       skillRevision: {
         create: () => Promise.resolve({ ...revisionRow }),
@@ -562,10 +603,14 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
 
     // Retained job: restore replies, recheck DB row is still PENDING, retry by revisionId.
     proxy.restoreReplies();
-    const beforeComplete = await revisePrisma.skillRevision.findUnique({
-      where: { id: revisionRow.id },
-    });
-    if (beforeComplete?.status === 'PENDING') await revisePort.enqueue(revisionRow.id);
+    const revisionRecovery = new SkillJobReconciler(
+      revisePrisma,
+      {} as never,
+      proxy.service,
+      new BullSkillCompileQueue(proxy.service),
+      revisePort,
+    );
+    await revisionRecovery.sweep();
     expect(await reviseObserver.getWaitingCount()).toBe(1);
 
     // Completed & removed job: worker settles row SUCCEEDED and removeOnComplete clears Redis.
@@ -584,10 +629,7 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
       expect(await reviseObserver.getWaitingCount()).toBe(0);
     });
     // Rechecking durable state skips retry so the removed job is not re-enqueued.
-    const afterComplete = await revisePrisma.skillRevision.findUnique({
-      where: { id: revisionRow.id },
-    });
-    if (afterComplete?.status === 'PENDING') await revisePort.enqueue(revisionRow.id);
+    await revisionRecovery.sweep();
     expect(await reviseObserver.getWaitingCount()).toBe(0);
   }, 15_000);
 
@@ -657,6 +699,11 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
     const recordingPrisma = {
       recording: {
         findFirst: () => Promise.resolve(recordingRow),
+        findUniqueOrThrow: () => Promise.resolve(recordingRow),
+        updateMany: ({ data }: { data: Partial<typeof recordingRow> }) => {
+          Object.assign(recordingRow, data);
+          return Promise.resolve({ count: 1 });
+        },
         update: ({ data }: { data: Partial<typeof recordingRow> }) => {
           Object.assign(recordingRow, data);
           return Promise.resolve({ ...recordingRow });
@@ -737,7 +784,9 @@ describe.skipIf(!REDIS_URL)('producer outages', () => {
       service.withReadyQueue(BOT_MESSAGE_JOB, () => Promise.reject(new TypeError('bad input'))),
     ).rejects.toThrow(TypeError);
     await expect(
-      service.withReadyQueue(BOT_MESSAGE_JOB, () => Promise.reject(new RangeError('out of bounds'))),
+      service.withReadyQueue(BOT_MESSAGE_JOB, () =>
+        Promise.reject(new RangeError('out of bounds')),
+      ),
     ).rejects.toThrow(RangeError);
   });
 

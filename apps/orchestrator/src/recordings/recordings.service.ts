@@ -7,10 +7,7 @@ import type {
   StartRecordingResponse,
 } from '@crewaid/shared';
 
-import {
-  QueueNotReadyError,
-  QueueOutcomeUnknownError,
-} from '../common/producer-queues.service.js';
+import { QueueOutcomeUnknownError } from '../common/producer-queues.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SeatControlService } from '../screen/seat-control.service.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
@@ -97,60 +94,24 @@ export class RecordingsService {
     return settled.count;
   }
 
-  /**
-   * Re-queue recordings whose compile job did not survive a process.
-   *
-   * A `COMPILING` row left by a crash sits between "settled" and "enqueued" —
-   * `finishCapture` cannot make those one transaction — and the job can also
-   * have been lost with Redis. Either way nothing picks the row up again by
-   * itself, which is the silent stranding the error column exists to
-   * prevent. The job id is the recording id, so a row whose job is still in
-   * Redis dedupes to a no-op; a row the queue refuses (no `REDIS_URL`) is
-   * settled `FAILED` with the refusal as its reason. Every write here is
-   * pinned to `COMPILING`, so a row someone settled while this pass was
-   * running is not touched.
-   *
-   * Driven from `main.ts` exactly as `recoverInterruptedRecordings` is, and
-   * for the same reason: suites boot `AppModule` many times against one
-   * shared database, and a hook would make every boot settle every other
-   * suite's rows.
-   */
-  async recoverStrandedCompilations(): Promise<number> {
-    const stranded = await this.prisma.recording.findMany({
-      where: { state: 'COMPILING' },
+  /** Without Redis no compile can be published, including one interrupted
+   * between the database write and the initial refusal. */
+  async failUnqueuedCompilations(): Promise<void> {
+    const rows = await this.prisma.recording.updateManyAndReturn({
+      where: {
+        state: 'COMPILING',
+        compileWorkerId: null,
+        compileAttemptId: null,
+        compileLeaseExpiresAt: null,
+        compileModelStartedAt: null,
+      },
+      data: {
+        state: 'FAILED',
+        error: 'Skill compilation needs a job queue, and REDIS_URL is not set.',
+      },
       select: { id: true, botId: true },
     });
-
-    let requeued = 0;
-    for (const recording of stranded) {
-      try {
-        await this.compiles.enqueue(recording.id);
-        requeued += 1;
-      } catch (error: unknown) {
-        if (error instanceof QueueOutcomeUnknownError || error instanceof QueueNotReadyError) {
-          this.logger.warn(
-            `recording ${recording.id} re-queue deferred: ${error.message}`,
-          );
-          continue;
-        }
-        const detail = error instanceof Error ? error.message : String(error);
-        this.logger.error(
-          `recording ${recording.id} could not be re-queued for compilation: ${detail}`,
-        );
-        const settled = await this.prisma.recording.updateMany({
-          where: { id: recording.id, state: 'COMPILING' },
-          data: { state: 'FAILED', error: detail },
-        });
-        if (settled.count > 0) {
-          this.events.emitRecordingState(recording.botId, recording.id, 'FAILED');
-        }
-      }
-    }
-
-    if (requeued > 0) {
-      this.logger.warn(`re-queued ${requeued} recording(s) stranded in COMPILING`);
-    }
-    return requeued;
+    for (const row of rows) this.events.emitRecordingState(row.botId, row.id, 'FAILED');
   }
 
   /** `POST /bots/:id/recordings` — start recording `{intent?}` → `{recordingId}`. */
@@ -308,7 +269,23 @@ export class RecordingsService {
       // is a deployment problem rather than their recording.
       const detail = error instanceof Error ? error.message : String(error);
       this.logger.error(`recording ${recording.id} could not be queued for compilation: ${detail}`);
-      return this.settle(compiling, 'FAILED', warning, detail);
+      const settled = await this.prisma.recording.updateMany({
+        where: {
+          id: recording.id,
+          state: 'COMPILING',
+          compileWorkerId: null,
+          compileAttemptId: null,
+          compileLeaseExpiresAt: null,
+          compileModelStartedAt: null,
+        },
+        data: { state: 'FAILED', error: detail },
+      });
+      if (settled.count === 1)
+        this.events.emitRecordingState(recording.botId, recording.id, 'FAILED');
+      const current = await this.prisma.recording.findUniqueOrThrow({
+        where: { id: recording.id },
+      });
+      return this.describe(current);
     }
   }
 

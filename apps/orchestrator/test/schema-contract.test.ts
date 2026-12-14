@@ -403,6 +403,10 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'error',
     'startedAt',
     'endedAt',
+    'compileWorkerId',
+    'compileAttemptId',
+    'compileLeaseExpiresAt',
+    'compileModelStartedAt',
   ],
   RecordingEvent: [
     'id',
@@ -445,6 +449,10 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'createdAt',
     'startedAt',
     'endedAt',
+    'workerId',
+    'attemptId',
+    'leaseExpiresAt',
+    'modelStartedAt',
   ],
   McpServer: [
     'id',

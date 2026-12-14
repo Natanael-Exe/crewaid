@@ -1003,6 +1003,12 @@ model Recording {
   // (so a skill can be re-versioned) turns this into one-to-many; Prisma
   // rejects a one-to-one whose foreign side is not unique.
   skills       Skill[]
+  compileWorkerId String?
+  compileAttemptId String?
+  compileLeaseExpiresAt DateTime?
+  compileModelStartedAt DateTime?
+
+  @@index([state, compileLeaseExpiresAt])
 }
 
 enum RecordingState {
@@ -1081,7 +1087,13 @@ model SkillRevision {
   startedAt     DateTime?
   endedAt       DateTime?
 
+  workerId String?
+  attemptId String?
+  leaseExpiresAt DateTime?
+  modelStartedAt DateTime?
+
   @@index([skillId, createdAt])
+  @@index([status, leaseExpiresAt])
 }
 
 enum SkillStatus {

@@ -7437,8 +7437,8 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
     scope: 'SkillReviseService.status',
     receiver: 'prisma',
-    model: 'skillRevision',
-    operation: 'findFirst',
+    model: '$client',
+    operation: '$executeRaw',
     policy: 'scoped',
     ownershipToken: 'userId',
   },
@@ -7447,7 +7447,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     scope: 'SkillReviseService.status',
     receiver: 'prisma',
     model: 'skillRevision',
-    operation: 'findFirstOrThrow',
+    operation: 'findFirst',
     policy: 'scoped',
     ownershipToken: 'userId',
   },
@@ -7964,26 +7964,6 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'D-252: the skill.revise job reads the revision its id names. A job carries no principal by design (as SkillCompileService.loadRecording); the id reached the queue only through the owner-scoped request, and the owner is read from the row to resolve the model.',
-  },
-  {
-    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
-    scope: 'SkillReviseService.process',
-    receiver: 'prisma',
-    model: 'skillRevision',
-    operation: 'updateMany',
-    policy: 'exempt',
-    reason:
-      'D-252: the compare-and-set that claims the job, pinned to PENDING so a redelivered job runs the revision once. Addresses one revision by the id the job carries.',
-  },
-  {
-    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
-    scope: 'SkillReviseService.fail',
-    receiver: 'prisma',
-    model: 'skillRevision',
-    operation: 'updateMany',
-    policy: 'exempt',
-    reason:
-      'Fails one revision by id and the current state the caller expects. The owner-scoped status read adds ownership to the filter, and the worker addresses only the job it owns.',
   },
   {
     file: 'apps/orchestrator/src/skills/skills.service.ts',
@@ -9502,26 +9482,6 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/recordings/recordings.service.ts',
-    scope: 'RecordingsService.recoverStrandedCompilations',
-    receiver: 'prisma',
-    model: 'recording',
-    operation: 'findMany',
-    policy: 'exempt',
-    reason:
-      'Boot pass over rows a dead process left COMPILING (M3-BE-06): a restart has no principal, exactly as recoverInterruptedRecordings above. It reads ids and botIds only, to hand each row back to the queue.',
-  },
-  {
-    file: 'apps/orchestrator/src/recordings/recordings.service.ts',
-    scope: 'RecordingsService.recoverStrandedCompilations',
-    receiver: 'prisma',
-    model: 'recording',
-    operation: 'updateMany',
-    policy: 'exempt',
-    reason:
-      'Settles a stranded COMPILING row FAILED when the queue refuses it (D-044), pinned to state COMPILING so a row someone already settled is untouched. Same principal-free boot pass as the entry above.',
-  },
-  {
-    file: 'apps/orchestrator/src/recordings/recordings.service.ts',
     scope: 'RecordingsService.settleRow',
     receiver: 'prisma',
     model: 'recording',
@@ -10116,6 +10076,190 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
       "The meter's plan stop has no principal: it claims only a RUNNING or UNHEALTHY row the meter selected, re-asks the owner's plan inside the lease, and its CAS is pinned to the state and lease timestamp.",
   },
   {
+    file: 'apps/orchestrator/src/recordings/recordings.service.ts',
+    scope: 'RecordingsService.failUnqueuedCompilations',
+    receiver: 'prisma',
+    model: 'recording',
+    operation: 'updateManyAndReturn',
+    policy: 'exempt',
+    reason:
+      'Redis-free startup has no principal. Settle only unclaimed compiles and return bot IDs for the failure notification.',
+  },
+  {
+    file: 'apps/orchestrator/src/recordings/recordings.service.ts',
+    scope: 'RecordingsService.finishCapture',
+    receiver: 'prisma',
+    model: 'recording',
+    operation: 'updateMany',
+    policy: 'exempt',
+    reason:
+      'The caller already resolved the recording by ownership or active capture. Recheck the same ID after a definite publication refusal to avoid clobbering a concurrent claim.',
+  },
+  {
+    file: 'apps/orchestrator/src/recordings/recordings.service.ts',
+    scope: 'RecordingsService.finishCapture',
+    receiver: 'prisma',
+    model: 'recording',
+    operation: 'findUniqueOrThrow',
+    policy: 'exempt',
+    reason:
+      'The caller already resolved the recording by ownership or active capture. Recheck the same ID after a definite publication refusal to avoid clobbering a concurrent claim.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
+    scope: 'SkillReviseService.request',
+    receiver: 'prisma',
+    model: 'skillRevision',
+    operation: 'updateMany',
+    policy: 'exempt',
+    reason:
+      'This revision was created for the owner-checked skill above. A definite publication refusal may only settle that same unclaimed row.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-compile.service.ts',
+    scope: 'SkillCompileService.fail',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$transaction',
+    policy: 'exempt',
+    reason:
+      'A background job has no principal. Its failure transaction locks and renews the matching live attempt before settling the same row.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-compile.service.ts',
+    scope: 'SkillCompileService.fail',
+    receiver: 'tx',
+    model: 'recording',
+    operation: 'updateMany',
+    policy: 'exempt',
+    reason:
+      'A background job has no principal. Its failure transaction locks and renews the matching live attempt before settling the same row.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
+    scope: 'SkillReviseService.fail',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$transaction',
+    policy: 'exempt',
+    reason:
+      'A background job has no principal. Its failure transaction locks and renews the matching live attempt before settling the same row.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
+    scope: 'SkillReviseService.fail',
+    receiver: 'tx',
+    model: 'skillRevision',
+    operation: 'updateMany',
+    policy: 'exempt',
+    reason:
+      'A background job has no principal. Its failure transaction locks and renews the matching live attempt before settling the same row.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-lease.ts',
+    scope: 'SkillJobLease.claim',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$executeRaw',
+    policy: 'exempt',
+    reason:
+      'Claim only the unowned recording named by a job published after ownership checks. A delivery has no principal.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-lease.ts',
+    scope: 'SkillJobLease.renew',
+    receiver: 'tx',
+    model: '$client',
+    operation: '$executeRaw',
+    policy: 'exempt',
+    reason:
+      'Heartbeat, paid dispatch and settlement must match the recording ID, worker, attempt and live database lease.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-reconciler.service.ts',
+    scope: 'SkillJobReconciler.page',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
+    policy: 'exempt',
+    reason:
+      'Maintenance has no principal. Scan a bounded page of expired or unclaimed recording jobs, without reading user content.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-reconciler.service.ts',
+    scope: 'SkillJobReconciler.release',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$executeRaw',
+    policy: 'exempt',
+    reason:
+      'Repair only the expired recording snapshot, conditional on its worker, attempt, expiry and paid marker still matching.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-reconciler.service.ts',
+    scope: 'SkillJobReconciler.repair',
+    receiver: 'prisma',
+    model: 'recording',
+    operation: 'findUnique',
+    policy: 'exempt',
+    reason:
+      'Check the unclaimed recording ID again after a missing Redis job. Only the ID is published for background recovery.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-lease.ts',
+    scope: 'SkillJobLease.claim',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$executeRaw',
+    occurrence: 2,
+    policy: 'exempt',
+    reason:
+      'Claim only the unowned skillRevision named by a job published after ownership checks. A delivery has no principal.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-lease.ts',
+    scope: 'SkillJobLease.renew',
+    receiver: 'tx',
+    model: '$client',
+    operation: '$executeRaw',
+    occurrence: 2,
+    policy: 'exempt',
+    reason:
+      'Heartbeat, paid dispatch and settlement must match the skillRevision ID, worker, attempt and live database lease.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-reconciler.service.ts',
+    scope: 'SkillJobReconciler.page',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
+    occurrence: 2,
+    policy: 'exempt',
+    reason:
+      'Maintenance has no principal. Scan a bounded page of expired or unclaimed skillRevision jobs, without reading user content.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-reconciler.service.ts',
+    scope: 'SkillJobReconciler.release',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$executeRaw',
+    occurrence: 2,
+    policy: 'exempt',
+    reason:
+      'Repair only the expired skillRevision snapshot, conditional on its worker, attempt, expiry and paid marker still matching.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-job-reconciler.service.ts',
+    scope: 'SkillJobReconciler.repair',
+    receiver: 'prisma',
+    model: 'skillRevision',
+    operation: 'findUnique',
+    policy: 'exempt',
+    reason:
+      'Check the unclaimed skillRevision ID again after a missing Redis job. Only the ID is published for background recovery.',
+  },
+  {
     file: 'apps/orchestrator/src/skills/skill-compile.service.ts',
     scope: 'SkillCompileService.compile',
     receiver: 'prisma',
@@ -10134,16 +10278,6 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'Reads the botId for the FAILED frame after the compare-and-set above has settled the row (which cannot return it); only the notification needs it. Same principal-free job path as the entries above.',
-  },
-  {
-    file: 'apps/orchestrator/src/skills/skill-compile.service.ts',
-    scope: 'SkillCompileService.fail',
-    receiver: 'prisma',
-    model: 'recording',
-    operation: 'updateMany',
-    policy: 'exempt',
-    reason:
-      'Records why a compile failed (D-044), pinned to state COMPILING so it cannot overwrite a row someone else already settled. Same principal-free job path as the entries above.',
   },
   {
     file: 'apps/orchestrator/src/skills/skill-compile.service.ts',

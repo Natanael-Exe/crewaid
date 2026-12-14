@@ -186,6 +186,7 @@ function compileOver(events: FixtureEvent[]) {
   };
   const skills: Record<string, unknown>[] = [];
   const client = {
+    $executeRaw: vi.fn().mockResolvedValue(1),
     recording: {
       findUnique: vi.fn(() => Promise.resolve({ ...row, bot: { modelId: 'default' } })),
       updateMany: vi.fn(({ where, data }: { where: typeof row; data: Partial<typeof row> }) => {

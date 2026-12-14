@@ -86,8 +86,8 @@ it('keeps the static SkillsModule independent of Redis and worker flags', async 
     'PrismaModule',
     'BotsModule',
     'SandboxModule',
-    'ModelsModule',
     'AttachmentsModule',
+    'SkillJobServicesModule',
   ]);
 });
 
@@ -112,7 +112,7 @@ describe('SkillCompileProcessor — one job', () => {
     expect(run).toHaveBeenCalledWith('rec-7');
   });
 
-  it('settles the row a failed job names, with the machinery reason (D-044)', async () => {
+  it('logs a stalled job without failing an attempt it cannot identify', async () => {
     const settleAbandoned = vi.fn().mockResolvedValue(undefined);
     const processor = new SkillCompileProcessor({
       run: vi.fn(),
@@ -130,12 +130,8 @@ describe('SkillCompileProcessor — one job', () => {
       new Error('job stalled more than allowable limit'),
     );
 
-    // A stalled job past its allowance, a worker lost mid-job: `run` never
-    // sees these, so without the settlement the row would sit COMPILING with
-    // no error at all (§6's other outcome is "a FAILED recording with a
-    // readable error").
     expect(logged[0]).toContain('rec-7');
-    expect(settleAbandoned).toHaveBeenCalledWith('rec-7', 'job stalled more than allowable limit');
+    expect(settleAbandoned).not.toHaveBeenCalled();
   });
 
   it('writes nothing for a failure it cannot attribute', async () => {
@@ -243,7 +239,7 @@ describe.skipIf(REDIS_URL === undefined || REDIS_URL === '')(
      *
      * BullMQ keeps a finished job's hash unless told otherwise, and an `add`
      * for an id that still exists writes nothing and resolves. That turns
-     * `recoverStrandedCompilations` into a no-op for exactly the rows it
+     * `SkillJobReconciler` into a no-op for exactly the rows it
      * exists to rescue — a recording left `COMPILING` because a settle failed
      * after its job had finished — and the pass would report those rows as
      * re-queued. Nothing else in the system notices: the row simply stays

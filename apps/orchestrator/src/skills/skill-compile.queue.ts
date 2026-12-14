@@ -54,23 +54,9 @@ export class BullSkillCompileQueue implements SkillCompileQueue {
   constructor(private readonly queues: ProducerQueues) {}
 
   enqueue = async (recordingId: string): Promise<void> => {
-    // The recording id IS the job id, so two stops racing each other cannot
-    // queue the same compile twice: BullMQ answers an add for an id that
-    // already exists with the existing job and writes nothing.
-    // That dedupe must last exactly as long as the job does, which is why both
-    // retentions are on. BullMQ's default is to KEEP a job hash after it
-    // completes or fails, and a kept hash means every later add for that id is
-    // silently dropped — permanently. `recoverStrandedCompilations` re-queues
-    // by recording id, so with the default this milestone's own recovery path
-    // (D-044: a `COMPILING` row "remains a candidate for … a restart's
-    // recovery") could never run for a recording whose job had already
-    // finished: the add resolves, the pass counts it as re-queued, and the row
-    // stays `COMPILING` with no error, across every restart. It also grew
-    // Redis by one hash per recording ever compiled, with nothing evicting it.
-    // Dropping the hash at the end of the job cannot resurrect a double
-    // compile, because the fence that matters is the row, not the key: `stop`
-    // reaches `enqueue` only through a compare-and-set into `COMPILING`, and
-    // every write the job makes is pinned to that same state.
+    // Deduplicate concurrent publication by recording ID. Remove terminal
+    // hashes so recovery can restore a missing delivery after a stall. The
+    // database lease protects against duplicate work after a hash is gone.
     await this.queues.withReadyQueue(SKILL_COMPILE_JOB, (queue) =>
       queue.add(
         SKILL_COMPILE_JOB,

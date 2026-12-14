@@ -335,7 +335,12 @@ it('keeps a revision pending when its queue acknowledgement is lost', async () =
 
 it('fails a revision on a pre-send QueueNotReadyError', async () => {
   const revision = { id: 'revision-not-ready', status: 'PENDING' };
-  const failed = { ...revision, status: 'FAILED', error: 'the revision could not be queued: Queue skill.revise is not ready. No operation was sent.' };
+  const failed = {
+    ...revision,
+    status: 'FAILED',
+    error:
+      'the revision could not be queued: Queue skill.revise is not ready. No operation was sent.',
+  };
   const updateMany = vi.fn().mockResolvedValue({ count: 1 });
   const prisma = {
     skill: { findFirst: () => Promise.resolve(storedSkill()) },
@@ -350,6 +355,15 @@ it('fails a revision on a pre-send QueueNotReadyError', async () => {
   expect(await service.request('user', 'skill-1', 'use Firefox')).toEqual(failed);
   expect(enqueue).toHaveBeenCalledWith(revision.id);
   expect(updateMany).toHaveBeenCalledWith(
-    expect.objectContaining({ where: { id: revision.id, status: 'PENDING' } }),
+    expect.objectContaining({
+      where: {
+        id: revision.id,
+        status: 'PENDING',
+        workerId: null,
+        attemptId: null,
+        leaseExpiresAt: null,
+        modelStartedAt: null,
+      },
+    }),
   );
 });
