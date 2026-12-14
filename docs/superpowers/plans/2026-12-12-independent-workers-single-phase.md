@@ -500,7 +500,7 @@ git commit -m "feat(ee): extract Stripe-free EntitlementLedgerService and Worker
   - `verifySchemaReady(databaseUrl, migrationsDir, options?)` (`src/worker-schema-ready.ts`): reads every migration directory name in `apps/orchestrator/prisma/migrations/` and verifies each exists in `_prisma_migrations` with `finished_at IS NOT NULL AND rolled_back_at IS NULL` (bounded wait up to 30s; exits non-zero if any required migration is missing or failed!).
   - Scripts in `apps/orchestrator/package.json`: `start:worker`, `dev:worker`, `start:worker:cloud`, `dev:worker:cloud`.
 
-- [ ] **Step 1: Write failing boundary, forced-shutdown, and migration-readiness tests**
+- [x] **Step 1: Write failing boundary, forced-shutdown, and migration-readiness tests**
 
 ```ts
 // test/worker-boundary.test.ts:
@@ -524,12 +524,12 @@ git commit -m "feat(ee): extract Stripe-free EntitlementLedgerService and Worker
 // 2. Passes immediately once all baked-in migration directories have completed rows.
 ```
 
-- [ ] **Step 2: Run tests to verify failure**
+- [x] **Step 2: Run tests to verify failure**
 
 Run: `pnpm --filter @crewaid/orchestrator exec vitest run test/worker-boundary.test.ts test/worker-shutdown.test.ts test/worker-schema-ready.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3 — Implement worker modules, schema checks, bounded shutdown and import guards**
+- [x] **Step 3 — Implement worker modules, schema checks, bounded shutdown and import guards**
 
 - Start the headless context with `NestFactory.createApplicationContext`. Attach `StructuredLogger` and the shutdown coordinator before consumption, initialize dependencies, set global concurrency for serialized queues, call `app.get(BullRegistrar).register()` once and then mark ready. Skip the registrar for contexts without Nest-managed consumers, such as a Telegram-only pool. Register raw workers with the same drain coordinator in Wave 2B.
 - Install one idempotent `SIGTERM`/`SIGINT` path. Keep automatic Nest signal teardown off in headless workers. In `combined`, coordinate HTTP shutdown and local consumer drain before Nest destroys providers. Replace competing signal hooks while preserving delivery of Nest lifecycle callbacks.
@@ -539,12 +539,12 @@ Expected: FAIL.
   4. **Timed out** — Log stuck job IDs, abort remaining work where supported and stop application lease renewal. Make `worker.close(true)` the **first** close call on each worker. Allow Redis locks and database leases to expire independently. Bound forced close and direct dependency cleanup together within the remaining 5 s budget. Skip Nest's unbounded close path and exit 1 even if cleanup stalls. The supervisor's stop grace remains the final limit.
 - Add negative ESLint probe in `tools/guard-probes/` banning `src/worker/**` imports of `app.module` or `auth/better-auth`.
 
-- [ ] **Step 4: Run tests and guard probes**
+- [x] **Step 4: Run tests and guard probes**
 
 Run: `pnpm --filter @crewaid/orchestrator exec vitest run test/worker-boundary.test.ts test/worker-shutdown.test.ts test/worker-schema-ready.test.ts && node tools/guard-probes/run-probes.mjs`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/orchestrator/src/worker* apps/orchestrator/src/common/worker-drain.service.ts apps/orchestrator/src/bootstrap.ts apps/orchestrator/src/ee/cloud-worker.module.ts apps/orchestrator/src/ee/worker.ts apps/orchestrator/package.json apps/orchestrator/test/worker-* eslint.config.mjs tools/guard-probes
@@ -561,7 +561,7 @@ git commit -m "feat(orchestrator): add headless worker entrypoints, forced-shutd
 - Create: `apps/orchestrator/test/wave1a-skills-workers.integration.test.ts`
 - Create: `apps/orchestrator/test/ee/wave1a-cloud-workers.integration.test.ts`
 
-- [ ] **Step 1: Update `infra/dokploy/orchestrator-entrypoint.sh` and create Wave 1A Compose overlays**
+- [x] **Step 1: Update `infra/dokploy/orchestrator-entrypoint.sh` and create Wave 1A Compose overlays**
 
 - In `orchestrator-entrypoint.sh`: when `CREWAID_PROCESS_ROLE=worker`, skip `MIGRATION_DATABASE_URL` check and `prisma migrate deploy`; preserve `.crewaid-version` and edition guard (`dist/ee/worker.js` vs `dist/worker.js`); run `node apps/orchestrator/dist/worker-schema-ready.js` (verifying every baked-in migration completed!) before `exec node "$ENTRYPOINT_JS"`.
 - Wave 1A split overlays leave default single-process Compose files untouched and add:
@@ -570,7 +570,7 @@ git commit -m "feat(orchestrator): add headless worker entrypoints, forced-shutd
 - Pass `DATABASE_URL`, `REDIS_URL`, edition, matching BullMQ and bus prefixes, `CREWAID_CREDENTIAL_KEYRING` and the corresponding `CREWAID_CREDENTIAL_KEY_ACTIVE` to both services. Supply the same R2 bucket and complete credentials, or mount the same volume under `ARTIFACT_DIR` on both with `ARTIFACT_SHARED_FS=true` where disk is allowed. Supply worker model settings for cloud. Keep migration, HTTP authentication and Stripe credentials on the server side. Verify that the worker can read an API-written screenshot and resolve a model with an encrypted owner credential.
 - Before enabling the split, run the compatible image in combined mode, drain previous consumers and preserve the shared prefix and pending jobs. Move only `skills`. To roll back, stop external intake, drain the pool, restore local consumption on the same compatible image and verify queue age and business outcomes. Changing the server's role configuration can require a restart. Subsequent worker scaling must leave the API PID unchanged.
 
-- [ ] **Step 2 — Run separate compiled self-hosted and cloud integration suites**
+- [x] **Step 2 — Run separate compiled self-hosted and cloud integration suites**
 
 The self-hosted suite starts `dist/main.js` in `combined` with `CREWAID_DISABLED_WORKER_GROUPS=skills`, then scales `dist/worker.js` from zero to one to two replicas. Use disposable Postgres and Redis, isolated prefixes, a test keyring, a shared temp `ARTIFACT_DIR` with `ARTIFACT_SHARED_FS=true` and a deterministic model stub. Verify the stub receives an API-written screenshot from a vision-capable recording.
 
@@ -584,7 +584,7 @@ The self-hosted suite starts `dist/main.js` in `combined` with `CREWAID_DISABLED
 
 In `test/ee/wave1a-cloud-workers.integration.test.ts` boot the compiled `dist/ee/main.js` and `dist/ee/worker.js` pair with cloud edition. Keep cloud entrypoint references in the EE suite. Give the API its test configuration and omit Stripe and Better Auth secrets from the worker. Stub the upstream model transport, keep the real meter, ledger and event bridge, and avoid live charges. Use two accounts. Cross 80% and 100% in separate calls, assert reservation and settlement, then verify `usage.notice` arrives once per threshold on the owning account without a bot ID. Assert zero notices on the other account. Exercise the production R2 configuration guard separately from any non-production shared-disk fixture.
 
-- [ ] **Step 3: Run full Wave 1A verification gate (including Core-only `ee/` stripped check)**
+- [x] **Step 3: Run full Wave 1A verification gate (including Core-only `ee/` stripped check)**
 
 Run:
 ```bash
@@ -601,7 +601,7 @@ pnpm --filter @crewaid/orchestrator exec prisma migrate diff --from-migrations p
 Plus verify Core-only build/lint/test on a temporary copy with `apps/orchestrator/src/ee` and `apps/orchestrator/test/ee` deleted (`CREWAID_BUILD_EE=0`).
 Expected: ALL PASS.
 
-- [ ] **Step 4: Commit & Ship Release 1A (`skills` independent scaling)**
+- [x] **Step 4: Commit & Ship Release 1A (`skills` independent scaling)**
 
 ```bash
 git add infra/dokploy infra/compose docs/DEVELOPMENT.md docs/RUNBOOK.md apps/orchestrator/test/wave1a-skills-workers.integration.test.ts apps/orchestrator/test/ee/wave1a-cloud-workers.integration.test.ts

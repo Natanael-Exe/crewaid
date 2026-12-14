@@ -169,14 +169,16 @@ work on the server:
 
 ### With Docker Compose overlays
 
-The default single-process Compose files stay unchanged. Layer the matching
-Wave 1A overlay on top:
+The default Compose files stay unchanged. For an existing deployment, follow
+the [cutover procedure](RUNBOOK.md#cutover-from-single-process-combined-to-split-worker-skills)
+before starting the new image. Choose one of the following commands from the repository root.
 
 ```bash
 # Local / self-hosted stack with shared `artifacts` volume
 cd infra/compose
 docker compose -f docker-compose.yml -f docker-compose.workers.yml up -d --build
 docker compose -f docker-compose.yml -f docker-compose.workers.yml up -d --no-deps --scale worker-skills=2 worker-skills
+cd ../..
 
 # Dokploy cloud overlays (Docker supervisor or Instabox)
 docker compose -f infra/dokploy/compose.yml -f infra/dokploy/compose.workers.yml up -d

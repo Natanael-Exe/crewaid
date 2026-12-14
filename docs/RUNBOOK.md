@@ -293,11 +293,17 @@ WebSocket fan-out, migrations, schedules, turn consumers, and `SkillJobReconcile
 
 ### Cutover from single-process `combined` to split `worker-skills`
 
-1. Deploy the compatible release image in single-process `combined` mode first
-   so Prisma migrations land and lease columns are active.
-2. Drain previous consumers and keep the shared queue and bus prefixes
-   unchanged (`CREWAID_BULL_PREFIX=bull`, `CREWAID_REDIS_BUS_PREFIX=crewaid`)
-   so pending jobs stay intact.
+1. **Before the first lease migration**, suspend new skill requests, drain the
+   legacy `skill.compile` and `skill.revise` queues and stop all old producers
+   and consumers. Check waiting and active counts and inspect any remaining
+   `COMPILING` recordings and `RUNNING` revisions. The migration marks these
+   rows failed because earlier versions could not tell whether a model call
+   had been billed. Review them before explicitly retrying. Pending revisions
+   are preserved.
+2. Start the new image in single-process `combined` mode. Let the server apply
+   migrations and confirm it serves traffic before reopening intake. Keep the
+   existing prefixes (defaults `CREWAID_BULL_PREFIX=bull` and
+   `CREWAID_REDIS_BUS_PREFIX=crewaid`) throughout the cutover and rollback.
 3. Enable the Wave 1A overlay (`infra/dokploy/compose.workers.yml`,
    `infra/dokploy/compose.instabox.workers.yml`, or
    `infra/compose/docker-compose.workers.yml`), moving only `skills`. Confirm
@@ -337,11 +343,11 @@ Budget Postgres connections before scaling: `orchestrator` uses
 
 ### Rollback to single-process `combined`
 
-1. Stop external intake or pause new worker scaling.
+1. Suspend new skill requests and stop automatic scaling of this pool.
 2. Drain and stop the `worker-skills` pool (`docker compose ... stop worker-skills`
    or scale to `0`, waiting for clean exit `0` so active jobs finish).
 3. On the same compatible image, remove `skills` from
-   `CREWAID_DISABLED_WORKER_GROUPS` (or drop the workers overlay) while
+   `CREWAID_DISABLED_WORKER_GROUPS` and keep `SKILL_COMPILE_WORKER=true` while
    preserving `CREWAID_BULL_PREFIX` and `CREWAID_REDIS_BUS_PREFIX`, and restart
    `orchestrator` so it resumes local `skills` consumption.
 4. Verify queued `skill.compile` and `skill.revise` jobs drain with zero
