@@ -54,6 +54,18 @@ def render(base, overlay, **settings):
 
 
 class WorkerOverlays(unittest.TestCase):
+    def test_self_hosted_server_preserves_explicit_opt_outs_and_quota_limits(self):
+        options = dict(
+            ROUTINE_WORKER="false", BOT_MESSAGE_WORKER="false",
+            PROACTIVE_SWEEP_INTERVAL_MS="0", ARTIFACT_REAP_INTERVAL_MS="0",
+            ARTIFACT_REAP_ON_BOOT="false", ARTIFACT_MIN_FREE_MB="0",
+            ARTIFACT_MAX_USER_MB="123", ARTIFACT_MAX_TOTAL_MB="456",
+        )
+        services = render(*STACKS[0], **options)
+        for key, value in options.items():
+            self.assertEqual(services["orchestrator"]["environment"].get(key), value, key)
+            self.assertNotIn(key, services["worker-ops"]["environment"])
+
     def test_cutover_and_each_rollback(self):
         for base, overlay in STACKS:
             for groups in ("", "artifacts,work", "artifacts", "work"):
