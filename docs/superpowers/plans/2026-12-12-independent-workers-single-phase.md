@@ -371,7 +371,7 @@ git commit -m "feat(orchestrator): add Redis cross-process event bus and TurnEve
   - `SkillsCoreModule.forPolicy(policy)` imports the three leaf modules above, `PrismaModule` and `TurnEventsModule`. Export `SkillCompileService`, `SkillReviseService`, `SKILL_COMPILE_QUEUE` and `SKILL_REVISE_QUEUE`. When `policy.consumerGroups.has('skills')`, register both queues through `BullModule.registerQueue` and both processors. The API keeps the producer adapters when local consumption is disabled.
   - `SkillJobReconciler` belongs to the maintenance owner in `combined` or `api`. Start it in Wave 1A, independently of the local skills consumer flag. No worker starts a recovery interval.
 
-- [ ] **Step 1: Write failing durability & lease-fencing tests for `SkillCompileService` and `SkillReviseService`**
+- [x] **Step 1: Write failing durability & lease-fencing tests for `SkillCompileService` and `SkillReviseService`**
 
 ```ts
 // apps/orchestrator/test/wave1a-skills-durability.integration.test.ts
@@ -389,12 +389,12 @@ git commit -m "feat(orchestrator): add Redis cross-process event bus and TurnEve
 //    for one sweep, then restored. No false failure of live jobs or duplicate provider dispatch.
 ```
 
-- [ ] **Step 2: Create migration and run tests to verify failure**
+- [x] **Step 2: Create migration and run tests to verify failure**
 
 Run: `pnpm --filter @crewaid/orchestrator exec prisma migrate dev --name wave1a_skills_worker_leases --create-only && pnpm db:generate && pnpm db:deploy && pnpm --filter @crewaid/orchestrator exec vitest run test/wave1a-skills-durability.integration.test.ts` against a disposable development database.
 Expected: FAIL.
 
-- [ ] **Step 3 — Extract the controller-free modules and implement attempt ownership and periodic recovery**
+- [x] **Step 3 — Extract the controller-free modules and implement attempt ownership and periodic recovery**
 
 - Claim an unowned `COMPILING` recording or `PENDING` revision atomically. Set an attempt UUID and worker ID, move revisions to `RUNNING` and set a 30 s lease using PostgreSQL `clock_timestamp()`. Renew every 10 s. Every renewal, paid dispatch and terminal write must require the expected state, owner, attempt and a still-valid lease. Check ownership inside the draft-creation transaction. On lost ownership stop dispatching, abort ongoing work where possible and clear the timer in `finally`.
 - Before the first external model call, including a truncation check, commit the attempt's paid-start marker. Recheck the lease before each further model call. Never clear that marker to retry an uncertain call. A failed callback without proof of ownership must leave the row for recovery. Replace the age-only failure path in `SkillReviseService.status` so polling cannot fail a live attempt or an ordinary queued revision.
@@ -404,12 +404,12 @@ Expected: FAIL.
 - Drain legacy consumers before enabling the new claims. Resolve pre-migration in-flight rows with unknown paid history explicitly. A null marker on a legacy running row cannot establish that the provider was never called.
 - Update `test/prisma-allowlist.test.ts` and `test/schema-contract.test.ts`.
 
-- [ ] **Step 4: Run durability, allowlist, schema, and route-coverage tests**
+- [x] **Step 4: Run durability, allowlist, schema, and route-coverage tests**
 
 Run: `pnpm --filter @crewaid/orchestrator exec vitest run test/wave1a-skills-durability.integration.test.ts test/prisma-allowlist.test.ts test/schema-contract.test.ts test/ownership-route-coverage.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/orchestrator/prisma apps/orchestrator/src/bootstrap.ts apps/orchestrator/src/models/model-resolution.module.ts apps/orchestrator/src/models/models.module.ts apps/orchestrator/src/telemetry apps/orchestrator/src/attachments/artifact-store.module.ts apps/orchestrator/src/skills apps/orchestrator/src/bots/bots.module.ts apps/orchestrator/src/recordings/recordings.service.ts apps/orchestrator/test
@@ -440,7 +440,7 @@ git commit -m "feat(orchestrator): extract SkillsCoreModule with lease-fenced co
 - Produces in `src/ee/billing/worker-billing.module.ts`:
   - `export class WorkerBillingModule { static register(config: WorkerBillingConfig, voice?: VoiceConfig): DynamicModule }` — global module providing `EntitlementLedgerService`, `COMPUTE_POLICY`, `INCLUDED_MODELS` (when `openrouterKey !== null`), and `HOSTED_VOICE` (when speech key set). Zero controllers, zero Stripe client, zero `SandboxModule`, zero timers.
 
-- [ ] **Step 1: Write failing tests for `WorkerBillingModule` and `EntitlementLedgerService`**
+- [x] **Step 1: Write failing tests for `WorkerBillingModule` and `EntitlementLedgerService`**
 
 ```ts
 // apps/orchestrator/test/ee/worker-billing.module.test.ts
@@ -449,22 +449,22 @@ git commit -m "feat(orchestrator): extract SkillsCoreModule with lease-fenced co
 // 3. `IncludedModelsService` reserves via `reserveModelCharge()`, settles via `settleModelCharge()`, and emits `usage.notice` on 80%/100% threshold crossing.
 ```
 
-- [ ] **Step 2: Run test to verify failure**
+- [x] **Step 2: Run test to verify failure**
 
 Run: `pnpm --filter @crewaid/orchestrator exec vitest run test/ee/worker-billing.module.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `EntitlementLedgerService` (all 6 ledger methods), `readWorkerBillingConfig`, and `WorkerBillingModule`**
+- [x] **Step 3: Implement `EntitlementLedgerService` (all 6 ledger methods), `readWorkerBillingConfig`, and `WorkerBillingModule`**
 
 - Refactor `IncludedModelsService`, `BillingComputePolicy`, and `HostedVoiceService` to inject `EntitlementLedgerService` and `WORKER_BILLING_CONFIG` (with `BillingModule` aliasing `BILLING_CONFIG` → `WORKER_BILLING_CONFIG`).
 - Keep `BillingService` delegating all 6 entitlement/ledger operations to `EntitlementLedgerService`.
 
-- [ ] **Step 4: Run EE tests & open-core guard probes**
+- [x] **Step 4: Run EE tests & open-core guard probes**
 
 Run: `pnpm --filter @crewaid/orchestrator exec vitest run test/ee/ && node tools/guard-probes/run-probes.mjs`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/orchestrator/src/ee/billing apps/orchestrator/test/ee/worker-billing.module.test.ts
