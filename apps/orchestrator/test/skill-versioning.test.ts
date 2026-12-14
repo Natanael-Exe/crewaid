@@ -17,6 +17,32 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, describe, expect, it } from 'vitest';
+import {
+  isVersionWriteConflict,
+  withVersionWriteRetry,
+} from '../src/skills/skill-version-write.js';
+
+describe('isVersionWriteConflict', () => {
+  it('recognises model P2002/P2034 and raw P2010 serialization/unique conflicts', () => {
+    expect(isVersionWriteConflict({ code: 'P2002' })).toBe(true);
+    expect(isVersionWriteConflict({ code: 'P2034' })).toBe(true);
+    expect(isVersionWriteConflict({ code: 'P2010', meta: { code: '40001' } })).toBe(true);
+    expect(isVersionWriteConflict({ code: 'P2010', meta: { code: '23505' } })).toBe(true);
+    expect(
+      isVersionWriteConflict({
+        code: 'P2010',
+        meta: {
+          driverAdapterError: {
+            cause: { originalCode: '40001', kind: 'TransactionWriteConflict' },
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(isVersionWriteConflict({ code: 'P2010', meta: { code: '42P01' } })).toBe(false);
+    expect(isVersionWriteConflict({ code: 'P2025' })).toBe(false);
+    expect(isVersionWriteConflict(new Error('boom'))).toBe(false);
+  });
+});
 
 const connectionString = process.env['DATABASE_URL'];
 const describeIfDb =
@@ -83,5 +109,18 @@ describeIfDb('D-009(2) — a recording can source multiple skill versions', () =
       select: { version: true },
     });
     expect(versions.map((s) => s.version)).toEqual([1, 2]);
+  });
+
+  it('retries when a raw query inside a Serializable version write hits SQLSTATE 40001', async () => {
+    let calls = 0;
+    const outcome = await withVersionWriteRetry(prisma, async (tx) => {
+      calls += 1;
+      if (calls === 1) {
+        await tx.$executeRaw`DO $$ BEGIN RAISE EXCEPTION 'serialization conflict' USING ERRCODE = '40001'; END $$`;
+      }
+      return 'committed';
+    });
+    expect(outcome).toBe('committed');
+    expect(calls).toBe(2);
   });
 });

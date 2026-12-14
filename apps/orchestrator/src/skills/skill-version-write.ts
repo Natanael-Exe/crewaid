@@ -47,8 +47,31 @@ export async function withVersionWriteRetry<T>(
   throw last;
 }
 
-/** P2002 (the version key) and P2034 (serialization): both "someone else wrote first". */
+const CONFLICT_SQLSTATES = new Set(['40001', '40P01', '23505']);
+const CONFLICT_ADAPTER_KINDS = new Set(['TransactionWriteConflict', 'UniqueConstraintViolation']);
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * P2002 (unique key) and P2034 (serialization) from model queries, plus P2010
+ * when a raw lease fence (`$executeRaw`) inside the Serializable transaction
+ * hits PostgreSQL 40001/40P01/23505.
+ */
 export function isVersionWriteConflict(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('code' in error)) return false;
-  return error.code === 'P2002' || error.code === 'P2034';
+  const record = asRecord(error);
+  if (record === null) return false;
+  if (record['code'] === 'P2002' || record['code'] === 'P2034') return true;
+  if (record['code'] !== 'P2010') return false;
+  const meta = asRecord(record['meta']);
+  if (meta === null) return false;
+  if (typeof meta['code'] === 'string' && CONFLICT_SQLSTATES.has(meta['code'])) return true;
+  const adapterError = asRecord(meta['driverAdapterError']);
+  const cause = asRecord(adapterError?.['cause']);
+  if (cause === null) return false;
+  return (
+    (typeof cause['originalCode'] === 'string' && CONFLICT_SQLSTATES.has(cause['originalCode'])) ||
+    (typeof cause['kind'] === 'string' && CONFLICT_ADAPTER_KINDS.has(cause['kind']))
+  );
 }
