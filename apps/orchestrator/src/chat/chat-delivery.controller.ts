@@ -53,11 +53,15 @@ export class ChatDeliveryController implements BeforeApplicationShutdown {
     @Inject(ChatSendService) private readonly send: ChatSendService,
   ) {}
 
-  beforeApplicationShutdown(): void {
+  closeOpenStreams(): void {
     this.shuttingDown = true;
     // A stalled client can hold the socket open even after res.end(). Close the
-    // transport so Nest can shut down, and the client can rejoin its durable log.
+    // transport so drain and Nest can shut down, and the client can rejoin its durable log.
     for (const response of this.openStreams) response.destroy();
+  }
+
+  beforeApplicationShutdown(): void {
+    this.closeOpenStreams();
   }
 
   /**

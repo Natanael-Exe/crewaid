@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 
@@ -17,7 +17,17 @@ export function isWorkerHealthy(data: unknown, now = Date.now()): boolean {
   return age >= 0 && age < 25_000;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isDirectEntry(url: string): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return url === pathToFileURL(realpathSync(entry)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectEntry(import.meta.url)) {
   try {
     process.exitCode = isWorkerHealthy(JSON.parse(readFileSync(READY_FILE, 'utf8'))) ? 0 : 1;
   } catch {

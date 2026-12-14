@@ -266,9 +266,11 @@ export class SkillCompileService {
     readonly defects?: readonly string[];
   }): Promise<string> {
     const followUp = input.defects === undefined ? undefined : correctionOf(input.defects);
+    await input.call.lease.beforeDispatch();
     try {
       return await this.generate(input, followUp);
     } catch (error: unknown) {
+      if (input.call.lease.signal.aborted) throw error;
       // The deadline already speaks in the right vocabulary; everything else
       // reaching here came out of the provider, so it is converted HERE rather
       // than in the catch-all that settles the row — which cannot tell a
@@ -320,7 +322,6 @@ ${answerInstructions(CompiledSkillSchema)}`,
     call: CompileCall,
     work: (onUsage: (usage: NormalizedUsage | null) => void) => Promise<T>,
   ): Promise<T> {
-    await call.lease.beforeDispatch();
     const started = Date.now();
     let usage: NormalizedUsage | null = null;
     let outcome: 'success' | 'error' = 'error';
@@ -401,11 +402,12 @@ ${answerInstructions(CompiledSkillSchema)}`,
     warning: RecordingWarning,
     call: CompileCall,
   ): Promise<void> {
+    // The same budget the compile is held to: a trace that cannot be
+    // compiled is not worth a judgement either, and the refusal says why.
+    const trace = budgetTrace(rows, [], TRACE_TOKEN_BUDGET).trace;
+    await call.lease.beforeDispatch();
     let decision: CompilabilityDecision;
     try {
-      // The same budget the compile is held to: a trace that cannot be
-      // compiled is not worth a judgement either, and the refusal says why.
-      const trace = budgetTrace(rows, [], TRACE_TOKEN_BUDGET).trace;
       const reply = await this.measured(model, call, (onUsage) =>
         withDeadline(SkillCompileService.DEADLINE_MS, (signal) =>
           askModelText(model, {
@@ -440,6 +442,7 @@ ${answerInstructions(CompilabilitySchema)}`,
       }
       decision = shape.data;
     } catch (error: unknown) {
+      if (call.lease.signal.aborted) throw error;
       // The deadline already speaks in the right vocabulary.
       if (error instanceof CompileRefused) throw error;
       const refused = refuseModelFailure(error, 'judging a truncated trace', this.logger);

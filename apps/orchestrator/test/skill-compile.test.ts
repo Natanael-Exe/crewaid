@@ -7,6 +7,8 @@ import { MockLanguageModelV4 } from './model-resolution-fake.js';
 import { APICallError } from './model-resolution-fake.js';
 
 import { SkillCompileService } from '../src/skills/skill-compile.service.js';
+import { SkillJobLease } from '../src/skills/skill-job-lease.js';
+import { WorkerDrainService } from '../src/common/worker-drain.service.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import type { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import type { MockLanguageModelV4 as LanguageModel } from './model-resolution-fake.js';
@@ -1218,5 +1220,105 @@ describe('SkillCompileService — correlated steps are shown once (M4-BE-06)', (
       value: 'otters',
       candidates: [{ kind: 'id', selector: '#query', unique: true }],
     });
+  });
+});
+
+describe('SkillCompileService — lease dispatch and abort boundaries', () => {
+  it('does not misclassify a beforeDispatch DB failure during compile as a model provider error', async () => {
+    const { service, row, client } = setup();
+    const logged: string[] = [];
+    vi.spyOn(Logger.prototype, 'error').mockImplementation((message: unknown) => {
+      logged.push(String(message));
+    });
+    const calls = modelReturning(ANSWER);
+    // Call 1 is lease.claim(); call 2 is lease.beforeDispatch(); call 3 is fail() lease.fence().
+    client.$executeRaw
+      .mockResolvedValueOnce(1)
+      .mockRejectedValueOnce(new Error('database connection reset'))
+      .mockResolvedValue(1);
+
+    await service.run('rec-1');
+
+    expect(calls).toHaveLength(0);
+    expect(row.state).toBe('FAILED');
+    expect(row.error).toContain('database connection reset');
+    expect(row.error).not.toContain('model provider');
+    expect(row.error).not.toContain('MODEL_UNEXPECTED_ERROR');
+    expect(logged.join('\n')).not.toContain('MODEL_UNEXPECTED_ERROR');
+  });
+
+  it('does not misclassify a beforeDispatch DB failure during truncation judgement as a model provider error', async () => {
+    const { service, row, client } = setup({ warning: 'TIME_LIMIT' });
+    const logged: string[] = [];
+    vi.spyOn(Logger.prototype, 'error').mockImplementation((message: unknown) => {
+      logged.push(String(message));
+    });
+    const calls = modelReturning(ANSWER);
+    client.$executeRaw
+      .mockResolvedValueOnce(1)
+      .mockRejectedValueOnce(new Error('database connection reset'))
+      .mockResolvedValue(1);
+
+    await service.run('rec-1');
+
+    expect(calls).toHaveLength(0);
+    expect(row.state).toBe('FAILED');
+    expect(row.error).toContain('database connection reset');
+    expect(row.error).not.toContain('model provider');
+    expect(row.error).not.toContain('could not be judged');
+    expect(logged.join('\n')).not.toContain('MODEL_UNEXPECTED_ERROR');
+  });
+
+  it.each([null, 'TIME_LIMIT'] as const)(
+    'does not log spurious provider errors when a lease aborts mid-call (warning = %s)',
+    async (warning) => {
+      const { service, row } = setup({ warning });
+      const logged: string[] = [];
+      const warned: string[] = [];
+      vi.spyOn(Logger.prototype, 'error').mockImplementation((message: unknown) => {
+        logged.push(String(message));
+      });
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation((message: unknown) => {
+        warned.push(String(message));
+      });
+      const started = Promise.withResolvers<void>();
+      resolveModel.mockReturnValue(
+        new MockLanguageModelV4({
+          doGenerate: async ({ abortSignal }) => {
+            started.resolve();
+            await new Promise<never>((_resolve, reject) => {
+              abortSignal?.addEventListener('abort', () => reject(new Error('aborted')), {
+                once: true,
+              });
+            });
+            return { content: [] };
+          },
+        }),
+      );
+      const drain = new WorkerDrainService();
+      const running = drain.followOn('compile', () => service.run('rec-1'));
+      await started.promise;
+      await drain.shutdown({ timeoutMs: 1, close: vi.fn(), force: vi.fn() });
+      await running;
+
+      expect(row.state).toBe('COMPILING');
+      expect(warned.join('\n')).not.toContain('retrying once');
+      expect(logged.join('\n')).not.toContain('MODEL_UNEXPECTED_ERROR');
+      expect(logged.join('\n')).not.toContain('skill compiling failed');
+      expect(logged.join('\n')).not.toContain('skill judging a truncated trace failed');
+    },
+  );
+
+  it('skips the claim UPDATE when worker shutdown has already aborted', async () => {
+    const draining = new WorkerDrainService();
+    void draining.track('hung', new Promise(() => {}));
+    await draining.shutdown({ timeoutMs: 1, close: vi.fn(), force: vi.fn() });
+    const executeRaw = vi.fn();
+    const prisma = { $executeRaw: executeRaw } as unknown as PrismaService;
+    const claimed = await draining.followOn('late', () =>
+      new SkillJobLease(prisma, 'compile', 'rec-aborted').claim(),
+    );
+    expect(claimed).toBe(false);
+    expect(executeRaw).not.toHaveBeenCalled();
   });
 });

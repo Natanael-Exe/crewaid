@@ -49,6 +49,8 @@ services:
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-crewaid/sandbox:dev}
       SANDBOX_NETWORK: ${SANDBOX_NETWORK:-agent-net}
       SANDBOX_MAX_RUNNING: ${SANDBOX_MAX_RUNNING:-6}
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     ports:
       - '127.0.0.1:${PORT:-3000}:3000'
     healthcheck:

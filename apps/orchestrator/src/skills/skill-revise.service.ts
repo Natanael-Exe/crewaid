@@ -262,6 +262,7 @@ ${answerInstructions(CompiledSkillSchema)}`,
         }),
       );
     } catch (error: unknown) {
+      if (lease?.signal.aborted) throw error;
       // The deadline's sentence is written for an operator; a provider's is
       // converted here, where it is still known that a model was involved.
       // 503, not 400: the model or the network failed, and saying "your change

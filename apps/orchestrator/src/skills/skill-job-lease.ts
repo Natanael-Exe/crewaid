@@ -33,6 +33,7 @@ export class SkillJobLease {
   }
 
   async claim(): Promise<boolean> {
+    if (this.shutdown?.aborted) return false;
     const changed =
       this.kind === 'compile'
         ? await this.prisma.$executeRaw`

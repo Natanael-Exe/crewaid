@@ -1,11 +1,25 @@
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { ServiceUnavailableException } from '@nestjs/common';
+import { EventType } from '@tanstack/ai';
 import { Queue, WaitingError, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { describe, expect, it, vi } from 'vitest';
+import { createRunEventLog, RunEventWakeups } from '../src/agent/persistence/run-event-log.js';
+import { RunLeaseService } from '../src/agent/persistence/run-lease.js';
+import { ChatDeliveryController } from '../src/chat/chat-delivery.controller.js';
 import { workerRedisConnection } from '../src/common/queue-config.js';
 import { WorkerDrainService } from '../src/common/worker-drain.service.js';
+import { PrismaService } from '../src/prisma/prisma.service.js';
+import { signIn, signOutAndDelete } from './auth-fixture.js';
+import { userMessage } from './mod-ai06-owned-harness.js';
+import {
+  allocatePort,
+  minimalHostEnv,
+  spawnCompiledProcess,
+  waitForHttpHealth,
+} from './worker-fixtures/wave1a-harness.js';
 
 it('recovers a late claim without admitting new business and waits for nested detached work', async () => {
   const drain = new WorkerDrainService();
@@ -42,6 +56,90 @@ it('recovers a late claim without admitting new business and waits for nested de
   expect(work).not.toHaveBeenCalled();
   expect(worker.pause).toHaveBeenCalledExactlyOnceWith(true);
   expect(worker.close).toHaveBeenCalledExactlyOnceWith();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])(
+  'drains after lock loss without terminal events (deferred failure: %s)',
+  async (deferred) => {
+    const drain = new WorkerDrainService();
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const worker = {
+      pause: vi.fn(),
+      close: vi.fn(),
+      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, listener);
+        return worker;
+      }),
+    };
+    drain.register(worker as never);
+    const job = {
+      id: 'lost-lock',
+      queueName: 'skill.compile',
+      moveToWait: vi.fn(),
+      deferredFailure: deferred ? 'job stalled more than allowable limit' : undefined,
+    };
+    listeners.get('active')?.(job);
+    // Bull handles a deferred failure without invoking the processor.
+    if (!deferred) await drain.process(job, 'token', async () => 'done');
+    // Neither 'completed' nor 'failed' fires after BullMQ loses a Redis lock/key.
+    const close = vi.fn();
+    const exitCode = await drain.shutdown({ timeoutMs: 500, close, force: vi.fn() });
+    expect(exitCode).toBe(0);
+    expect(worker.close).toHaveBeenCalledExactlyOnceWith();
+    expect(close).toHaveBeenCalledOnce();
+  },
+);
+
+it('lets an in-flight POST /chat admission commit and hand off to ChatSendService.start while refusing new SSE streams', async () => {
+  const drain = new WorkerDrainService();
+  const admitStarted = Promise.withResolvers<void>();
+  const releaseAdmit = Promise.withResolvers<void>();
+  const finishProducer = Promise.withResolvers<void>();
+  let producerStarted = false;
+  const controller = new ChatDeliveryController(
+    { join: vi.fn() } as never,
+    {
+      parse: vi.fn(async () => ({})),
+      admit: vi.fn(async () => {
+        admitStarted.resolve();
+        await releaseAdmit.promise;
+        producerStarted = true;
+        void drain.followOn('run-1', () => finishProducer.promise);
+        return { kind: 'started' as const, runId: 'run-1' };
+      }),
+    } as never,
+  );
+  const req = { headers: {} } as never;
+  const res = Object.assign(new EventEmitter(), {
+    setHeader: vi.fn(),
+    destroyed: false,
+  });
+  void drain.track('POST', new Promise<void>((resolve) => res.once('close', resolve)));
+  const request = controller
+    .send_('bot-1', {}, { userId: 'user-1' } as never, req, res as never)
+    .catch((error: unknown) => {
+      res.emit('close');
+      return error;
+    });
+
+  await admitStarted.promise;
+  const close = vi.fn();
+  const shutdown = drain.shutdown({
+    timeoutMs: 1000,
+    stopAdmission: () => controller.closeOpenStreams(),
+    close,
+    force: vi.fn(),
+  });
+
+  releaseAdmit.resolve();
+  expect(await request).toBeInstanceOf(ServiceUnavailableException);
+  expect(producerStarted).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(close).not.toHaveBeenCalled();
+
+  finishProducer.resolve();
+  expect(await shutdown).toBe(0);
   expect(close).toHaveBeenCalledOnce();
 });
 
@@ -166,5 +264,179 @@ describe.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL)(
       },
       20000,
     );
+
+    it('drains cleanly and exits 0 promptly after a job loses its Redis key and lock before process returns', async () => {
+      const prefix = randomUUID();
+      const redisUrl = process.env.REDIS_URL!;
+      const options = { connection: workerRedisConnection(redisUrl), prefix };
+      const queue = new Queue('skill.compile', options);
+      const redis = new Redis(redisUrl);
+      const active = await queue.add('compile', { recordingId: 'first' });
+      const child = spawn(
+        process.execPath,
+        ['--import', './test/worker-fixtures/lifecycle.mjs', 'dist/worker.js'],
+        {
+          env: {
+            ...process.env,
+            CREWAID_EDITION: 'selfhosted',
+            CREWAID_PROCESS_ROLE: 'worker',
+            SKILL_COMPILE_WORKER: 'true',
+            CREWAID_WORKER_GROUPS: 'skills',
+            ARTIFACT_DIR: process.env.ARTIFACT_DIR || '/tmp',
+            ARTIFACT_SHARED_FS: 'true',
+            CREWAID_BULL_PREFIX: prefix,
+            CREWAID_REDIS_BUS_PREFIX: prefix,
+            LOG_LEVEL: 'error',
+            WORKER_SHUTDOWN_TIMEOUT_MS: '3000',
+            TEST_MODE: 'graceful',
+          },
+        },
+      );
+      const done = once(child, 'exit');
+      let log = '';
+      child.stdout.on('data', (data) => {
+        log += data;
+      });
+      child.stderr.on('data', (data) => {
+        log += data;
+      });
+      try {
+        await vi.waitFor(() => expect(log).toContain('fixture/started-first'), {
+          timeout: 9000,
+          interval: 10,
+        });
+        // Remove the job hash and lock before process() returns so BullMQ's
+        // moveToCompleted fails without emitting 'completed' or 'failed'.
+        await redis.del(queue.toKey(active.id!), queue.toKey(active.id! + ':lock'));
+        await vi.waitFor(
+          () => {
+            expect(log).toContain('fixture/wrote');
+            expect(log).toMatch(/Missing (key|lock) for job/);
+          },
+          { timeout: 5000, interval: 20 },
+        );
+        const start = Date.now();
+        child.kill('SIGTERM');
+        const result = await done;
+        expect(result, log).toEqual([0, null]);
+        expect(Date.now() - start).toBeLessThan(2000);
+        expect(log).toContain('fixture/destroy');
+      } finally {
+        if (child.exitCode === null) child.kill('SIGKILL');
+        redis.disconnect();
+        await queue.obliterate({ force: true });
+        await queue.close();
+      }
+    }, 20000);
+
+    it('drains combined mode promptly with an open SSE chat stream on SIGTERM', async () => {
+      const prefix = randomUUID();
+      const port = await allocatePort();
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const keyring =
+        process.env['CREWAID_CREDENTIAL_KEYRING'] || JSON.stringify({ 1: '7'.repeat(64) });
+      const prisma = new PrismaService();
+      await prisma.$connect();
+      const proc = spawnCompiledProcess(
+        'dist/main.js',
+        {
+          ...minimalHostEnv(),
+          NODE_ENV: 'test',
+          LOG_LEVEL: 'error',
+          CREWAID_EDITION: 'selfhosted',
+          CREWAID_PROCESS_ROLE: 'combined',
+          CREWAID_DISABLED_WORKER_GROUPS: 'skills',
+          CREWAID_WORKER_GROUPS: '',
+          DATABASE_URL: process.env.DATABASE_URL!,
+          REDIS_URL: process.env.REDIS_URL!,
+          CREWAID_BULL_PREFIX: prefix,
+          CREWAID_REDIS_BUS_PREFIX: prefix,
+          CREWAID_CREDENTIAL_KEYRING: keyring,
+          CREWAID_CREDENTIAL_KEY_ACTIVE: '1',
+          ARTIFACT_DIR: process.env.ARTIFACT_DIR || '/tmp',
+          ARTIFACT_SHARED_FS: 'true',
+          PORT: String(port),
+          BETTER_AUTH_SECRET: 'combined-sse-shutdown-test-secret-000000',
+          BETTER_AUTH_URL: baseUrl,
+          SKILL_COMPILE_WORKER: 'false',
+          BOT_MESSAGE_WORKER: 'false',
+          ROUTINE_WORKER: 'false',
+          TELEGRAM_WORKER: 'false',
+          PROACTIVE_SWEEP_INTERVAL_MS: '0',
+          SANDBOX_PROVIDER: 'docker',
+          SANDBOX_SUPERVISOR_URL: 'http://127.0.0.1:1',
+          SANDBOX_SUPERVISOR_SECRET: 'combined-sse-supervisor-secret-000000',
+          SANDBOX_RECONCILE_ON_BOOT: 'false',
+          SANDBOX_IDLE_STOP_MS: '0',
+          SANDBOX_HEALTH_INTERVAL_MS: '0',
+          SANDBOX_MAX_RUNNING: '1000000',
+          ARTIFACT_REAP_INTERVAL_MS: '0',
+          ARTIFACT_REAP_ON_BOOT: 'false',
+          ACCOUNT_CLEANUP_INTERVAL_MS: '0',
+          RATE_LIMIT_PER_MINUTE: '0',
+          WORKER_SHUTDOWN_TIMEOUT_MS: '4000',
+        },
+        { preload: null },
+      );
+      let userId: string | undefined;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      try {
+        await waitForHttpHealth(baseUrl, proc);
+        const owner = await signIn(prisma, { label: 'combined_sse_shutdown' });
+        userId = owner.userId;
+        const bot = await prisma.bot.create({
+          data: {
+            userId: owner.userId,
+            name: `sse-shutdown-${prefix.slice(0, 8)}`,
+            role: 'fixture',
+            avatarColor: '#8B6F47',
+            systemPrompt: '',
+          },
+        });
+        const thread = await prisma.conversation.create({ data: { botId: bot.id } });
+        const triggerMessageId = await userMessage(prisma, bot.id, thread.id, 'hello');
+        const claim = await new RunLeaseService(prisma).claim({
+          userId: owner.userId,
+          botId: bot.id,
+          threadId: thread.id,
+          runId: randomUUID(),
+          triggerMessageId,
+        });
+        if (claim.kind !== 'claimed') throw new Error('expected claimed run lease');
+        const log = createRunEventLog(
+          prisma,
+          { userId: owner.userId, botId: bot.id, threadId: thread.id, runId: claim.lease.runId },
+          { wakeups: new RunEventWakeups(), writer: claim.lease },
+        );
+        await log.append([
+          {
+            type: EventType.TEXT_MESSAGE_CONTENT,
+            messageId: 'm1',
+            delta: 'stream-open-before-sigterm',
+            timestamp: Date.now(),
+          },
+        ]);
+
+        const response = await fetch(
+          `${baseUrl}/api/v1/bots/${bot.id}/chat?runId=${claim.lease.runId}`,
+          { headers: owner.headers },
+        );
+        expect(response.status).toBe(200);
+        reader = response.body!.getReader();
+        const first = await reader.read();
+        expect(new TextDecoder().decode(first.value)).toContain('stream-open-before-sigterm');
+
+        const start = Date.now();
+        proc.child.kill('SIGTERM');
+        const result = await proc.exit;
+        expect(result, proc.logs()).toEqual([0, null]);
+        expect(Date.now() - start).toBeLessThan(3000);
+      } finally {
+        await reader?.cancel().catch(() => undefined);
+        await proc.killNow();
+        if (userId) await signOutAndDelete(prisma, userId).catch(() => undefined);
+        await prisma.$disconnect().catch(() => undefined);
+      }
+    }, 30000);
   },
 );

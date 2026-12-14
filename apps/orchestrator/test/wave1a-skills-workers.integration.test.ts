@@ -16,6 +16,7 @@ import {
   cleanupRedisPrefix,
   compiledSkillJson,
   connectWs,
+  minimalHostEnv,
   PIXEL_PNG_BASE64,
   PIXEL_PNG_BUFFER,
   spawnCompiledProcess,
@@ -77,7 +78,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
 
     function baseSharedEnv(): Record<string, string | undefined> {
       return {
-        ...process.env,
+        ...minimalHostEnv(),
         NODE_ENV: 'test',
         LOG_LEVEL: 'error',
         CREWAID_EDITION: 'selfhosted',
@@ -86,6 +87,9 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
         CREWAID_BULL_PREFIX: bullPrefix,
         CREWAID_REDIS_BUS_PREFIX: busPrefix,
         CREWAID_CREDENTIAL_KEYRING: keyring,
+        // Keep active version 1 (matching vitest.config.mts) so bootstrap's
+        // background sealStoredMessages() pass never rotates pre-existing rows
+        // in the shared test database onto an ephemeral key.
         CREWAID_CREDENTIAL_KEY_ACTIVE: '1',
         ARTIFACT_DIR: artifactDir,
         ARTIFACT_SHARED_FS: 'true',
@@ -114,6 +118,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
         ROUTINE_WORKER: 'false',
         TELEGRAM_WORKER: 'false',
         PROACTIVE_SWEEP_INTERVAL_MS: '0',
+        SANDBOX_PROVIDER: 'docker',
         SANDBOX_SUPERVISOR_URL: 'http://127.0.0.1:1',
         SANDBOX_SUPERVISOR_SECRET: 'wave1a-test-supervisor-secret-000000',
         SANDBOX_RECONCILE_ON_BOOT: 'false',
@@ -138,16 +143,6 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
         CREWAID_DISABLED_WORKER_GROUPS: '',
         DATABASE_POOL_MAX: '5',
         WORKER_SHUTDOWN_TIMEOUT_MS: '600000',
-        // Headless skills workers must boot without auth, Stripe, migration, or sandbox secrets.
-        MIGRATION_DATABASE_URL: undefined,
-        BETTER_AUTH_SECRET: undefined,
-        BETTER_AUTH_URL: undefined,
-        STRIPE_SECRET_KEY: undefined,
-        STRIPE_WEBHOOK_SECRET: undefined,
-        STRIPE_PRICE_STARTER: undefined,
-        STRIPE_PRICE_PRO: undefined,
-        SANDBOX_SUPERVISOR_URL: undefined,
-        SANDBOX_SUPERVISOR_SECRET: undefined,
         ...overrides,
       };
     }
@@ -203,7 +198,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
       ownerWs = await connectWs(apiBaseUrl, owner.token);
       otherWs = await connectWs(apiBaseUrl, other.token);
 
-      // Encrypt the owner's model API key through the live API (key version 2 in keyring).
+      // Encrypt the owner's model API key through the live API (key version 1 in keyring).
       const connRes = await apiJson<{ id: string }>(
         apiBaseUrl,
         '/providers/connections',
@@ -720,8 +715,9 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
         expect(exitResult, hungWorker.logs()).toEqual([1, null]);
         expect(elapsedMs).toBeGreaterThanOrEqual(350);
         expect(elapsedMs).toBeLessThan(5500);
-        expect(hungWorker.logs()).toContain('fixture/pause-skill.compile-true');
-        expect(hungWorker.logs()).toContain('fixture/close-skill.compile-true');
+        expect(hungWorker.logs()).toMatch(
+          /fixture\/pause-skill\.compile-true[\s\S]*fixture\/close-skill\.compile-true/,
+        );
         expect(hungWorker.logs()).not.toContain('fixture/close-skill.compile-false');
         expect(hungWorker.logs()).not.toContain('fixture/prisma-destroy');
 
@@ -869,7 +865,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
       }
 
       // 3. Start a healthy peer so BullMQ stall redelivery runs while the dead leases are still fresh,
-      // proving the DB lease fence skips redelivery and removes the BullMQ hash (the Task 4 missing-job state).
+      // proving the DB lease fence skips redelivery and removes the Redis job while the Postgres row remains unfinished.
       // Clear BullMQ's 30s stalled-check throttle left by earlier default-lock workers in this suite.
       await redis.del(compileQueue.toKey('stalled-check'), reviseQueue.toKey('stalled-check'));
       const peer = await startWorkerReplica({ TEST_BULL_LOCK_MS: '800' });

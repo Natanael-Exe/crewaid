@@ -2,7 +2,7 @@ import { origin } from './worker-context.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { WaitingError, type Job, type Worker } from 'bullmq';
 
-type LocalWorker = Pick<Worker, 'pause' | 'close'> & Partial<Pick<Worker, 'on'>>;
+type LocalWorker = Pick<Worker, 'pause' | 'close'> & Partial<Pick<Worker, 'on' | 'opts'>>;
 type Claim = Pick<Job, 'id' | 'queueName' | 'moveToWait'>;
 export interface Shutdown {
   timeoutMs: number;
@@ -32,20 +32,33 @@ export class WorkerDrainService {
   register(worker: LocalWorker): void {
     if (this.workers.has(worker)) return;
     this.workers.add(worker);
-    // Bull can hold already fetched jobs in a local FIFO. Keep the claim
-    // until Redis acknowledges the terminal transition, even after process returns.
+    // Bull can emit 'active' before entering the processor. Hold the claim
+    // across that pre-entry gap; once process() registers its followOn promise,
+    // followOn owns tracking and worker.close() awaits Redis completion.
+    // Completed/failed listeners remain as fallbacks for jobs rejected before entry.
     worker.on?.('active', (job) => {
+      // Bull rejects these jobs internally without calling process(). A lost
+      // lock can also suppress 'failed', leaving no way to release a claim.
+      const limit = worker.opts?.maxStartedAttempts;
+      if (job.deferredFailure || (limit && job.attemptsStarted > limit)) return;
       void this.track(
         `${job.queueName}/${job.id ?? 'unknown'}`,
         new Promise<void>((resolve) => this.claims.set(job, resolve)),
       );
     });
-    worker.on?.('completed', (job) => this.claims.get(job)?.());
+    worker.on?.('completed', (job) => this.releaseClaim(job));
     worker.on?.('failed', (job) => {
-      if (job) this.claims.get(job)?.();
+      if (job) this.releaseClaim(job);
     });
     if (this.draining)
       void worker.pause(true).catch(() => this.logger.warn('Late worker pause failed'));
+  }
+
+  private releaseClaim(job: Claim): void {
+    const release = this.claims.get(job);
+    if (!release) return;
+    this.claims.delete(job);
+    release();
   }
 
   track<T>(id: string, work: Promise<T>): Promise<T> {
@@ -60,7 +73,7 @@ export class WorkerDrainService {
   }
 
   process<T>(job: Claim, token: string | undefined, run: () => Promise<T>): Promise<T> {
-    return this.followOn(`${job.queueName}/${job.id ?? 'unknown'}`, async () => {
+    const work = this.followOn(`${job.queueName}/${job.id ?? 'unknown'}`, async () => {
       // pause(true) stops fetching, but a fetch already in progress can
       // reach the processor later. Return its lock without spending a retry.
       if (this.draining) {
@@ -71,11 +84,15 @@ export class WorkerDrainService {
           // Without an acknowledgement the lock must expire for stall recovery.
           this.logger.warn(`Could not return late claim ${job.id ?? 'unknown'}`);
         }
-        this.claims.get(job)?.();
         throw new WaitingError();
       }
       return run();
     });
+    // followOn now owns active tracking for this job; release the pre-entry
+    // claim so Redis lock or key loss in moveToCompleted/moveToFailed cannot
+    // leave an unresolved promise wedging future graceful shutdowns.
+    this.releaseClaim(job);
+    return work;
   }
 
   private async idle(): Promise<void> {

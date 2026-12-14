@@ -19,6 +19,7 @@ import {
   cleanupRedisPrefix,
   compiledSkillJson,
   connectWs,
+  minimalHostEnv,
   ORCHESTRATOR_ROOT,
   PIXEL_PNG_BASE64,
   PIXEL_PNG_BUFFER,
@@ -164,7 +165,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
       apiBaseUrl = `http://127.0.0.1:${apiPort}`;
 
       const sharedEnv: Record<string, string | undefined> = {
-        ...process.env,
+        ...minimalHostEnv(),
         NODE_ENV: 'test',
         LOG_LEVEL: 'error',
         CREWAID_EDITION: 'cloud',
@@ -203,6 +204,7 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
         ROUTINE_WORKER: 'false',
         TELEGRAM_WORKER: 'false',
         PROACTIVE_SWEEP_INTERVAL_MS: '0',
+        SANDBOX_PROVIDER: 'docker',
         SANDBOX_METER_INTERVAL_MS: '0',
         SANDBOX_SUPERVISOR_URL: 'http://127.0.0.1:1',
         SANDBOX_SUPERVISOR_SECRET: 'wave1a-cloud-supervisor-secret-000000',
@@ -226,15 +228,6 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)(
         CREWAID_DISABLED_WORKER_GROUPS: '',
         DATABASE_POOL_MAX: '5',
         WORKER_SHUTDOWN_TIMEOUT_MS: '600000',
-        MIGRATION_DATABASE_URL: undefined,
-        BETTER_AUTH_SECRET: undefined,
-        BETTER_AUTH_URL: undefined,
-        STRIPE_SECRET_KEY: undefined,
-        STRIPE_WEBHOOK_SECRET: undefined,
-        STRIPE_PRICE_STARTER: undefined,
-        STRIPE_PRICE_PRO: undefined,
-        SANDBOX_SUPERVISOR_URL: undefined,
-        SANDBOX_SUPERVISOR_SECRET: undefined,
       });
       await waitForNewWorkerHeartbeat(redis, busPrefix, knownHeartbeats, workerProc);
 

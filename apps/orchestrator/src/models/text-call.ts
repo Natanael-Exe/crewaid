@@ -113,6 +113,10 @@ export async function askModelText(
       abortController: controller,
       ...(middleware.length === 0 ? {} : { middleware }),
     });
+    // `@tanstack/ai` breaks out of a cancelled non-streaming loop with partial
+    // or empty text instead of rejecting; surface caller aborts explicitly so
+    // aborted leases and deadlines are never mistaken for malformed replies.
+    input.signal?.throwIfAborted();
     return text;
   } finally {
     input.signal?.removeEventListener('abort', abort);

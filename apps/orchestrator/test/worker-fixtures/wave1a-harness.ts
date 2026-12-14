@@ -12,6 +12,16 @@ import { openaiResponses, type Usage } from '../fixtures/mod-ai-01/wire.js';
 
 export const ORCHESTRATOR_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
+/** Explicit minimal host environment so spawned processes never inherit host secrets. */
+export function minimalHostEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of ['PATH', 'HOME', 'TMPDIR', 'TZ'] as const) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
 /** Valid 1x1 PNG used to prove API-written screenshots reach remote workers. */
 export const PIXEL_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';

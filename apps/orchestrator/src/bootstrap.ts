@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { ChatDeliveryController } from './chat/chat-delivery.controller.js';
 import { RunRecoveryService } from './chat/run-recovery.service.js';
 import { installWorkerShutdown, startConsumers } from './common/worker-shutdown.js';
 import { WorkerDrainService } from './common/worker-drain.service.js';
@@ -73,6 +74,10 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
   });
   installWorkerShutdown(app, policy, () => {
     if (server.listening) server.close();
+    // Open SSE tails are tracked as in-flight HTTP responses above; destroy
+    // them here so graceful drain does not wait on passive readers before
+    // app.close() can invoke beforeApplicationShutdown().
+    app.get(ChatDeliveryController).closeOpenStreams();
     return app.get(RunRecoveryService).stop();
   });
   // A Start brief committed just before the last process died has no
@@ -115,10 +120,8 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
     bootLogger.warn('This process queues skill compiles and revisions but runs none of them');
   }
 
-  // Keep recovery on the server even when all skill consumers are remote.
-  if (policy.ownsMaintenance) {
-    if (policy.redisUrl !== null) app.get(SkillJobReconciler).start();
-    else await app.get(RecordingsService).failUnqueuedCompilations();
+  if (policy.ownsMaintenance && policy.redisUrl === null) {
+    await app.get(RecordingsService).failUnqueuedCompilations();
   }
 
   // New messages are sealed as they are written. Rows from before that,
@@ -155,6 +158,12 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
   const config = app.get<ConfigService<Environment, true>>(ConfigService);
   const port = Number(config.get('PORT', { infer: true }) || 3000);
   await app.init();
+  if (drain.isDraining) return;
+  // Keep recovery on the server even when all skill consumers are remote,
+  // starting only after lifecycle hooks initialize Prisma and Redis.
+  if (policy.ownsMaintenance && policy.redisUrl !== null) {
+    app.get(SkillJobReconciler).start();
+  }
   await startConsumers(app, policy);
   if (drain.isDraining) return;
   await app.listen(port);
