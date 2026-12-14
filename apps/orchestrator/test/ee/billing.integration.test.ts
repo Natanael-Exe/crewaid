@@ -34,7 +34,7 @@ import { BaseTextAdapter } from '@tanstack/ai/adapters';
 import { TurnEventBus } from '../../src/agent/turn-event.bus.js';
 import { CredentialService } from '../../src/credentials/credential.service.js';
 import { IncludedModelsService } from '../../src/ee/billing/included-models.service.js';
-import { BillingService } from '../../src/ee/billing/billing.service.js';
+import { EntitlementLedgerService } from '../../src/ee/billing/entitlement-ledger.service.js';
 import { ModelAllowanceExhaustedError } from '../../src/models/included-models.port.js';
 import { ModelResolutionService } from '../../src/models/model-resolution.service.js';
 import { signIn, signOutAndDelete, type SignedInUser } from '../auth-fixture.js';
@@ -1650,9 +1650,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
 
     it('keeps the reservation counted when the charge cannot be settled', async () => {
       const { user, period, modelId } = await nearlySpent('unsettled', 0n);
-      const billing = app.get(BillingService);
+      const ledger = app.get(EntitlementLedgerService);
       const failing = vi
-        .spyOn(billing, 'settleModelCharge')
+        .spyOn(ledger, 'settleModelCharge')
         .mockRejectedValue(new Error('database unavailable'));
       try {
         await drain(user, modelId, new ScriptedIncluded({ costUsd: 0.002 }));

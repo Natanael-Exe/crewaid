@@ -97,6 +97,99 @@ describe('the environment schema checks with the readers', () => {
     expect(environmentProblems(minimal)).toEqual([]);
   });
 
+  it('keeps legacy opt-outs independent from split storage and keyring requirements', () => {
+    expect(
+      environmentProblems({
+        ...minimal,
+        REDIS_URL: 'redis://localhost:6379',
+        SKILL_COMPILE_WORKER: 'false',
+      }),
+    ).toEqual([]);
+  });
+
+  it('validates process settings and the database pool during boot', () => {
+    const problems = environmentProblems({
+      ...minimal,
+      CREWAID_DISABLED_WORKER_GROUPS: 'skills',
+      DATABASE_POOL_MAX: '0',
+      CREWAID_WORKER_MAX_ACTIVE_RUNS: '0',
+      WORKER_SHUTDOWN_TIMEOUT_MS: '-1',
+    });
+    expect(problems.join('\n')).toContain('REDIS_URL');
+    expect(problems.join('\n')).toContain('DATABASE_POOL_MAX');
+    expect(problems.join('\n')).toContain('CREWAID_WORKER_MAX_ACTIVE_RUNS');
+    expect(problems.join('\n')).toContain('WORKER_SHUTDOWN_TIMEOUT_MS');
+    expect(problems.join('\n')).toContain('CREWAID_CREDENTIAL_KEYRING');
+    expect(problems.join('\n')).toContain('ARTIFACT_SHARED_FS');
+  });
+
+  const shared = {
+    CREWAID_EDITION: minimal.CREWAID_EDITION,
+    DATABASE_URL: minimal.DATABASE_URL,
+    REDIS_URL: 'redis://localhost:6379',
+    CREWAID_CREDENTIAL_KEYRING: JSON.stringify({ 1: '1'.repeat(64), 2: '2'.repeat(64) }),
+    CREWAID_CREDENTIAL_KEY_ACTIVE: '2',
+    ARTIFACT_DIR: '/shared/artifacts',
+    ARTIFACT_SHARED_FS: 'true',
+  };
+  const worker = { ...shared, CREWAID_PROCESS_ROLE: 'worker', CREWAID_WORKER_GROUPS: 'skills' };
+  const server = { ...minimal, ...shared, CREWAID_DISABLED_WORKER_GROUPS: 'skills' };
+
+  it('skips HTTP and sandbox checks for a headless skills worker only', () => {
+    const invalid = {
+      BETTER_AUTH_URL: 'local',
+      PORT: 'http',
+      RATE_LIMIT_PER_MINUTE: '-1',
+      SANDBOX_PROVIDER: 'invalid',
+    };
+    expect(environmentProblems({ ...worker, ...invalid })).toEqual([]);
+    const problems = environmentProblems({ ...server, ...invalid }).join('\n');
+    for (const key of Object.keys(invalid)) expect(problems).toContain(key);
+  });
+
+  describe.each([
+    ['worker', worker],
+    ['combined', server],
+  ] as const)('%s side of a skills split', (_, env) => {
+    it('accepts a shared disk and rotating provider keyring', () => {
+      expect(environmentProblems(env)).toEqual([]);
+    });
+
+    it.each([
+      ['DATABASE_URL', ''],
+      ['REDIS_URL', ''],
+      ['CREWAID_CREDENTIAL_KEYRING', ''],
+      ['CREWAID_CREDENTIAL_KEYRING', 'invalid'],
+      ['CREWAID_CREDENTIAL_KEY_ACTIVE', '3'],
+      ['ARTIFACT_DIR', '   '],
+      ['ARTIFACT_SHARED_FS', 'false'],
+      ['ARTIFACT_SHARED_FS', ''],
+    ])('rejects missing or invalid %s (%s)', (key, value) => {
+      expect(environmentProblems({ ...env, [key]: value }).join('\n')).toContain(key);
+    });
+
+    it('rejects incomplete R2 settings even with shared disk', () => {
+      const problems = environmentProblems({ ...env, ARTIFACT_R2_BUCKET: 'test' });
+      expect(problems.join('\n')).toContain('ARTIFACT_R2_ACCESS_KEY_ID');
+    });
+
+    it('requires R2 for production cloud and accepts a complete bucket without disk', () => {
+      const cloud = { ...env, NODE_ENV: 'production', CREWAID_EDITION: 'cloud' };
+      expect(environmentProblems(cloud).join('\n')).toContain('ARTIFACT_R2_BUCKET');
+      expect(
+        environmentProblems({
+          ...cloud,
+          ARTIFACT_DIR: '',
+          ARTIFACT_SHARED_FS: '',
+          ARTIFACT_R2_ACCOUNT_ID: 'account',
+          ARTIFACT_R2_ACCESS_KEY_ID: 'id',
+          ARTIFACT_R2_SECRET_ACCESS_KEY: 'secret',
+          ARTIFACT_R2_BUCKET: 'test',
+        }),
+      ).toEqual([]);
+    });
+  });
+
   it('reports every problem at once, not only the first', () => {
     const problems = environmentProblems({
       ...minimal,

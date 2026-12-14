@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
-import { getQueueToken } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
 import request from 'supertest';
 import {
   CreateTaskResponseSchema,
@@ -12,7 +10,7 @@ import {
 
 import { ToolRegistry, type ToolContext } from '../src/agent/tool-registry.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { TASK_SERIES_JOB } from '../src/work/task-series.queue.js';
+import { TASK_SERIES_SCHEDULER, type TaskSeriesScheduler } from '../src/work/task-series.queue.js';
 import { TaskSeriesService } from '../src/work/task-series.service.js';
 import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
 
@@ -52,9 +50,9 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('M10-QA-02 — a personal goal', ()
 
   afterAll(async () => {
     if (prisma !== undefined) {
-      const queue = app.get<Queue>(getQueueToken(TASK_SERIES_JOB));
+      const scheduler = app.get<TaskSeriesScheduler>(TASK_SERIES_SCHEDULER);
       for (const row of await prisma.taskSeries.findMany({ where: { userId: USER.userId } })) {
-        await queue.removeJobScheduler(row.id);
+        await scheduler.unschedule(row.id);
       }
       await signOutAndDelete(prisma, USER.userId);
     }

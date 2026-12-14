@@ -1,3 +1,8 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { ChatDeliveryController } from './chat/chat-delivery.controller.js';
+import { RunRecoveryService } from './chat/run-recovery.service.js';
+import { installWorkerShutdown, startConsumers } from './common/worker-shutdown.js';
+import { WorkerDrainService } from './common/worker-drain.service.js';
 import { NestFactory } from '@nestjs/core';
 import { Logger, type Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -5,10 +10,12 @@ import { ConfigService } from '@nestjs/config';
 import { NEST_APP_OPTIONS } from './nest-app-options.js';
 import { TaskStartService } from './work/task-start.service.js';
 import { RecordingsService } from './recordings/recordings.service.js';
+import { SkillJobReconciler } from './skills/skill-job-reconciler.service.js';
 import { SkillRunService } from './skills/skill-run.service.js';
 import { ChatSendService } from './chat/chat-send.service.js';
 import { MachineProcessService } from './sandbox/machine-process.service.js';
-import { describeQueueConfig } from './skills/skill-compile.queue.js';
+import { PROCESS_POLICY } from './common/queue-core.module.js';
+import type { ProcessPolicy } from './common/process-policy.js';
 import { configureApp } from './configure-app.js';
 import type { Environment } from './config/environment.js';
 import { StructuredLogger } from './logging/structured-logger.js';
@@ -49,10 +56,33 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
   });
   app.useLogger(app.get(StructuredLogger));
   configureApp(app, app.get(StructuredLogger));
-  app.enableShutdownHooks();
-  // A Start brief committed just before the last process died has no
-  // turn yet.
-  await app.get(TaskStartService).recoverPendingStarts();
+  const policy = app.get<ProcessPolicy>(PROCESS_POLICY);
+  const drain = app.get(WorkerDrainService);
+  const server = app.getHttpServer();
+  // The server's close callback also waits for upgraded sockets. Those are
+  // closed by Nest after the drain, so wait only for ordinary responses here.
+  app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    if (drain.isDraining) {
+      res.writeHead(503, { Connection: 'close' }).end();
+      return;
+    }
+    void drain.track(
+      req.method ?? 'HTTP',
+      new Promise<void>((resolve) => res.once('close', resolve)),
+    );
+    next();
+  });
+  installWorkerShutdown(app, policy, () => {
+    if (server.listening) server.close();
+    // Open SSE tails are tracked as in-flight HTTP responses above; destroy
+    // them here so graceful drain does not wait on passive readers before
+    // app.close() can invoke beforeApplicationShutdown().
+    app.get(ChatDeliveryController).closeOpenStreams();
+    return Promise.all([
+      app.get(RunRecoveryService).stop(),
+      app.get(TaskStartService).stopRecovery(),
+    ]).then(() => undefined);
+  });
   // A RECORDING row whose tee died with the last process captures nothing
   // and still counts as work to the idle sweep, so it would pin that bot's
   // container open for this process's whole life.
@@ -83,37 +113,16 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
       );
     });
 
-  // The `skill.compile` queue and worker are wired by `SkillsModule`, and
-  // BullModule closes both through `enableShutdownHooks` above. Said once here
-  // rather than discovered per recording: everything else in the orchestrator
-  // works without Redis, and an operator should learn that this feature does
-  // not before they teach a task rather than from a failed recording.
   const bootLogger = new Logger('Bootstrap');
-  const compiles = describeQueueConfig();
-  if (compiles.redisUrl === null) {
+  if (policy.redisUrl === null) {
     bootLogger.warn('REDIS_URL is not set: recordings will not compile into skills');
-  } else if (!compiles.workerEnabled) {
-    bootLogger.warn(
-      'SKILL_COMPILE_WORKER is false: this process queues compiles but runs none of them',
-    );
+  } else if (!policy.consumerGroups.has('skills')) {
+    bootLogger.warn('This process queues skill compiles and revisions but runs none of them');
   }
 
-  // A `COMPILING` row left by a previous process has no job behind it until
-  // one is added again, so the sweep re-queues them — or settles the ones the
-  // queue refuses FAILED, with the refusal as the reason.
-  // Deliberately not awaited: the sweep talks to Redis, and a queue that is
-  // slow to come up must not hold the whole orchestrator at the door — every
-  // other feature works without Redis. It finishes when Redis answers.
-  void app
-    .get(RecordingsService)
-    .recoverStrandedCompilations()
-    .catch((error: unknown) => {
-      bootLogger.error(
-        `stranded compile recovery failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    });
+  if (policy.ownsMaintenance && policy.redisUrl === null) {
+    await app.get(RecordingsService).failUnqueuedCompilations();
+  }
 
   // New messages are sealed as they are written. Rows from before that,
   // or still under a key since rotated out, are sealed here, so the promise
@@ -148,6 +157,18 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
   // Validated with the rest of the environment before the app was created.
   const config = app.get<ConfigService<Environment, true>>(ConfigService);
   const port = Number(config.get('PORT', { infer: true }) || 3000);
+  await app.init();
+  if (drain.isDraining) return;
+  // Keep recovery on the server even when all skill consumers are remote,
+  // starting only after lifecycle hooks initialize Prisma and Redis.
+  if (policy.ownsMaintenance && policy.redisUrl !== null) {
+    app.get(SkillJobReconciler).start();
+  }
+  // ChatSendService binds TanStackTurns in onModuleInit. A recovery scan
+  // before app.init() would try dispatching into an empty holder.
+  if (policy.ownsMaintenance) await app.get(TaskStartService).startRecovery();
+  await startConsumers(app, policy);
+  if (drain.isDraining) return;
   await app.listen(port);
   bootLogger.log(`Orchestrator listening on :${port}`);
 }

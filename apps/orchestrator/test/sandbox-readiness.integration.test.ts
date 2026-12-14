@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { computerId, privateComputerBot } from './computer-fixtures.js';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -111,7 +112,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         // ScreenModule, not SandboxModule: two of §16's claims are about what
         // a viewer does NOT do, and neither can be tested against a screen
         // subsystem that is not wired in.
-        imports: [(await import('../src/screen/screen.module.js')).ScreenModule],
+        imports: [
+          QueueCoreModule.forPolicy(),
+          (await import('../src/screen/screen.module.js')).ScreenModule,
+        ],
       })
         .overrideProvider(SANDBOX_PROVIDER)
         .useValue(provider)

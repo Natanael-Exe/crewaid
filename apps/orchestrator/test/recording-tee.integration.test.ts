@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { privateComputerBot } from './computer-fixtures.js';
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
@@ -132,7 +133,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const moduleRef = await Test.createTestingModule({
         // ScreenModule pulls in RecordingsModule, which is the wiring under
         // test: the tee has to be reachable from the input path.
-        imports: [(await import('../src/screen/screen.module.js')).ScreenModule],
+        imports: [
+          QueueCoreModule.forPolicy(),
+          (await import('../src/screen/screen.module.js')).ScreenModule,
+        ],
       })
         .overrideProvider(SANDBOX_PROVIDER)
         .useValue(new FakeProvider())
@@ -645,19 +649,13 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(row.endedAt).not.toBeNull();
     });
 
-    it('re-queues a compile stranded in COMPILING by a process that is gone', async () => {
-      const stranded = await prisma.recording.create({
-        data: { botId, state: 'COMPILING' },
-      });
-
-      await recordings.recoverStrandedCompilations();
-
-      // The row was settled but the process died before the job reached Redis
-      // (or Redis lost it). Nothing else re-enqueues, so without the sweep the
-      // row sits COMPILING with no error — D-044's silent stranding.
+    it('settles an interrupted unclaimed compile when Redis is unconfigured', async () => {
+      const stranded = await prisma.recording.create({ data: { botId, state: 'COMPILING' } });
+      await recordings.failUnqueuedCompilations();
       const row = await prisma.recording.findUniqueOrThrow({ where: { id: stranded.id } });
-      expect(row.state).toBe('COMPILING');
-      expect(enqueued).toContain(stranded.id);
+      expect(row.state).toBe('FAILED');
+      expect(row.error).toMatch(/REDIS_URL/);
+      expect(enqueued).not.toContain(stranded.id);
     });
   },
 );

@@ -11,6 +11,8 @@ import {
 import type { Prisma } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service.js';
+import { PROCESS_POLICY } from '../common/queue-core.module.js';
+import type { ProcessPolicy } from '../common/process-policy.js';
 import { OutboxSweeper } from '../common/outbox-sweeper.js';
 import { ARTIFACT_REAP_ON_QUEUE } from './artifact-reap.queue.js';
 import { ARTIFACT_STORE, type ArtifactStore } from './artifact-store.js';
@@ -87,6 +89,7 @@ export class AttachmentReaperService implements OnApplicationBootstrap, OnModule
     @Optional()
     @Inject(ARTIFACT_STORE)
     private readonly artifacts: ArtifactStore = new DiskArtifactStore(),
+    @Optional() @Inject(PROCESS_POLICY) private readonly policy?: ProcessPolicy,
   ) {
     this.maxTotalBytes = readArtifactMaxTotalBytes(process.env['ARTIFACT_MAX_TOTAL_MB']);
     this.maxUserBytes = readArtifactMaxUserBytes(process.env['ARTIFACT_MAX_USER_MB']);
@@ -96,6 +99,9 @@ export class AttachmentReaperService implements OnApplicationBootstrap, OnModule
   }
 
   async onApplicationBootstrap(): Promise<void> {
+    // Only the API owns boot cleanup. Upload admission below remains local
+    // even when the periodic consumer runs in another process.
+    if (this.policy?.ownsMaintenance === false) return;
     if (this.reapOnBoot) await this.sweep();
     if (this.reapIntervalMs === 0) {
       this.logger.log('periodic artifact reaping disabled');

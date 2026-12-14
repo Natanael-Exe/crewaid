@@ -7,16 +7,25 @@ import type {
   StartRecordingResponse,
 } from '@crewaid/shared';
 
+import { QueueOutcomeUnknownError } from '../common/producer-queues.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SeatControlService } from '../screen/seat-control.service.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { SandboxReadinessService } from '../sandbox/sandbox-readiness.service.js';
-import { SKILL_COMPILE_QUEUE, type SkillCompileQueue } from '../skills/skill-compile.queue.js';
+import {
+  SKILL_COMPILE_QUEUE,
+  UNCONFIGURED_QUEUE,
+  type SkillCompileQueue,
+} from '../skills/skill-compile.queue.js';
 import { RecordingTeeService } from './recording-tee.service.js';
 import type { TeeResult } from './recording-tee.service.js';
 import { CdpAttachService } from './cdp-attach.service.js';
 import { CdpCaptureService } from './cdp-capture.service.js';
 import { ClickCorrelatorService } from './click-correlator.service.js';
+
+const NO_COMPILE_QUEUE = 'Skill compilation needs a job queue, and REDIS_URL is not set.';
+const PAID_COMPILE_INTERRUPTED =
+  'Compilation was interrupted after the model call started. It may have been billed. Please retry explicitly.';
 
 /**
  * Recording lifecycle service.
@@ -93,54 +102,20 @@ export class RecordingsService {
     return settled.count;
   }
 
-  /**
-   * Re-queue recordings whose compile job did not survive a process.
-   *
-   * A `COMPILING` row left by a crash sits between "settled" and "enqueued" —
-   * `finishCapture` cannot make those one transaction — and the job can also
-   * have been lost with Redis. Either way nothing picks the row up again by
-   * itself, which is the silent stranding the error column exists to
-   * prevent. The job id is the recording id, so a row whose job is still in
-   * Redis dedupes to a no-op; a row the queue refuses (no `REDIS_URL`) is
-   * settled `FAILED` with the refusal as its reason. Every write here is
-   * pinned to `COMPILING`, so a row someone settled while this pass was
-   * running is not touched.
-   *
-   * Driven from `main.ts` exactly as `recoverInterruptedRecordings` is, and
-   * for the same reason: suites boot `AppModule` many times against one
-   * shared database, and a hook would make every boot settle every other
-   * suite's rows.
-   */
-  async recoverStrandedCompilations(): Promise<number> {
-    const stranded = await this.prisma.recording.findMany({
-      where: { state: 'COMPILING' },
-      select: { id: true, botId: true },
-    });
-
-    let requeued = 0;
-    for (const recording of stranded) {
-      try {
-        await this.compiles.enqueue(recording.id);
-        requeued += 1;
-      } catch (error: unknown) {
-        const detail = error instanceof Error ? error.message : String(error);
-        this.logger.error(
-          `recording ${recording.id} could not be re-queued for compilation: ${detail}`,
-        );
-        const settled = await this.prisma.recording.updateMany({
-          where: { id: recording.id, state: 'COMPILING' },
-          data: { state: 'FAILED', error: detail },
-        });
-        if (settled.count > 0) {
-          this.events.emitRecordingState(recording.botId, recording.id, 'FAILED');
-        }
-      }
-    }
-
-    if (requeued > 0) {
-      this.logger.warn(`re-queued ${requeued} recording(s) stranded in COMPILING`);
-    }
-    return requeued;
+  /** A Redis-free restart cannot republish interrupted work. A worker
+   * from the previous configuration may still hold a live lease. */
+  async failUnqueuedCompilations(): Promise<void> {
+    const rows = await this.prisma.$queryRaw<Array<{ id: string; botId: string }>>`
+      UPDATE "Recording"
+      SET state = 'FAILED', error = CASE WHEN "compileModelStartedAt" IS NULL
+        THEN ${NO_COMPILE_QUEUE} ELSE ${PAID_COMPILE_INTERRUPTED} END
+      WHERE state = 'COMPILING'
+        AND (("compileWorkerId" IS NULL AND "compileAttemptId" IS NULL
+              AND "compileLeaseExpiresAt" IS NULL AND "compileModelStartedAt" IS NULL)
+          OR ("compileWorkerId" IS NOT NULL AND "compileAttemptId" IS NOT NULL
+              AND "compileLeaseExpiresAt" <= clock_timestamp()))
+      RETURNING id, "botId"`;
+    for (const row of rows) this.events.emitRecordingState(row.botId, row.id, 'FAILED');
   }
 
   /** `POST /bots/:id/recordings` — start recording `{intent?}` → `{recordingId}`. */
@@ -286,6 +261,11 @@ export class RecordingsService {
       await this.compiles.enqueue(recording.id);
       return this.describe(compiling);
     } catch (error: unknown) {
+      // A worker can already own this job even when its acknowledgement was lost.
+      if (error instanceof QueueOutcomeUnknownError) {
+        this.logger.warn(`recording ${recording.id} enqueue was not acknowledged`);
+        return this.describe(compiling);
+      }
       // A `COMPILING` row with nothing behind it is a state nothing can
       // advance, which reads to the UI as a recording stuck forever. Failing
       // it here is what §6 asks for — "a FAILED recording with a readable
@@ -293,7 +273,23 @@ export class RecordingsService {
       // is a deployment problem rather than their recording.
       const detail = error instanceof Error ? error.message : String(error);
       this.logger.error(`recording ${recording.id} could not be queued for compilation: ${detail}`);
-      return this.settle(compiling, 'FAILED', warning, detail);
+      const settled = await this.prisma.recording.updateMany({
+        where: {
+          id: recording.id,
+          state: 'COMPILING',
+          compileWorkerId: null,
+          compileAttemptId: null,
+          compileLeaseExpiresAt: null,
+          compileModelStartedAt: null,
+        },
+        data: { state: 'FAILED', error: detail },
+      });
+      if (settled.count === 1)
+        this.events.emitRecordingState(recording.botId, recording.id, 'FAILED');
+      const current = await this.prisma.recording.findUniqueOrThrow({
+        where: { id: recording.id },
+      });
+      return this.describe(current);
     }
   }
 
@@ -449,6 +445,29 @@ export class RecordingsService {
     // in-memory tally to the stored one — is two sources for one number, and
     // they disagree for as long as a flush is in flight.
     await this.tee.settle(recording.botId, recordingId);
+    // A live claim at Redis-free startup can expire later. There is no
+    // queue sweep in this mode, so settle only the exact attempt observed
+    // above, then read the winner if it renewed or completed concurrently.
+    if (
+      this.compiles === UNCONFIGURED_QUEUE &&
+      recording.state === 'COMPILING' &&
+      recording.compileLeaseExpiresAt !== null
+    ) {
+      const error =
+        recording.compileModelStartedAt === null ? NO_COMPILE_QUEUE : PAID_COMPILE_INTERRUPTED;
+      const changed = await this.prisma.$executeRaw`
+        UPDATE "Recording" r SET state = 'FAILED', error = ${error}
+        FROM "Bot" b
+        WHERE r.id = ${recordingId} AND r.state = 'COMPILING'
+          AND b.id = r."botId" AND b."userId" = ${userId}
+          AND r."compileWorkerId" = ${recording.compileWorkerId}
+          AND r."compileAttemptId" = ${recording.compileAttemptId}
+          AND r."compileLeaseExpiresAt" = ${recording.compileLeaseExpiresAt}
+          AND r."compileLeaseExpiresAt" <= clock_timestamp()
+          AND r."compileModelStartedAt" IS NOT DISTINCT FROM ${recording.compileModelStartedAt}::timestamp`;
+      if (changed === 1) this.events.emitRecordingState(recording.botId, recordingId, 'FAILED');
+      return this.describe(await this.findOwned(userId, recordingId));
+    }
     return this.describe(recording);
   }
 

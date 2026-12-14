@@ -52,7 +52,8 @@ import { SandboxProviderModule } from '../sandbox/sandbox-provider.module.js';
 import { UsageModule } from '../usage/usage.module.js';
 import { MemoryModule } from '../memory/memory.module.js';
 import { MemoryService } from '../memory/memory.service.js';
-import { AI_TELEMETRY, AiTelemetryService } from '../telemetry/ai-telemetry.js';
+import { AiTelemetryModule } from '../telemetry/ai-telemetry.module.js';
+import { AiTelemetryService } from '../telemetry/ai-telemetry.js';
 import { VoiceConfigModule } from '../voice/voice-config.module.js';
 
 /**
@@ -79,6 +80,7 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
     // The chat producer assembles from this module and resolves its model
     // through ModelsModule, so the import stays with the services it serves.
     ModelsModule,
+    AiTelemetryModule,
     VoiceConfigModule,
   ],
   controllers: [
@@ -177,8 +179,6 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
     AgentBrowserService,
     { provide: PLAYWRIGHT_CONNECT, useValue: connectPlaywright },
     AgentSessionService,
-    AiTelemetryService,
-    { provide: AI_TELEMETRY, useExisting: AiTelemetryService },
   ],
   exports: [
     BotsService,
@@ -196,7 +196,7 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
     AgentBrowserService,
     AgentSessionService,
     // The TanStack backend records its model calls into the same sink.
-    AI_TELEMETRY,
+    AiTelemetryModule,
     CODING_RUNNER,
     CodingRunStoreService,
   ],

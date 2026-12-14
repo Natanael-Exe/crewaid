@@ -1,4 +1,10 @@
+import {
+  QueueNotReadyError,
+  QueueOutcomeUnknownError,
+} from '../src/common/producer-queues.service.js';
+import { Logger } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WorkerDrainService } from '../src/common/worker-drain.service.js';
 import { MockLanguageModelV4 } from './model-resolution-fake.js';
 import type { MockLanguageModelV4 as LanguageModel } from './model-resolution-fake.js';
 
@@ -313,4 +319,107 @@ describe('SkillReviseService — what a revision may become', () => {
     });
     expect(created).toHaveLength(0);
   });
+});
+
+it('keeps a revision pending when its queue acknowledgement is lost', async () => {
+  const revision = { id: 'revision', status: 'PENDING' };
+  const updateMany = vi.fn();
+  const prisma = {
+    skill: { findFirst: () => Promise.resolve(storedSkill()) },
+    skillRevision: { create: () => Promise.resolve(revision), updateMany },
+  } as unknown as PrismaService;
+  const enqueue = vi.fn().mockRejectedValue(new QueueOutcomeUnknownError('skill.revise'));
+  const service = new SkillReviseService(prisma, models(), { enqueue });
+  expect(await service.request('user', 'skill-1', 'use Firefox')).toEqual(revision);
+  expect(enqueue).toHaveBeenCalledWith(revision.id);
+  expect(updateMany).not.toHaveBeenCalled();
+});
+
+it('fails a revision on a pre-send QueueNotReadyError', async () => {
+  const revision = { id: 'revision-not-ready', status: 'PENDING' };
+  const failed = {
+    ...revision,
+    status: 'FAILED',
+    error:
+      'the revision could not be queued: Queue skill.revise is not ready. No operation was sent.',
+  };
+  const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+  const prisma = {
+    skill: { findFirst: () => Promise.resolve(storedSkill()) },
+    skillRevision: {
+      create: () => Promise.resolve(revision),
+      updateMany,
+      findFirstOrThrow: () => Promise.resolve(failed),
+    },
+  } as unknown as PrismaService;
+  const enqueue = vi.fn().mockRejectedValue(new QueueNotReadyError('skill.revise'));
+  const service = new SkillReviseService(prisma, models(), { enqueue });
+  expect(await service.request('user', 'skill-1', 'use Firefox')).toEqual(failed);
+  expect(enqueue).toHaveBeenCalledWith(revision.id);
+  expect(updateMany).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: {
+        id: revision.id,
+        status: 'PENDING',
+        workerId: null,
+        attemptId: null,
+        leaseExpiresAt: null,
+        modelStartedAt: null,
+      },
+    }),
+  );
+});
+
+it('does not log a spurious provider error when a revision lease aborts mid-call', async () => {
+  const logged: string[] = [];
+  const warned: string[] = [];
+  vi.spyOn(Logger.prototype, 'error').mockImplementation((message: unknown) => {
+    logged.push(String(message));
+  });
+  vi.spyOn(Logger.prototype, 'warn').mockImplementation((message: unknown) => {
+    warned.push(String(message));
+  });
+  const started = Promise.withResolvers<void>();
+  resolveModel.mockReturnValue(
+    new MockLanguageModelV4({
+      doGenerate: async ({ abortSignal }) => {
+        started.resolve();
+        await new Promise<never>((_resolve, reject) => {
+          abortSignal?.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          });
+        });
+        return { content: [] };
+      },
+    }),
+  );
+  const prisma = {
+    $executeRaw: vi.fn().mockResolvedValue(1),
+    skillRevision: {
+      findUnique: vi.fn().mockResolvedValue({
+        skillId: 'skill-1',
+        instruction: 'Use Firefox.',
+        skill: { bot: { userId: 'user-1' } },
+      }),
+      updateMany: vi.fn(),
+    },
+    skill: { findFirst: vi.fn().mockResolvedValue(storedSkill()) },
+    bot: { findFirst: vi.fn().mockResolvedValue({ modelId: 'openrouter:test-model' }) },
+    $transaction: vi.fn(),
+  } as unknown as PrismaService;
+  const service = new SkillReviseService(prisma, models());
+  const drain = new WorkerDrainService();
+  try {
+    const running = drain.followOn('revise', () => service.process('rev-1'));
+    await started.promise;
+    await drain.shutdown({ timeoutMs: 1, close: vi.fn(), force: vi.fn() });
+    await running;
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(warned.join('\n')).not.toContain('retrying once');
+    expect(logged.join('\n')).not.toContain('MODEL_UNEXPECTED_ERROR');
+    expect(logged.join('\n')).not.toContain('skill revise failed');
+  } finally {
+    vi.restoreAllMocks();
+  }
 });

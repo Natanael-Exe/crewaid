@@ -2,19 +2,30 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  Optional,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
-import { BotWorkTriggersSchema, startBriefClosing, type StartTaskResponse } from '@crewaid/shared';
+import { startBriefClosing, type StartTaskResponse } from '@crewaid/shared';
 import { triggerRowColumns } from '../agent/persistence/transcript.js';
 import { TanStackTurns } from '../agent/tanstack-turns.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
+import { trackWorkerTask } from '../common/worker-context.js';
+import { RedisBusService } from '../common/redis-bus.service.js';
+import { OutboxSweeper } from '../common/outbox-sweeper.js';
+import {
+  WORK_NUDGE_CHANNEL,
+  WorkNudgeEventSchema,
+  type WorkNudgeEvent,
+} from '../common/redis-bus.protocol.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { writeTaskEvent, USER_ACTOR } from './task-events.js';
 import { WorkEvents } from './work-events.js';
-import { ownedTask } from './work-refs.js';
+import { deliverWorkTrigger } from './work-trigger-delivery.js';
+import { triggerEnabled, triggerBrief } from './work-trigger.js';
+import { ownedBot, ownedTask } from './work-refs.js';
 
 /**
  * How far back boot recovery looks for a brief that was committed and never
@@ -28,7 +39,7 @@ type Claimed = { readonly messageId: string; readonly fresh: boolean };
 
 /**
  * The Start button: the user's convenience for "post this task's
- * brief to its assignee". A bot never needs it; nothing else calls it.
+ * brief to its assignee". Recurring tasks use the same claim on opt-in.
  *
  * One owner-scoped transaction claims the TODO row, writes the USER brief with
  * `Message.taskId`, sets IN_PROGRESS and records STARTED with the request's
@@ -45,6 +56,9 @@ type Claimed = { readonly messageId: string; readonly fresh: boolean };
 export class TaskStartService implements OnModuleInit, OnModuleDestroy {
   /** In-process single flight per brief: a dispatch in progress is not repeated. */
   private readonly dispatching = new Map<string, Promise<void>>();
+  private stopped = false;
+  private readonly recovering = new Set<Promise<void>>();
+  private readonly recovery = new OutboxSweeper(() => this.recoverPendingWork());
   private readonly unsubscribers: Array<() => void> = [];
 
   constructor(
@@ -53,45 +67,68 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
     @Inject(TurnEventBus) private readonly bus: TurnEventBus,
     @Inject(WorkEvents) private readonly events: WorkEvents,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
+    @Optional() @Inject(RedisBusService) private readonly redis?: RedisBusService,
   ) {}
 
   onModuleInit(): void {
+    if (this.events.durable && this.redis) {
+      this.unsubscribers.push(
+        this.redis.subscribe(WORK_NUDGE_CHANNEL, (raw) => {
+          let json: unknown;
+          try {
+            json = JSON.parse(raw);
+          } catch {
+            return;
+          }
+          const nudge = WorkNudgeEventSchema.safeParse(json);
+          if (nudge.success) void this.recoverPendingWork(nudge.data);
+        }),
+      );
+      return;
+    }
     const unsubSeries = this.events.onSeriesFired?.((event) => {
       if (!event.autoStart || event.assigneeBotId === null) return;
       const startKey = `series:${event.seriesId}:${event.occursAt.toISOString()}`;
-      void this.start(event.userId, event.taskId, startKey).catch((error: unknown) => {
-        this.logger.warn('task.series.autostart.failed', {
-          seriesId: event.seriesId,
-          taskId: event.taskId,
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      });
+      this.followEvent(
+        event.taskId,
+        this.start(event.userId, event.taskId, startKey, event.assigneeBotId).catch(
+          (error: unknown) => {
+            this.logger.warn('task.series.autostart.failed', {
+              seriesId: event.seriesId,
+              taskId: event.taskId,
+              detail: error instanceof Error ? error.message : String(error),
+            });
+          },
+        ),
+      );
     });
     // A bot is never woken for its own change: it already knows, and a bot
     // that assigns itself work or resumes its own blocked task would otherwise
     // get a second turn about what it just did.
     const unsubAssigned = this.events.onTaskAssigned?.((event) => {
       if (event.actorBotId === event.assigneeBotId) return;
-      void this.wakeForTrigger(
-        event.userId,
-        event.assigneeBotId,
+      this.followEvent(
         event.taskId,
-        'onAssigned',
-        `[System Event] Task assigned to you: "${event.title}" (taskId: ${event.taskId}). Call task_read to inspect the brief and decide next steps.`,
+        this.wakeForTrigger(
+          event.userId,
+          event.assigneeBotId,
+          event.taskId,
+          'onAssigned',
+          triggerBrief('onAssigned', event.taskId, event.title),
+        ),
       );
     });
     const unsubUnblocked = this.events.onTaskUnblocked?.((event) => {
       if (event.actorBotId === event.assigneeBotId) return;
-      const noteLine =
-        event.note !== undefined && event.note.trim() !== ''
-          ? `\nUser note: ${event.note.trim()}`
-          : '';
-      void this.wakeForTrigger(
-        event.userId,
-        event.assigneeBotId,
+      this.followEvent(
         event.taskId,
-        'onUnblocked',
-        `[System Event] Blocked task updated: "${event.title}" (taskId: ${event.taskId}).${noteLine}\nCall task_read to inspect and continue.`,
+        this.wakeForTrigger(
+          event.userId,
+          event.assigneeBotId,
+          event.taskId,
+          'onUnblocked',
+          triggerBrief('onUnblocked', event.taskId, event.title, event.note),
+        ),
       );
     });
     for (const unsub of [unsubSeries, unsubAssigned, unsubUnblocked]) {
@@ -99,13 +136,132 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  onModuleDestroy(): void {
-    for (const unsub of this.unsubscribers.splice(0)) unsub();
+  /** Local WorkEvents callbacks can still be writing the message when
+   * shutdown begins. Wait for those writes as well as Redis recovery. */
+  private followEvent(taskId: string, work: Promise<unknown>): void {
+    const pending = work.then(() => undefined).finally(() => this.recovering.delete(pending));
+    this.recovering.add(pending);
+    trackWorkerTask(taskId, pending);
   }
 
-  async start(userId: string, taskId: string, startKey: string): Promise<StartTaskResponse> {
+  onModuleDestroy(): Promise<void> {
+    return this.stopRecovery();
+  }
+
+  async stopRecovery(): Promise<void> {
+    this.stopped = true;
+    this.recovery.stop();
+    for (const unsub of this.unsubscribers.splice(0)) unsub();
+    await Promise.all(this.recovering);
+    await this.settled();
+  }
+
+  /** Called after Nest has bound the turn producer. Boot covers the gap
+   * between the last process' commit and its first Redis publication. */
+  async startRecovery(): Promise<void> {
+    if (this.stopped) return;
+    this.recovery.start(60_000);
+    await this.recovery.trigger();
+  }
+
+  recoverPendingWork(nudge?: WorkNudgeEvent): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    const pass = this.drainWork(nudge)
+      .catch((error: unknown) =>
+        this.logger.warn('task.recovery.failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        }),
+      )
+      .finally(() => this.recovering.delete(pass));
+    this.recovering.add(pass);
+    return pass;
+  }
+
+  private async drainWork(nudge?: WorkNudgeEvent): Promise<void> {
+    if (!nudge) await this.recoverPendingStarts();
+    if (nudge?.kind !== 'trigger') await this.recoverSeries(nudge);
+    if (nudge?.kind === 'autostart' || this.stopped) return;
+    const intents = await this.prisma.pendingWorkTrigger.findMany({
+      where: { dispatchedAt: null, ...(nudge && { taskId: nudge.taskId, userId: nudge.userId }) },
+      select: { id: true, userId: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    for (const { id, userId } of intents) {
+      if (this.stopped) return;
+      let pending = this.dispatching.get(id);
+      if (!pending) {
+        pending = deliverWorkTrigger(this.prisma, this.turns, userId, id)
+          .catch((error: unknown) =>
+            this.logger.warn('task.work_trigger.failed', {
+              intentId: id,
+              errorName: error instanceof Error ? error.name : typeof error,
+            }),
+          )
+          .finally(() => this.dispatching.delete(id));
+        this.dispatching.set(id, pending);
+      }
+      await pending;
+    }
+  }
+
+  private async recoverSeries(nudge?: WorkNudgeEvent): Promise<void> {
+    const rows = await this.prisma.task.findMany({
+      where: { autoStartPending: true, ...(nudge && { id: nudge.taskId, userId: nudge.userId }) },
+      select: {
+        id: true,
+        userId: true,
+        seriesId: true,
+        occursAt: true,
+        status: true,
+        assigneeBotId: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    for (const row of rows) {
+      if (this.stopped) return;
+      const { id, userId, seriesId, occursAt, assigneeBotId } = row;
+      try {
+        if (seriesId && occursAt && row.status === 'TODO' && assigneeBotId) {
+          await this.start(
+            userId,
+            id,
+            `series:${seriesId}:${occursAt.toISOString()}`,
+            assigneeBotId,
+          );
+        } else {
+          await this.prisma.task.updateMany({
+            where: {
+              id,
+              userId,
+              autoStartPending: true,
+              OR: [
+                { status: { not: 'TODO' } },
+                { assigneeBotId: null },
+                { seriesId: null },
+                { occursAt: null },
+              ],
+            },
+            data: { autoStartPending: false },
+          });
+          this.logger.info('task.series.autostart.ineligible', { taskId: id });
+        }
+      } catch (error) {
+        this.logger.warn('task.series.autostart.failed', {
+          taskId: id,
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    }
+  }
+
+  async start(
+    userId: string,
+    taskId: string,
+    startKey: string,
+    seriesAssignee?: string,
+  ): Promise<StartTaskResponse> {
     const claimed = await this.prisma.$transaction((tx) =>
-      this.claim(tx, userId, taskId, startKey),
+      this.claim(tx, userId, taskId, startKey, seriesAssignee),
     );
     if (claimed.fresh) {
       const message = await this.prisma.message.findFirst({
@@ -144,6 +300,7 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
     });
     let recovered = 0;
     for (const event of started) {
+      if (this.stopped) break;
       if (event.messageId === null || event.message === null) continue;
       // A later turn counts as well as the brief's own: a brief that arrived
       // while the bot was busy is answered by whichever run settlement folds
@@ -177,12 +334,16 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     taskId: string,
     startKey: string,
+    seriesAssignee?: string,
   ): Promise<Claimed> {
     const recorded = await this.recorded(tx, userId, taskId, startKey);
     if (recorded !== null) return recorded;
 
     const task = await ownedTask(tx, userId, taskId);
-    if (task.assigneeBotId === null) {
+    if (
+      task.assigneeBotId === null ||
+      (seriesAssignee !== undefined && task.assigneeBotId !== seriesAssignee)
+    ) {
       throw new ConflictException({
         statusCode: 409,
         code: 'TASK_UNASSIGNED',
@@ -190,8 +351,22 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
       });
     }
     const won = await tx.task.updateMany({
-      where: { id: taskId, userId, status: 'TODO' },
-      data: { status: 'IN_PROGRESS', startedAt: task.startedAt ?? new Date(), completedAt: null },
+      where: {
+        id: taskId,
+        userId,
+        status: 'TODO',
+        assigneeBotId: task.assigneeBotId,
+        ...(seriesAssignee !== undefined && {
+          autoStartPending: true,
+          seriesId: { not: null },
+        }),
+      },
+      data: {
+        status: 'IN_PROGRESS',
+        autoStartPending: false,
+        startedAt: task.startedAt ?? new Date(),
+        completedAt: null,
+      },
     });
     if (won.count === 0) {
       const raced = await this.recorded(tx, userId, taskId, startKey);
@@ -203,6 +378,7 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    await ownedBot(tx, userId, task.assigneeBotId);
     const conversation =
       (await tx.conversation.findFirst({
         where: { botId: task.assigneeBotId, bot: { userId } },
@@ -324,14 +500,22 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
           content: true,
           chainId: true,
           conversation: { select: { botId: true } },
+          task: { select: { userId: true, assigneeBotId: true } },
         },
       });
-      if (message === null) return;
+      if (
+        message === null ||
+        !message.task ||
+        message.task.userId !== userId ||
+        message.task.assigneeBotId !== message.conversation.botId
+      )
+        return;
       await this.turns.startStored(userId, message.conversation.botId, {
         id: message.id,
         content: message.content,
         chainId: message.chainId,
         hopCount: 0,
+        workIntentId: message.id,
       });
     })()
       .catch((error: unknown) => {
@@ -363,8 +547,7 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
         select: { id: true, workTriggers: true, conversation: { select: { id: true } } },
       });
       if (bot === null) return;
-      const parsed = BotWorkTriggersSchema.safeParse(bot.workTriggers ?? {});
-      if (!parsed.success || parsed.data[trigger] !== true) return;
+      if (!triggerEnabled(bot.workTriggers, trigger)) return;
       const conversationId =
         bot.conversation?.id ??
         (

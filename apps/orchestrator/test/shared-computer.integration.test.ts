@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
@@ -37,7 +38,9 @@ describe.skipIf(!process.env['DATABASE_URL'])('shared computer lifecycle', () =>
   const old = () => new Date(Date.now() - 120_000);
   beforeAll(async () => {
     const { Test } = await import('@nestjs/testing');
-    const module = await Test.createTestingModule({ imports: [SandboxModule, BotsModule] })
+    const module = await Test.createTestingModule({
+      imports: [QueueCoreModule.forPolicy(), SandboxModule, BotsModule],
+    })
       .overrideProvider(SANDBOX_PROVIDER)
       .useValue(provider)
       .compile();
@@ -219,7 +222,9 @@ describe.skipIf(!process.env['DATABASE_URL'])('a departing tenant takes its seat
 
   beforeAll(async () => {
     const { Test } = await import('@nestjs/testing');
-    const module = await Test.createTestingModule({ imports: [SandboxModule, BotsModule] })
+    const module = await Test.createTestingModule({
+      imports: [QueueCoreModule.forPolicy(), SandboxModule, BotsModule],
+    })
       .overrideProvider(SANDBOX_PROVIDER)
       .useValue(provider)
       .overrideProvider(SeatService)

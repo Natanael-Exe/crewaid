@@ -25,6 +25,9 @@ import {
 } from '../agent/turn-retry.js';
 import { isRetryableModelCode } from '../models/normalize-error.js';
 import type { RunLease } from '../agent/persistence/run-lease.js';
+import type { ProcessPolicy } from '../common/process-policy.js';
+import { PROCESS_POLICY } from '../common/queue-core.module.js';
+import { triggerEnabled } from '../work/work-trigger.js';
 import type { ProducedTrigger, StoredTriggerStarter } from './chat-run.types.js';
 
 /** Bounds how far back a settled run scans for stored messages it folded in. */
@@ -55,7 +58,18 @@ export class RunSettlementService {
     @Inject(MessagesService) private readonly messages: MessagesService,
     // Optional so test suites that assemble chat services without voice still wire cleanly.
     @Optional() @Inject(SpokenReplyService) private readonly spokenReplies?: SpokenReplyService,
+    @Optional() @Inject(PROCESS_POLICY) private readonly policy?: ProcessPolicy,
   ) {}
+
+  /**
+   * True whenever durable `PendingWorkTrigger` intents govern Work wake-ups
+   * (or when no process policy is injected, failing closed). False only in
+   * explicit Redis-free mode where `TaskStartService.wakeForTrigger` posts
+   * local Work trigger messages without a `PendingWorkTrigger` row.
+   */
+  private get durableWorkTriggers(): boolean {
+    return this.policy === undefined || this.policy.redisUrl !== null;
+  }
 
   /**
    * Decides what follows a settled run: fold any queued trigger into one new
@@ -295,7 +309,14 @@ export class RunSettlementService {
         ],
       },
       orderBy: { sequence: 'desc' },
-      select: { id: true, author: true, content: true, chainId: true, hopCount: true },
+      select: {
+        id: true,
+        author: true,
+        content: true,
+        chainId: true,
+        hopCount: true,
+        taskId: true,
+      },
     });
     // A trigger deleted mid-run leaves no bound to compare against; fall back
     // to the newest row alone, which is all the old single-row lookup saw.
@@ -339,7 +360,17 @@ export class RunSettlementService {
       select: { triggerMessageId: true },
     });
     const taken = new Set(claims.map((row) => row.triggerMessageId));
-    const eligible = unhalted.filter((row) => !taken.has(row.id));
+    const unclaimed = unhalted.filter((row) => !taken.has(row.id));
+    const workRows = unclaimed.filter(
+      (row): row is typeof row & { taskId: string } =>
+        row.author === 'USER' && typeof row.taskId === 'string',
+    );
+    const { invalidMessageIds, intents } = await this.resolveEligibleWorkTriggers(
+      lease,
+      bot.id,
+      workRows,
+    );
+    const eligible = unclaimed.filter((row) => !invalidMessageIds.has(row.id));
     const newest =
       (priorityTriggerId === undefined
         ? undefined
@@ -348,6 +379,7 @@ export class RunSettlementService {
       eligible[0] ??
       null;
     if (newest === null) return false;
+    const workMeta = intents.get(newest.id);
     logger.info('turn.deferred.answering', {
       triggerMessageId: newest.id,
       ...(priorityTriggerId === newest.id ? { priority: true } : {}),
@@ -358,8 +390,125 @@ export class RunSettlementService {
       content: newest.content,
       chainId: newest.chainId,
       hopCount: newest.hopCount,
+      ...(workMeta === undefined ? {} : workMeta),
     });
     return started !== null;
+  }
+
+  /**
+   * Filters stale or revoked Work messages before waiting-trigger selection and
+   * attaches the intent key so deferred handoffs share the same run identity as
+   * Work recovery.
+   */
+  private async resolveEligibleWorkTriggers(
+    lease: RunLease,
+    botId: string,
+    workRows: ReadonlyArray<{ readonly id: string; readonly taskId: string }>,
+  ): Promise<{
+    readonly invalidMessageIds: Set<string>;
+    readonly intents: Map<string, { readonly workIntentId: string; readonly workTrigger?: true }>;
+  }> {
+    const invalidMessageIds = new Set<string>();
+    const intents = new Map<
+      string,
+      { readonly workIntentId: string; readonly workTrigger?: true }
+    >();
+    if (workRows.length === 0) return { invalidMessageIds, intents };
+    const workMessageIds = workRows.map((row) => row.id);
+    const workTaskIds = [...new Set(workRows.map((row) => row.taskId))];
+    const pendingIntents =
+      typeof this.prisma.pendingWorkTrigger?.findMany === 'function'
+        ? await this.prisma.pendingWorkTrigger.findMany({
+            where: {
+              userId: lease.userId,
+              assigneeBotId: botId,
+              messageId: { in: workMessageIds },
+            },
+            select: {
+              id: true,
+              messageId: true,
+              actorBotId: true,
+              trigger: true,
+              dispatchedAt: true,
+              task: { select: { userId: true, assigneeBotId: true } },
+            },
+          })
+        : [];
+    const hasTaskModel = typeof this.prisma.task?.findMany === 'function';
+    const tasks = hasTaskModel
+      ? await this.prisma.task.findMany({
+          where: { userId: lease.userId, id: { in: workTaskIds } },
+          select: { id: true, assigneeBotId: true },
+        })
+      : [];
+    const freshBot =
+      pendingIntents.length > 0 && typeof this.prisma.bot?.findFirst === 'function'
+        ? await this.prisma.bot.findFirst({
+            where: { id: botId, userId: lease.userId },
+            select: { workTriggers: true },
+          })
+        : null;
+    const intentByMessageId = new Map<string, (typeof pendingIntents)[number]>();
+    for (const intent of pendingIntents) {
+      if (intent.messageId !== null) intentByMessageId.set(intent.messageId, intent);
+    }
+    const noIntentMessageIds = workRows
+      .filter((row) => !intentByMessageId.has(row.id))
+      .map((row) => row.id);
+    const hasTaskEventModel = typeof this.prisma.taskEvent?.findMany === 'function';
+    const startedEvents =
+      this.durableWorkTriggers && noIntentMessageIds.length > 0 && hasTaskEventModel
+        ? await this.prisma.taskEvent.findMany({
+            where: {
+              userId: lease.userId,
+              type: 'STARTED',
+              messageId: { in: noIntentMessageIds },
+            },
+            select: { taskId: true, messageId: true },
+          })
+        : [];
+    const startedTaskByMessageId = new Map<string, string>();
+    for (const event of startedEvents) {
+      if (event.messageId !== null) startedTaskByMessageId.set(event.messageId, event.taskId);
+    }
+    const taskById = new Map(tasks.map((task) => [task.id, task]));
+    for (const row of workRows) {
+      const intent = intentByMessageId.get(row.id);
+      if (intent !== undefined) {
+        if (
+          intent.dispatchedAt !== null ||
+          intent.actorBotId === botId ||
+          intent.task.userId !== lease.userId ||
+          intent.task.assigneeBotId !== botId ||
+          freshBot === null ||
+          !triggerEnabled(freshBot.workTriggers, intent.trigger)
+        ) {
+          invalidMessageIds.add(row.id);
+        } else {
+          intents.set(row.id, { workIntentId: intent.id, workTrigger: true });
+        }
+        continue;
+      }
+      if (hasTaskModel) {
+        const task = taskById.get(row.taskId);
+        if (task === undefined || task.assigneeBotId !== botId) {
+          invalidMessageIds.add(row.id);
+          continue;
+        }
+      }
+      // In durable mode, an author=USER task message without a PendingWorkTrigger
+      // is eligible only when backed by a matching STARTED event.
+      if (
+        this.durableWorkTriggers &&
+        hasTaskEventModel &&
+        startedTaskByMessageId.get(row.id) !== row.taskId
+      ) {
+        invalidMessageIds.add(row.id);
+        continue;
+      }
+      intents.set(row.id, { workIntentId: row.id });
+    }
+    return { invalidMessageIds, intents };
   }
 
   /**
@@ -417,6 +566,14 @@ export class RunSettlementService {
       const settledMessageIds = [
         ...new Set([trigger.triggerMessageId, ...folded, ...steered.map((row) => row.id)]),
       ];
+      // Folded messages have no AgentTurn of their own. Save this exact
+      // membership so Work recovery never infers it from unrelated timestamps.
+      if (folded.length > 0 && typeof this.prisma.pendingWorkTrigger?.updateMany === 'function') {
+        await this.prisma.pendingWorkTrigger.updateMany({
+          where: { userId, assigneeBotId: botId, dispatchedAt: null, messageId: { in: folded } },
+          data: { dispatchedAt: new Date() },
+        });
+      }
       // D-259: the request's stored reply across all its runs, never its last
       // step — a run cut by its ceiling ends on step text and has no reply.
       const reply = await findRequestReply(

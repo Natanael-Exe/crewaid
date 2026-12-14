@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
@@ -26,7 +27,9 @@ describe.skipIf(!process.env['DATABASE_URL'])(
     });
     beforeAll(async () => {
       const { Test } = await import('@nestjs/testing');
-      const module = await Test.createTestingModule({ imports: [BotsModule] })
+      const module = await Test.createTestingModule({
+        imports: [QueueCoreModule.forPolicy(), BotsModule],
+      })
         .overrideProvider(SANDBOX_PROVIDER)
         .useValue(provider)
         .compile();

@@ -1,3 +1,7 @@
+import { WorkerDrainService } from '../common/worker-drain.service.js';
+import { currentWorker, trackWorkerTask } from '../common/worker-context.js';
+import type { ProcessPolicy } from '../common/process-policy.js';
+import { PROCESS_POLICY } from '../common/queue-core.module.js';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -9,7 +13,7 @@ import {
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
-import { Prisma, type Attachment, type Message } from '@prisma/client';
+import { Prisma, type Attachment, type Message, type MessageAuthor } from '@prisma/client';
 import {
   ChatForwardedPropsSchema,
   isHiddenOperatorMessage,
@@ -33,6 +37,7 @@ import { recordRunDisplay } from '../agent/persistence/run-display-decision.js';
 import {
   RunLeaseService,
   RunOwnershipError,
+  type RunClaim,
   type RunLease,
 } from '../agent/persistence/run-lease.js';
 import { toTranscriptRow } from '../agent/persistence/transcript.js';
@@ -45,6 +50,8 @@ import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import { RunProducerService } from './run-producer.service.js';
 import { RunRecoveryService, type RecoveryHooks } from './run-recovery.service.js';
 import { RunSettlementService, type SettlementOutcome } from './run-settlement.service.js';
+import { triggerEnabled } from '../work/work-trigger.js';
+import { withdrawPendingWorkTriggers } from '../work/work-trigger-withdrawal.js';
 
 export type { AdmittedTurn } from './chat-run.types.js';
 
@@ -103,8 +110,20 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     @Inject(RunRecoveryService) private readonly recovery: RunRecoveryService,
     @Optional() @Inject(RunEventWakeupsService) private readonly wakeups?: RunEventWakeups,
     @Optional() @Inject(ProactiveService) private readonly proactive?: ProactiveService,
+    @Optional() @Inject(WorkerDrainService) private readonly drain?: WorkerDrainService,
+    @Optional() @Inject(PROCESS_POLICY) private readonly policy?: ProcessPolicy,
   ) {
     this.leases = new RunLeaseService(prisma);
+  }
+
+  /**
+   * True when durable `PendingWorkTrigger` intents govern Work wake-ups (or
+   * when no process policy is injected, failing closed). False only in explicit
+   * Redis-free mode where `TaskStartService.wakeForTrigger` posts local Work
+   * trigger messages without a `PendingWorkTrigger` row.
+   */
+  private get durableWorkTriggers(): boolean {
+    return this.policy === undefined || this.policy.redisUrl !== null;
   }
 
   /** Register after imports initialize so background callers can reach this producer. */
@@ -500,7 +519,10 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     if (admitted.stored !== null) {
       this.events.emitCreated(botId, admitted.stored);
       if (bot.kind === 'MAIN' && !isHiddenOperatorMessage('USER', content)) {
-        void this.proactive?.noteUserReplyToMain(userId).catch(() => undefined);
+        trackWorkerTask(
+          botId,
+          this.proactive?.noteUserReplyToMain(userId).catch(() => undefined),
+        );
       }
     }
     if (admitted.kind === 'steered') {
@@ -586,12 +608,15 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     const stopped = live !== undefined && live.userId === userId;
     if (stopped) live.controller.abort();
     this.wakeups?.publishCancel({ userId, botId });
-    void this.recordCancel(userId, botId, stopped ? live : undefined).catch((error: unknown) => {
-      this.logger.warn('chat.cancel.failed', {
-        botId,
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
-    });
+    trackWorkerTask(
+      botId,
+      this.recordCancel(userId, botId, stopped ? live : undefined).catch((error: unknown) => {
+        this.logger.warn('chat.cancel.failed', {
+          botId,
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }),
+    );
     return stopped;
   }
 
@@ -605,14 +630,17 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     const matched = live !== undefined && live.userId === userId && live.runId === targetRunId;
     if (matched) live.controller.abort();
     this.wakeups?.publishCancel({ userId, botId, targetRunId });
-    void this.recordCancel(userId, botId, matched ? live : undefined, targetRunId).catch(
-      (error: unknown) => {
-        this.logger.warn('chat.cancel.target.failed', {
-          botId,
-          runId: targetRunId,
-          errorName: error instanceof Error ? error.name : typeof error,
-        });
-      },
+    trackWorkerTask(
+      targetRunId,
+      this.recordCancel(userId, botId, matched ? live : undefined, targetRunId).catch(
+        (error: unknown) => {
+          this.logger.warn('chat.cancel.target.failed', {
+            botId,
+            runId: targetRunId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        },
+      ),
     );
     return matched;
   }
@@ -666,7 +694,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     }
     let claimed;
     try {
-      claimed = await this.claim(userId, bot.id, threadId, ChatSendService.nextRunId(), trigger.id);
+      claimed = await this.claimStored(userId, bot.id, threadId, trigger);
     } catch (error) {
       // Lost race between check and claim: leave stored for the winning run to answer.
       if (error instanceof RunOwnershipError || error instanceof ConflictException) {
@@ -677,7 +705,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       }
       throw error;
     }
-    if (claimed.kind === 'joined') return null;
+    if (claimed === null || claimed.kind === 'joined') return null;
     const settled = this.start(claimed.lease, bot, {
       triggerMessageId: trigger.id,
       triggerContent: trigger.content,
@@ -832,6 +860,170 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Claims a stored trigger atomically. Work triggers and Start briefs are
+   * fenced inside the same transaction as the lease claim so concurrent
+   * reassignment, revocation, or recovery passes cannot start a stale or
+   * duplicate turn.
+   */
+  private async claimStored(
+    userId: string,
+    botId: string,
+    threadId: string,
+    trigger: StoredTrigger & { readonly continuation?: string; readonly closing?: true },
+  ): Promise<RunClaim | null> {
+    if (trigger.continuation !== undefined || trigger.closing === true) {
+      return this.claim(userId, botId, threadId, ChatSendService.nextRunId(), trigger.id);
+    }
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const workMessage = await tx.message.findFirst({
+          where: {
+            id: trigger.id,
+            conversationId: threadId,
+            conversation: { bot: { id: botId, userId } },
+          },
+          select: { author: true, taskId: true },
+        });
+        const isWork =
+          trigger.workIntentId !== undefined ||
+          trigger.workTrigger === true ||
+          (workMessage?.author === 'USER' && workMessage.taskId !== null);
+        if (!isWork) {
+          return this.leases.claimInTx(tx, {
+            userId,
+            botId,
+            threadId,
+            runId: ChatSendService.nextRunId(),
+            triggerMessageId: trigger.id,
+          });
+        }
+        return this.claimWorkInTx(tx, userId, botId, threadId, trigger, workMessage);
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException({ code: 'RUN_BUSY' });
+      }
+      throw this.ownershipFailure(error);
+    }
+  }
+
+  private async claimWorkInTx(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    botId: string,
+    threadId: string,
+    trigger: StoredTrigger,
+    workMessage: { readonly author: MessageAuthor; readonly taskId: string | null } | null,
+  ): Promise<RunClaim | null> {
+    // Follow the global lock order: Task -> PendingWorkTrigger -> Bot -> Conversation -> AgentTurn.
+    // This serializes with TasksService and deliverWorkTrigger without deadlock.
+    const messageTaskId = workMessage?.taskId ?? null;
+    const intentId = trigger.workIntentId ?? null;
+    await tx.$executeRaw`SELECT 1 FROM "Task"
+      WHERE "userId" = ${userId} AND id = COALESCE(
+        ${messageTaskId}::text,
+        (SELECT "taskId" FROM "PendingWorkTrigger" WHERE id = ${intentId}::text AND "userId" = ${userId})
+      )
+      FOR UPDATE`;
+    await tx.$executeRaw`SELECT 1 FROM "PendingWorkTrigger"
+      WHERE "userId" = ${userId} AND ("messageId" = ${trigger.id} OR (${intentId}::text IS NOT NULL AND id = ${intentId}::text))
+      FOR UPDATE`;
+    const botRows = await tx.$queryRaw<Array<{ id: string; workTriggers: unknown }>>`
+      SELECT id, "workTriggers" FROM "Bot" WHERE id = ${botId} AND "userId" = ${userId} FOR UPDATE`;
+    const botRow = botRows[0];
+    if (botRow === undefined) throw new RunOwnershipError('RUN_NOT_OWNED');
+
+    const intent = await tx.pendingWorkTrigger.findFirst({
+      where: {
+        userId,
+        OR: [
+          { messageId: trigger.id },
+          ...(trigger.workIntentId === undefined ? [] : [{ id: trigger.workIntentId }]),
+        ],
+      },
+      include: { task: { select: { userId: true, assigneeBotId: true } } },
+    });
+    const existingTurn = await tx.agentTurn.findFirst({
+      where: {
+        botId,
+        bot: { userId },
+        OR: [{ triggerMessageId: trigger.id }, { priorityTriggerId: trigger.id }],
+      },
+      select: { id: true },
+    });
+
+    if (intent !== null) {
+      if (intent.dispatchedAt !== null) return null;
+      if (existingTurn !== null) {
+        await tx.pendingWorkTrigger.updateMany({
+          where: { id: intent.id, userId, dispatchedAt: null },
+          data: { dispatchedAt: new Date() },
+        });
+        return null;
+      }
+      if (
+        intent.assigneeBotId !== botId ||
+        intent.actorBotId === botId ||
+        intent.task.userId !== userId ||
+        intent.task.assigneeBotId !== botId ||
+        !triggerEnabled(botRow.workTriggers, intent.trigger)
+      ) {
+        await withdrawPendingWorkTriggers(tx, userId, { id: intent.id });
+        return null;
+      }
+      const claimed = await this.leases.claimInTx(tx, {
+        userId,
+        botId,
+        threadId,
+        runId: `work_${intent.id}`,
+        triggerMessageId: trigger.id,
+      });
+      if (claimed.kind === 'claimed') {
+        await tx.pendingWorkTrigger.updateMany({
+          where: { id: intent.id, userId, dispatchedAt: null },
+          data: { dispatchedAt: new Date() },
+        });
+      }
+      return claimed;
+    }
+
+    // A PendingWorkTrigger caller whose row disappeared was withdrawn before claim.
+    if (trigger.workTrigger === true) return null;
+    if (workMessage?.taskId == null || existingTurn !== null) return null;
+
+    const task = await tx.task.findFirst({
+      where: { id: workMessage.taskId, userId },
+      select: { assigneeBotId: true },
+    });
+    if (task === null || task.assigneeBotId !== botId) return null;
+
+    // In durable mode, an author=USER task message without a PendingWorkTrigger
+    // must be backed by a matching STARTED event so withdrawn triggers can never
+    // be misclassified as Start briefs.
+    if (this.durableWorkTriggers) {
+      const started = await tx.taskEvent.findFirst({
+        where: {
+          userId,
+          taskId: workMessage.taskId,
+          type: 'STARTED',
+          messageId: trigger.id,
+        },
+        select: { id: true },
+      });
+      if (started === null) return null;
+    }
+
+    const runId = `work_${trigger.workIntentId ?? trigger.id}`;
+    return this.leases.claimInTx(tx, {
+      userId,
+      botId,
+      threadId,
+      runId,
+      triggerMessageId: trigger.id,
+    });
+  }
+
   private ownershipFailure(error: unknown): unknown {
     if (!(error instanceof RunOwnershipError)) return error;
     switch (error.code) {
@@ -958,6 +1150,13 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
 
   /** Starts a detached producer registered for immediate in-process cancellation. */
   private start(lease: RunLease, bot: TurnBot, trigger: ProducedTrigger): Promise<void> {
+    // A producer can outlive its Bull job or HTTP request. Include direct
+    // admissions and recovery runs that have no enclosing processor context.
+    const produce = () => this.startProducer(lease, bot, trigger);
+    return this.drain ? this.drain.followOn(lease.runId, produce) : produce();
+  }
+
+  private startProducer(lease: RunLease, bot: TurnBot, trigger: ProducedTrigger): Promise<void> {
     this.events.emitRunStarted(bot.id, lease.threadId, lease.runId);
     const logger = this.logger.child({
       botId: bot.id,
@@ -972,6 +1171,10 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       controller,
       settled: Promise.resolve(),
     };
+    const shutdown = currentWorker()?.signal;
+    const abort = () => controller.abort();
+    if (shutdown?.aborted) abort();
+    else shutdown?.addEventListener('abort', abort, { once: true });
     this.producing.set(bot.id, entry);
     entry.settled = this.produce(lease, bot, trigger, controller, logger)
       .catch((error: unknown) => {
@@ -985,6 +1188,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
         });
       })
       .finally(() => {
+        shutdown?.removeEventListener('abort', abort);
         const held = this.producing.get(bot.id);
         if (held?.runId === lease.runId) this.producing.delete(bot.id);
       });

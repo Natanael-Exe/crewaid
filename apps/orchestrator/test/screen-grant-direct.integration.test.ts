@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { computerId, privateComputerBot } from './computer-fixtures.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,7 +55,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     beforeAll(async () => {
       const { Test } = await import('@nestjs/testing');
       const moduleRef = await Test.createTestingModule({
-        imports: [(await import('../src/screen/screen.module.js')).ScreenModule],
+        imports: [
+          QueueCoreModule.forPolicy(),
+          (await import('../src/screen/screen.module.js')).ScreenModule,
+        ],
       })
         .overrideProvider(SANDBOX_PROVIDER)
         .useValue(provider as unknown as SandboxProvider)

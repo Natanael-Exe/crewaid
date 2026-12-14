@@ -47,7 +47,7 @@ export async function taskCards(
 
   const series = await seriesSummaries(tx, userId, tasks);
 
-  return tasks.map((task) => ({
+  return tasks.map(({ autoStartPending: _pending, ...task }) => ({
     ...task,
     subtasks: subtasks.get(task.id) ?? { done: 0, total: 0 },
     deliverableCount: deliverables.get(task.id) ?? 0,
@@ -66,7 +66,7 @@ async function seriesSummaries(
   tx: Prisma.TransactionClient,
   userId: string,
   tasks: readonly Task[],
-): Promise<(task: Task) => TaskCard['series']> {
+): Promise<(task: Pick<Task, 'seriesId' | 'occursAt'>) => TaskCard['series']> {
   const seriesIds = [
     ...new Set(tasks.flatMap((task) => (task.seriesId === null ? [] : [task.seriesId]))),
   ];

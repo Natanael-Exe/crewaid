@@ -1,6 +1,4 @@
-import { Injectable } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
+import type { ProducerQueues } from '../common/producer-queues.service.js';
 
 import { queueRedisUrl, readWorkerEnabled } from '../common/queue-config.js';
 
@@ -16,8 +14,7 @@ import { queueRedisUrl, readWorkerEnabled } from '../common/queue-config.js';
  * readable error §6 asks for rather than a boot failure. It is also what lets
  * the thirty test suites that reach this module fake the queue in three lines.
  *
- * The library owns everything below the port: the connection, the queue's
- * construction, and closing it on shutdown.
+ * ProducerQueuesService owns the connection and closes it on shutdown.
  */
 export interface SkillCompileQueue {
   /** Ask for `recordingId` to be compiled. Rejects if it cannot be queued. */
@@ -53,36 +50,19 @@ export const UNCONFIGURED_QUEUE: SkillCompileQueue = {
     ),
 };
 
-/** The real queue, over the `Queue` `BullModule.registerQueue` provides. */
-@Injectable()
 export class BullSkillCompileQueue implements SkillCompileQueue {
-  // `InjectQueue` resolves by an explicit token, which is what makes it work
-  // under vitest/esbuild — no design:paramtypes is emitted there, so a
-  // type-based injection would silently resolve to undefined.
-  constructor(@InjectQueue(SKILL_COMPILE_JOB) private readonly queue: Queue) {}
+  constructor(private readonly queues: ProducerQueues) {}
 
   enqueue = async (recordingId: string): Promise<void> => {
-    // The recording id IS the job id, so two stops racing each other cannot
-    // queue the same compile twice: BullMQ answers an add for an id that
-    // already exists with the existing job and writes nothing.
-    // That dedupe must last exactly as long as the job does, which is why both
-    // retentions are on. BullMQ's default is to KEEP a job hash after it
-    // completes or fails, and a kept hash means every later add for that id is
-    // silently dropped — permanently. `recoverStrandedCompilations` re-queues
-    // by recording id, so with the default this milestone's own recovery path
-    // (D-044: a `COMPILING` row "remains a candidate for … a restart's
-    // recovery") could never run for a recording whose job had already
-    // finished: the add resolves, the pass counts it as re-queued, and the row
-    // stays `COMPILING` with no error, across every restart. It also grew
-    // Redis by one hash per recording ever compiled, with nothing evicting it.
-    // Dropping the hash at the end of the job cannot resurrect a double
-    // compile, because the fence that matters is the row, not the key: `stop`
-    // reaches `enqueue` only through a compare-and-set into `COMPILING`, and
-    // every write the job makes is pinned to that same state.
-    await this.queue.add(
-      SKILL_COMPILE_JOB,
-      { recordingId },
-      { jobId: recordingId, removeOnComplete: true, removeOnFail: true },
+    // Deduplicate concurrent publication by recording ID. Remove terminal
+    // hashes so recovery can restore a missing delivery after a stall. The
+    // database lease protects against duplicate work after a hash is gone.
+    await this.queues.withReadyQueue(SKILL_COMPILE_JOB, (queue) =>
+      queue.add(
+        SKILL_COMPILE_JOB,
+        { recordingId },
+        { jobId: recordingId, removeOnComplete: true, removeOnFail: true },
+      ),
     );
   };
 }
@@ -92,9 +72,7 @@ export class BullSkillCompileQueue implements SkillCompileQueue {
  *
  * M7 added a second queue (`bot.message`) and M8's routines make a third
  * certain, so the parsing moved to `common/queue-config.ts`. They stay
- * exported from here because `main.ts`, `skills.module.ts` and
- * `skill-compile-queue.test.ts` all import them by this path, and relocating
- * a shared helper is not a reason to relocate everyone's import of it.
+ * exported here for existing callers of this path.
  *
  * `readWorkerEnabled` gained a `key` parameter in the move, so its error
  * names the variable the operator actually set rather than always naming
@@ -102,7 +80,7 @@ export class BullSkillCompileQueue implements SkillCompileQueue {
  */
 export { queueRedisUrl, readWorkerEnabled, redisConnection } from '../common/queue-config.js';
 
-/** Re-exported so `main.ts` can say at boot what this process will do. */
+/** Reads the legacy combined-process switch. */
 export function describeQueueConfig(env: NodeJS.ProcessEnv = process.env): {
   redisUrl: string | null;
   workerEnabled: boolean;

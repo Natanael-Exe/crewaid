@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { speakable } from '@crewaid/shared';
 import { AttachmentsService } from '../attachments/attachments.service.js';
@@ -51,13 +52,16 @@ export class SpokenReplyService {
 
   /** Start the clip and return at once. */
   replyAloud(run: SpokenRun): void {
-    void this.speakReply(run).catch((error: unknown) => {
-      this.logger.warn('voice.reply.failed', {
-        botId: run.botId,
-        runId: run.runId,
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
-    });
+    trackWorkerTask(
+      run.runId,
+      this.speakReply(run).catch((error: unknown) => {
+        this.logger.warn('voice.reply.failed', {
+          botId: run.botId,
+          runId: run.runId,
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }),
+    );
   }
 
   /** The clip's attachment id, or null when this run is not answered aloud. */

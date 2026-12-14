@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import {
   Inject,
   Injectable,
@@ -6,6 +7,7 @@ import {
   type OnModuleInit,
   type OnModuleDestroy,
 } from '@nestjs/common';
+import { WorkerDrainService } from '../common/worker-drain.service.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import { z } from 'zod';
 import { TurnEventBus, type InternalBotEvent } from '../agent/turn-event.bus.js';
@@ -81,6 +83,7 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
     @Optional() @Inject(TurnEventBus) private readonly turnEvents?: TurnEventBus,
+    @Optional() @Inject(WorkerDrainService) private readonly drain?: WorkerDrainService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -104,13 +107,16 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
     // D-250: event-driven push delivery triggered immediately on run settlement,
     // approval interrupts, and late attachments — even when no desktop client is open.
     this.unsubscribeEvents = this.turnEvents?.onBotEvent((event) => {
-      void this.handleBotEvent(event).catch((error: unknown) => {
-        this.logger.warn('telegram.push.failed', {
-          type: event.type,
-          botId: event.botId,
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      });
+      trackWorkerTask(
+        event.botId,
+        this.handleBotEvent(event).catch((error: unknown) => {
+          this.logger.warn('telegram.push.failed', {
+            type: event.type,
+            botId: event.botId,
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }),
+      );
     });
     if (!config.worker) return;
     for (const queue of [...this.lanes, this.scanQueue]) await queue.setGlobalConcurrency(1);
@@ -135,7 +141,13 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
         removeOnFail: true,
       },
     );
-    const watch = (worker: Worker<QueueData>) => {
+    const watch = (name: string, run: (job: Job<QueueData>) => Promise<void>) => {
+      const worker = new Worker<QueueData>(
+        name,
+        (job, token) => (this.drain ? this.drain.process(job, token, () => run(job)) : run(job)),
+        { connection: config.connection, concurrency: 1 },
+      );
+      this.drain?.register(worker);
       worker.on('error', () => this.logger.warn('telegram.worker.unavailable'));
       worker.on('failed', (job) =>
         this.logger.warn('telegram.job.failed', {
@@ -145,27 +157,12 @@ export class TelegramQueueService implements OnModuleInit, OnModuleDestroy {
       );
       this.workers.push(worker);
     };
-    for (const lane of this.lanes)
-      watch(
-        new Worker<QueueData>(lane.name, (job) => this.run(job), {
-          connection: config.connection,
-          concurrency: 1,
-        }),
-      );
-    watch(
-      new Worker<QueueData>(
-        TELEGRAM_SCAN_QUEUE,
-        async (job) => {
-          if (job.name === 'cleanup') await this.bots.cleanup();
-          if (job.name === 'cleanup' || job.name === 'reconcile') await this.bots.reconcile();
-          else await this.scan();
-        },
-        {
-          connection: config.connection,
-          concurrency: 1,
-        },
-      ),
-    );
+    for (const lane of this.lanes) watch(lane.name, (job) => this.run(job));
+    watch(TELEGRAM_SCAN_QUEUE, async (job) => {
+      if (job.name === 'cleanup') await this.bots.cleanup();
+      if (job.name === 'cleanup' || job.name === 'reconcile') await this.bots.reconcile();
+      else await this.scan();
+    });
   }
 
   private async run(job: Job<QueueData>): Promise<void> {

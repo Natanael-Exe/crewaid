@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -91,6 +92,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const { Test } = await import('@nestjs/testing');
       const moduleRef = await Test.createTestingModule({
         imports: [
+          QueueCoreModule.forPolicy(),
           (await import('../src/routines/routines.module.js')).RoutinesModule,
           // The producer a prompt routine's run is handed to (D-199).
           (await import('../src/chat/chat-delivery.module.js')).ChatDeliveryModule,

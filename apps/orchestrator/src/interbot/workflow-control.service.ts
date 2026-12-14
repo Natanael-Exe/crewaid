@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import {
   ConflictException,
   Inject,
@@ -700,13 +701,16 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     // wrap-up deadlines survive restarts and multi-replica failovers; fall back
     // to process-local timers only when Redis is absent.
     if (this.deadlines !== undefined) {
-      void this.deadlines.scheduleDeadline(userId, chainId, boundedDelay).catch((error: unknown) => {
-        this.logger.warn('workflow.wrapup.durable_deadline_failed', {
-          chainId,
-          detail: error instanceof Error ? error.message : String(error),
-        });
-        this.armLocalTimer(userId, chainId, boundedDelay);
-      });
+      trackWorkerTask(
+        chainId,
+        this.deadlines.scheduleDeadline(userId, chainId, boundedDelay).catch((error: unknown) => {
+          this.logger.warn('workflow.wrapup.durable_deadline_failed', {
+            chainId,
+            detail: error instanceof Error ? error.message : String(error),
+          });
+          this.armLocalTimer(userId, chainId, boundedDelay);
+        }),
+      );
       return;
     }
     this.armLocalTimer(userId, chainId, boundedDelay);
@@ -733,7 +737,10 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
       this.timers.delete(chainId);
     }
     if (this.deadlines !== undefined) {
-      void this.deadlines.cancelDeadline(chainId).catch(() => undefined);
+      trackWorkerTask(
+        chainId,
+        this.deadlines.cancelDeadline(chainId).catch(() => undefined),
+      );
     }
   }
 

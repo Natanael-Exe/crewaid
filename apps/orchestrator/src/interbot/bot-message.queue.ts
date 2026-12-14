@@ -1,6 +1,4 @@
-import { Injectable } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
+import type { ProducerQueues } from '../common/producer-queues.service.js';
 
 import { queueRedisUrl, readWorkerEnabled } from '../common/queue-config.js';
 
@@ -162,13 +160,8 @@ export const UNCONFIGURED_QUEUE: BotMessageQueue = {
     ),
 };
 
-/** The real queue, over the `Queue` `BullModule.registerQueue` provides. */
-@Injectable()
 export class BullBotMessageQueue implements BotMessageQueue, WorkflowDeadlineQueue {
-  // `InjectQueue` resolves by an explicit token, which is what makes it work
-  // under vitest/esbuild — no design:paramtypes is emitted there, so a
-  // type-based injection would silently resolve to undefined.
-  constructor(@InjectQueue(BOT_MESSAGE_JOB) private readonly queue: Queue) {}
+  constructor(private readonly queues: ProducerQueues) {}
 
   enqueue = async (job: BotMessageJobData): Promise<void> => {
     // NO `jobId`, deliberately — and this is the one place where copying
@@ -180,37 +173,43 @@ export class BullBotMessageQueue implements BotMessageQueue, WorkflowDeadlineQue
     // `removeOnComplete`/`removeOnFail` still matter for the same reason they
     // do there: BullMQ keeps a finished job's hash by default, and nothing
     // evicts it. Without both, Redis grows by one hash per message ever sent.
-    await this.queue.add(BOT_MESSAGE_JOB, job, {
-      removeOnComplete: true,
-      removeOnFail: true,
-      // Retries are for the machinery, not for refusals — see DELIVERY_ATTEMPTS.
-      attempts: DELIVERY_ATTEMPTS,
-      backoff: { type: 'fixed', delay: 250 },
-    });
+    await this.queues.withReadyQueue(BOT_MESSAGE_JOB, (queue) =>
+      queue.add(BOT_MESSAGE_JOB, job, {
+        removeOnComplete: true,
+        removeOnFail: true,
+        // Retries are for the machinery, not for refusals — see DELIVERY_ATTEMPTS.
+        attempts: DELIVERY_ATTEMPTS,
+        backoff: { type: 'fixed', delay: 250 },
+      }),
+    );
   };
 
   scheduleDeadline = async (userId: string, chainId: string, delayMs: number): Promise<void> => {
-    const jobId = `workflow-deadline-${chainId}`;
-    const existing = await this.queue.getJob(jobId);
-    if (existing !== undefined) {
-      await existing.remove().catch(() => undefined);
-    }
-    const payload: WorkflowDeadlineJobData = { userId, chainId };
-    await this.queue.add(WORKFLOW_DEADLINE_JOB, payload, {
-      jobId,
-      delay: Math.max(0, Math.trunc(delayMs)),
-      removeOnComplete: true,
-      removeOnFail: true,
-      attempts: DELIVERY_ATTEMPTS,
-      backoff: { type: 'fixed', delay: 500 },
+    await this.queues.withReadyQueue(BOT_MESSAGE_JOB, async (queue) => {
+      const jobId = `workflow-deadline-${chainId}`;
+      const existing = await queue.getJob(jobId);
+      if (existing !== undefined) {
+        await existing.remove().catch(() => undefined);
+      }
+      const payload: WorkflowDeadlineJobData = { userId, chainId };
+      await queue.add(WORKFLOW_DEADLINE_JOB, payload, {
+        jobId,
+        delay: Math.max(0, Math.trunc(delayMs)),
+        removeOnComplete: true,
+        removeOnFail: true,
+        attempts: DELIVERY_ATTEMPTS,
+        backoff: { type: 'fixed', delay: 500 },
+      });
     });
   };
 
   cancelDeadline = async (chainId: string): Promise<void> => {
-    const existing = await this.queue.getJob(`workflow-deadline-${chainId}`);
-    if (existing !== undefined) {
-      await existing.remove().catch(() => undefined);
-    }
+    await this.queues.withReadyQueue(BOT_MESSAGE_JOB, async (queue) => {
+      const existing = await queue.getJob(`workflow-deadline-${chainId}`);
+      if (existing !== undefined) {
+        await existing.remove().catch(() => undefined);
+      }
+    });
   };
 }
 

@@ -1,5 +1,6 @@
 import { Inject, Logger, Optional } from '@nestjs/common';
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
+import { WorkerDrainService } from '../common/worker-drain.service.js';
 import type { Job } from 'bullmq';
 
 import { BotMessageDeliveryService } from './bot-message.delivery.service.js';
@@ -56,6 +57,7 @@ export class BotMessageProcessor extends WorkerHost {
     @Inject(ChainNoticeService)
     private readonly notice: ChainNoticeService,
     @Optional() @Inject(WorkflowControlService) private readonly workflow?: WorkflowControlService,
+    @Optional() @Inject(WorkerDrainService) private readonly drain?: WorkerDrainService,
   ) {
     super();
   }
@@ -94,6 +96,15 @@ export class BotMessageProcessor extends WorkerHost {
    */
   @OnWorkerEvent('failed')
   async onFailed(job: Job<InterbotQueueJobData> | undefined, error: Error): Promise<void> {
+    const notify = () => this.notifyFailure(job, error);
+    if (this.drain) await this.drain.followOn(job?.id ?? BOT_MESSAGE_JOB, notify);
+    else await notify();
+  }
+
+  private async notifyFailure(
+    job: Job<InterbotQueueJobData> | undefined,
+    error: Error,
+  ): Promise<void> {
     if (job !== undefined && isWorkflowDeadlineJob(job)) {
       this.logger.error(
         `${WORKFLOW_DEADLINE_JOB} job ${job.id ?? 'unknown'} failed ` +

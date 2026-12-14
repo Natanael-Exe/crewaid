@@ -285,7 +285,7 @@ class ScriptedModelAdapter extends BaseTextAdapter<
         description: tool.description,
         inputSchema: tool.inputSchema,
       })),
-      abortSignal: options.abortController?.signal,
+      abortSignal: options.request?.signal ?? options.abortController?.signal,
     };
     yield { type: EventType.RUN_STARTED, runId, threadId, timestamp: now() } as StreamChunk;
 

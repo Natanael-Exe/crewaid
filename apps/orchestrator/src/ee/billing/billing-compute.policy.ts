@@ -2,7 +2,7 @@ import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { COMPUTE_ALLOWANCE_EXHAUSTED_CODE, PLAN_REQUIRED_CODE } from '@crewaid/shared';
 import type { ComputePolicy } from '../../sandbox/compute-policy.js';
 import { TurnEventBus } from '../../agent/turn-event.bus.js';
-import { BillingService } from './billing.service.js';
+import { EntitlementLedgerService } from './entitlement-ledger.service.js';
 import { crossedLevel } from './usage-notice.js';
 
 /**
@@ -12,12 +12,12 @@ import { crossedLevel } from './usage-notice.js';
 @Injectable()
 export class BillingComputePolicy implements ComputePolicy {
   constructor(
-    @Inject(BillingService) private readonly billing: BillingService,
+    @Inject(EntitlementLedgerService) private readonly ledger: EntitlementLedgerService,
     @Inject(TurnEventBus) private readonly events: TurnEventBus,
   ) {}
 
   async admit(userId: string): Promise<void> {
-    const entitlement = await this.billing.entitlementFor(userId);
+    const entitlement = await this.ledger.entitlementFor(userId);
     if (entitlement.period === null) {
       throw new HttpException(
         {
@@ -30,7 +30,7 @@ export class BillingComputePolicy implements ComputePolicy {
     }
     const limit = entitlement.computeLimitSeconds;
     if (limit === null) return;
-    const used = await this.billing.computeSecondsUsed(userId, entitlement.period.start);
+    const used = await this.ledger.computeSecondsUsed(userId, entitlement.period.start);
     if (used < limit) return;
     throw new HttpException(
       {
@@ -49,24 +49,24 @@ export class BillingComputePolicy implements ComputePolicy {
   }
 
   async covers(userId: string): Promise<boolean> {
-    const entitlement = await this.billing.entitlementFor(userId);
+    const entitlement = await this.ledger.entitlementFor(userId);
     if (entitlement.period === null) return false;
     const limit = entitlement.computeLimitSeconds;
     if (limit === null) return true;
-    return (await this.billing.computeSecondsUsed(userId, entitlement.period.start)) < limit;
+    return (await this.ledger.computeSecondsUsed(userId, entitlement.period.start)) < limit;
   }
 
   async idleStops(userId: string): Promise<boolean> {
-    return (await this.billing.entitlementFor(userId)).idleStop;
+    return (await this.ledger.entitlementFor(userId)).idleStop;
   }
 
   async record(userId: string, seconds: number, now: Date): Promise<{ readonly stop: boolean }> {
-    const entitlement = await this.billing.entitlementFor(userId, now);
+    const entitlement = await this.ledger.entitlementFor(userId, now);
     // No plan in force any more — it lapsed, or the computer was started
     // before billing was switched on. There is no period to count it in, and
     // nothing covers it running.
     if (entitlement.period === null) return { stop: true };
-    const used = await this.billing.addComputeSeconds(userId, entitlement.period, seconds);
+    const used = await this.ledger.addComputeSeconds(userId, entitlement.period, seconds);
     const limit = entitlement.computeLimitSeconds;
     const level = crossedLevel(used - seconds, used, limit);
     if (level !== null) {

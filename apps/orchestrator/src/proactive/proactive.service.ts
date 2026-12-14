@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -694,7 +695,10 @@ export class ProactiveService {
     if (typeof this.turns.dispatchStored === 'function') {
       await this.turns.dispatchStored(userId, mainBot.id, trigger);
     } else {
-      void this.turns.startStored(userId, mainBot.id, trigger).catch(() => undefined);
+      trackWorkerTask(
+        trigger.id,
+        this.turns.startStored(userId, mainBot.id, trigger).catch(() => undefined),
+      );
     }
   }
 }

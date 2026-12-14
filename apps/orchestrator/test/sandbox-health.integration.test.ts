@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { privateComputerBot } from './computer-fixtures.js';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -59,6 +60,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       provider = new FakeProvider();
       const moduleRef = await Test.createTestingModule({
         imports: [
+          QueueCoreModule.forPolicy(),
           (await import('../src/sandbox/sandbox.module.js')).SandboxModule,
           // SandboxModule no longer pulls in the whole of bots (M5-BE-14 moved
           // TurnEventBus out to break the cycle), so a suite that reaches for

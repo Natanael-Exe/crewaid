@@ -1,3 +1,5 @@
+import './assert-cloud-edition.js';
+import '../assert-server-role.js';
 // First: the core's auth instance is built when auth/better-auth is first
 // imported, and the cloud plugins must be registered by then.
 import './auth/register-cloud-auth.js';

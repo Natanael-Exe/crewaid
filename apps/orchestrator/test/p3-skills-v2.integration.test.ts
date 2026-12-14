@@ -432,7 +432,12 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         // The worker's half, driven directly: this suite runs with the queue
         // worker off (as every integration suite does), and a deployment
         // without Redis runs the same method in-process.
-        await app.get(SkillReviseService).process(revisionId);
+        const revisions = app.get(SkillReviseService);
+        if (process.env['REDIS_URL']?.trim()) await revisions.process(revisionId);
+        // In Redis-free boots the accepted request is already running locally.
+        await expect
+          .poll(async () => (await revisions.status(ACTOR, original.id, revisionId)).status)
+          .toBe('SUCCEEDED');
 
         const status = await request(app.getHttpServer())
           .get(`/api/v1/skills/${original.id}/revisions/${revisionId}`)
@@ -446,9 +451,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         expect(next.script).toBe(answer.script);
       });
 
-      it('ages running jobs from their claim and rolls back drafts from expired jobs', async () => {
+      it('keeps live claims on read and rolls back drafts from expired jobs', async () => {
         const original = await skill({ name: name('delayed'), status: 'DRAFT' });
-        const old = new Date(Date.now() - SkillReviseService.STALE_AFTER_MS - 1000);
+        const old = new Date(0);
         const revision = await prisma.skillRevision.create({
           data: { skillId: original.id, instruction: 'Change the log message.', createdAt: old },
         });
@@ -489,7 +494,11 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
             data: { startedAt: old },
           });
           await expect(revisions.status(ACTOR, original.id, revision.id)).resolves.toMatchObject({
-            status: 'FAILED',
+            status: 'RUNNING',
+          });
+          await prisma.skillRevision.update({
+            where: { id: revision.id },
+            data: { leaseExpiresAt: old },
           });
         } finally {
           finish.resolve();

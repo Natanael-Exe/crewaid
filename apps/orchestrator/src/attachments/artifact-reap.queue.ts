@@ -1,6 +1,5 @@
 import { Inject, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
-import type { Queue } from 'bullmq';
+import { ProducerQueuesService, type ProducerQueues } from '../common/producer-queues.service.js';
 
 import { queueRedisUrl } from '../common/queue-config.js';
 import { readReapIntervalMs } from './attachments.config.js';
@@ -65,7 +64,7 @@ export class ArtifactReapScheduler implements OnApplicationBootstrap {
   private readonly logger = new Logger(ArtifactReapScheduler.name);
 
   constructor(
-    @InjectQueue(ARTIFACT_REAP_JOB) private readonly queue: Queue,
+    @Inject(ProducerQueuesService) private readonly queues: ProducerQueues,
     @Inject(ARTIFACT_REAP_INTERVAL) private readonly intervalMs: number,
   ) {}
 
@@ -87,22 +86,27 @@ export class ArtifactReapScheduler implements OnApplicationBootstrap {
 
   async apply(): Promise<void> {
     if (this.intervalMs === 0) {
-      await this.queue.removeJobScheduler(ARTIFACT_REAP_SCHEDULER_ID);
+      await this.queues.withReadyQueue(ARTIFACT_REAP_JOB, (queue) =>
+        queue.removeJobScheduler(ARTIFACT_REAP_SCHEDULER_ID),
+      );
       // Removing a scheduler takes its DELAYED pass with it, but not one that
       // has already moved to waiting — an `every` scheduler's first pass is
       // queued at once. This queue holds nothing but reap passes, so draining
       // it is what makes "0 disables" true from this moment rather than after
       // one more pass.
-      await this.queue.drain(true);
+      await this.queues.withReadyQueue(ARTIFACT_REAP_JOB, (queue) => queue.drain(true));
       this.logger.log('periodic artifact reaping disabled');
       return;
     }
     // Upserting an unchanged `every` names the same next job, so every
     // process writing this at boot cannot add a second pass per interval.
-    await this.queue.upsertJobScheduler(
-      ARTIFACT_REAP_SCHEDULER_ID,
-      { every: this.intervalMs },
-      { name: ARTIFACT_REAP_JOB, opts: { removeOnComplete: true, removeOnFail: true } },
+    await this.queues.withReadyQueue(ARTIFACT_REAP_JOB, (queue) => queue.setGlobalConcurrency(1));
+    await this.queues.withReadyQueue(ARTIFACT_REAP_JOB, (queue) =>
+      queue.upsertJobScheduler(
+        ARTIFACT_REAP_SCHEDULER_ID,
+        { every: this.intervalMs },
+        { name: ARTIFACT_REAP_JOB, opts: { removeOnComplete: true, removeOnFail: true } },
+      ),
     );
     this.logger.log(`artifact reaper scheduled on BullMQ every ${this.intervalMs}ms`);
   }

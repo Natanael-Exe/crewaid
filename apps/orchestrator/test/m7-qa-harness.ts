@@ -1,3 +1,5 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
+import { isolatedProducer } from './isolated-producer.js';
 import { randomUUID } from 'node:crypto';
 import { Queue, Worker } from 'bullmq';
 import type { INestApplication } from '@nestjs/common';
@@ -100,6 +102,7 @@ export async function startChainHarness(options: {
   const { Test } = await import('@nestjs/testing');
   const moduleRef = await Test.createTestingModule({
     imports: [
+      QueueCoreModule.forPolicy(),
       (await import('../src/interbot/interbot.module.js')).InterbotModule,
       // The producer a delivered message's run is handed to (D-199).
       (await import('../src/chat/chat-delivery.module.js')).ChatDeliveryModule,
@@ -110,7 +113,7 @@ export async function startChainHarness(options: {
     .overrideProvider(CHAIN_LIMITS)
     .useValue(limits)
     .overrideProvider(BOT_MESSAGE_QUEUE)
-    .useValue(new BullBotMessageQueue(queue))
+    .useValue(new BullBotMessageQueue(isolatedProducer(queue)))
     .compile();
   const app = moduleRef.createNestApplication();
   await app.init();

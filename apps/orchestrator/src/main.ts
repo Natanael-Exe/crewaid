@@ -1,6 +1,7 @@
 // First, before anything that builds the auth instance: a cloud boot belongs
 // to ee/main.ts, and should say so rather than fail on a missing variable.
 import './assert-oss-edition.js';
+import './assert-server-role.js';
 import 'reflect-metadata';
 // Then every other variable, all at once, before a module reads its own.
 import './config/check-environment.js';

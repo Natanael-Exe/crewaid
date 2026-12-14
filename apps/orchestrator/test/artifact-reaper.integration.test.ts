@@ -1,3 +1,4 @@
+import { QueueCoreModule } from '../src/common/queue-core.module.js';
 import { randomUUID } from 'node:crypto';
 import { access, mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -73,7 +74,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       process.env['ARTIFACT_MIN_FREE_MB'] = '0';
 
       const { Test } = await import('@nestjs/testing');
-      const moduleRef = await Test.createTestingModule({ imports: [AttachmentsModule] }).compile();
+      const moduleRef = await Test.createTestingModule({
+        imports: [QueueCoreModule.forPolicy(), AttachmentsModule],
+      }).compile();
       app = moduleRef.createNestApplication();
       await app.init();
       prisma = app.get(PrismaService);

@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import { Injectable } from '@nestjs/common';
 import type { StagedPrepAttachment } from '../interbot/prep-policy.js';
 
@@ -14,6 +15,10 @@ export type StoredTrigger = {
   readonly content: string;
   readonly chainId: string | null;
   readonly hopCount: number;
+  /** Server-issued Work intent. Concurrent API replicas must join the same run. */
+  readonly workIntentId?: string;
+  /** True when `workIntentId` identifies a `PendingWorkTrigger` row that must remain valid at claim time. */
+  readonly workTrigger?: true;
   readonly workflowCloseout?: true;
   readonly initiativeId?: string;
   readonly proactiveDelivery?: true;
@@ -83,7 +88,10 @@ export class TanStackTurns {
     if (this.source.dispatchStored !== undefined) {
       return this.source.dispatchStored(userId, botId, trigger);
     }
-    void this.source.startStored(userId, botId, trigger).catch(() => undefined);
+    trackWorkerTask(
+      trigger.id,
+      this.source.startStored(userId, botId, trigger).catch(() => undefined),
+    );
     return Promise.resolve();
   }
 

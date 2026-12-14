@@ -16,6 +16,8 @@ import { deliverableViews } from './deliverable-views.js';
 import { taskCards } from './task-cards.js';
 import { writeTaskEvent, type WorkActor } from './task-events.js';
 import { TaskSeriesService } from './task-series.service.js';
+import { triggerEnabled, type WorkTrigger } from './work-trigger.js';
+import { withdrawPendingWorkTriggers } from './work-trigger-withdrawal.js';
 import { WorkEvents } from './work-events.js';
 import { workUsage } from './work-usage.js';
 import { ownedBot, ownedTask, resolvePlacement } from './work-refs.js';
@@ -151,7 +153,7 @@ export class TasksService {
     if (input.repeat !== undefined) {
       return this.series.create(userId, actor, { ...input, repeat: input.repeat });
     }
-    const task = await this.prisma.$transaction(async (tx) => {
+    const { task, notify } = await this.prisma.$transaction(async (tx) => {
       const placement = await resolvePlacement(tx, userId, {
         parentId: input.parentId ?? null,
         projectId: input.projectId ?? null,
@@ -176,18 +178,10 @@ export class TasksService {
       if (created.assigneeBotId !== null) {
         await this.assignedEvent(tx, userId, created.id, actor, created.assigneeBotId);
       }
-      return created;
+      return { task: created, notify: await this.trigger(tx, actor, created, 'onAssigned') };
     });
     this.announce(task, null);
-    if (task.assigneeBotId !== null) {
-      this.events.emitTaskAssigned?.({
-        userId,
-        taskId: task.id,
-        title: task.title,
-        assigneeBotId: task.assigneeBotId,
-        actorBotId: actor.kind === 'BOT' ? actor.botId : null,
-      });
-    }
+    notify?.();
     const [card] = await taskCards(this.prisma, userId, [task]);
     return { task: card ?? null, series: null };
   }
@@ -204,10 +198,11 @@ export class TasksService {
     taskId: string,
     input: UpdateTaskBody,
   ): Promise<TaskCard> {
-    let before: Task | null = null;
-    const task = await this.prisma.$transaction(async (tx) => {
+    const { task, before, assigned, unblocked } = await this.prisma.$transaction(async (tx) => {
+      // Compare against the last committed state even when two clients
+      // concurrently unblock or assign the same task.
+      await tx.$executeRaw`SELECT 1 FROM "Task" WHERE id = ${taskId} AND "userId" = ${userId} FOR UPDATE`;
       const current = await ownedTask(tx, userId, taskId);
-      before = current;
       const data: Prisma.TaskUncheckedUpdateInput = {};
 
       const movesPlacement =
@@ -229,7 +224,15 @@ export class TasksService {
 
       if (input.assigneeBotId !== undefined && input.assigneeBotId !== current.assigneeBotId) {
         if (input.assigneeBotId !== null) await ownedBot(tx, userId, input.assigneeBotId);
+        // Reassigning back later is a new assignment, even if no sweep ran
+        // while this bot was off the task. Lock pending intents in deterministic
+        // order and remove any un-admitted trigger messages atomically.
+        await tx.$executeRaw`SELECT 1 FROM "PendingWorkTrigger"
+          WHERE "userId" = ${userId} AND "taskId" = ${taskId} AND "dispatchedAt" IS NULL
+          ORDER BY id FOR UPDATE`;
+        await withdrawPendingWorkTriggers(tx, userId, { taskId });
         data.assigneeBotId = input.assigneeBotId;
+        data.autoStartPending = false;
       }
       if (input.title !== undefined) data.title = input.title;
       if (input.brief !== undefined) data.brief = input.brief;
@@ -240,6 +243,7 @@ export class TasksService {
         input.status !== undefined && input.status !== current.status ? input.status : null;
       if (status !== null) {
         data.status = status;
+        data.autoStartPending = false;
         if (status === 'IN_PROGRESS' && current.startedAt === null) data.startedAt = new Date();
         data.completedAt = status === 'DONE' ? new Date() : null;
       }
@@ -262,32 +266,19 @@ export class TasksService {
       }
 
       await this.logUpdate(tx, userId, actor, current, updated);
-      return updated;
+      const assigned =
+        updated.assigneeBotId !== current.assigneeBotId
+          ? await this.trigger(tx, actor, updated, 'onAssigned')
+          : undefined;
+      const unblocked =
+        current.status === 'BLOCKED' && (status === 'TODO' || status === 'IN_PROGRESS')
+          ? await this.trigger(tx, actor, updated, 'onUnblocked')
+          : undefined;
+      return { task: updated, before: current, assigned, unblocked };
     });
     this.announce(task, before);
-    const prior = before as Task | null;
-    if (task.assigneeBotId !== null && task.assigneeBotId !== prior?.assigneeBotId) {
-      this.events.emitTaskAssigned?.({
-        userId,
-        taskId: task.id,
-        title: task.title,
-        assigneeBotId: task.assigneeBotId,
-        actorBotId: actor.kind === 'BOT' ? actor.botId : null,
-      });
-    }
-    if (
-      prior?.status === 'BLOCKED' &&
-      (task.status === 'TODO' || task.status === 'IN_PROGRESS') &&
-      task.assigneeBotId !== null
-    ) {
-      this.events.emitTaskUnblocked?.({
-        userId,
-        taskId: task.id,
-        title: task.title,
-        assigneeBotId: task.assigneeBotId,
-        actorBotId: actor.kind === 'BOT' ? actor.botId : null,
-      });
-    }
+    assigned?.();
+    unblocked?.();
     const [card] = await taskCards(this.prisma, userId, [task]);
     if (card === undefined) throw new NotFoundException('Task not found');
     return card;
@@ -312,23 +303,47 @@ export class TasksService {
 
   /** `POST /tasks/:id/notes`, and a bot's `task_update({note})`. */
   async addNote(userId: string, actor: WorkActor, taskId: string, text: string) {
-    const { event, task } = await this.prisma.$transaction(async (tx) => {
+    const { event, notify } = await this.prisma.$transaction(async (tx) => {
+      // Lock the task before reading its status and assignee so a concurrent
+      // unblock or reassignment cannot leave a stale wake-up behind.
+      await tx.$executeRaw`SELECT 1 FROM "Task" WHERE id = ${taskId} AND "userId" = ${userId} FOR UPDATE`;
       const owned = await ownedTask(tx, userId, taskId);
       const written = await writeTaskEvent(tx, userId, taskId, actor, 'NOTE', { text });
-      return { event: written, task: owned };
+      const notify =
+        actor.kind === 'USER' && owned.status === 'BLOCKED'
+          ? await this.trigger(tx, actor, owned, 'onUnblocked', text)
+          : undefined;
+      return { event: written, notify };
     });
     this.events.task(userId, taskId);
-    if (actor.kind === 'USER' && task.status === 'BLOCKED' && task.assigneeBotId !== null) {
-      this.events.emitTaskUnblocked?.({
-        userId,
-        taskId: task.id,
-        title: task.title,
-        assigneeBotId: task.assigneeBotId,
-        actorBotId: null,
-        note: text,
-      });
-    }
+    notify?.();
     return event;
+  }
+
+  /** Record the opt-in wake-up in the mutation transaction. Only the returned
+   * callback may run after commit, so a rolled back change never wakes a bot. */
+  private async trigger(
+    tx: Prisma.TransactionClient,
+    actor: WorkActor,
+    task: Task,
+    trigger: WorkTrigger,
+    note?: string,
+  ): Promise<(() => void) | undefined> {
+    const { userId, id: taskId, title, assigneeBotId } = task;
+    const actorBotId = actor.kind === 'BOT' ? actor.botId : null;
+    if (!assigneeBotId || assigneeBotId === actorBotId) return;
+    const event = { userId, taskId, title, assigneeBotId, actorBotId };
+    if (!this.events.durable) {
+      return trigger === 'onAssigned'
+        ? () => this.events.emitTaskAssigned?.(event)
+        : () => this.events.emitTaskUnblocked?.({ ...event, note });
+    }
+    const bot = await ownedBot(tx, userId, assigneeBotId);
+    if (!triggerEnabled(bot.workTriggers, trigger)) return;
+    await tx.pendingWorkTrigger.create({
+      data: { userId, taskId, title, assigneeBotId, actorBotId, trigger, note: note ?? null },
+    });
+    return () => this.events.nudge('trigger', userId, taskId);
   }
 
   /** The top of *To do* for a new task; below its siblings for a subtask. */

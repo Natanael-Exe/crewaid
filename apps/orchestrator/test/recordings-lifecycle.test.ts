@@ -1,3 +1,7 @@
+import {
+  QueueNotReadyError,
+  QueueOutcomeUnknownError,
+} from '../src/common/producer-queues.service.js';
 import 'reflect-metadata';
 import { describe, expect, it, vi } from 'vitest';
 import type { Recording } from '@prisma/client';
@@ -54,14 +58,6 @@ function setup() {
       return Promise.resolve({ count: 1 });
     },
   );
-  const findMany = vi.fn((args?: { where?: { state?: string } }) => {
-    const wanted = args?.where?.state;
-    return Promise.resolve(
-      [...rows.values()]
-        .filter((row) => wanted === undefined || row.state === wanted)
-        .map((row) => ({ id: row.id, botId: row.botId })),
-    );
-  });
   const findUnique = vi.fn(({ where }) => Promise.resolve(rows.get(where.id) ?? null));
   const create = vi.fn(({ data }: { data: { botId: string; intent?: string | null } }) => {
     const row = {
@@ -83,7 +79,7 @@ function setup() {
     recording: {
       findFirst: vi.fn(({ where }) => Promise.resolve({ ...rows.get(where.id)! })),
       findUnique,
-      findMany,
+      findUniqueOrThrow: findUnique,
       update,
       updateMany,
       create,
@@ -333,6 +329,24 @@ describe('recording hard limits', () => {
     expect(events.emitRecordingState).toHaveBeenCalledWith('bot', 'new', 'COMPILING');
   });
 
+  it('leaves an unacknowledged compile pending on stop', async () => {
+    const { service, rows, queueControl, begin, enqueued } = setup();
+    begin('new');
+    queueControl.fail = new QueueOutcomeUnknownError('skill.compile');
+    expect((await service.stop('user', 'new')).state).toBe('COMPILING');
+    expect(rows.get('new')!.state).toBe('COMPILING');
+    expect(enqueued).toEqual(['new']);
+  });
+
+  it('fails a newly stopped recording on pre-send QueueNotReadyError', async () => {
+    const { service, rows, queueControl, begin } = setup();
+    begin('new');
+    queueControl.fail = new QueueNotReadyError('skill.compile');
+    const stopped = await service.stop('user', 'new');
+    expect(stopped.state).toBe('FAILED');
+    expect(stopped.error).toMatch(/not ready/);
+  });
+
   it('fails a recording it cannot queue, rather than leaving it COMPILING', async () => {
     const { service, rows, queueControl, begin } = setup();
     begin('new');
@@ -449,53 +463,6 @@ describe('recording hard limits', () => {
     expect(rows.get('new')).toMatchObject({ state: 'RECORDING', warning: null });
     expect(tee.reserve('bot')).toBe(true);
     tee.abandon('bot');
-  });
-});
-
-/**
- * M3-BE-06 — the boot pass over rows a dead process left `COMPILING`.
- *
- * The row sits between "settled" and "enqueued", and `finishCapture` cannot
- * make those one transaction; the job can also have been lost with Redis.
- * Without the sweep nothing re-enqueues, and the row reads to the UI as a
- * compile stuck forever.
- */
-describe('stranded compilations', () => {
-  it('re-queues a recording left COMPILING by a process that is gone', async () => {
-    const { service, rows, enqueued } = setup();
-    rows.get('old')!.state = 'COMPILING';
-
-    const requeued = await service.recoverStrandedCompilations();
-
-    // The job id is the recording id, so re-adding is safe even when the job
-    // is still in Redis: the duplicate dedupes and the existing job does the
-    // work.
-    expect(requeued).toBe(1);
-    expect(enqueued).toEqual(['old']);
-    expect(rows.get('old')!.state).toBe('COMPILING');
-  });
-
-  it('settles a stranded recording FAILED when the queue refuses it', async () => {
-    const { service, rows, queueControl, events } = setup();
-    rows.get('old')!.state = 'COMPILING';
-    queueControl.fail = new Error('skill compilation needs a job queue, and REDIS_URL is not set');
-
-    await service.recoverStrandedCompilations();
-
-    // A row nothing can advance reads as stuck forever; §6 asks for the other
-    // outcome, with the reason a person can act on (D-044).
-    expect(rows.get('old')).toMatchObject({ state: 'FAILED' });
-    expect(rows.get('old')!.error).toMatch(/REDIS_URL/);
-    expect(events.emitRecordingState).toHaveBeenCalledWith('bot', 'old', 'FAILED');
-  });
-
-  it('leaves recordings that are not COMPILING alone', async () => {
-    const { service, enqueued, rows } = setup();
-
-    await service.recoverStrandedCompilations();
-
-    expect(enqueued).toEqual([]);
-    expect(rows.get('old')!.state).toBe('RECORDING');
   });
 });
 

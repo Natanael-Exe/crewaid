@@ -56,6 +56,11 @@ export type BillingConfig = {
   readonly fishAgentId: string | null;
 };
 
+export type WorkerBillingConfig = Pick<
+  BillingConfig,
+  'openrouterKey' | 'includedModel' | 'utilityModel' | 'elevenlabsKey' | 'fishKey'
+>;
+
 const DEFAULT_RETURN_URL = 'https://crewaid.io/billing/done';
 
 const PRICE_VARS = {
@@ -73,19 +78,38 @@ function readModelId(value: (name: string) => string, envVar: string, fallback: 
   return parsed.data;
 }
 
-function readVoicePair(
+function meteringConfig(value: (name: string) => string): WorkerBillingConfig {
+  return {
+    openrouterKey: value('CREWAID_OPENROUTER_API_KEY') || null,
+    includedModel: readModelId(value, 'CREWAID_INCLUDED_MODEL', DEFAULT_INCLUDED_UPSTREAM_MODEL),
+    utilityModel: readModelId(value, 'CREWAID_UTILITY_MODEL', DEFAULT_UTILITY_UPSTREAM_MODEL),
+    elevenlabsKey: value('CREWAID_ELEVENLABS_API_KEY') || null,
+    fishKey: value('CREWAID_FISH_API_KEY') || null,
+  };
+}
+
+/** Workers enforce persisted entitlements without reading payment or call-agent credentials. */
+export function readWorkerBillingConfig(
+  edition: Edition,
+  env: Readonly<Record<string, string | undefined>>,
+): WorkerBillingConfig | null {
+  if (edition !== 'cloud') return null;
+  return meteringConfig((name) => (env[name] ?? '').trim());
+}
+
+function readAgentId(
+  key: string | null,
   value: (name: string) => string,
   keyVar: string,
   agentIdVar: string,
-): { readonly key: string | null; readonly agentId: string | null } {
-  const key = value(keyVar) || null;
+): string | null {
   const agentId = value(agentIdVar) || null;
   if (agentId !== null && key === null) {
     throw new Error(
       `${agentIdVar} is set, so calls are on and ${keyVar} is required (see infra/compose/.env.example)`,
     );
   }
-  return { key, agentId };
+  return agentId;
 }
 
 /**
@@ -126,13 +150,7 @@ export function readBillingConfig(
     );
   }
 
-  const elevenlabs = readVoicePair(
-    value,
-    'CREWAID_ELEVENLABS_API_KEY',
-    'CREWAID_ELEVENLABS_AGENT_ID',
-  );
-  const fish = readVoicePair(value, 'CREWAID_FISH_API_KEY', 'CREWAID_FISH_AGENT_ID');
-
+  const metering = meteringConfig(value);
   return {
     secretKey,
     webhookSecret: value('STRIPE_WEBHOOK_SECRET'),
@@ -142,31 +160,28 @@ export function readBillingConfig(
     },
     automaticTax: value('STRIPE_AUTOMATIC_TAX') === 'true',
     returnUrl: value('BILLING_RETURN_URL') || DEFAULT_RETURN_URL,
-    openrouterKey: value('CREWAID_OPENROUTER_API_KEY') || null,
-    includedModel: readModelId(value, 'CREWAID_INCLUDED_MODEL', DEFAULT_INCLUDED_UPSTREAM_MODEL),
-    utilityModel: readModelId(value, 'CREWAID_UTILITY_MODEL', DEFAULT_UTILITY_UPSTREAM_MODEL),
-    elevenlabsKey: elevenlabs.key,
-    elevenlabsAgentId: elevenlabs.agentId,
-    fishKey: fish.key,
-    fishAgentId: fish.agentId,
+    ...metering,
+    elevenlabsAgentId: readAgentId(
+      metering.elevenlabsKey,
+      value,
+      'CREWAID_ELEVENLABS_API_KEY',
+      'CREWAID_ELEVENLABS_AGENT_ID',
+    ),
+    fishAgentId: readAgentId(
+      metering.fishKey,
+      value,
+      'CREWAID_FISH_API_KEY',
+      'CREWAID_FISH_AGENT_ID',
+    ),
   };
 }
 
-function voicePair(
-  config: BillingConfig,
-  provider: VoiceProviderId,
-): { readonly key: string | null; readonly agentId: string | null } {
-  switch (provider) {
-    case 'elevenlabs':
-      return { key: config.elevenlabsKey, agentId: config.elevenlabsAgentId };
-    case 'fish':
-      return { key: config.fishKey, agentId: config.fishAgentId };
-  }
-}
-
 /** Crewaid's own key for the active speech provider, or null when unconfigured. */
-export function hostedSpeechKey(config: BillingConfig, speech: VoiceProviderId): string | null {
-  return voicePair(config, speech).key;
+export function hostedSpeechKey(
+  config: WorkerBillingConfig,
+  speech: VoiceProviderId,
+): string | null {
+  return { elevenlabs: config.elevenlabsKey, fish: config.fishKey }[speech];
 }
 
 /** Crewaid's own key and agent for the active call provider, or null when either is absent. */
@@ -174,7 +189,8 @@ export function hostedCallAgent(
   config: BillingConfig,
   calls: VoiceProviderId,
 ): { key: string; agentId: string } | null {
-  const { key, agentId } = voicePair(config, calls);
+  const key = hostedSpeechKey(config, calls);
+  const agentId = { elevenlabs: config.elevenlabsAgentId, fish: config.fishAgentId }[calls];
   return key !== null && agentId !== null ? { key, agentId } : null;
 }
 

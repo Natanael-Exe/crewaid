@@ -13,7 +13,7 @@ import { AttachmentReaperService } from './reaper.service.js';
  * counts its own per-row failures rather than throwing, so a job fails only
  * when the machinery does — and the next slot is the retry.
  */
-@Processor(ARTIFACT_REAP_JOB, { concurrency: 1 })
+@Processor(ARTIFACT_REAP_JOB, { concurrency: 1, autorun: false })
 export class ArtifactReapProcessor extends WorkerHost {
   private readonly logger = new Logger(ArtifactReapProcessor.name);
 
