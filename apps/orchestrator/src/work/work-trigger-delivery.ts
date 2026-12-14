@@ -94,6 +94,7 @@ export async function deliverWorkTrigger(
       chainId: message.chainId,
       hopCount: 0,
       workIntentId: id,
+      workTrigger: true,
     });
     if (!(await workAdmission())) return;
   }

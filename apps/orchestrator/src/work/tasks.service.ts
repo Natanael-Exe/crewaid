@@ -299,6 +299,9 @@ export class TasksService {
   /** `POST /tasks/:id/notes`, and a bot's `task_update({note})`. */
   async addNote(userId: string, actor: WorkActor, taskId: string, text: string) {
     const { event, notify } = await this.prisma.$transaction(async (tx) => {
+      // Lock the task before reading its status and assignee so a concurrent
+      // unblock or reassignment cannot leave a stale wake-up behind.
+      await tx.$executeRaw`SELECT 1 FROM "Task" WHERE id = ${taskId} AND "userId" = ${userId} FOR UPDATE`;
       const owned = await ownedTask(tx, userId, taskId);
       const written = await writeTaskEvent(tx, userId, taskId, actor, 'NOTE', { text });
       const notify =

@@ -12,6 +12,8 @@
 
 ---
 
+**Deployment status** — Local implementation and test checkboxes track this worktree. Production cutovers, measurements and the Wave 2 decision remain pending. See the [rollout and rollback procedures](../../RUNBOOK.md#8-independent-workers) and [Dokploy paths](../../../infra/dokploy/README.md#optional-independent-workers).
+
 ## Rollout Sequence & Target Architecture
 
 | Release | Scope | Production Outcome |
@@ -223,7 +225,7 @@ git commit -m "feat(orchestrator): add process policy, role-aware env validation
 - Consumes: `ProcessPolicy`, `resolveProcessPolicy`, `producerRedisConnection`, `workerRedisConnection` from Task 1.
 - Produces in `src/common/queue-core.module.ts`:
   - `export const PROCESS_POLICY = Symbol('PROCESS_POLICY');`
-  - `QueueCoreModule.forPolicy(policy)` is global and exports `PROCESS_POLICY` and `ProducerQueuesService`. Import it once from the application root or the isolated test root. For Nest-managed consumers include one `BullModule.forRoot({ connection: workerRedisConnection(policy.redisUrl), prefix: policy.bullPrefix, extraOptions: { manualRegistration: policy.role === 'worker' } })`. Each selected feature imports `BullModule.registerQueue({ name })` for each queue it consumes. `forRoot()` alone supplies configuration and leaves `BullRegistrar` unavailable. Skip Nest queue registration in producer-only contexts and when Redis is absent.
+  - `QueueCoreModule.forPolicy(policy)` is global and exports `PROCESS_POLICY` and `ProducerQueuesService`. Import it once from the application root or the isolated test root. For Nest-managed consumers include one `BullModule.forRoot({ connection: workerRedisConnection(policy.redisUrl), prefix: policy.bullPrefix, extraOptions: { manualRegistration: true } })`. Both server and worker explicitly register after application initialization so draining covers all consumers. Each selected feature imports `BullModule.registerQueue({ name })` for each queue it consumes. `forRoot()` alone supplies configuration and leaves `BullRegistrar` unavailable. Skip Nest queue registration in producer-only contexts and when Redis is absent.
 - Produces in `src/common/producer-queues.service.ts`:
   - `ProducerQueuesService` caches a separate `new Queue(name, { connection: producerRedisConnection(policy.redisUrl), prefix: policy.bullPrefix })` per producer queue, handles errors and closes its queues on shutdown. Expose `withReadyQueue<T>(name, operation: (queue: Queue) => Promise<T>): Promise<T>` so callers pass a deferred operation. Keep worker connections on `maxRetriesPerRequest: null`.
   - Use `enableOfflineQueue: false` and `maxRetriesPerRequest: 1`. A lazy first connection can still wait for Redis. Bound `queue.waitUntilReady()` before calling `operation` (start with a 1 s readiness budget). On timeout return a pre-send failure and never invoke the callback, even if readiness later resolves. Clear the timer. Only the successful branch may call `add()` or a scheduler mutation.
@@ -493,7 +495,7 @@ git commit -m "feat(ee): extract Stripe-free EntitlementLedgerService and Worker
 - Consumes: `ProcessPolicy`, `QueueCoreModule`, `RedisBusModule`, `SkillsCoreModule`, `WorkerBillingModule` from Tasks 1–5.
 - Produces:
   - `WorkerModule.forPolicy(policy)` imports one `QueueCoreModule.forPolicy(policy)`, `RedisBusModule` and the selected features. Verify that a skills-only context provides `BullRegistrar` and both registered skills queues. Its model resolution path bypasses `ModelsModule`. No HTTP controller, `SandboxModule`, `BotsModule` or `ChatDeliveryModule` belongs in this context.
-  - `CloudWorkerModule.forPolicy(policy?: ProcessPolicy): DynamicModule`: imports `WorkerModule.forPolicy(policy)` + `WorkerBillingModule.register(...)` (NO `register-cloud-auth.js`, NO `AppModule`).
+  - `CloudWorkerModule.forPolicy(policy?: ProcessPolicy): DynamicModule`: imports `WorkerModule.forPolicy(policy)` and includes `WorkerBillingModule.register(...)` only when the selected queues need model access (NO `register-cloud-auth.js`, NO `AppModule`).
   - `bootstrapWorker(rootModule, policy): Promise<WorkerHandle>`
   - `WorkerDrainService` registers each local worker and tracks jobs from processor entry through completion, including follow-on writes, notifications and detached runs. Close admission to new business work during shutdown, including jobs already fetched but still entering a processor. Treat these as tracked work to finish or recover safely. Use the same coordinator for local consumers in `combined`.
   - `WorkerHealthService`: writes `<redisBusPrefix>:worker:heartbeat:<instanceId>` (`SET EX 30` every 10s) and local probe file `/tmp/crewaid-worker-ready.json`; `dist/worker-health.js` exits `0` iff fresh < 25s, `redisConnected: true`, and `draining: false`.
@@ -601,7 +603,7 @@ pnpm --filter @crewaid/orchestrator exec prisma migrate diff --from-migrations p
 Plus verify Core-only build/lint/test on a temporary copy with `apps/orchestrator/src/ee` and `apps/orchestrator/test/ee` deleted (`CREWAID_BUILD_EE=0`).
 Expected: ALL PASS.
 
-- [x] **Step 4: Commit & Ship Release 1A (`skills` independent scaling)**
+- [x] **Step 4: Commit & prepare Release 1A locally (`skills` independent scaling)**
 
 ```bash
 git add infra/dokploy infra/compose docs/DEVELOPMENT.md docs/RUNBOOK.md apps/orchestrator/test/wave1a-skills-workers.integration.test.ts apps/orchestrator/test/ee/wave1a-cloud-workers.integration.test.ts
@@ -638,7 +640,7 @@ Ship Wave 1B on top of Wave 1A with a separate production cutover (`CREWAID_DISA
   - Gate `TaskSeriesReconciler` and `RoutineScheduleReconciler` on schedule ownership with Redis available. Preserve explicit combined-mode opt-outs. Externalizing a consumer must keep its schedule active.
   - Unlock `artifacts` and `work` in `ENABLED_EXTERNAL_GROUPS` and add `worker-ops` (`CREWAID_WORKER_GROUPS=artifacts,work`, `WORKER_SHUTDOWN_TIMEOUT_MS=120000`, `stop_grace_period: 135s`) to Compose overlays.
 
-- [ ] **Step 1: Write failing Wave 1B durability & multi-process tests (`test/wave1b-ops-workers.integration.test.ts`)**
+- [x] **Step 1: Write failing Wave 1B durability & multi-process tests (`test/wave1b-ops-workers.integration.test.ts`)**
 
 Pin:
 1. Pre-upload `reapIfStale()` still frees expired unclaimed uploads on API even when `artifacts` periodic reaping runs on `worker-ops`, with zero row-lock conflicts against concurrent worker sweeps and global concurrency `1` on `artifact.reap`.
@@ -648,9 +650,9 @@ Pin:
    - Crash after message commit and before dispatch, then replay a nudge during recovery. Assert one message and one admission. Check self-assignment and disabled trigger preferences.
 4. Single-group rollback of `artifacts` or `work` back to `combined` while `worker-skills` stays up.
 
-- [ ] **Step 2: Apply migration #1B, implement Wave 1B changes, update allowlist/schema tests & Compose overlays**
-- [ ] **Step 3: Run Wave 1B suite + `pnpm pre-review` + guard probes + migration diff**
-- [ ] **Step 4: Commit & Ship Release 1B**
+- [x] **Step 2: Apply migration #1B, implement Wave 1B changes, update allowlist/schema tests & Compose overlays**
+- [x] **Step 3: Run Wave 1B suite + `pnpm pre-review` + guard probes + migration diff**
+- [x] **Step 4: Commit & prepare Release 1B locally**
 
 ---
 

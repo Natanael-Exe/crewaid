@@ -17,6 +17,8 @@ export type StoredTrigger = {
   readonly hopCount: number;
   /** Server-issued Work intent. Concurrent API replicas must join the same run. */
   readonly workIntentId?: string;
+  /** True when `workIntentId` identifies a `PendingWorkTrigger` row that must remain valid at claim time. */
+  readonly workTrigger?: true;
   readonly workflowCloseout?: true;
   readonly initiativeId?: string;
   readonly proactiveDelivery?: true;

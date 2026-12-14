@@ -11,7 +11,7 @@ import {
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
-import { Prisma, type Attachment, type Message } from '@prisma/client';
+import { Prisma, type Attachment, type Message, type MessageAuthor } from '@prisma/client';
 import {
   ChatForwardedPropsSchema,
   isHiddenOperatorMessage,
@@ -35,6 +35,7 @@ import { recordRunDisplay } from '../agent/persistence/run-display-decision.js';
 import {
   RunLeaseService,
   RunOwnershipError,
+  type RunClaim,
   type RunLease,
 } from '../agent/persistence/run-lease.js';
 import { toTranscriptRow } from '../agent/persistence/transcript.js';
@@ -47,6 +48,7 @@ import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import { RunProducerService } from './run-producer.service.js';
 import { RunRecoveryService, type RecoveryHooks } from './run-recovery.service.js';
 import { RunSettlementService, type SettlementOutcome } from './run-settlement.service.js';
+import { triggerEnabled } from '../work/work-trigger.js';
 
 export type { AdmittedTurn } from './chat-run.types.js';
 
@@ -678,12 +680,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     }
     let claimed;
     try {
-      // A second API may see the same Work intent after the first one has
-      // already settled. The lease store joins even completed runs by id.
-      const runId = trigger.workIntentId
-        ? `work_${trigger.workIntentId}`
-        : ChatSendService.nextRunId();
-      claimed = await this.claim(userId, bot.id, threadId, runId, trigger.id);
+      claimed = await this.claimStored(userId, bot.id, threadId, trigger);
     } catch (error) {
       // Lost race between check and claim: leave stored for the winning run to answer.
       if (error instanceof RunOwnershipError || error instanceof ConflictException) {
@@ -694,7 +691,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       }
       throw error;
     }
-    if (claimed.kind === 'joined') return null;
+    if (claimed === null || claimed.kind === 'joined') return null;
     const settled = this.start(claimed.lease, bot, {
       triggerMessageId: trigger.id,
       triggerContent: trigger.content,
@@ -847,6 +844,156 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       throw this.ownershipFailure(error);
     }
+  }
+
+  /**
+   * Claims a stored trigger atomically. Work triggers and Start briefs are
+   * fenced inside the same transaction as the lease claim so concurrent
+   * reassignment, revocation, or recovery passes cannot start a stale or
+   * duplicate turn.
+   */
+  private async claimStored(
+    userId: string,
+    botId: string,
+    threadId: string,
+    trigger: StoredTrigger & { readonly continuation?: string; readonly closing?: true },
+  ): Promise<RunClaim | null> {
+    if (trigger.continuation !== undefined || trigger.closing === true) {
+      return this.claim(userId, botId, threadId, ChatSendService.nextRunId(), trigger.id);
+    }
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const workMessage = await tx.message.findFirst({
+          where: {
+            id: trigger.id,
+            conversationId: threadId,
+            conversation: { bot: { id: botId, userId } },
+          },
+          select: { author: true, taskId: true },
+        });
+        const isWork =
+          trigger.workIntentId !== undefined ||
+          trigger.workTrigger === true ||
+          (workMessage?.author === 'USER' && workMessage.taskId !== null);
+        if (!isWork) {
+          return this.leases.claimInTx(tx, {
+            userId,
+            botId,
+            threadId,
+            runId: ChatSendService.nextRunId(),
+            triggerMessageId: trigger.id,
+          });
+        }
+        return this.claimWorkInTx(tx, userId, botId, threadId, trigger, workMessage);
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException({ code: 'RUN_BUSY' });
+      }
+      throw this.ownershipFailure(error);
+    }
+  }
+
+  private async claimWorkInTx(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    botId: string,
+    threadId: string,
+    trigger: StoredTrigger,
+    workMessage: { readonly author: MessageAuthor; readonly taskId: string | null } | null,
+  ): Promise<RunClaim | null> {
+    // Follow the global lock order: Task -> PendingWorkTrigger -> Bot -> Conversation -> AgentTurn.
+    // This serializes with TasksService and deliverWorkTrigger without deadlock.
+    const messageTaskId = workMessage?.taskId ?? null;
+    const intentId = trigger.workIntentId ?? null;
+    await tx.$executeRaw`SELECT 1 FROM "Task"
+      WHERE "userId" = ${userId} AND id = COALESCE(
+        ${messageTaskId}::text,
+        (SELECT "taskId" FROM "PendingWorkTrigger" WHERE id = ${intentId}::text AND "userId" = ${userId})
+      )
+      FOR UPDATE`;
+    await tx.$executeRaw`SELECT 1 FROM "PendingWorkTrigger"
+      WHERE "userId" = ${userId} AND ("messageId" = ${trigger.id} OR (${intentId}::text IS NOT NULL AND id = ${intentId}::text))
+      FOR UPDATE`;
+    const botRows = await tx.$queryRaw<Array<{ id: string; workTriggers: unknown }>>`
+      SELECT id, "workTriggers" FROM "Bot" WHERE id = ${botId} AND "userId" = ${userId} FOR UPDATE`;
+    const botRow = botRows[0];
+    if (botRow === undefined) throw new RunOwnershipError('RUN_NOT_OWNED');
+
+    const intent = await tx.pendingWorkTrigger.findFirst({
+      where: {
+        userId,
+        OR: [
+          { messageId: trigger.id },
+          ...(trigger.workIntentId === undefined ? [] : [{ id: trigger.workIntentId }]),
+        ],
+      },
+      include: { task: { select: { userId: true, assigneeBotId: true } } },
+    });
+    const existingTurn = await tx.agentTurn.findFirst({
+      where: {
+        botId,
+        bot: { userId },
+        OR: [{ triggerMessageId: trigger.id }, { priorityTriggerId: trigger.id }],
+      },
+      select: { id: true },
+    });
+
+    if (intent !== null) {
+      if (intent.dispatchedAt !== null) return null;
+      if (existingTurn !== null) {
+        await tx.pendingWorkTrigger.updateMany({
+          where: { id: intent.id, userId, dispatchedAt: null },
+          data: { dispatchedAt: new Date() },
+        });
+        return null;
+      }
+      if (
+        intent.assigneeBotId !== botId ||
+        intent.actorBotId === botId ||
+        intent.task.userId !== userId ||
+        intent.task.assigneeBotId !== botId ||
+        !triggerEnabled(botRow.workTriggers, intent.trigger)
+      ) {
+        await tx.pendingWorkTrigger.deleteMany({
+          where: { id: intent.id, userId, dispatchedAt: null },
+        });
+        return null;
+      }
+      const claimed = await this.leases.claimInTx(tx, {
+        userId,
+        botId,
+        threadId,
+        runId: `work_${intent.id}`,
+        triggerMessageId: trigger.id,
+      });
+      if (claimed.kind === 'claimed') {
+        await tx.pendingWorkTrigger.updateMany({
+          where: { id: intent.id, userId, dispatchedAt: null },
+          data: { dispatchedAt: new Date() },
+        });
+      }
+      return claimed;
+    }
+
+    // A PendingWorkTrigger caller whose row disappeared was withdrawn before claim.
+    if (trigger.workTrigger === true) return null;
+    if (workMessage?.taskId == null || existingTurn !== null) return null;
+
+    const task = await tx.task.findFirst({
+      where: { id: workMessage.taskId, userId },
+      select: { assigneeBotId: true },
+    });
+    if (task === null || task.assigneeBotId !== botId) return null;
+
+    const runId = `work_${trigger.workIntentId ?? trigger.id}`;
+    return this.leases.claimInTx(tx, {
+      userId,
+      botId,
+      threadId,
+      runId,
+      triggerMessageId: trigger.id,
+    });
   }
 
   private ownershipFailure(error: unknown): unknown {
