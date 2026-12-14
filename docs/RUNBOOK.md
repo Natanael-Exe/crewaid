@@ -13,6 +13,7 @@ PRD §8 names six incidents:
 5. [A reply stopped halfway after a restart](#5-a-reply-stopped-halfway-after-a-restart)
 6. [A bot says a plugin "needs to be reconnected"](#6-a-bot-says-a-plugin-needs-to-be-reconnected)
 7. [Local coding connector ("crewaid-connect") won't run tasks](#7-local-coding-connector-crewaid-connect-wont-run-tasks)
+8. [Independent `skills` workers: cutover, scaling, rollback, and stuck compiles](#8-independent-skills-workers-cutover-scaling-rollback-and-stuck-compiles)
 
 ---
 
@@ -280,3 +281,83 @@ explicitly with `CONNECTOR_ON_OTHER_INSTANCE` rather than timing out.
 
 **Fixed when** the connector shows **Online** in **Settings → Local harnesses**
 and `list_local_connectors` lists it as `ONLINE`.
+
+---
+
+## 8. Independent `skills` workers: cutover, scaling, rollback, and stuck compiles
+
+When `skills` (`skill.compile` and `skill.revise`) runs in a dedicated
+`worker-skills` pool, `orchestrator` stays in `CREWAID_PROCESS_ROLE=combined`
+with `CREWAID_DISABLED_WORKER_GROUPS=skills` and continues to own HTTP,
+WebSocket fan-out, migrations, schedules, turn consumers, and `SkillJobReconciler`.
+
+### Cutover from single-process `combined` to split `worker-skills`
+
+1. Deploy the compatible release image in single-process `combined` mode first
+   so Prisma migrations land and lease columns are active.
+2. Drain previous consumers and keep the shared queue and bus prefixes
+   unchanged (`CREWAID_BULL_PREFIX=bull`, `CREWAID_REDIS_BUS_PREFIX=crewaid`)
+   so pending jobs stay intact.
+3. Enable the Wave 1A overlay (`infra/dokploy/compose.workers.yml`,
+   `infra/dokploy/compose.instabox.workers.yml`, or
+   `infra/compose/docker-compose.workers.yml`), moving only `skills`. Confirm
+   both services share `DATABASE_URL`, `REDIS_URL`, `CREWAID_EDITION`, prefixes,
+   `CREWAID_CREDENTIAL_KEYRING` (+ `CREWAID_CREDENTIAL_KEY_ACTIVE`), and either
+   the same four `ARTIFACT_R2_*` credentials or a shared volume at
+   `ARTIFACT_DIR` with `ARTIFACT_SHARED_FS=true` (non-production / self-hosted).
+   Keep `MIGRATION_DATABASE_URL`, `BETTER_AUTH_*`, `STRIPE_*`, and sandbox
+   credentials on `orchestrator` only; supply cloud included-model settings
+   (`CREWAID_OPENROUTER_API_KEY`, optional `CREWAID_INCLUDED_MODEL` /
+   `CREWAID_UTILITY_MODEL`) to `worker-skills`.
+4. Changing `CREWAID_DISABLED_WORKER_GROUPS` on `orchestrator` requires
+   restarting `orchestrator`. Once up, verify:
+   - `orchestrator` `/health` returns `db: true` and `redis: true`.
+   - `worker-skills` passes `node apps/orchestrator/dist/worker-health.js`.
+   - A test recording with a screenshot compiles on `worker-skills` using an
+     encrypted owner credential (confirming shared artifact reads, keyring
+     decryption, and live `recording.state` / `skill.compiled` WebSocket
+     bridging).
+
+### Scaling `worker-skills`
+
+Scale replicas without restarting `orchestrator` (its PID must stay unchanged):
+
+```bash
+# Dokploy / Compose overlay
+SKILLS_WORKER_REPLICAS=2 docker compose -f <base> -f <overlay> up -d --no-deps worker-skills
+# Or with --scale
+docker compose -f <base> -f <overlay> up -d --no-deps --scale worker-skills=2 worker-skills
+```
+
+Budget Postgres connections before scaling: `orchestrator` uses
+`DATABASE_POOL_MAX=10` and each `worker-skills` replica uses
+`DATABASE_POOL_MAX=5`. Keep `stop_grace_period` longer than the drain timeout
+(`630s` vs `WORKER_SHUTDOWN_TIMEOUT_MS=600000` on `worker-skills`, `690s` on
+`orchestrator`) so in-flight compiles can finish committing on `SIGTERM`.
+
+### Rollback to single-process `combined`
+
+1. Stop external intake or pause new worker scaling.
+2. Drain and stop the `worker-skills` pool (`docker compose ... stop worker-skills`
+   or scale to `0`, waiting for clean exit `0` so active jobs finish).
+3. On the same compatible image, remove `skills` from
+   `CREWAID_DISABLED_WORKER_GROUPS` (or drop the workers overlay) while
+   preserving `CREWAID_BULL_PREFIX` and `CREWAID_REDIS_BUS_PREFIX`, and restart
+   `orchestrator` so it resumes local `skills` consumption.
+4. Verify queued `skill.compile` and `skill.revise` jobs drain with zero
+   duplicate drafts and check queue age and `Recording` / `SkillRevision`
+   outcomes in Postgres.
+
+### Troubleshooting split `skills` workers
+
+| Symptom | Means | Do this |
+|---|---|---|
+| Compiles stay `COMPILING` and revisions stay `PENDING` with jobs waiting in Redis | `orchestrator` has `CREWAID_DISABLED_WORKER_GROUPS=skills` with zero healthy `worker-skills` replicas, or `CREWAID_BULL_PREFIX` differs between server and worker | Check `docker compose ps` and `worker-skills` logs; verify matching `CREWAID_BULL_PREFIX` and start at least one healthy `worker-skills` replica |
+| `worker-skills` exits at startup before consuming | Pending migrations (`worker-schema-ready.js` timed out), edition mismatch (`cloud` on an AGPL image), or invalid split env (missing keyring, active key version, or R2 / shared disk config) | Check `orchestrator` migration logs first, confirm image edition matches `CREWAID_EDITION`, and verify env validation errors in `worker-skills` stderr |
+| `worker-skills` healthcheck fails (`worker-health.js` exits `1`) | Worker heartbeat file `/tmp/crewaid-worker-ready.json` is stale (>25s), Redis disconnected, or the container is draining after `SIGTERM` | Inspect Redis connectivity and worker logs; during a deploy drain, wait up to `stop_grace_period` (`630s`) for in-flight jobs to commit |
+| Recording or revision fails with _"The skill worker stopped after starting a model call. It may have been billed. Please retry explicitly."_ | A worker crashed (`SIGKILL`) or hit forced shutdown timeout after committing `compileModelStartedAt` / `modelStartedAt`; `SkillJobReconciler` on `orchestrator` settled it once as `FAILED` to avoid silent repeat charges | Confirm a healthy `worker-skills` replica is running, then ask the operator to retry the compile or revision explicitly |
+| Skill finishes in Postgres but the desktop UI does not update live | `CREWAID_REDIS_BUS_PREFIX` differs between `orchestrator` and `worker-skills`, or Redis pub/sub dropped | Verify `CREWAID_REDIS_BUS_PREFIX` matches on both services and check `redis: true` on `/health` |
+
+**Fixed when** `worker-skills` reports healthy, queue depth drains, and a fresh
+compile delivers `recording.state` and `skill.compiled` frames to the owning
+client.

@@ -1,0 +1,60 @@
+# Wave 1A split-worker overlay for `infra/dokploy/compose.instabox.yml`.
+#
+# Deploy with:
+#   docker compose -f infra/dokploy/compose.instabox.yml -f infra/dokploy/compose.instabox.workers.yml up -d
+#
+# Keeps HTTP, schedules, migrations, auth, Stripe, Instabox credentials, and
+# local turn consumers on `orchestrator` while handing `skill.compile` and
+# `skill.revise` off to the horizontally scalable `worker-skills` pool.
+services:
+  orchestrator:
+    stop_grace_period: 690s
+    environment:
+      CREWAID_PROCESS_ROLE: combined
+      CREWAID_DISABLED_WORKER_GROUPS: skills
+      DATABASE_POOL_MAX: '10'
+      CREWAID_BULL_PREFIX: ${CREWAID_BULL_PREFIX:-bull}
+      CREWAID_REDIS_BUS_PREFIX: ${CREWAID_REDIS_BUS_PREFIX:-crewaid}
+      CREWAID_CREDENTIAL_KEY_ACTIVE: ${CREWAID_CREDENTIAL_KEY_ACTIVE:-}
+
+  # Headless skills consumer pool. Deliberately omits `env_file: .env`, exposed
+  # ports, Docker socket, Instabox credentials, migration URL, HTTP auth
+  # secrets, and Stripe secrets.
+  worker-skills:
+    image: crewaid/orchestrator:${CREWAID_RELEASE_TAG:-release}
+    restart: unless-stopped
+    scale: ${SKILLS_WORKER_REPLICAS:-1}
+    stop_grace_period: 630s
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CREWAID_EDITION: cloud
+      CREWAID_PROCESS_ROLE: worker
+      CREWAID_WORKER_GROUPS: skills
+      DATABASE_URL: ${DATABASE_URL:?Set the Neon pooled connection URL}
+      DATABASE_POOL_MAX: '5'
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD — openssl rand -hex 24}@redis:6379
+      CREWAID_BULL_PREFIX: ${CREWAID_BULL_PREFIX:-bull}
+      CREWAID_REDIS_BUS_PREFIX: ${CREWAID_REDIS_BUS_PREFIX:-crewaid}
+      WORKER_SHUTDOWN_TIMEOUT_MS: '600000'
+      CREWAID_CREDENTIAL_KEYRING: ${CREWAID_CREDENTIAL_KEYRING:?Set the provider keyring}
+      CREWAID_CREDENTIAL_KEY_ACTIVE: ${CREWAID_CREDENTIAL_KEY_ACTIVE:-}
+      ARTIFACT_R2_ACCOUNT_ID: ${ARTIFACT_R2_ACCOUNT_ID:?Set the Cloudflare account id that owns the artifact bucket}
+      ARTIFACT_R2_ACCESS_KEY_ID: ${ARTIFACT_R2_ACCESS_KEY_ID:?Set an R2 API token's access key id}
+      ARTIFACT_R2_SECRET_ACCESS_KEY: ${ARTIFACT_R2_SECRET_ACCESS_KEY:?Set an R2 API token's secret access key}
+      ARTIFACT_R2_BUCKET: ${ARTIFACT_R2_BUCKET:?Set the artifact bucket name}
+      CREWAID_OPENROUTER_API_KEY: ${CREWAID_OPENROUTER_API_KEY:-}
+      CREWAID_INCLUDED_MODEL: ${CREWAID_INCLUDED_MODEL:-}
+      CREWAID_UTILITY_MODEL: ${CREWAID_UTILITY_MODEL:-}
+    command: ['infra/dokploy/orchestrator-entrypoint.sh']
+    healthcheck:
+      test: ['CMD', 'node', 'apps/orchestrator/dist/worker-health.js']
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      redis:
+        condition: service_healthy
+      orchestrator:
+        condition: service_started

@@ -1,0 +1,123 @@
+# Wave 1A split-worker overlay for `infra/compose/docker-compose.yml`.
+#
+# Run from `infra/compose`:
+#   docker compose -f docker-compose.yml -f docker-compose.workers.yml up -d --build
+# Scale skills workers without restarting the API:
+#   docker compose -f docker-compose.yml -f docker-compose.workers.yml up -d --no-deps --scale worker-skills=2 worker-skills
+#
+# Adds a containerized self-hosted `orchestrator` (`combined` minus `skills`)
+# and headless `worker-skills` pool sharing the same Postgres, Redis, prefixes,
+# credential keyring, and artifact store (R2 when all four ARTIFACT_R2_* keys
+# are set, otherwise the shared `artifacts` volume with ARTIFACT_SHARED_FS=true).
+services:
+  orchestrator:
+    build:
+      context: ../..
+      dockerfile: infra/dokploy/Dockerfile
+      args:
+        CREWAID_BUILD_EE: '0'
+    image: crewaid/orchestrator:${CREWAID_RELEASE_TAG:-dev}
+    restart: unless-stopped
+    stop_grace_period: 690s
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: '3000'
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CREWAID_EDITION: selfhosted
+      CREWAID_PROCESS_ROLE: combined
+      CREWAID_DISABLED_WORKER_GROUPS: skills
+      DATABASE_URL: postgresql://${POSTGRES_USER:-crewaid}:${POSTGRES_PASSWORD:-crewaid}@postgres:5432/${POSTGRES_DB:-crewaid}?schema=public
+      MIGRATION_DATABASE_URL: postgresql://${POSTGRES_USER:-crewaid}:${POSTGRES_PASSWORD:-crewaid}@postgres:5432/${POSTGRES_DB:-crewaid}?schema=public
+      DATABASE_POOL_MAX: '10'
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in infra/compose/.env — openssl rand -hex 24}@redis:6379
+      CREWAID_BULL_PREFIX: ${CREWAID_BULL_PREFIX:-bull}
+      CREWAID_REDIS_BUS_PREFIX: ${CREWAID_REDIS_BUS_PREFIX:-crewaid}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in infra/compose/.env}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      CREWAID_CREDENTIAL_KEYRING: ${CREWAID_CREDENTIAL_KEYRING:?Set CREWAID_CREDENTIAL_KEYRING in infra/compose/.env}
+      CREWAID_CREDENTIAL_KEY_ACTIVE: ${CREWAID_CREDENTIAL_KEY_ACTIVE:-}
+      CREDENTIAL_KEY: ${CREDENTIAL_KEY:-}
+      ARTIFACT_DIR: /var/lib/crewaid/artifacts
+      ARTIFACT_SHARED_FS: 'true'
+      ARTIFACT_R2_ACCOUNT_ID: ${ARTIFACT_R2_ACCOUNT_ID:-}
+      ARTIFACT_R2_ACCESS_KEY_ID: ${ARTIFACT_R2_ACCESS_KEY_ID:-}
+      ARTIFACT_R2_SECRET_ACCESS_KEY: ${ARTIFACT_R2_SECRET_ACCESS_KEY:-}
+      ARTIFACT_R2_BUCKET: ${ARTIFACT_R2_BUCKET:-}
+      SANDBOX_PROVIDER: ${SANDBOX_PROVIDER:-docker}
+      SANDBOX_SUPERVISOR_URL: ${SANDBOX_SUPERVISOR_URL:-http://host.docker.internal:7300}
+      SANDBOX_SUPERVISOR_SECRET: ${SANDBOX_SUPERVISOR_SECRET:-}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-crewaid/sandbox:dev}
+      SANDBOX_NETWORK: ${SANDBOX_NETWORK:-agent-net}
+      SANDBOX_MAX_RUNNING: ${SANDBOX_MAX_RUNNING:-6}
+    ports:
+      - '127.0.0.1:${PORT:-3000}:3000'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    volumes:
+      - artifacts:/var/lib/crewaid/artifacts
+    networks:
+      - crewaid-internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Headless skills consumer pool. Zero exposed ports, no Docker socket, no
+  # sandbox credentials, no migration URL, no Better Auth or Stripe secrets.
+  worker-skills:
+    image: crewaid/orchestrator:${CREWAID_RELEASE_TAG:-dev}
+    restart: unless-stopped
+    scale: ${SKILLS_WORKER_REPLICAS:-1}
+    stop_grace_period: 630s
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CREWAID_EDITION: selfhosted
+      CREWAID_PROCESS_ROLE: worker
+      CREWAID_WORKER_GROUPS: skills
+      DATABASE_URL: postgresql://${POSTGRES_USER:-crewaid}:${POSTGRES_PASSWORD:-crewaid}@postgres:5432/${POSTGRES_DB:-crewaid}?schema=public
+      DATABASE_POOL_MAX: '5'
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in infra/compose/.env — openssl rand -hex 24}@redis:6379
+      CREWAID_BULL_PREFIX: ${CREWAID_BULL_PREFIX:-bull}
+      CREWAID_REDIS_BUS_PREFIX: ${CREWAID_REDIS_BUS_PREFIX:-crewaid}
+      WORKER_SHUTDOWN_TIMEOUT_MS: '600000'
+      CREWAID_CREDENTIAL_KEYRING: ${CREWAID_CREDENTIAL_KEYRING:?Set CREWAID_CREDENTIAL_KEYRING in infra/compose/.env}
+      CREWAID_CREDENTIAL_KEY_ACTIVE: ${CREWAID_CREDENTIAL_KEY_ACTIVE:-}
+      ARTIFACT_DIR: /var/lib/crewaid/artifacts
+      ARTIFACT_SHARED_FS: 'true'
+      ARTIFACT_R2_ACCOUNT_ID: ${ARTIFACT_R2_ACCOUNT_ID:-}
+      ARTIFACT_R2_ACCESS_KEY_ID: ${ARTIFACT_R2_ACCESS_KEY_ID:-}
+      ARTIFACT_R2_SECRET_ACCESS_KEY: ${ARTIFACT_R2_SECRET_ACCESS_KEY:-}
+      ARTIFACT_R2_BUCKET: ${ARTIFACT_R2_BUCKET:-}
+    command: ['infra/dokploy/orchestrator-entrypoint.sh']
+    healthcheck:
+      test: ['CMD', 'node', 'apps/orchestrator/dist/worker-health.js']
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    volumes:
+      - artifacts:/var/lib/crewaid/artifacts
+    networks:
+      - crewaid-internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      orchestrator:
+        condition: service_started
+
+volumes:
+  artifacts:
