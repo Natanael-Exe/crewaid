@@ -1,0 +1,5 @@
+# Single Compose path for Dokploy. Keep the same project and service names.
+include:
+  - path:
+      - compose.yml
+      - compose.workers.yml

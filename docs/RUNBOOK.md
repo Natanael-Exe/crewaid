@@ -284,7 +284,7 @@ and `list_local_connectors` lists it as `ONLINE`.
 
 ---
 
-## 8. Independent `skills` workers: cutover, scaling, rollback, and stuck compiles
+## 8. Independent workers
 
 When `skills` (`skill.compile` and `skill.revise`) runs in a dedicated
 `worker-skills` pool, `orchestrator` stays in `CREWAID_PROCESS_ROLE=combined`
@@ -306,7 +306,9 @@ WebSocket fan-out, migrations, schedules, turn consumers, and `SkillJobReconcile
    `CREWAID_REDIS_BUS_PREFIX=crewaid`) throughout the cutover and rollback.
 3. Enable the Wave 1A overlay (`infra/dokploy/compose.workers.yml`,
    `infra/dokploy/compose.instabox.workers.yml`, or
-   `infra/compose/docker-compose.workers.yml`), moving only `skills`. Confirm
+   `infra/compose/docker-compose.workers.yml`), moving only `skills`.
+   Dokploy can use the [matching single Compose path](../infra/dokploy/README.md#optional-independent-workers)
+   in the existing project. Confirm
    both services share `DATABASE_URL`, `REDIS_URL`, `CREWAID_EDITION`, prefixes,
    `CREWAID_CREDENTIAL_KEYRING` (+ `CREWAID_CREDENTIAL_KEY_ACTIVE`), and either
    the same four `ARTIFACT_R2_*` credentials or a shared volume at
@@ -343,11 +345,13 @@ Budget Postgres connections before scaling: `orchestrator` uses
 
 ### Rollback to single-process `combined`
 
-1. Suspend new skill requests and stop automatic scaling of this pool.
+1. If the ops pool is enabled, [return both groups to the server](#rolling-back-ops)
+   first. Suspend new skill requests and stop automatic scaling of the skills pool.
 2. Drain and stop the `worker-skills` pool (`docker compose ... stop worker-skills`
    or scale to `0`, waiting for clean exit `0` so active jobs finish).
-3. On the same compatible image, remove `skills` from
-   `CREWAID_DISABLED_WORKER_GROUPS` and keep `SKILL_COMPILE_WORKER=true` while
+3. On the same compatible image, use the original base file alone, remove
+   `CREWAID_DISABLED_WORKER_GROUPS` from the environment, and keep
+   `SKILL_COMPILE_WORKER=true` while
    preserving `CREWAID_BULL_PREFIX` and `CREWAID_REDIS_BUS_PREFIX`, and restart
    `orchestrator` so it resumes local `skills` consumption.
 4. Verify queued `skill.compile` and `skill.revise` jobs drain with zero
@@ -367,3 +371,74 @@ Budget Postgres connections before scaling: `orchestrator` uses
 **Fixed when** `worker-skills` reports healthy, queue depth drains, and a fresh
 compile delivers `recording.state` and `skill.compiled` frames to the owning
 client.
+
+### Enable the optional `worker-ops` pool
+
+Start with a healthy skills-only deployment. The server must have applied
+the Work migration and own the schedules. Keep `ROUTINE_WORKER=true` and
+`ARTIFACT_REAP_INTERVAL_MS` positive. Setting the latter to zero removes
+the scheduler and drains queued cleanup jobs.
+
+1. Keep one server and the existing skills pool. Confirm the image tag,
+   Postgres database, Redis instance, prefixes, keyring and artifact store
+   match across services. Allow up to five more Postgres connections per
+   ops replica plus headroom for migrations, deployments and other clients.
+2. In the same Compose project, set these values together and redeploy the
+   server and ops pool. A change of queue ownership restarts the server.
+   Pause writes during the transition if a short queue delay is unacceptable.
+
+   ```dotenv
+   CREWAID_DISABLED_WORKER_GROUPS=skills,artifacts,work
+   OPS_WORKER_GROUPS=artifacts,work
+   OPS_WORKER_REPLICAS=1
+   ```
+
+   Keep `CREWAID_WORKER_GROUPS` out of the shared environment. The overlay
+   sets it individually on each worker. Changing the replica count alone
+   only needs a worker update, for example
+   `docker compose -f <split-path> up -d --no-deps --scale worker-ops=2 worker-ops`.
+   Persist the desired replica count for subsequent deployments.
+3. Verify the API and both pools are healthy. Check that a recurring task
+   creates one occurrence, the board updates for its owner and an assigned
+   auto-start produces one brief. Confirm expired uploads are cleaned up
+   and a new upload succeeds within quota. Only one queued `artifact.reap`
+   pass runs at a time across replicas. The API can still reap stale uploads
+   before checking quota.
+4. Check for overdue `Task.autoStartPending` and undelivered
+   `PendingWorkTrigger` records. These should clear after a successful
+   dispatch or an ineligible outcome. If Redis notifications are missed,
+   the server scans Postgres on startup and every minute. Check server logs
+   and bot availability before retrying a task manually.
+
+### Rolling back ops
+
+Drain and stop `worker-ops` before changing which groups it consumes.
+Wait for clean exit with the configured 135-second grace period for a
+120-second drain. Keep `worker-skills` running, retain both migrations
+and preserve Redis data and queue prefixes. Apply one row of the table
+and restart the server and any remaining ops workers together.
+
+| Return to server | `CREWAID_DISABLED_WORKER_GROUPS` | `OPS_WORKER_GROUPS` | `OPS_WORKER_REPLICAS` |
+| --- | --- | --- | --- |
+| Artifact cleanup | `skills,work` | `work` | 1 |
+| Task series | `skills,artifacts` | `artifacts` | 1 |
+| Both | `skills` | unset | 0 |
+
+Check that `task.series` and `artifact.reap` jobs drain in their expected
+processes. Queued jobs can wait in Redis during a handoff. Do not delete
+schedulers, flush Redis, or reverse the database migration.
+
+### Production checkpoint before moving agent turns
+
+Compare equivalent traffic windows before the split, after skills, and after
+ops. Record deployment tag, replica counts and request volume for each window.
+
+- Compare API p95 latency, queue depth and oldest waiting job age per queue.
+- Record container CPU and memory, Postgres pool saturation, and Redis
+  `connected_clients` against its limit. Include rolling-deploy overlap.
+- Separate interactive chat from background turns in profiles. Attribute
+  background load to interbot, routines, proactive jobs and Telegram.
+
+Keep agent turns on the server until those measurements show a meaningful
+bottleneck there and justify distributing approvals, cancellation, recovery
+and sandbox access.

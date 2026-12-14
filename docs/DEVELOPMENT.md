@@ -120,7 +120,7 @@ pnpm --filter @crewaid/desktop dev     # or build an installer: pnpm package:sel
 redirect URIs and key rotation. For a one-VPS Dokploy deployment using Neon,
 follow [`infra/dokploy/README.md`](../infra/dokploy/README.md).
 
-## Running independent `skills` workers
+## Running independent workers
 
 By default, one `combined` orchestrator serves HTTP/WebSockets, owns schedules
 and recovery sweeps, and consumes every queue. To scale `skill.compile` and
@@ -129,7 +129,10 @@ work on the server:
 
 ### From source
 
-1. Build once (`pnpm --filter @crewaid/orchestrator build`).
+1. On a fresh development database, run `pnpm db:deploy` and
+   `pnpm --filter @crewaid/orchestrator build`. For an existing deployment,
+   follow the [cutover procedure](RUNBOOK.md#cutover-from-single-process-combined-to-split-worker-skills)
+   before applying migrations.
 2. Start the server in `combined` mode with `skills` disabled locally:
 
    ```bash
@@ -146,7 +149,9 @@ work on the server:
    `CREWAID_CREDENTIAL_KEY_ACTIVE` for multi-key rings), and shared artifact
    storage (either the same four `ARTIFACT_R2_*` variables or the same
    `ARTIFACT_DIR` with `ARTIFACT_SHARED_FS=true` in non-production /
-   self-hosted setups):
+   self-hosted setups). Put just these shared settings in a separate, untracked
+   worker env file outside the checkout. Set `WORKER_ENV` to its absolute path
+   and use the same absolute artifact directory as the server.
 
    ```bash
    CREWAID_EDITION=selfhosted \
@@ -154,18 +159,34 @@ work on the server:
    CREWAID_WORKER_GROUPS=skills \
    DATABASE_POOL_MAX=5 \
    WORKER_SHUTDOWN_TIMEOUT_MS=600000 \
-   ARTIFACT_DIR=./.artifacts \
    ARTIFACT_SHARED_FS=true \
-   node --env-file=infra/compose/.env apps/orchestrator/dist/worker.js
+   node --env-file="$WORKER_ENV" apps/orchestrator/dist/worker.js
    ```
 
    For the `cloud` edition, boot the Enterprise entrypoints (`dist/ee/main.js`
-   and `dist/ee/worker.js`) and supply worker model settings
+   and `dist/ee/worker.js`) and supply skills worker model settings
    (`CREWAID_OPENROUTER_API_KEY`, optional `CREWAID_INCLUDED_MODEL` /
    `CREWAID_UTILITY_MODEL`) while omitting `MIGRATION_DATABASE_URL`,
    `BETTER_AUTH_*`, `STRIPE_*`, and sandbox credentials from the worker.
    Production `cloud` (`NODE_ENV=production`) requires complete `ARTIFACT_R2_*`
    credentials on both sides and refuses disk storage.
+
+4. To move periodic artifact cleanup and recurring task creation too, restart
+   the server with `CREWAID_DISABLED_WORKER_GROUPS=skills,artifacts,work`.
+   Leave the skills pool running. Use a separate worker env file with shared
+   settings only, without model credentials.
+
+   ```bash
+   CREWAID_EDITION=selfhosted \
+   CREWAID_PROCESS_ROLE=worker \
+   CREWAID_WORKER_GROUPS=artifacts,work \
+   DATABASE_POOL_MAX=5 \
+   WORKER_SHUTDOWN_TIMEOUT_MS=120000 \
+   node --env-file="$WORKER_ENV" apps/orchestrator/dist/worker.js
+   ```
+
+   The server still owns schedules, upload quota checks, task starts and
+   agent turns. Direct chat and scheduled bot execution stay on the server.
 
 ### With Docker Compose overlays
 
@@ -191,6 +212,12 @@ auth, sandbox, or Stripe secrets, waits for baked migrations via
 `node apps/orchestrator/dist/worker-health.js`. Scaling `worker-skills`
 replicas (`SKILLS_WORKER_REPLICAS` or `--scale worker-skills=N`) leaves the
 API container PID unchanged.
+
+The overlays start with one skills worker and zero ops workers. Follow the
+[ops cutover](RUNBOOK.md#enable-the-optional-worker-ops-pool) to enable
+`worker-ops`. Run `python3 infra/compose/tests/test_worker_overlays.py` to
+validate all four Compose configurations using dummy credentials without
+starting containers.
 
 ## Checks
 
@@ -223,11 +250,11 @@ run needs:
 | `ARTIFACT_SHARED_FS` | split disk deployments | Set `true` on both server and worker only when both mount the same volume at `ARTIFACT_DIR` |
 | `ARTIFACT_R2_ACCOUNT_ID` / `_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` / `_BUCKET` | **cloud in production**; optional otherwise | All four or none. When set, every artifact is stored in this R2 bucket and nothing on disk |
 | `CREWAID_PROCESS_ROLE` | defaulted (`combined`) | `combined` runs HTTP, schedules, and local consumers; `worker` runs headless queue consumers only |
-| `CREWAID_WORKER_GROUPS` | for `worker` | Comma-separated consumer groups enabled on a worker (Wave 1A: `skills`) |
-| `CREWAID_DISABLED_WORKER_GROUPS` | for split `combined` | Comma-separated groups handed off from `combined` to workers (Wave 1A: `skills`) |
+| `CREWAID_WORKER_GROUPS` | for `worker` | Comma-separated consumer groups enabled on a worker (`skills`, `artifacts`, `work`) |
+| `CREWAID_DISABLED_WORKER_GROUPS` | for split `combined` | Comma-separated groups handed off from `combined` to workers (`skills`, `artifacts`, `work`) |
 | `CREWAID_BULL_PREFIX` / `CREWAID_REDIS_BUS_PREFIX` | defaulted (`bull` / `crewaid`) | Must match across server and all workers; keep `bull` in production to preserve queued jobs |
-| `DATABASE_POOL_MAX` | defaulted (`10`) | Postgres connection pool cap per process (`10` on `orchestrator`, `5` per `worker-skills` replica) |
-| `WORKER_SHUTDOWN_TIMEOUT_MS` | defaulted (`600000` for `skills`) | Graceful drain window before forced shutdown; keep container `stop_grace_period` longer (`630s` worker, `690s` server) |
+| `DATABASE_POOL_MAX` | defaulted (`10`) | Postgres connection pool cap per process (`10` on `orchestrator`, `5` per worker replica) |
+| `WORKER_SHUTDOWN_TIMEOUT_MS` | defaulted (`600000` for skills, `120000` for ops) | Graceful drain window before forced shutdown; keep container `stop_grace_period` longer (`630s` skills, `135s` ops, `690s` server) |
 | `CREWAID_CREDENTIAL_KEY_ACTIVE` | multi-key rings | Active key version in `CREWAID_CREDENTIAL_KEYRING`; must match across server and workers |
 | `SANDBOX_IMAGE` | defaulted | The image from step 3 (`crewaid/sandbox:dev`) |
 | `SANDBOX_SUPERVISOR_URL` | with Docker | Private supervisor address (`http://127.0.0.1:7300` locally) |

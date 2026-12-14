@@ -9,6 +9,29 @@ To run computers on [Runtime](https://withruntime.com) instead of this VPS, use
 The legacy `compose.digitalocean.yml` and `compose.cloudflare.yml` topologies
 are deprecated.
 
+## Optional independent workers
+
+Keep the landing page separate. In the existing orchestrator Compose project,
+choose the matching Compose path below. Each file uses Compose `include` to
+load the existing base and its worker overlay together. Keep the same project
+name, volumes, Redis password, release tag and domain routing. Only
+`orchestrator` receives HTTP and WebSocket traffic. The API and both headless
+pools use the same image tag, Redis service and Neon database.
+
+| Current Compose path under `infra/dokploy/` | Split Compose path under `infra/dokploy/` |
+| --- | --- |
+| `compose.yml` | `compose.split.yml` |
+| `compose.instabox.yml` | `compose.instabox.split.yml` |
+| `compose.runtime.yml` | `compose.runtime.split.yml` |
+
+Check the resolved services with `docker compose -f <split-path> config --services`
+before rollout. If the deployment tool does not resolve Compose `include`,
+pass both paths listed in that file to Compose with `-f`, in order.
+
+Follow the [migration and skills cutover](../../docs/RUNBOOK.md#cutover-from-single-process-combined-to-split-worker-skills)
+before deploying the new image. The [ops pool](../../docs/RUNBOOK.md#enable-the-optional-worker-ops-pool)
+is a separate opt-in. With the base file alone, leave the server exclusion unset so all queues run locally.
+
 ## Before deploying
 
 1. Use a dedicated Linux VPS with Dokploy. Select **Docker Compose**, not Docker
