@@ -313,6 +313,9 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('Wave 1B Work recovery and operatio
       expect(await prisma.agentTurn.count({ where: { triggerMessageId: intent.messageId! } })).toBe(
         scenario === 'raced' ? 1 : 0,
       );
+      expect(await prisma.message.count({ where: { id: intent.messageId! } })).toBe(
+        scenario === 'raced' ? 1 : 0,
+      );
     },
   );
 
@@ -392,6 +395,237 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL)('Wave 1B Work recovery and operatio
     expect(await prisma.agentTurn.count({ where: { triggerMessageId: intent.messageId! } })).toBe(
       1,
     );
+  });
+
+  it('deletes the linked trigger message when recovery withdraws a revoked intent during a busy turn', async () => {
+    const { bus, logger, turns, starts, tasks } = api();
+    const userId = owner.userId;
+    const bot = await prisma.bot.create({
+      data: {
+        userId,
+        name: 'Revoked before settle',
+        role: 'Reviewer',
+        avatarColor: '#123456',
+        systemPrompt: '',
+        workTriggers: { onAssigned: true },
+        conversation: { create: {} },
+      },
+      select: TURN_BOT_SELECT,
+    });
+    const threadId = bot.conversation!.id;
+    const anchor = await prisma.message.create({
+      data: { conversationId: threadId, ...triggerRowColumns(bot.id, 'Busy') },
+    });
+    const busy = await new RunLeaseService(prisma).claim({
+      userId,
+      botId: bot.id,
+      threadId,
+      runId: randomUUID(),
+      triggerMessageId: anchor.id,
+    });
+    if (busy.kind !== 'claimed') throw Error('missing active turn');
+    const settlement = new RunSettlementService(prisma, bus, {} as MessagesService);
+    const chat = new ChatSendService(
+      prisma,
+      logger,
+      bus,
+      turns,
+      {} as RunProducerService,
+      settlement,
+      {} as RunRecoveryService,
+    );
+    turns.use(chat);
+    const producer = vi
+      .spyOn(chat as unknown as { start: RunStarter }, 'start')
+      .mockResolvedValue(undefined);
+    const { task } = await tasks.create(userId, USER_ACTOR, {
+      title: 'Revoked while busy',
+      assigneeBotId: bot.id,
+    });
+    const taskId = task!.id;
+    const nudge = { v: 1, kind: 'trigger', userId, taskId } as const;
+    await starts.recoverPendingWork(nudge);
+    const intent = await prisma.pendingWorkTrigger.findFirstOrThrow({ where: { taskId } });
+    const messageId = intent.messageId!;
+    expect(messageId).toBeTruthy();
+
+    // Disable triggers and run a recovery sweep while the bot is still busy.
+    await prisma.bot.update({ where: { id: bot.id }, data: { workTriggers: {} } });
+    await starts.recoverPendingWork(nudge);
+    expect(await prisma.pendingWorkTrigger.count({ where: { taskId } })).toBe(0);
+    expect(await prisma.message.count({ where: { id: messageId } })).toBe(0);
+
+    await prisma.agentTurn.update({
+      where: { id: busy.lease.runId },
+      data: { status: 'completed', activeKey: null },
+    });
+    await settlement.answerWaitingAfterRecovery(
+      busy.lease,
+      bot,
+      anchor.id,
+      logger,
+      async (_user, _bot, _thread, trigger) => {
+        await chat.dispatchStored(userId, bot.id, trigger);
+        return null;
+      },
+    );
+    expect(producer).toHaveBeenCalledTimes(0);
+    expect(await prisma.agentTurn.count({ where: { triggerMessageId: messageId } })).toBe(0);
+  });
+
+  it.each(['self-assigned', 'reassigned-triggers-off'] as const)(
+    'cleans up withdrawn message on unassign before %s while busy',
+    async (mode) => {
+      const { bus, logger, turns, starts, tasks } = api();
+      const userId = owner.userId;
+      const bot = await prisma.bot.create({
+        data: {
+          userId,
+          name: 'Reassign ' + mode,
+          role: 'Reviewer',
+          avatarColor: '#123456',
+          systemPrompt: '',
+          workTriggers: { onAssigned: true },
+          conversation: { create: {} },
+        },
+        select: TURN_BOT_SELECT,
+      });
+      const threadId = bot.conversation!.id;
+      const anchor = await prisma.message.create({
+        data: { conversationId: threadId, ...triggerRowColumns(bot.id, 'Busy') },
+      });
+      const busy = await new RunLeaseService(prisma).claim({
+        userId,
+        botId: bot.id,
+        threadId,
+        runId: randomUUID(),
+        triggerMessageId: anchor.id,
+      });
+      if (busy.kind !== 'claimed') throw Error('missing active turn');
+      const settlement = new RunSettlementService(prisma, bus, {} as MessagesService);
+      const chat = new ChatSendService(
+        prisma,
+        logger,
+        bus,
+        turns,
+        {} as RunProducerService,
+        settlement,
+        {} as RunRecoveryService,
+      );
+      turns.use(chat);
+      const producer = vi
+        .spyOn(chat as unknown as { start: RunStarter }, 'start')
+        .mockResolvedValue(undefined);
+      const { task } = await tasks.create(userId, USER_ACTOR, {
+        title: 'Reassigned while busy',
+        assigneeBotId: bot.id,
+      });
+      const taskId = task!.id;
+      const nudge = { v: 1, kind: 'trigger', userId, taskId } as const;
+      await starts.recoverPendingWork(nudge);
+      const intent = await prisma.pendingWorkTrigger.findFirstOrThrow({ where: { taskId } });
+      const messageId = intent.messageId!;
+      expect(messageId).toBeTruthy();
+
+      await tasks.update(userId, USER_ACTOR, taskId, { assigneeBotId: null });
+      expect(await prisma.pendingWorkTrigger.count({ where: { taskId } })).toBe(0);
+      expect(await prisma.message.count({ where: { id: messageId } })).toBe(0);
+
+      if (mode === 'self-assigned') {
+        const self = { kind: 'BOT', botId: bot.id, botName: bot.name, messageId: null } as const;
+        await tasks.update(userId, self, taskId, { assigneeBotId: bot.id });
+      } else {
+        await prisma.bot.update({ where: { id: bot.id }, data: { workTriggers: {} } });
+        await tasks.update(userId, USER_ACTOR, taskId, { assigneeBotId: bot.id });
+      }
+
+      await prisma.agentTurn.update({
+        where: { id: busy.lease.runId },
+        data: { status: 'completed', activeKey: null },
+      });
+      await settlement.answerWaitingAfterRecovery(
+        busy.lease,
+        bot,
+        anchor.id,
+        logger,
+        async (_user, _bot, _thread, trigger) => {
+          await chat.dispatchStored(userId, bot.id, trigger);
+          return null;
+        },
+      );
+      expect(producer).toHaveBeenCalledTimes(0);
+      expect(await prisma.agentTurn.count({ where: { triggerMessageId: messageId } })).toBe(0);
+    },
+  );
+
+  it('refuses to misclassify an orphaned un-started task message as a Start brief in durable mode', async () => {
+    const { bus, logger, turns } = api();
+    const userId = owner.userId;
+    const bot = await prisma.bot.create({
+      data: {
+        userId,
+        name: 'Orphan fence',
+        role: 'Reviewer',
+        avatarColor: '#123456',
+        systemPrompt: '',
+        workTriggers: {},
+        conversation: { create: {} },
+      },
+      select: TURN_BOT_SELECT,
+    });
+    const threadId = bot.conversation!.id;
+    const task = await prisma.task.create({
+      data: { userId, title: 'Orphan task', rank: 'a', assigneeBotId: bot.id },
+    });
+    const anchor = await prisma.message.create({
+      data: { conversationId: threadId, ...triggerRowColumns(bot.id, 'Busy') },
+    });
+    const busy = await new RunLeaseService(prisma).claim({
+      userId,
+      botId: bot.id,
+      threadId,
+      runId: randomUUID(),
+      triggerMessageId: anchor.id,
+    });
+    if (busy.kind !== 'claimed') throw Error('missing active turn');
+    // Orphaned USER message referencing the assigned task without PendingWorkTrigger or STARTED TaskEvent.
+    const orphan = await prisma.message.create({
+      data: {
+        conversationId: threadId,
+        taskId: task.id,
+        ...triggerRowColumns(bot.id, '[System Event] Task assigned to you: "Orphan task"'),
+      },
+    });
+    await prisma.agentTurn.update({
+      where: { id: busy.lease.runId },
+      data: { status: 'completed', activeKey: null },
+    });
+    const settlement = new RunSettlementService(prisma, bus, {} as MessagesService);
+    const chat = new ChatSendService(
+      prisma,
+      logger,
+      bus,
+      turns,
+      {} as RunProducerService,
+      settlement,
+      {} as RunRecoveryService,
+    );
+    turns.use(chat);
+    const producer = vi
+      .spyOn(chat as unknown as { start: RunStarter }, 'start')
+      .mockResolvedValue(undefined);
+    const handoff = vi.fn(async () => null);
+    await settlement.answerWaitingAfterRecovery(busy.lease, bot, anchor.id, logger, handoff);
+    expect(handoff).not.toHaveBeenCalled();
+
+    await chat.dispatchStored(userId, bot.id, {
+      id: orphan.id,
+      content: orphan.content,
+      chainId: null,
+      hopCount: 0,
+    });
+    expect(producer).toHaveBeenCalledTimes(0);
+    expect(await prisma.agentTurn.count({ where: { triggerMessageId: orphan.id } })).toBe(0);
   });
 
   it('checks the committed assignee when a note races an unblock', async () => {

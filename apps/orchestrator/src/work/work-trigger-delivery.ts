@@ -2,6 +2,7 @@ import { triggerRowColumns } from '../agent/persistence/transcript.js';
 import type { TanStackTurns } from '../agent/tanstack-turns.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { triggerBrief, triggerEnabled } from './work-trigger.js';
+import { withdrawPendingWorkTriggers } from './work-trigger-withdrawal.js';
 
 /**
  * An intent has two commits. First a row lock serializes message creation and
@@ -38,8 +39,9 @@ export async function deliverWorkTrigger(
       intent.task.assigneeBotId !== botId ||
       !triggerEnabled(bot.workTriggers, trigger)
     ) {
-      // Withdraw stale or revoked work without claiming that it was admitted.
-      await tx.pendingWorkTrigger.delete({ where: { id, userId } });
+      // Withdraw stale or revoked work and any un-admitted trigger message
+      // without claiming that it was admitted.
+      await withdrawPendingWorkTriggers(tx, userId, { id });
       return null;
     }
     if (intent.messageId) return { messageId: intent.messageId, taskId, botId };
@@ -69,8 +71,10 @@ export async function deliverWorkTrigger(
   });
   if (!message) {
     // A cleared conversation or a reassignment isn't permission to recreate the message.
-    await prisma.pendingWorkTrigger.deleteMany({
-      where: { id, userId, messageId, dispatchedAt: null },
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT 1 FROM "Task" WHERE "userId" = ${userId} AND id = ${taskId} FOR UPDATE`;
+      await tx.$executeRaw`SELECT 1 FROM "PendingWorkTrigger" WHERE id = ${id} AND "userId" = ${userId} FOR UPDATE`;
+      await withdrawPendingWorkTriggers(tx, userId, { id });
     });
     return;
   }

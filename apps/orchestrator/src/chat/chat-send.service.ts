@@ -1,5 +1,7 @@
 import { WorkerDrainService } from '../common/worker-drain.service.js';
 import { currentWorker, trackWorkerTask } from '../common/worker-context.js';
+import type { ProcessPolicy } from '../common/process-policy.js';
+import { PROCESS_POLICY } from '../common/queue-core.module.js';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -49,6 +51,7 @@ import { RunProducerService } from './run-producer.service.js';
 import { RunRecoveryService, type RecoveryHooks } from './run-recovery.service.js';
 import { RunSettlementService, type SettlementOutcome } from './run-settlement.service.js';
 import { triggerEnabled } from '../work/work-trigger.js';
+import { withdrawPendingWorkTriggers } from '../work/work-trigger-withdrawal.js';
 
 export type { AdmittedTurn } from './chat-run.types.js';
 
@@ -108,8 +111,19 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     @Optional() @Inject(RunEventWakeupsService) private readonly wakeups?: RunEventWakeups,
     @Optional() @Inject(ProactiveService) private readonly proactive?: ProactiveService,
     @Optional() @Inject(WorkerDrainService) private readonly drain?: WorkerDrainService,
+    @Optional() @Inject(PROCESS_POLICY) private readonly policy?: ProcessPolicy,
   ) {
     this.leases = new RunLeaseService(prisma);
+  }
+
+  /**
+   * True when durable `PendingWorkTrigger` intents govern Work wake-ups (or
+   * when no process policy is injected, failing closed). False only in explicit
+   * Redis-free mode where `TaskStartService.wakeForTrigger` posts local Work
+   * trigger messages without a `PendingWorkTrigger` row.
+   */
+  private get durableWorkTriggers(): boolean {
+    return this.policy === undefined || this.policy.redisUrl !== null;
   }
 
   /** Register after imports initialize so background callers can reach this producer. */
@@ -955,9 +969,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
         intent.task.assigneeBotId !== botId ||
         !triggerEnabled(botRow.workTriggers, intent.trigger)
       ) {
-        await tx.pendingWorkTrigger.deleteMany({
-          where: { id: intent.id, userId, dispatchedAt: null },
-        });
+        await withdrawPendingWorkTriggers(tx, userId, { id: intent.id });
         return null;
       }
       const claimed = await this.leases.claimInTx(tx, {
@@ -985,6 +997,22 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       select: { assigneeBotId: true },
     });
     if (task === null || task.assigneeBotId !== botId) return null;
+
+    // In durable mode, an author=USER task message without a PendingWorkTrigger
+    // must be backed by a matching STARTED event so withdrawn triggers can never
+    // be misclassified as Start briefs.
+    if (this.durableWorkTriggers) {
+      const started = await tx.taskEvent.findFirst({
+        where: {
+          userId,
+          taskId: workMessage.taskId,
+          type: 'STARTED',
+          messageId: trigger.id,
+        },
+        select: { id: true },
+      });
+      if (started === null) return null;
+    }
 
     const runId = `work_${trigger.workIntentId ?? trigger.id}`;
     return this.leases.claimInTx(tx, {

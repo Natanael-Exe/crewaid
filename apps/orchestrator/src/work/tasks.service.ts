@@ -17,6 +17,7 @@ import { taskCards } from './task-cards.js';
 import { writeTaskEvent, type WorkActor } from './task-events.js';
 import { TaskSeriesService } from './task-series.service.js';
 import { triggerEnabled, type WorkTrigger } from './work-trigger.js';
+import { withdrawPendingWorkTriggers } from './work-trigger-withdrawal.js';
 import { WorkEvents } from './work-events.js';
 import { workUsage } from './work-usage.js';
 import { ownedBot, ownedTask, resolvePlacement } from './work-refs.js';
@@ -224,8 +225,12 @@ export class TasksService {
       if (input.assigneeBotId !== undefined && input.assigneeBotId !== current.assigneeBotId) {
         if (input.assigneeBotId !== null) await ownedBot(tx, userId, input.assigneeBotId);
         // Reassigning back later is a new assignment, even if no sweep ran
-        // while this bot was off the task.
-        await tx.pendingWorkTrigger.deleteMany({ where: { userId, taskId, dispatchedAt: null } });
+        // while this bot was off the task. Lock pending intents in deterministic
+        // order and remove any un-admitted trigger messages atomically.
+        await tx.$executeRaw`SELECT 1 FROM "PendingWorkTrigger"
+          WHERE "userId" = ${userId} AND "taskId" = ${taskId} AND "dispatchedAt" IS NULL
+          ORDER BY id FOR UPDATE`;
+        await withdrawPendingWorkTriggers(tx, userId, { taskId });
         data.assigneeBotId = input.assigneeBotId;
         data.autoStartPending = false;
       }

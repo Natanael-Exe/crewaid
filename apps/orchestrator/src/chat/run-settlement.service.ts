@@ -25,6 +25,8 @@ import {
 } from '../agent/turn-retry.js';
 import { isRetryableModelCode } from '../models/normalize-error.js';
 import type { RunLease } from '../agent/persistence/run-lease.js';
+import type { ProcessPolicy } from '../common/process-policy.js';
+import { PROCESS_POLICY } from '../common/queue-core.module.js';
 import { triggerEnabled } from '../work/work-trigger.js';
 import type { ProducedTrigger, StoredTriggerStarter } from './chat-run.types.js';
 
@@ -56,7 +58,18 @@ export class RunSettlementService {
     @Inject(MessagesService) private readonly messages: MessagesService,
     // Optional so test suites that assemble chat services without voice still wire cleanly.
     @Optional() @Inject(SpokenReplyService) private readonly spokenReplies?: SpokenReplyService,
+    @Optional() @Inject(PROCESS_POLICY) private readonly policy?: ProcessPolicy,
   ) {}
+
+  /**
+   * True whenever durable `PendingWorkTrigger` intents govern Work wake-ups
+   * (or when no process policy is injected, failing closed). False only in
+   * explicit Redis-free mode where `TaskStartService.wakeForTrigger` posts
+   * local Work trigger messages without a `PendingWorkTrigger` row.
+   */
+  private get durableWorkTriggers(): boolean {
+    return this.policy === undefined || this.policy.redisUrl !== null;
+  }
 
   /**
    * Decides what follows a settled run: fold any queued trigger into one new
@@ -439,6 +452,25 @@ export class RunSettlementService {
     for (const intent of pendingIntents) {
       if (intent.messageId !== null) intentByMessageId.set(intent.messageId, intent);
     }
+    const noIntentMessageIds = workRows
+      .filter((row) => !intentByMessageId.has(row.id))
+      .map((row) => row.id);
+    const hasTaskEventModel = typeof this.prisma.taskEvent?.findMany === 'function';
+    const startedEvents =
+      this.durableWorkTriggers && noIntentMessageIds.length > 0 && hasTaskEventModel
+        ? await this.prisma.taskEvent.findMany({
+            where: {
+              userId: lease.userId,
+              type: 'STARTED',
+              messageId: { in: noIntentMessageIds },
+            },
+            select: { taskId: true, messageId: true },
+          })
+        : [];
+    const startedTaskByMessageId = new Map<string, string>();
+    for (const event of startedEvents) {
+      if (event.messageId !== null) startedTaskByMessageId.set(event.messageId, event.taskId);
+    }
     const taskById = new Map(tasks.map((task) => [task.id, task]));
     for (const row of workRows) {
       const intent = intentByMessageId.get(row.id);
@@ -463,6 +495,16 @@ export class RunSettlementService {
           invalidMessageIds.add(row.id);
           continue;
         }
+      }
+      // In durable mode, an author=USER task message without a PendingWorkTrigger
+      // is eligible only when backed by a matching STARTED event.
+      if (
+        this.durableWorkTriggers &&
+        hasTaskEventModel &&
+        startedTaskByMessageId.get(row.id) !== row.taskId
+      ) {
+        invalidMessageIds.add(row.id);
+        continue;
       }
       intents.set(row.id, { workIntentId: row.id });
     }
