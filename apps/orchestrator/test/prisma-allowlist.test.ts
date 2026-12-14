@@ -4633,6 +4633,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/recordings/recordings.service.ts',
+    scope: 'RecordingsService.status',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$executeRaw',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/recordings/recordings.service.ts',
     scope: 'RecordingsService.findOwned',
     receiver: 'prisma',
     model: 'recording',
@@ -10079,11 +10088,11 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     file: 'apps/orchestrator/src/recordings/recordings.service.ts',
     scope: 'RecordingsService.failUnqueuedCompilations',
     receiver: 'prisma',
-    model: 'recording',
-    operation: 'updateManyAndReturn',
+    model: '$client',
+    operation: '$queryRaw',
     policy: 'exempt',
     reason:
-      'Redis-free startup has no principal. Settle only unclaimed compiles and return bot IDs for the failure notification.',
+      'Redis-free startup has no principal. Settle only unclaimed or expired compiles and return bot IDs for the failure notification.',
   },
   {
     file: 'apps/orchestrator/src/recordings/recordings.service.ts',

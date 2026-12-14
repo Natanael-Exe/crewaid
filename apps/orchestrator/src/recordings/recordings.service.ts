@@ -12,12 +12,20 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { SeatControlService } from '../screen/seat-control.service.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { SandboxReadinessService } from '../sandbox/sandbox-readiness.service.js';
-import { SKILL_COMPILE_QUEUE, type SkillCompileQueue } from '../skills/skill-compile.queue.js';
+import {
+  SKILL_COMPILE_QUEUE,
+  UNCONFIGURED_QUEUE,
+  type SkillCompileQueue,
+} from '../skills/skill-compile.queue.js';
 import { RecordingTeeService } from './recording-tee.service.js';
 import type { TeeResult } from './recording-tee.service.js';
 import { CdpAttachService } from './cdp-attach.service.js';
 import { CdpCaptureService } from './cdp-capture.service.js';
 import { ClickCorrelatorService } from './click-correlator.service.js';
+
+const NO_COMPILE_QUEUE = 'Skill compilation needs a job queue, and REDIS_URL is not set.';
+const PAID_COMPILE_INTERRUPTED =
+  'Compilation was interrupted after the model call started. It may have been billed. Please retry explicitly.';
 
 /**
  * Recording lifecycle service.
@@ -94,23 +102,19 @@ export class RecordingsService {
     return settled.count;
   }
 
-  /** Without Redis no compile can be published, including one interrupted
-   * between the database write and the initial refusal. */
+  /** A Redis-free restart cannot republish interrupted work. A worker
+   * from the previous configuration may still hold a live lease. */
   async failUnqueuedCompilations(): Promise<void> {
-    const rows = await this.prisma.recording.updateManyAndReturn({
-      where: {
-        state: 'COMPILING',
-        compileWorkerId: null,
-        compileAttemptId: null,
-        compileLeaseExpiresAt: null,
-        compileModelStartedAt: null,
-      },
-      data: {
-        state: 'FAILED',
-        error: 'Skill compilation needs a job queue, and REDIS_URL is not set.',
-      },
-      select: { id: true, botId: true },
-    });
+    const rows = await this.prisma.$queryRaw<Array<{ id: string; botId: string }>>`
+      UPDATE "Recording"
+      SET state = 'FAILED', error = CASE WHEN "compileModelStartedAt" IS NULL
+        THEN ${NO_COMPILE_QUEUE} ELSE ${PAID_COMPILE_INTERRUPTED} END
+      WHERE state = 'COMPILING'
+        AND (("compileWorkerId" IS NULL AND "compileAttemptId" IS NULL
+              AND "compileLeaseExpiresAt" IS NULL AND "compileModelStartedAt" IS NULL)
+          OR ("compileWorkerId" IS NOT NULL AND "compileAttemptId" IS NOT NULL
+              AND "compileLeaseExpiresAt" <= clock_timestamp()))
+      RETURNING id, "botId"`;
     for (const row of rows) this.events.emitRecordingState(row.botId, row.id, 'FAILED');
   }
 
@@ -441,6 +445,29 @@ export class RecordingsService {
     // in-memory tally to the stored one — is two sources for one number, and
     // they disagree for as long as a flush is in flight.
     await this.tee.settle(recording.botId, recordingId);
+    // A live claim at Redis-free startup can expire later. There is no
+    // queue sweep in this mode, so settle only the exact attempt observed
+    // above, then read the winner if it renewed or completed concurrently.
+    if (
+      this.compiles === UNCONFIGURED_QUEUE &&
+      recording.state === 'COMPILING' &&
+      recording.compileLeaseExpiresAt !== null
+    ) {
+      const error =
+        recording.compileModelStartedAt === null ? NO_COMPILE_QUEUE : PAID_COMPILE_INTERRUPTED;
+      const changed = await this.prisma.$executeRaw`
+        UPDATE "Recording" r SET state = 'FAILED', error = ${error}
+        FROM "Bot" b
+        WHERE r.id = ${recordingId} AND r.state = 'COMPILING'
+          AND b.id = r."botId" AND b."userId" = ${userId}
+          AND r."compileWorkerId" = ${recording.compileWorkerId}
+          AND r."compileAttemptId" = ${recording.compileAttemptId}
+          AND r."compileLeaseExpiresAt" = ${recording.compileLeaseExpiresAt}
+          AND r."compileLeaseExpiresAt" <= clock_timestamp()
+          AND r."compileModelStartedAt" IS NOT DISTINCT FROM ${recording.compileModelStartedAt}::timestamp`;
+      if (changed === 1) this.events.emitRecordingState(recording.botId, recordingId, 'FAILED');
+      return this.describe(await this.findOwned(userId, recordingId));
+    }
     return this.describe(recording);
   }
 

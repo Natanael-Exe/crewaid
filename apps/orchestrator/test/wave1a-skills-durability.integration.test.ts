@@ -7,6 +7,8 @@ import {
 } from '../src/common/producer-queues.service.js';
 import { askModelText } from '../src/models/text-call.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { RecordingsService } from '../src/recordings/recordings.service.js';
+import { UNCONFIGURED_QUEUE } from '../src/skills/skill-compile.queue.js';
 import { SkillCompileProcessor } from '../src/skills/skill-compile.processor.js';
 import { SkillCompileService } from '../src/skills/skill-compile.service.js';
 import { SkillReviseProcessor } from '../src/skills/skill-revise.processor.js';
@@ -352,6 +354,58 @@ describe.skipIf(!process.env['DATABASE_URL'])('durable skill jobs', () => {
     await recovery.onModuleDestroy();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it.each([true, false])(
+    'settles expired compiles at Redis-free startup and after it (paid = %s)',
+    async (paid) => {
+      const local = new RecordingsService(
+        prisma,
+        { onLimitReached: vi.fn(), settle: vi.fn() } as never,
+        { onUnavailable: vi.fn() } as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        events,
+        UNCONFIGURED_QUEUE,
+      );
+      const notice = vi.spyOn(events, 'emitRecordingState');
+      const claimed = (expiry: Date) =>
+        prisma.recording.create({
+          data: {
+            botId,
+            state: 'COMPILING',
+            endedAt: old,
+            compileWorkerId: 'previous',
+            compileAttemptId: randomUUID(),
+            compileLeaseExpiresAt: expiry,
+            compileModelStartedAt: paid ? old : null,
+          },
+        });
+      const expired = await claimed(old);
+      const live = await claimed(new Date(Date.now() + 60_000));
+      const error = expect.stringMatching(paid ? /billed.*retry/i : /REDIS_URL/);
+      await local.failUnqueuedCompilations();
+      expect(await prisma.recording.findUniqueOrThrow({ where: { id: expired.id } })).toMatchObject(
+        { state: 'FAILED', error },
+      );
+      expect(await local.status(userId, live.id)).toMatchObject({ state: 'COMPILING' });
+      expect(notice).not.toHaveBeenCalledWith(botId, live.id, 'FAILED');
+      await prisma.recording.update({
+        where: { id: live.id },
+        data: { compileLeaseExpiresAt: old },
+      });
+      await expect(local.status('stranger', live.id)).rejects.toThrow('Recording not found');
+      expect((await prisma.recording.findUniqueOrThrow({ where: { id: live.id } })).state).toBe(
+        'COMPILING',
+      );
+      expect(await local.status(userId, live.id)).toMatchObject({ state: 'FAILED', error });
+      expect(notice).toHaveBeenCalledWith(botId, live.id, 'FAILED');
+      expect(
+        (await prisma.recording.findUniqueOrThrow({ where: { id: live.id } }))
+          .compileModelStartedAt,
+      ).toEqual(paid ? old : null);
+    },
+  );
 
   it('limits polling recovery to interrupted local revisions and the owning user', async () => {
     const local = new SkillReviseService(prisma, { resolveText } as never);
