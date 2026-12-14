@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Json } from '@crewaid/shared';
+import { trackWorkerTask } from '../common/worker-context.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ToolApprovalHub } from './policy/approval-hub.js';
 import { TanStackTurns } from './tanstack-turns.js';
@@ -33,7 +34,10 @@ export class TurnControlService {
   cancelTurn(userId: string, botId: string): boolean {
     const waiting = this.approvalHub.cancelBot(userId, botId);
     const stopped = this.tanstack.cancel(userId, botId);
-    void this.cancelFollowups(userId, botId).catch(() => undefined);
+    trackWorkerTask(
+      botId,
+      this.cancelFollowups(userId, botId).catch(() => undefined),
+    );
     return stopped || waiting;
   }
 

@@ -1,5 +1,5 @@
 import { WorkerDrainService } from '../common/worker-drain.service.js';
-import { currentWorker } from '../common/worker-context.js';
+import { currentWorker, trackWorkerTask } from '../common/worker-context.js';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -503,7 +503,10 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     if (admitted.stored !== null) {
       this.events.emitCreated(botId, admitted.stored);
       if (bot.kind === 'MAIN' && !isHiddenOperatorMessage('USER', content)) {
-        void this.proactive?.noteUserReplyToMain(userId).catch(() => undefined);
+        trackWorkerTask(
+          botId,
+          this.proactive?.noteUserReplyToMain(userId).catch(() => undefined),
+        );
       }
     }
     if (admitted.kind === 'steered') {
@@ -589,12 +592,15 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     const stopped = live !== undefined && live.userId === userId;
     if (stopped) live.controller.abort();
     this.wakeups?.publishCancel({ userId, botId });
-    void this.recordCancel(userId, botId, stopped ? live : undefined).catch((error: unknown) => {
-      this.logger.warn('chat.cancel.failed', {
-        botId,
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
-    });
+    trackWorkerTask(
+      botId,
+      this.recordCancel(userId, botId, stopped ? live : undefined).catch((error: unknown) => {
+        this.logger.warn('chat.cancel.failed', {
+          botId,
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }),
+    );
     return stopped;
   }
 
@@ -608,14 +614,17 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     const matched = live !== undefined && live.userId === userId && live.runId === targetRunId;
     if (matched) live.controller.abort();
     this.wakeups?.publishCancel({ userId, botId, targetRunId });
-    void this.recordCancel(userId, botId, matched ? live : undefined, targetRunId).catch(
-      (error: unknown) => {
-        this.logger.warn('chat.cancel.target.failed', {
-          botId,
-          runId: targetRunId,
-          errorName: error instanceof Error ? error.name : typeof error,
-        });
-      },
+    trackWorkerTask(
+      targetRunId,
+      this.recordCancel(userId, botId, matched ? live : undefined, targetRunId).catch(
+        (error: unknown) => {
+          this.logger.warn('chat.cancel.target.failed', {
+            botId,
+            runId: targetRunId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        },
+      ),
     );
     return matched;
   }
