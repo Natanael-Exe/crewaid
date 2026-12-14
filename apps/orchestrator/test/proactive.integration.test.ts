@@ -582,7 +582,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('Proactive HTTP & DB integration (
     expect(crossRespond.status).toBe(404);
 
     // Reply in MAIN thread recovers backoff cleanly
-    await chat.admit(owner.userId, bot.id, {
+    const admitted = await chat.admit(owner.userId, bot.id, {
       threadId: bot.conversation!.id,
       runId: `run_${randomUUID().slice(0, 8)}`,
       tools: [],
@@ -596,5 +596,18 @@ describe.skipIf(!process.env['DATABASE_URL'])('Proactive HTTP & DB integration (
       expect(afterSettings.settings.pausedByBackoffAt).toBeNull();
       expect(afterSettings.settings.consecutiveIgnored).toBe(0);
     });
+    // Admission clears backoff before the detached turn finishes writing.
+    // Deleting its owner during settlement can deadlock the cascade.
+    if (admitted.kind !== 'started') throw new Error('Expected a new direct turn');
+    await vi.waitFor(
+      async () => {
+        const turn = await prisma.agentTurn.findUniqueOrThrow({
+          where: { id: admitted.runId },
+          select: { endedAt: true },
+        });
+        expect(turn.endedAt).not.toBeNull();
+      },
+      { timeout: 5000 },
+    );
   });
 });
