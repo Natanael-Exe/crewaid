@@ -73,7 +73,6 @@ type RehydratedFrame = { type: ServerFrame['type']; ts: number; payload: unknown
 @Injectable()
 export class TurnEventBridgeService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TurnEventBridgeService.name);
-  private readonly chains = new Map<string, Promise<void>>();
   private unsubscribe?: () => void;
   private stopped = false;
 
@@ -119,22 +118,8 @@ export class TurnEventBridgeService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     const event = parsed.data;
-    // Keep slow ownership or content reads from reordering a bot's frames,
-    // without blocking other bots or account-level notices.
-    const key = 'botId' in event ? `bot:${event.botId}` : `user:${event.userId}`;
-    const previous = this.chains.get(key) ?? Promise.resolve();
-    const next = previous
-      .then(() => this.processEvent(event))
-      .catch(() => this.logger.warn(`Failed to process bridged ${event.kind} event`))
-      .finally(() => {
-        if (this.chains.get(key) === next) this.chains.delete(key);
-      });
-    this.chains.set(key, next);
-  }
-
-  private async processEvent(event: WsFrameBridgeEvent): Promise<void> {
     const id = event.eventId;
-    if (this.stopped || this.bus.hasSeenExternalEvent(id)) return;
+    if (this.stopped) return;
     if (event.kind === 'usage.notice') {
       // User-scoped notices have no bot. The socket's live account is the audience.
       this.bus.deliverExternalFrame(
@@ -144,20 +129,11 @@ export class TurnEventBridgeService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     const { botId } = event;
-    const userId = await this.resolveBotOwner(botId);
-    if (!userId || this.stopped) return;
-    const frame = await this.rehydrate(userId, event);
-    if (frame && !this.stopped) {
-      this.bus.deliverExternalFrame({ id, botId, ...frame }, { botId });
-    }
-  }
-
-  private async resolveBotOwner(botId: string): Promise<string | null> {
-    const row = await this.prisma.bot.findUnique({
-      where: { id: botId },
-      select: { userId: true },
+    this.bus.enqueueExternalBotFrame(botId, id, async (userId) => {
+      if (this.stopped) return null;
+      const frame = await this.rehydrate(userId, event);
+      return frame && !this.stopped ? { id, botId, ...frame } : null;
     });
-    return row?.userId ?? null;
   }
 
   private async rehydrate(

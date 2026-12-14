@@ -278,6 +278,65 @@ describe('TurnEventBus bridge hooks & isolated TurnEventsModule', () => {
     expect(client.frames).toHaveLength(1);
   });
 
+  it.each([false, true])(
+    'orders bridged and local frames from receipt, with cached owner = %s',
+    async (cached) => {
+      const read = Promise.withResolvers<{ id: string }>();
+      const prisma = {
+        ...ownersOf({ 'cm-bot': 'cm-owner', 'cm-other': 'cm-owner' }),
+        recording: { findFirst: vi.fn(() => read.promise) },
+      };
+      const bus = new TurnEventBus(prisma as never);
+      const early = new FakeClient();
+      const late = new FakeClient();
+      bus.add(early as never, listeningAs('cm-owner'));
+      if (cached) {
+        bus.emitRecordingState('cm-bot', 'cm-rec', 'COMPILING');
+        await settle();
+        early.frames.length = 0;
+      }
+      let receive!: (raw: string) => void;
+      const redis = {
+        subscribe: (_channel: string, handler: (raw: string) => void) => {
+          receive = handler;
+          return () => undefined;
+        },
+        whenSubscribed: async () => undefined,
+      };
+      const bridge = new TurnEventBridgeService(
+        bus,
+        redis as never,
+        resolveProcessPolicy({ REDIS_URL: 'redis://127.0.0.1:6379' }),
+        prisma as never,
+      );
+      await bridge.onModuleInit();
+      receive(
+        JSON.stringify({
+          v: 1,
+          eventId: randomUUID(),
+          kind: 'recording.state',
+          botId: 'cm-bot',
+          ts: Date.now(),
+          payload: { recordingId: 'cm-rec', state: 'COMPILING' },
+        }),
+      );
+      // No await here. Both ordering and eligibility must be reserved synchronously.
+      bus.add(late as never, listeningAs('cm-owner'));
+      bus.emitRecordingState('cm-bot', 'cm-rec', 'READY');
+      bus.emitRecordingState('cm-other', 'cm-other-rec', 'FAILED');
+      const states = (client: FakeClient) =>
+        client.frames.map((raw) => JSON.parse(raw).payload.state);
+      await settle();
+      expect(prisma.recording.findFirst).toHaveBeenCalledOnce();
+      expect(states(early)).toEqual(['FAILED']);
+      read.resolve({ id: 'cm-rec' });
+      await settle();
+      expect(states(early)).toEqual(['FAILED', 'COMPILING', 'READY']);
+      expect(states(late)).toEqual(['FAILED', 'READY']);
+      bridge.onModuleDestroy();
+    },
+  );
+
   it('waits for subscription acknowledgement and discards an in-flight read at shutdown', async () => {
     const subscribed = Promise.withResolvers<void>();
     const recording = Promise.withResolvers<{ id: string }>();
@@ -286,7 +345,8 @@ describe('TurnEventBus bridge hooks & isolated TurnEventsModule', () => {
       recording: { findFirst: vi.fn(() => recording.promise) },
     };
     const bus = new TurnEventBus(prisma as never);
-    const deliver = vi.spyOn(bus, 'deliverExternalFrame');
+    const client = new FakeClient();
+    bus.add(client as never, listeningAs('cm-owner'));
     let handler: ((raw: string) => void) | undefined;
     const unsubscribe = vi.fn();
     const redis = {
@@ -324,7 +384,7 @@ describe('TurnEventBus bridge hooks & isolated TurnEventsModule', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
     recording.resolve({ id: 'cm-rec' });
     await settle();
-    expect(deliver).not.toHaveBeenCalled();
+    expect(client.frames).toHaveLength(0);
   });
 });
 

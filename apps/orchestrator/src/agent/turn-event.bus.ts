@@ -96,6 +96,10 @@ function isAudienceConsistent(frame: ServerFrame, audience: FrameAudience): bool
  */
 type Outgoing = { readonly frame: ServerFrame; readonly seq: number };
 
+type RehydrateFrame = (userId: string) => Promise<unknown>;
+type PendingBotFrame =
+  Outgoing | { readonly seq: number; readonly eventId: string; readonly rehydrate: RehydrateFrame };
+
 type Registration = { readonly audience: SocketAudience; readonly since: number };
 
 /**
@@ -141,8 +145,8 @@ export class TurnEventBus {
   private readonly botListeners = new Set<InternalBotEventListener>();
   /** `Bot.userId` by bot id. Never evicted: a bot's owner cannot change. */
   private readonly owners = new Map<string, string>();
-  /** Frames waiting on their bot's owner, in the order they were emitted. */
-  private readonly awaitingOwner = new Map<string, Outgoing[]>();
+  /** Local and external frames share a queue while any read is pending for the bot. */
+  private readonly pendingByBot = new Map<string, PendingBotFrame[]>();
   /** Bounded insertion-ordered dedupe cache for bridged cross-process frames. */
   private readonly seenExternalEvents = new Set<string>();
   /** Optional cross-process publisher for worker-originated frames only. */
@@ -161,27 +165,37 @@ export class TurnEventBus {
     this.remotePublisher = publisher;
   }
 
-  hasSeenExternalEvent(eventId: string): boolean {
-    return this.seenExternalEvents.has(eventId);
+  /** Reserve the socket registration boundary before starting any database read.
+   * Only the bus chooses the owner used to load and send a bot's frame. */
+  enqueueExternalBotFrame(botId: string, eventId: string, rehydrate: RehydrateFrame): void {
+    if (!this.rememberExternalEvent(eventId) || this.clients.size === 0) return;
+    this.enqueueBotDelivery(botId, { seq: ++this.seq, eventId, rehydrate });
   }
 
-  /** The bridge maps each Redis eventId to the frame id. Bypass dispatch so
-   * external frames can only reach sockets, never publishers or bot listeners. */
+  /** Bypass dispatch so external frames can only reach sockets, never publishers or bot listeners. */
   deliverExternalFrame(frame: unknown, audience: FrameAudience): boolean {
+    const parsed = this.validateExternalFrame(frame, audience);
+    if (!parsed || !this.rememberExternalEvent(parsed.id) || this.clients.size === 0) return false;
+    this.enqueueLocalDelivery(parsed, audience);
+    return true;
+  }
+
+  private validateExternalFrame(frame: unknown, audience: FrameAudience): ServerFrame | null {
     const parsed = ServerFrameSchema.safeParse(toWireValue(frame));
     if (!parsed.success || !isAudienceConsistent(parsed.data, audience)) {
       this.logger.warn('Refused invalid external frame or mismatched audience');
-      return false;
+      return null;
     }
-    const { id } = parsed.data;
+    return parsed.data;
+  }
+
+  private rememberExternalEvent(id: string): boolean {
     if (this.seenExternalEvents.has(id)) return false;
     this.seenExternalEvents.add(id);
     if (this.seenExternalEvents.size > EXTERNAL_EVENT_DEDUPE_MAX) {
       const oldest = this.seenExternalEvents.values().next().value;
       if (oldest !== undefined) this.seenExternalEvents.delete(oldest);
     }
-    if (this.clients.size === 0) return false;
-    this.enqueueLocalDelivery(parsed.data, audience);
     return true;
   }
 
@@ -577,56 +591,65 @@ export class TurnEventBus {
       this.deliver(outgoing, audience.userId);
       return;
     }
-    const owner = this.owners.get(audience.botId);
-    if (owner !== undefined) {
-      this.deliver(outgoing, owner);
-      return;
-    }
-    // Per bot rather than one queue for everything, so a slow read stalls
-    // one bot's frames and not every account's. What that gives up is the
-    // order BETWEEN a bot's first frames and a frame addressed to the user,
-    // and nothing depends on that: the frames without a bot are all "refetch
-    // this" notices.
-    const queued = this.awaitingOwner.get(audience.botId);
-    if (queued !== undefined) {
+    this.enqueueBotDelivery(audience.botId, outgoing);
+  }
+
+  private enqueueBotDelivery(botId: string, outgoing: PendingBotFrame): void {
+    const queued = this.pendingByBot.get(botId);
+    if (queued) {
       queued.push(outgoing);
       return;
     }
-    this.awaitingOwner.set(audience.botId, [outgoing]);
-    void this.resolveOwner(audience.botId);
+    const owner = this.owners.get(botId);
+    if (owner !== undefined && 'frame' in outgoing) {
+      this.deliver(outgoing, owner);
+      return;
+    }
+    const queue = [outgoing];
+    this.pendingByBot.set(botId, queue);
+    void this.flushBotFrames(botId, queue);
   }
 
-  /**
-   * Read a bot's owner, then release the frames that waited for it, in order.
-   *
-   * The queue is taken and the cache filled in one synchronous step, so a
-   * frame emitted after this runs goes straight to `deliver` and cannot
-   * overtake one that was queued before it.
-   */
-  private async resolveOwner(botId: string): Promise<void> {
-    let owner: string | null = null;
-    let why = 'no such bot';
+  private async flushBotFrames(botId: string, queue: PendingBotFrame[]): Promise<void> {
+    try {
+      const owner = this.owners.get(botId) ?? (await this.resolveOwner(botId));
+      if (owner === null) return;
+      // The iterator also visits frames appended during any of the awaited reads.
+      for (const pending of queue) {
+        if ('frame' in pending) {
+          this.deliver(pending, owner);
+          continue;
+        }
+        try {
+          const value = await pending.rehydrate(owner);
+          if (value === null) continue;
+          const frame = this.validateExternalFrame(value, { botId });
+          if (frame?.id === pending.eventId) this.deliver({ frame, seq: pending.seq }, owner);
+        } catch {
+          // A failed external read must not discard later local notifications.
+          this.logger.warn('Failed to rehydrate external bot frame');
+        }
+      }
+    } finally {
+      this.pendingByBot.delete(botId);
+    }
+  }
+
+  private async resolveOwner(botId: string): Promise<string | null> {
     try {
       const row = await this.prisma.bot.findUnique({
         where: { id: botId },
         select: { userId: true },
       });
-      owner = row?.userId ?? null;
-    } catch (error: unknown) {
-      why = error instanceof Error ? error.message : String(error);
+      if (row) {
+        this.owners.set(botId, row.userId);
+        return row.userId;
+      }
+    } catch {
+      // Drop the queue but retry the lookup on the next frame.
     }
-    const frames = this.awaitingOwner.get(botId) ?? [];
-    this.awaitingOwner.delete(botId);
-    if (owner === null) {
-      // Not cached: a read that failed, or a bot not committed yet, is asked
-      // again by the next frame rather than remembered as ownerless.
-      this.logger.warn(
-        `Dropped ${String(frames.length)} frame(s) for bot ${botId}: owner unknown (${why})`,
-      );
-      return;
-    }
-    this.owners.set(botId, owner);
-    for (const frame of frames) this.deliver(frame, owner);
+    this.logger.warn(`Dropped frames for bot ${botId}: owner unknown`);
+    return null;
   }
 
   private deliver({ frame, seq }: Outgoing, userId: string): void {

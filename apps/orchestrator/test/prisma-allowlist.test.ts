@@ -8317,16 +8317,6 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
       'Inserts a synthetic tool-result row only into the conversation just locked and authorized for scope.userId above.',
   },
   {
-    file: 'apps/orchestrator/src/agent/turn-event-bridge.service.ts',
-    scope: 'TurnEventBridgeService.resolveBotOwner',
-    receiver: 'prisma',
-    model: 'bot',
-    operation: 'findUnique',
-    policy: 'exempt',
-    reason:
-      'Resolves the owning userId alone for a bot named in a bridged Redis event so every subsequent ownership check and sensitive frame rehydration query is scoped to that owner.',
-  },
-  {
     file: 'apps/orchestrator/src/agent/turn-event.bus.ts',
     scope: 'TurnEventBus.resolveOwner',
     receiver: 'prisma',
