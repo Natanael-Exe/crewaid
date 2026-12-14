@@ -29,6 +29,7 @@ import { environmentSchema } from './config/environment.js';
 import { resolveProcessPolicy } from './common/process-policy.js';
 import { QueueCoreModule } from './common/queue-core.module.js';
 import { QueueConsumersModule } from './common/queue-consumers.module.js';
+import { RedisBusModule } from './common/redis-bus.module.js';
 import { NoStoreMiddleware } from './common/no-store.middleware.js';
 import { HttpHardeningMiddleware } from './common/http-hardening.middleware.js';
 import { RequestLoggingMiddleware } from './logging/request-logging.middleware.js';
@@ -101,6 +102,7 @@ const policy = resolveProcessPolicy();
       validationSchema: environmentSchema,
     }),
     QueueCoreModule.forPolicy(policy),
+    RedisBusModule,
     QueueConsumersModule.forPolicy(policy),
     // Per-user request budgets. Options are built when the app is created,
     // not on import, so a suite can set RATE_LIMIT_PER_MINUTE before it boots.

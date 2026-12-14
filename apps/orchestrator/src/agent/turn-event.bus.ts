@@ -29,6 +29,7 @@ import { sendBounded } from '../ws/ws-limits.js';
 
 /** `ws` exposes readyState OPEN as a numeric literal, not an exported value. */
 const WS_OPEN = 1;
+const EXTERNAL_EVENT_DEDUPE_MAX = 10_000;
 
 /**
  * The value the client will actually receive.
@@ -66,7 +67,26 @@ export type SocketAudience = {
 };
 
 /** Where a frame goes: to a bot's owner, or to a user named by the caller. */
-type FrameAudience = { readonly botId: string } | { readonly userId: string };
+export type FrameAudience = { readonly botId: string } | { readonly userId: string };
+
+/** Cross-process sink installed on worker processes with zero local WS sockets. */
+export type RemoteFramePublisher = (frame: ServerFrame, audience: FrameAudience) => void;
+
+function isAudienceConsistent(frame: ServerFrame, audience: FrameAudience): boolean {
+  if ('userId' in audience) {
+    return (
+      !('botId' in audience) &&
+      frame.type === 'usage.notice' &&
+      frame.botId === undefined &&
+      audience.userId.trim() !== ''
+    );
+  }
+  return (
+    frame.type !== 'usage.notice' &&
+    frame.botId === audience.botId &&
+    (!('botId' in frame.payload) || frame.payload.botId === audience.botId)
+  );
+}
 
 /**
  * A validated frame and its place in emission order. `seq` is what keeps a
@@ -123,10 +143,47 @@ export class TurnEventBus {
   private readonly owners = new Map<string, string>();
   /** Frames waiting on their bot's owner, in the order they were emitted. */
   private readonly awaitingOwner = new Map<string, Outgoing[]>();
+  /** Bounded insertion-ordered dedupe cache for bridged cross-process frames. */
+  private readonly seenExternalEvents = new Set<string>();
+  /** Optional cross-process publisher for worker-originated frames only. */
+  private remotePublisher: RemoteFramePublisher | null = null;
   /** The last frame's place in emission order. */
   private seq = 0;
 
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+
+  /**
+   * Installs or clears the cross-process publisher for worker-originated frames.
+   * Invoked in `dispatch()` before the local-socket short-circuit so 0-socket
+   * workers still bridge allowed/rehydrated frames to API replicas.
+   */
+  setRemotePublisher(publisher: RemoteFramePublisher | null): void {
+    this.remotePublisher = publisher;
+  }
+
+  hasSeenExternalEvent(eventId: string): boolean {
+    return this.seenExternalEvents.has(eventId);
+  }
+
+  /** The bridge maps each Redis eventId to the frame id. Bypass dispatch so
+   * external frames can only reach sockets, never publishers or bot listeners. */
+  deliverExternalFrame(frame: unknown, audience: FrameAudience): boolean {
+    const parsed = ServerFrameSchema.safeParse(toWireValue(frame));
+    if (!parsed.success || !isAudienceConsistent(parsed.data, audience)) {
+      this.logger.warn('Refused invalid external frame or mismatched audience');
+      return false;
+    }
+    const { id } = parsed.data;
+    if (this.seenExternalEvents.has(id)) return false;
+    this.seenExternalEvents.add(id);
+    if (this.seenExternalEvents.size > EXTERNAL_EVENT_DEDUPE_MAX) {
+      const oldest = this.seenExternalEvents.values().next().value;
+      if (oldest !== undefined) this.seenExternalEvents.delete(oldest);
+    }
+    if (this.clients.size === 0) return false;
+    this.enqueueLocalDelivery(parsed.data, audience);
+    return true;
+  }
 
   /** Subscribe an in-process channel listener to bot lifecycle events (D-250). */
   onBotEvent(listener: InternalBotEventListener): () => void {
@@ -499,12 +556,23 @@ export class TurnEventBus {
       );
       return;
     }
+    // Bridge worker-originated frames before the 0-socket short-circuit so a
+    // headless worker still notifies the HTTP/WS server's connected windows.
+    try {
+      this.remotePublisher?.(frame.data, audience);
+    } catch {
+      this.logger.warn(`Remote frame publisher failed for ${type}`);
+    }
     // Nobody to tell, so nothing to resolve: this is also what keeps a
     // process with no window open from reading an owner per bot it touches.
     if (this.clients.size === 0) return;
 
+    this.enqueueLocalDelivery(frame.data, audience);
+  }
+
+  private enqueueLocalDelivery(frame: ServerFrame, audience: FrameAudience): void {
     this.seq += 1;
-    const outgoing: Outgoing = { frame: frame.data, seq: this.seq };
+    const outgoing: Outgoing = { frame, seq: this.seq };
     if ('userId' in audience) {
       this.deliver(outgoing, audience.userId);
       return;
