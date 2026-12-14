@@ -278,6 +278,60 @@ describe.skipIf(!process.env['DATABASE_URL'])('durable skill jobs', () => {
     },
   );
 
+  it('retries an exact full batch on the very next healthy sweep', async () => {
+    const data = Array.from({ length: 50 }, () => ({
+      skillId,
+      instruction: 'Change.',
+      createdAt: old,
+    }));
+    const pending = await prisma.skillRevision.createManyAndReturn({ data });
+    getJob.mockRejectedValue(new QueueNotReadyError('skills'));
+    await recovery.sweep();
+    expect(pending.every((row) => !jobs.has(row.id))).toBe(true);
+    getJob.mockReset();
+    await recovery.sweep();
+    expect(pending.every((row) => jobs.has(row.id))).toBe(true);
+  });
+
+  it('wraps to an older expired lease even when new recordings fill every sweep', async () => {
+    const prefix = 'z' + randomUUID();
+    const id = prefix + '-000';
+    await prisma.recording.create({
+      data: {
+        id,
+        botId,
+        state: 'COMPILING',
+        endedAt: old,
+        compileWorkerId: 'stalled',
+        compileAttemptId: 'a',
+        compileModelStartedAt: old,
+        compileLeaseExpiresAt: new Date(Date.now() + 30_000),
+      },
+    });
+    const append = async (offset: number, length: number) => {
+      await prisma.recording.createMany({
+        data: Array.from({ length }, (_, index) => ({
+          id: prefix + '-' + String(offset + index).padStart(3, '0'),
+          botId,
+          state: 'COMPILING' as const,
+          endedAt: old,
+        })),
+      });
+    };
+    await append(1, 51);
+    await recovery.sweep();
+    await prisma.recording.update({ where: { id }, data: { compileLeaseExpiresAt: old } });
+    for (const offset of [52, 102]) {
+      await append(offset, 50);
+      await recovery.sweep();
+    }
+    expect(await prisma.recording.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      state: 'FAILED',
+      error: expect.stringMatching(/retry/i),
+    });
+    expect(enqueue).not.toHaveBeenCalledWith(id);
+  });
+
   it('starts a single sweep loop, advances past a full page, and stops at shutdown', async () => {
     const data = Array.from({ length: 51 }, () => ({
       skillId,

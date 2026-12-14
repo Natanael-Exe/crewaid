@@ -21,6 +21,7 @@ const INTERRUPTED =
 type Kind = 'compile' | 'revise';
 interface Candidate {
   id: string;
+  ceiling: string;
   botId: string | null;
   workerId: string | null;
   attemptId: string | null;
@@ -33,7 +34,7 @@ interface Candidate {
 @Injectable()
 export class SkillJobReconciler implements OnModuleDestroy {
   private readonly logger = new Logger(SkillJobReconciler.name);
-  private readonly cursor: Record<Kind, string> = { compile: '', revise: '' };
+  private readonly cursor: Partial<Record<Kind, { after: string; ceiling: string }>> = {};
   private running: Promise<void> | undefined;
   private timer?: NodeJS.Timeout;
 
@@ -70,33 +71,47 @@ export class SkillJobReconciler implements OnModuleDestroy {
     return this.running;
   }
 
-  /** Keyset pagination prevents a long queue of existing jobs from starving
-   * repairs. Each sweep bounds both the DB reads and concurrent Redis work. */
+  /** Cap each scan at the highest ID visible on its first page. Otherwise
+   * steady arrivals can keep an older failed repair behind the cursor forever.
+   * Read one extra candidate to detect a full final page without an empty tick. */
   private async page(kind: Kind): Promise<void> {
-    const after = this.cursor[kind];
+    const { after = '', ceiling = null } = this.cursor[kind] ?? {};
     const rows =
       kind === 'compile'
         ? await this.prisma.$queryRaw<Candidate[]>`
-          SELECT id, "botId", "compileWorkerId" AS "workerId", "compileAttemptId" AS "attemptId",
+          WITH bounds AS (
+            SELECT COALESCE(${ceiling}::text, (SELECT max(id) FROM "Recording")) AS ceiling
+          )
+          SELECT id, ceiling, "botId", "compileWorkerId" AS "workerId", "compileAttemptId" AS "attemptId",
                  "compileLeaseExpiresAt" AS expires, "compileModelStartedAt" IS NOT NULL AS paid
-          FROM "Recording"
-          WHERE state = 'COMPILING' AND id > ${after}
+          FROM "Recording" CROSS JOIN bounds
+          WHERE state = 'COMPILING' AND id > ${after} AND id <= ceiling
             AND ("compileLeaseExpiresAt" <= clock_timestamp()
               OR ("compileLeaseExpiresAt" IS NULL AND "compileAttemptId" IS NULL
                 AND "compileWorkerId" IS NULL AND "compileModelStartedAt" IS NULL
                 AND COALESCE("endedAt", "startedAt") <= clock_timestamp() - interval '15 seconds'))
-          ORDER BY id LIMIT ${BATCH}`
+          ORDER BY id LIMIT ${BATCH + 1}`
         : await this.prisma.$queryRaw<Candidate[]>`
-          SELECT r.id, s."botId", r."workerId", r."attemptId", r."leaseExpiresAt" AS expires,
+          WITH bounds AS (
+            SELECT COALESCE(${ceiling}::text, (SELECT max(id) FROM "SkillRevision")) AS ceiling
+          )
+          SELECT r.id, ceiling, s."botId", r."workerId", r."attemptId", r."leaseExpiresAt" AS expires,
                  r."modelStartedAt" IS NOT NULL AS paid
           FROM "SkillRevision" r JOIN "Skill" s ON s.id = r."skillId"
-          WHERE r.id > ${after}
+          CROSS JOIN bounds
+          WHERE r.id > ${after} AND r.id <= ceiling
             AND ((r.status = 'RUNNING' AND r."leaseExpiresAt" <= clock_timestamp())
               OR (r.status = 'PENDING' AND r."leaseExpiresAt" IS NULL AND r."attemptId" IS NULL
                 AND r."workerId" IS NULL AND r."modelStartedAt" IS NULL
                 AND r."createdAt" <= clock_timestamp() - interval '15 seconds'))
-          ORDER BY r.id LIMIT ${BATCH}`;
-    this.cursor[kind] = rows.length === BATCH ? rows[rows.length - 1]!.id : '';
+          ORDER BY r.id LIMIT ${BATCH + 1}`;
+    if (rows.length > BATCH) {
+      rows.pop();
+      const last = rows[BATCH - 1]!;
+      this.cursor[kind] = { after: last.id, ceiling: last.ceiling };
+    } else {
+      delete this.cursor[kind];
+    }
     await Promise.all(
       rows.map(async (row) => {
         try {
