@@ -2,6 +2,16 @@
   "$comment": "D-013: every architectural rule ships a probe the rule MUST reject. Each entry names the exact rule id that must fire \u2014 asserting on exit code alone would let a parser error masquerade as a working guard.",
   "probes": [
     {
+      "file": "tools/guard-probes/worker-app.probe.ts",
+      "rule": "no-restricted-imports",
+      "guard": "Headless workers cannot import app.module"
+    },
+    {
+      "file": "tools/guard-probes/worker-auth.probe.ts",
+      "rule": "no-restricted-imports",
+      "guard": "Headless workers cannot import auth/better-auth"
+    },
+    {
       "file": "tools/guard-probes/r2-dockerode.probe.ts",
       "rule": "no-restricted-imports",
       "guard": "R2 (D-200) \u2014 only the sandbox supervisor's engine may import dockerode"

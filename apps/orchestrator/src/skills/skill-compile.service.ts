@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { RecordingWarning } from '@crewaid/shared';
 
@@ -351,26 +352,29 @@ ${answerInstructions(CompiledSkillSchema)}`,
         cacheWriteTokens: reported?.cacheCreationTokens,
         usageUnknown: reported === null,
       };
-      void this.telemetry.record({
-        schemaVersion: 1,
-        event: 'ai.model-call',
-        outcome,
-        provider: model.kind,
-        model: model.upstreamModelId,
-        ...projectUsageForEvent(usage),
-        latencyMs: Math.max(0, latencyMs),
-        estimatedCostUsd: safeCostEstimate(
-          productionCostEstimate,
-          model.kind,
-          model.upstreamModelId,
-          usage,
-        ),
-        botId: call.botId,
-        // The recording is the unit a compile is billed to, the way a turn
-        // is a chat step's.
-        runId: call.recordingId,
-        ...(outcome === 'error' ? { errorCode: 'SKILL_COMPILE_CALL_FAILED' } : {}),
-      });
+      trackWorkerTask(
+        call.recordingId,
+        this.telemetry.record({
+          schemaVersion: 1,
+          event: 'ai.model-call',
+          outcome,
+          provider: model.kind,
+          model: model.upstreamModelId,
+          ...projectUsageForEvent(usage),
+          latencyMs: Math.max(0, latencyMs),
+          estimatedCostUsd: safeCostEstimate(
+            productionCostEstimate,
+            model.kind,
+            model.upstreamModelId,
+            usage,
+          ),
+          botId: call.botId,
+          // The recording is the unit a compile is billed to, the way a turn
+          // is a chat step's.
+          runId: call.recordingId,
+          ...(outcome === 'error' ? { errorCode: 'SKILL_COMPILE_CALL_FAILED' } : {}),
+        }),
+      );
     } catch (error: unknown) {
       this.logger.warn(`skill compile telemetry was not recorded: ${readableError(error)}`);
     }

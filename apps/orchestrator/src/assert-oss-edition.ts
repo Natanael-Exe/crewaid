@@ -11,9 +11,10 @@
  * should learn which entrypoint to run before learning which variable is unset.
  */
 if ((process.env['CREWAID_EDITION'] ?? '').trim() === 'cloud') {
+  const entry = process.env['CREWAID_PROCESS_ROLE']?.trim() === 'worker' ? 'worker.js' : 'main.js';
   process.stderr.write(
-    'CREWAID_EDITION=cloud runs from the Enterprise entrypoint, dist/ee/main.js (D-238). ' +
-      'This entrypoint, dist/main.js, is the self-hosted edition. If you built from source ' +
+    `CREWAID_EDITION=cloud runs from the Enterprise entrypoint, dist/ee/${entry} (D-238). ` +
+      `This entrypoint, dist/${entry}, is the self-hosted edition. If you built from source ` +
       'without apps/orchestrator/src/ee, set CREWAID_EDITION=selfhosted.\n',
   );
   process.exit(1);

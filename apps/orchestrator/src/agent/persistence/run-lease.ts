@@ -1,3 +1,4 @@
+import { currentWorker } from '../../common/worker-context.js';
 import { randomUUID } from 'node:crypto';
 import { Prisma, type AgentTurn } from '@prisma/client';
 import { fromTranscriptRow } from './transcript.js';
@@ -285,8 +286,12 @@ export class RunLeaseService {
         });
     }, this.heartbeatMs);
     timer.unref();
+    const shutdown = currentWorker()?.signal;
+    if (shutdown?.aborted) lost();
+    else shutdown?.addEventListener('abort', lost, { once: true });
     return {
       stop: async () => {
+        shutdown?.removeEventListener('abort', lost);
         closed = true;
         clearInterval(timer);
         await pending;

@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import {
   ConflictException,
   Inject,
@@ -59,25 +60,31 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
     const unsubSeries = this.events.onSeriesFired?.((event) => {
       if (!event.autoStart || event.assigneeBotId === null) return;
       const startKey = `series:${event.seriesId}:${event.occursAt.toISOString()}`;
-      void this.start(event.userId, event.taskId, startKey).catch((error: unknown) => {
-        this.logger.warn('task.series.autostart.failed', {
-          seriesId: event.seriesId,
-          taskId: event.taskId,
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      });
+      trackWorkerTask(
+        event.taskId,
+        this.start(event.userId, event.taskId, startKey).catch((error: unknown) => {
+          this.logger.warn('task.series.autostart.failed', {
+            seriesId: event.seriesId,
+            taskId: event.taskId,
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }),
+      );
     });
     // A bot is never woken for its own change: it already knows, and a bot
     // that assigns itself work or resumes its own blocked task would otherwise
     // get a second turn about what it just did.
     const unsubAssigned = this.events.onTaskAssigned?.((event) => {
       if (event.actorBotId === event.assigneeBotId) return;
-      void this.wakeForTrigger(
-        event.userId,
-        event.assigneeBotId,
+      trackWorkerTask(
         event.taskId,
-        'onAssigned',
-        `[System Event] Task assigned to you: "${event.title}" (taskId: ${event.taskId}). Call task_read to inspect the brief and decide next steps.`,
+        this.wakeForTrigger(
+          event.userId,
+          event.assigneeBotId,
+          event.taskId,
+          'onAssigned',
+          `[System Event] Task assigned to you: "${event.title}" (taskId: ${event.taskId}). Call task_read to inspect the brief and decide next steps.`,
+        ),
       );
     });
     const unsubUnblocked = this.events.onTaskUnblocked?.((event) => {
@@ -86,12 +93,15 @@ export class TaskStartService implements OnModuleInit, OnModuleDestroy {
         event.note !== undefined && event.note.trim() !== ''
           ? `\nUser note: ${event.note.trim()}`
           : '';
-      void this.wakeForTrigger(
-        event.userId,
-        event.assigneeBotId,
+      trackWorkerTask(
         event.taskId,
-        'onUnblocked',
-        `[System Event] Blocked task updated: "${event.title}" (taskId: ${event.taskId}).${noteLine}\nCall task_read to inspect and continue.`,
+        this.wakeForTrigger(
+          event.userId,
+          event.assigneeBotId,
+          event.taskId,
+          'onUnblocked',
+          `[System Event] Blocked task updated: "${event.title}" (taskId: ${event.taskId}).${noteLine}\nCall task_read to inspect and continue.`,
+        ),
       );
     });
     for (const unsub of [unsubSeries, unsubAssigned, unsubUnblocked]) {

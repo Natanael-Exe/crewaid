@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import {
   Inject,
   Injectable,
@@ -89,7 +90,7 @@ export class TurnEventBridgeService implements OnModuleInit, OnModuleDestroy {
       this.bus.setRemotePublisher((frame, audience) => {
         const event = toBridgeEvent(frame, audience);
         if (event && WsFrameBridgeEventSchema.safeParse(event).success) {
-          void this.redisBus.publish(WS_FRAME_CHANNEL, event);
+          trackWorkerTask(event.eventId, this.redisBus.publish(WS_FRAME_CHANNEL, event));
         }
       });
       this.unsubscribe = () => this.bus.setRemotePublisher(null);

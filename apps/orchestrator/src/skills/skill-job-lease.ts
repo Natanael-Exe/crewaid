@@ -1,3 +1,4 @@
+import { currentWorker, trackWorkerTask } from '../common/worker-context.js';
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
@@ -15,6 +16,11 @@ export class SkillJobLease {
   private readonly controller = new AbortController();
   private timer?: NodeJS.Timeout;
   private renewing = false;
+  private readonly shutdown = currentWorker()?.signal;
+  private readonly abort = () => {
+    this.stop();
+    this.controller.abort();
+  };
 
   constructor(
     private readonly prisma: PrismaService,
@@ -45,12 +51,15 @@ export class SkillJobLease {
             AND "workerId" IS NULL AND "attemptId" IS NULL
             AND "leaseExpiresAt" IS NULL AND "modelStartedAt" IS NULL`;
     if (changed !== 1) return false;
-    this.timer = setInterval(() => void this.heartbeat(), 10_000).unref();
+    this.shutdown?.throwIfAborted();
+    this.shutdown?.addEventListener('abort', this.abort, { once: true });
+    this.timer = setInterval(() => trackWorkerTask(this.id, this.heartbeat()), 10_000).unref();
     return true;
   }
 
   stop(): void {
     clearInterval(this.timer);
+    this.shutdown?.removeEventListener('abort', this.abort);
   }
 
   private async heartbeat(): Promise<void> {

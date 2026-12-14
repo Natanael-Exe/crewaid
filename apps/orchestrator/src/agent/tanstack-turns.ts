@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import { Injectable } from '@nestjs/common';
 import type { StagedPrepAttachment } from '../interbot/prep-policy.js';
 
@@ -83,7 +84,10 @@ export class TanStackTurns {
     if (this.source.dispatchStored !== undefined) {
       return this.source.dispatchStored(userId, botId, trigger);
     }
-    void this.source.startStored(userId, botId, trigger).catch(() => undefined);
+    trackWorkerTask(
+      trigger.id,
+      this.source.startStored(userId, botId, trigger).catch(() => undefined),
+    );
     return Promise.resolve();
   }
 

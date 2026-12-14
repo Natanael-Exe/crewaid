@@ -1,3 +1,5 @@
+import { WorkerDrainService } from '../common/worker-drain.service.js';
+import { currentWorker } from '../common/worker-context.js';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -103,6 +105,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     @Inject(RunRecoveryService) private readonly recovery: RunRecoveryService,
     @Optional() @Inject(RunEventWakeupsService) private readonly wakeups?: RunEventWakeups,
     @Optional() @Inject(ProactiveService) private readonly proactive?: ProactiveService,
+    @Optional() @Inject(WorkerDrainService) private readonly drain?: WorkerDrainService,
   ) {
     this.leases = new RunLeaseService(prisma);
   }
@@ -958,6 +961,13 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
 
   /** Starts a detached producer registered for immediate in-process cancellation. */
   private start(lease: RunLease, bot: TurnBot, trigger: ProducedTrigger): Promise<void> {
+    // A producer can outlive its Bull job or HTTP request. Include direct
+    // admissions and recovery runs that have no enclosing processor context.
+    const produce = () => this.startProducer(lease, bot, trigger);
+    return this.drain ? this.drain.followOn(lease.runId, produce) : produce();
+  }
+
+  private startProducer(lease: RunLease, bot: TurnBot, trigger: ProducedTrigger): Promise<void> {
     this.events.emitRunStarted(bot.id, lease.threadId, lease.runId);
     const logger = this.logger.child({
       botId: bot.id,
@@ -972,6 +982,10 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       controller,
       settled: Promise.resolve(),
     };
+    const shutdown = currentWorker()?.signal;
+    const abort = () => controller.abort();
+    if (shutdown?.aborted) abort();
+    else shutdown?.addEventListener('abort', abort, { once: true });
     this.producing.set(bot.id, entry);
     entry.settled = this.produce(lease, bot, trigger, controller, logger)
       .catch((error: unknown) => {
@@ -985,6 +999,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
         });
       })
       .finally(() => {
+        shutdown?.removeEventListener('abort', abort);
         const held = this.producing.get(bot.id);
         if (held?.runId === lease.runId) this.producing.delete(bot.id);
       });

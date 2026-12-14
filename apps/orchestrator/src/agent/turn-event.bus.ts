@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
@@ -607,7 +608,7 @@ export class TurnEventBus {
     }
     const queue = [outgoing];
     this.pendingByBot.set(botId, queue);
-    void this.flushBotFrames(botId, queue);
+    trackWorkerTask(botId, this.flushBotFrames(botId, queue));
   }
 
   private async flushBotFrames(botId: string, queue: PendingBotFrame[]): Promise<void> {

@@ -1,3 +1,7 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { RunRecoveryService } from './chat/run-recovery.service.js';
+import { installWorkerShutdown, startConsumers } from './common/worker-shutdown.js';
+import { WorkerDrainService } from './common/worker-drain.service.js';
 import { NestFactory } from '@nestjs/core';
 import { Logger, type Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -51,7 +55,26 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
   });
   app.useLogger(app.get(StructuredLogger));
   configureApp(app, app.get(StructuredLogger));
-  app.enableShutdownHooks();
+  const policy = app.get<ProcessPolicy>(PROCESS_POLICY);
+  const drain = app.get(WorkerDrainService);
+  const server = app.getHttpServer();
+  // The server's close callback also waits for upgraded sockets. Those are
+  // closed by Nest after the drain, so wait only for ordinary responses here.
+  app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    if (drain.isDraining) {
+      res.writeHead(503, { Connection: 'close' }).end();
+      return;
+    }
+    void drain.track(
+      req.method ?? 'HTTP',
+      new Promise<void>((resolve) => res.once('close', resolve)),
+    );
+    next();
+  });
+  installWorkerShutdown(app, policy, () => {
+    if (server.listening) server.close();
+    return app.get(RunRecoveryService).stop();
+  });
   // A Start brief committed just before the last process died has no
   // turn yet.
   await app.get(TaskStartService).recoverPendingStarts();
@@ -86,7 +109,6 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
     });
 
   const bootLogger = new Logger('Bootstrap');
-  const policy = app.get<ProcessPolicy>(PROCESS_POLICY);
   if (policy.redisUrl === null) {
     bootLogger.warn('REDIS_URL is not set: recordings will not compile into skills');
   } else if (!policy.consumerGroups.has('skills')) {
@@ -132,6 +154,9 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
   // Validated with the rest of the environment before the app was created.
   const config = app.get<ConfigService<Environment, true>>(ConfigService);
   const port = Number(config.get('PORT', { infer: true }) || 3000);
+  await app.init();
+  await startConsumers(app, policy);
+  if (drain.isDraining) return;
   await app.listen(port);
   bootLogger.log(`Orchestrator listening on :${port}`);
 }

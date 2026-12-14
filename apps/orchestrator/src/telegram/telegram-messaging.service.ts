@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import { Inject, Injectable, HttpException, Optional } from '@nestjs/common';
 import type { InitiativeKind, TelegramConnection } from '@prisma/client';
 import {
@@ -320,7 +321,7 @@ export class TelegramMessagingService {
       });
       const admitted = await this.chat.admit(connection.userId, bot.id, parsed);
       if (admitted.kind === 'started') {
-        void this.sendTyping(connection);
+        trackWorkerTask(connection.id, this.sendTyping(connection));
       } else if (admitted.kind === 'deferred')
         await this.text(
           connection,

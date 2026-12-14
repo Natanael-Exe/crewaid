@@ -160,6 +160,18 @@ export class RedisBusService implements OnModuleInit, OnApplicationShutdown {
     await Promise.all(this.pendingSubscribes);
   }
 
+  /** The publisher has offline replay disabled and a bounded command timeout. */
+  async heartbeat(payload: string): Promise<boolean> {
+    if (!this.pub || !this.isConnected()) return false;
+    try {
+      await this.pub.set(`${this.prefix}:worker:heartbeat:${this.instanceId}`, payload, 'EX', 30);
+      return true;
+    } catch {
+      this.logger.warn('Worker heartbeat failed');
+      return false;
+    }
+  }
+
   async publish(channel: string, payload: unknown): Promise<void> {
     if (this.closed || this.pub?.status !== 'ready') return;
     try {

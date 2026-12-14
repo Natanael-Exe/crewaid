@@ -3,6 +3,7 @@ import { Module, type DynamicModule, type InjectionToken, type Provider } from '
 
 import { resolveProcessPolicy, type ProcessPolicy } from './process-policy.js';
 import { ProducerQueuesService } from './producer-queues.service.js';
+import { WorkerDrainService } from './worker-drain.service.js';
 import { workerRedisConnection } from './queue-config.js';
 
 export const PROCESS_POLICY = Symbol('PROCESS_POLICY');
@@ -22,11 +23,12 @@ export class QueueCoreModule {
               BullModule.forRoot({
                 connection: workerRedisConnection(policy.redisUrl),
                 prefix: policy.bullPrefix,
-                extraOptions: { manualRegistration: policy.role === 'worker' },
+                extraOptions: { manualRegistration: true },
               }),
             ]
           : [],
       providers: [
+        WorkerDrainService,
         { provide: PROCESS_POLICY, useValue: policy },
         {
           provide: ProducerQueuesService,
@@ -34,7 +36,7 @@ export class QueueCoreModule {
           useFactory: (resolved: ProcessPolicy) => new ProducerQueuesService(resolved),
         },
       ],
-      exports: [PROCESS_POLICY, ProducerQueuesService],
+      exports: [PROCESS_POLICY, ProducerQueuesService, WorkerDrainService],
     };
   }
 }

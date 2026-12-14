@@ -1,3 +1,4 @@
+import { trackWorkerTask } from '../common/worker-context.js';
 import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import type { RunSettledOutcome } from '@crewaid/shared';
 import { TurnEventBus, type InternalBotEvent } from '../agent/turn-event.bus.js';
@@ -62,12 +63,15 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     this.unsubscribe = this.events.onBotEvent((event) => {
       if (event.type !== 'run.settled') return;
-      void this.relay(event).catch((error: unknown) => {
-        this.logger.warn('interbot.result.relay_failed', {
-          runId: event.runId,
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      });
+      trackWorkerTask(
+        event.runId,
+        this.relay(event).catch((error: unknown) => {
+          this.logger.warn('interbot.result.relay_failed', {
+            runId: event.runId,
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }),
+      );
     });
   }
 

@@ -696,6 +696,41 @@ export default tseslint.config(
     },
   },
 
+  ...[false, true].map((eeSeam) => ({
+    name: eeSeam ? 'crewaid/cloud-worker-boundary' : 'crewaid/worker-boundary',
+    files: eeSeam
+      ? ['apps/orchestrator/src/ee/worker.ts', 'apps/orchestrator/src/ee/cloud-worker.module.ts']
+      : [
+          'apps/orchestrator/src/worker/**',
+          'apps/orchestrator/src/worker.ts',
+          'tools/guard-probes/worker-*.probe.ts',
+        ],
+    rules: {
+      'no-restricted-imports': restrictedImports({
+        eeSeam,
+        paths: ORCHESTRATOR_PATH_BANS,
+        patterns: [
+          WS_PRINCIPALS_BAN,
+          TANSTACK_SEAM_BAN,
+          {
+            group: [
+              '**/app.module*',
+              '**/cloud-app.module*',
+              '**/auth/**',
+              '**/*.controller*',
+              '**/ws.gateway*',
+              'stripe',
+              'better-auth',
+              'better-auth/**',
+              '@better-auth/**',
+            ],
+            message: 'Headless workers must stay independent of HTTP, auth and Stripe.',
+          },
+        ],
+      }),
+    },
+  })),
+
   // ── R10: MCP credentials and clients never enter sandbox-facing packages ──
   {
     name: 'crewaid/r10-mcp-orchestrator-only',
