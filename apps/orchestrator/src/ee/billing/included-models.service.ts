@@ -18,9 +18,9 @@ import {
   modelKeyOf,
   usdForTokenCounters,
 } from '../../telemetry/ai-telemetry.js';
-import type { BillingConfig } from './billing.config.js';
-import { BillingService } from './billing.service.js';
-import { BILLING_CONFIG } from './billing.tokens.js';
+import type { WorkerBillingConfig } from './billing.config.js';
+import { EntitlementLedgerService } from './entitlement-ledger.service.js';
+import { WORKER_BILLING_CONFIG } from './billing.tokens.js';
 import { TurnEventBus } from '../../agent/turn-event.bus.js';
 import { buildTextAdapter } from '../../models/tanstack/text-adapter.js';
 import { isSpecUsage, normalizeUsage } from '../../models/tanstack/usage.js';
@@ -60,8 +60,8 @@ export class IncludedModelsService implements IncludedModels {
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
-    @Inject(BILLING_CONFIG) private readonly config: BillingConfig,
-    @Inject(BillingService) private readonly billing: BillingService,
+    @Inject(WORKER_BILLING_CONFIG) private readonly config: WorkerBillingConfig,
+    @Inject(EntitlementLedgerService) private readonly ledger: EntitlementLedgerService,
     @Inject(TurnEventBus) private readonly events: TurnEventBus,
   ) {}
 
@@ -134,11 +134,11 @@ export class IncludedModelsService implements IncludedModels {
    * reservation each call makes.
    */
   private async assertAllowance(userId: string): Promise<void> {
-    const entitlement = await this.billing.entitlementFor(userId);
+    const entitlement = await this.ledger.entitlementFor(userId);
     if (entitlement.period === null) throw new ModelAllowanceExhaustedError();
     const allowance = entitlement.modelAllowanceMicroUsd;
     if (allowance === null) return;
-    const used = await this.billing.modelMicroUsdUsed(userId, entitlement.period.start);
+    const used = await this.ledger.modelMicroUsdUsed(userId, entitlement.period.start);
     if (used >= allowance) throw new ModelAllowanceExhaustedError();
   }
 
@@ -235,13 +235,13 @@ export class IncludedModelsService implements IncludedModels {
     upstreamModelId: string,
     params: { readonly prompt: unknown; readonly maxOutputTokens?: number | undefined },
   ): Promise<Hold> {
-    const entitlement = await this.billing.entitlementFor(userId);
+    const entitlement = await this.ledger.entitlementFor(userId);
     if (entitlement.period === null) throw new ModelAllowanceExhaustedError();
     const promptTokens = Math.ceil(JSON.stringify(params.prompt).length / CHARS_PER_TOKEN);
     const promptEstimate = estimateMicroUsd(upstreamModelId, promptTokens, 0);
     const outputTokens = params.maxOutputTokens ?? RESERVED_OUTPUT_TOKENS;
     const reserved = promptEstimate + estimateMicroUsd(upstreamModelId, 0, outputTokens);
-    const chargeId = await this.billing.reserveModelCharge(
+    const chargeId = await this.ledger.reserveModelCharge(
       userId,
       entitlement.period,
       entitlement.modelAllowanceMicroUsd,
@@ -266,7 +266,7 @@ export class IncludedModelsService implements IncludedModels {
   private async settle(userId: string, hold: Hold, cost: number): Promise<void> {
     for (let attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt += 1) {
       try {
-        const totals = await this.billing.settleModelCharge(userId, hold.chargeId, cost);
+        const totals = await this.ledger.settleModelCharge(userId, hold.chargeId, cost);
         if (totals === null) return;
         const level = crossedLevel(totals.before, totals.after, hold.allowance);
         if (level !== null) {

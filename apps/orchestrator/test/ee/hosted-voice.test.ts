@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { BillingConfig } from '../../src/ee/billing/billing.config.js';
 import { BillingModule } from '../../src/ee/billing/billing.module.js';
-import type { BillingService } from '../../src/ee/billing/billing.service.js';
+import type { EntitlementLedgerService } from '../../src/ee/billing/entitlement-ledger.service.js';
 import type { Entitlement } from '../../src/ee/billing/entitlement.js';
 import { HostedVoiceService } from '../../src/ee/billing/hosted-voice.service.js';
 import {
@@ -67,7 +67,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         listenLimitSeconds: limits.listen,
         speakLimitSeconds: limits.speak,
       }),
-    } as unknown as BillingService;
+    } as unknown as EntitlementLedgerService;
 
     const ledger = () =>
       prisma.usageLedger.findFirst({

@@ -6,9 +6,9 @@ import {
 } from '../../models/voice/hosted-voice.port.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
-import { hostedSpeechKey, type BillingConfig } from './billing.config.js';
-import { BillingService } from './billing.service.js';
-import { BILLING_CONFIG } from './billing.tokens.js';
+import { hostedSpeechKey, type WorkerBillingConfig } from './billing.config.js';
+import { EntitlementLedgerService } from './entitlement-ledger.service.js';
+import { WORKER_BILLING_CONFIG } from './billing.tokens.js';
 
 const SETTLE_ATTEMPTS = 3;
 
@@ -35,8 +35,8 @@ export class HostedVoiceService implements HostedVoice {
   readonly apiKey: string;
 
   constructor(
-    @Inject(BILLING_CONFIG) config: BillingConfig,
-    @Inject(BillingService) private readonly billing: BillingService,
+    @Inject(WORKER_BILLING_CONFIG) config: WorkerBillingConfig,
+    @Inject(EntitlementLedgerService) private readonly ledger: EntitlementLedgerService,
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Optional()
     @Inject(VOICE_CONFIG)
@@ -56,7 +56,7 @@ export class HostedVoiceService implements HostedVoice {
     estimateSeconds: number,
     run: () => Promise<{ readonly value: T; readonly seconds: number }>,
   ): Promise<T> {
-    const entitlement = await this.billing.entitlementFor(userId);
+    const entitlement = await this.ledger.entitlementFor(userId);
     if (entitlement.period === null) throw new VoiceAllowanceExhaustedError(usage);
     const limit =
       usage === 'listen' ? entitlement.listenLimitSeconds : entitlement.speakLimitSeconds;
