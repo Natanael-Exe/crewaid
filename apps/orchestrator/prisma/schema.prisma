@@ -1757,6 +1757,7 @@ model Task {
   origin         TaskOrigin  @default(OPERATOR) // who created it; mirrors Routine.origin (D-125)
   seriesId       String? // set on an occurrence; SetNull if the series is deleted
   series         TaskSeries? @relation(fields: [seriesId], references: [id], onDelete: SetNull)
+  autoStartPending Boolean @default(false)
   occursAt       DateTime? // scheduled instant: retry identity, including hourly/minute repeats
   occursOn       String?     @db.VarChar(10) // local date for display and date-range queries
   createdByBotId String?
@@ -1772,6 +1773,9 @@ model Task {
   deliverables Deliverable[]
   messages     Message[]
 
+  pendingTriggers PendingWorkTrigger[]
+
+  @@index([autoStartPending, createdAt])
   @@unique([seriesId, occursAt]) // one occurrence per scheduled firing, however often retried
   @@index([userId, status])
   @@index([assigneeBotId, status])
@@ -1779,6 +1783,26 @@ model Task {
   @@index([goalId])
   @@index([projectId])
   @@index([userId, goalId, occursOn])
+}
+
+/// Work wake-ups survive a lost Redis notification. The task cascade also
+/// erases title and note snapshots on account reset or deletion.
+model PendingWorkTrigger {
+  id            String    @id @default(cuid())
+  userId        String
+  taskId        String
+  task          Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  assigneeBotId String
+  actorBotId    String?
+  trigger       String
+  title         String
+  note          String?
+  createdAt     DateTime  @default(now())
+  messageId     String?   @unique
+  dispatchedAt  DateTime?
+
+  @@index([dispatchedAt, createdAt])
+  @@index([userId, taskId])
 }
 
 enum TaskStatus {

@@ -77,7 +77,7 @@ function isAudienceConsistent(frame: ServerFrame, audience: FrameAudience): bool
   if ('userId' in audience) {
     return (
       !('botId' in audience) &&
-      frame.type === 'usage.notice' &&
+      ['usage.notice', 'task.changed', 'project.changed', 'goal.changed'].includes(frame.type) &&
       frame.botId === undefined &&
       audience.userId.trim() !== ''
     );

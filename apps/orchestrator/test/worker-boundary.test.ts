@@ -10,13 +10,16 @@ import { entryTests } from './worker-fixtures/entry.js';
 
 entryTests('dist/', 'selfhosted');
 
-it.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL)(
-  'binds only two skills processors and a single registrar',
-  async () => {
+it.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL).each([
+  ['skills', ['skill.compile', 'skill.revise']],
+  ['artifacts,work', ['artifact.reap', 'task.series']],
+] as const)(
+  'binds only the selected %s processors and a single registrar',
+  async (groups, queues) => {
     const policy = resolveProcessPolicy({
       ...process.env,
       CREWAID_PROCESS_ROLE: 'worker',
-      CREWAID_WORKER_GROUPS: 'skills',
+      CREWAID_WORKER_GROUPS: groups,
       CREWAID_BULL_PREFIX: randomUUID(),
     });
     const app = await NestFactory.createApplicationContext(WorkerModule.forPolicy(policy), {
@@ -29,8 +32,20 @@ it.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL)(
       expect(modules.filter((m) => m.providers.has(BullRegistrar))).toHaveLength(1);
       const providers = modules.flatMap((m) => [...m.providers.values()]);
       expect(providers.filter((p) => p.instance instanceof WorkerHost)).toHaveLength(2);
-      expect(providers.map((p) => p.name)).not.toContain('SkillJobReconciler');
-      for (const name of ['skill.compile', 'skill.revise'])
+      const names = providers.map((p) => p.name);
+      for (const name of [
+        'SkillJobReconciler',
+        'TaskSeriesReconciler',
+        'ArtifactReapScheduler',
+        'TaskStartService',
+        'TanStackTurns',
+        'ChatSendService',
+        'AuthService',
+        'SandboxService',
+      ]) {
+        expect(names).not.toContain(name);
+      }
+      for (const name of queues)
         expect(app.get(getQueueToken(name)).opts.prefix).toBe(policy.bullPrefix);
     } finally {
       await app.close();

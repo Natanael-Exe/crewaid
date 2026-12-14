@@ -78,11 +78,11 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
     // them here so graceful drain does not wait on passive readers before
     // app.close() can invoke beforeApplicationShutdown().
     app.get(ChatDeliveryController).closeOpenStreams();
-    return app.get(RunRecoveryService).stop();
+    return Promise.all([
+      app.get(RunRecoveryService).stop(),
+      app.get(TaskStartService).stopRecovery(),
+    ]).then(() => undefined);
   });
-  // A Start brief committed just before the last process died has no
-  // turn yet.
-  await app.get(TaskStartService).recoverPendingStarts();
   // A RECORDING row whose tee died with the last process captures nothing
   // and still counts as work to the idle sweep, so it would pin that bot's
   // container open for this process's whole life.
@@ -164,6 +164,9 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
   if (policy.ownsMaintenance && policy.redisUrl !== null) {
     app.get(SkillJobReconciler).start();
   }
+  // ChatSendService binds TanStackTurns in onModuleInit. A recovery scan
+  // before app.init() would try dispatching into an empty holder.
+  if (policy.ownsMaintenance) await app.get(TaskStartService).startRecovery();
   await startConsumers(app, policy);
   if (drain.isDraining) return;
   await app.listen(port);

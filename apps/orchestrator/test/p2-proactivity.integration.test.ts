@@ -86,6 +86,23 @@ describe.skipIf(!DATABASE_URL)('D-249 proactivity (real app, real db)', () => {
     owner = await signIn(prisma, { label: 'proactivity' });
   });
   afterAll(async () => {
+    // The message commits before turn admission. Avoid deleting the owning
+    // bot under the lease transaction at the end of the last case.
+    await vi.waitFor(
+      async () => {
+        expect(
+          await prisma.agentTurn.count({
+            where: { bot: { userId: owner.userId }, status: 'running' },
+          }),
+        ).toBe(0);
+        expect(
+          await prisma.pendingWorkTrigger.count({
+            where: { userId: owner.userId, dispatchedAt: null },
+          }),
+        ).toBe(0);
+      },
+      { timeout: 5000 },
+    );
     await signOutAndDelete(prisma, owner.userId);
     await app.close();
     if (previousKey === undefined) delete process.env['CREDENTIAL_KEY'];

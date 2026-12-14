@@ -27,7 +27,19 @@ function toBridgeEvent(frame: ServerFrame, audience: FrameAudience): WsFrameBrid
   const base = { v: 1 as const, eventId: frame.id };
   const { ts } = frame;
   if ('userId' in audience) {
-    if (frame.type !== 'usage.notice' || frame.botId !== undefined) return null;
+    if (frame.botId !== undefined) return null;
+    const user = { ...base, userId: audience.userId, ts };
+    // Series firings only invalidate existing rows. Never send snapshots or
+    // accept a delete notification that the receiver cannot owner-check.
+    switch (frame.type) {
+      case 'task.changed':
+        return { ...user, kind: frame.type, payload: { taskId: frame.payload.taskId } };
+      case 'goal.changed':
+        return { ...user, kind: frame.type, payload: { goalId: frame.payload.goalId } };
+      case 'project.changed':
+        return { ...user, kind: frame.type, payload: { projectId: frame.payload.projectId } };
+    }
+    if (frame.type !== 'usage.notice') return null;
     const { kind, level, resetsAt } = frame.payload;
     return {
       ...base,
@@ -129,12 +141,47 @@ export class TurnEventBridgeService implements OnModuleInit, OnModuleDestroy {
       );
       return;
     }
+    if ('userId' in event) {
+      void this.deliverWork(event).catch(() =>
+        this.logger.warn('Could not verify Work event owner'),
+      );
+      return;
+    }
     const { botId } = event;
     this.bus.enqueueExternalBotFrame(botId, id, async (userId) => {
       if (this.stopped) return null;
       const frame = await this.rehydrate(userId, event);
       return frame && !this.stopped ? { id, botId, ...frame } : null;
     });
+  }
+
+  private async deliverWork(
+    event: Extract<
+      WsFrameBridgeEvent,
+      { kind: 'task.changed' | 'goal.changed' | 'project.changed' }
+    >,
+  ): Promise<void> {
+    const { userId } = event;
+    const owned =
+      event.kind === 'task.changed'
+        ? await this.prisma.task.findFirst({
+            where: { id: event.payload.taskId, userId },
+            select: { id: true },
+          })
+        : event.kind === 'goal.changed'
+          ? await this.prisma.goal.findFirst({
+              where: { id: event.payload.goalId, userId },
+              select: { id: true },
+            })
+          : await this.prisma.project.findFirst({
+              where: { id: event.payload.projectId, userId },
+              select: { id: true },
+            });
+    if (owned && !this.stopped)
+      this.bus.deliverExternalFrame(
+        { id: event.eventId, type: event.kind, ts: event.ts, payload: event.payload },
+        { userId },
+      );
   }
 
   private async rehydrate(

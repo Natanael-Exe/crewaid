@@ -11,7 +11,7 @@ import {
 } from './routine.queue.js';
 
 /** Whether this process owns routines — `ROUTINE_WORKER`, resolved once. */
-export const ROUTINE_WORKER_ENABLED = 'ROUTINE_WORKER_ENABLED';
+export const ROUTINE_SCHEDULES_ENABLED = 'ROUTINE_SCHEDULES_ENABLED';
 
 /** What one reconciliation changed, for its log line and the tests. */
 export interface ReconcileReport {
@@ -101,7 +101,7 @@ export class RoutineScheduleReconciler implements OnApplicationBootstrap {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(ROUTINE_SCHEDULER) private readonly scheduler: RoutineScheduler,
-    @Inject(ROUTINE_WORKER_ENABLED) private readonly enabled: boolean,
+    @Inject(ROUTINE_SCHEDULES_ENABLED) private readonly enabled: boolean,
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
   ) {}
 

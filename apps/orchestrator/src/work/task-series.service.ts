@@ -195,6 +195,7 @@ export class TaskSeriesService {
       return 'skipped';
     }
     const { userId } = series;
+    const autoStartPending = series.autoStart && series.assigneeBotId !== null;
     let taskId: string;
     try {
       taskId = await this.prisma.$transaction(async (tx) => {
@@ -212,6 +213,7 @@ export class TaskSeriesService {
             projectId: series.projectId,
             goalId: series.goalId,
             seriesId: series.id,
+            autoStartPending,
             occursAt,
             occursOn: dateInZone(occursAt, series.timezone),
             rank: rankBetween(null, first?.rank ?? null),
@@ -236,14 +238,18 @@ export class TaskSeriesService {
     this.events.task(userId, taskId);
     if (series.goalId !== null) this.events.goal(userId, series.goalId);
     if (series.projectId !== null) this.events.project(userId, series.projectId);
-    this.events.emitSeriesFired?.({
-      userId,
-      seriesId,
-      taskId,
-      assigneeBotId: series.assigneeBotId,
-      occursAt,
-      autoStart: series.autoStart,
-    });
+    if (this.events.durable) {
+      if (autoStartPending) this.events.nudge('autostart', userId, taskId);
+    } else {
+      this.events.emitSeriesFired?.({
+        userId,
+        seriesId,
+        taskId,
+        assigneeBotId: series.assigneeBotId,
+        occursAt,
+        autoStart: series.autoStart,
+      });
+    }
     return 'created';
   }
 

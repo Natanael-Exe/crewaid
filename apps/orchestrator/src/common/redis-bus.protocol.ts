@@ -46,6 +46,27 @@ export const WsFrameBridgeEventSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     ...envelope,
+    kind: z.literal('task.changed'),
+    userId: CuidSchema,
+    ts: EpochMsSchema,
+    payload: z.strictObject({ taskId: CuidSchema }),
+  }),
+  z.strictObject({
+    ...envelope,
+    kind: z.literal('project.changed'),
+    userId: CuidSchema,
+    ts: EpochMsSchema,
+    payload: z.strictObject({ projectId: CuidSchema }),
+  }),
+  z.strictObject({
+    ...envelope,
+    kind: z.literal('goal.changed'),
+    userId: CuidSchema,
+    ts: EpochMsSchema,
+    payload: z.strictObject({ goalId: CuidSchema }),
+  }),
+  z.strictObject({
+    ...envelope,
     kind: z.literal('usage.notice'),
     userId: CuidSchema,
     ts: EpochMsSchema,

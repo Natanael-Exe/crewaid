@@ -1,6 +1,13 @@
-import { BullRegistrar, ProcessorDecoratorService, WorkerHost } from '@nestjs/bullmq';
+import {
+  BullRegistrar,
+  getQueueToken,
+  ProcessorDecoratorService,
+  WorkerHost,
+} from '@nestjs/bullmq';
 import type { INestApplicationContext } from '@nestjs/common';
 import { ModulesContainer } from '@nestjs/core';
+import type { Queue } from 'bullmq';
+import { ARTIFACT_REAP_JOB } from '../attachments/artifact-reap.queue.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { ProcessPolicy } from './process-policy.js';
 import { ProducerQueuesService } from './producer-queues.service.js';
@@ -30,6 +37,17 @@ export async function startConsumers(
       if (provider.isAlias || !isWorkerHost(instance)) continue;
       const worker = instance.worker;
       drain.register(worker);
+      if (worker.name === ARTIFACT_REAP_JOB) {
+        // A worker can boot before the scheduler or after Redis was flushed.
+        // Never fetch a pass before the cross-process fence is acknowledged.
+        const queue = app.get<Queue>(getQueueToken(ARTIFACT_REAP_JOB));
+        const start = queue.setGlobalConcurrency(1).then(() => {
+          if (!drain.isDraining)
+            void worker.run().catch((error: Error) => worker.emit('error', error));
+        });
+        if (policy.httpEnabled) void start.catch((error: Error) => worker.emit('error', error));
+        else ready.push(start);
+      }
       // Combined deployments still serve HTTP while Redis reconnects.
       if (!policy.httpEnabled) ready.push(worker.waitUntilReady());
     }

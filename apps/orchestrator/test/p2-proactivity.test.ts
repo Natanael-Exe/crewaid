@@ -652,6 +652,7 @@ describe('PR 2.2 (D-249): Event-Driven Proactivity Engine', () => {
             content: createdMessages[0] ?? '',
             chainId: null,
             conversation: { botId: 'b1' },
+            task:{userId:'u1',assigneeBotId:'b1'},
           })),
         },
         agentTurn: { findFirst: vi.fn(async () => null) },

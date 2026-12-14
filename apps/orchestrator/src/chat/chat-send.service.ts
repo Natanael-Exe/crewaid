@@ -678,7 +678,12 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     }
     let claimed;
     try {
-      claimed = await this.claim(userId, bot.id, threadId, ChatSendService.nextRunId(), trigger.id);
+      // A second API may see the same Work intent after the first one has
+      // already settled. The lease store joins even completed runs by id.
+      const runId = trigger.workIntentId
+        ? `work_${trigger.workIntentId}`
+        : ChatSendService.nextRunId();
+      claimed = await this.claim(userId, bot.id, threadId, runId, trigger.id);
     } catch (error) {
       // Lost race between check and claim: leave stored for the winning run to answer.
       if (error instanceof RunOwnershipError || error instanceof ConflictException) {

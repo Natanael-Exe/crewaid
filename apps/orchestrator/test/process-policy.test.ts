@@ -53,6 +53,16 @@ describe('combined process policy', () => {
     ).toBe(false);
   });
 
+  it('keeps schedules on the API after an ops handoff and honors explicit opt-outs', () => {
+    const split = { REDIS_URL, CREWAID_DISABLED_WORKER_GROUPS: 'artifacts,work' };
+    const server = resolveProcessPolicy(split);
+    expect(server.consumerGroups.has('work')).toBe(false);
+    expect(server.consumerGroups.has('artifacts')).toBe(false);
+    expect(server.routineSchedulesEnabled).toBe(true);
+    expect(resolveProcessPolicy({ ...split, ROUTINE_WORKER: 'false' }).routineSchedulesEnabled).toBe(false);
+    expect(resolveProcessPolicy({ ...worker, CREWAID_WORKER_GROUPS: 'work' }).routineSchedulesEnabled).toBe(false);
+  });
+
   it('hands off skills over Redis and retains the other consumers and schedules', () => {
     const split = { CREWAID_DISABLED_WORKER_GROUPS: 'skills' };
     expect(() => resolveProcessPolicy(split)).toThrow(/REDIS_URL/);
@@ -128,7 +138,7 @@ describe('worker process policy', () => {
     [{ REDIS_URL, CREWAID_PROCESS_ROLE: 'other' }, /CREWAID_PROCESS_ROLE/],
     [{ REDIS_URL, CREWAID_PROCESS_ROLE: 'api' }, /not yet enabled/i],
     [{ ...worker, CREWAID_WORKER_GROUPS: 'skills,interbot' }, /not yet enabled/i],
-    [{ REDIS_URL, CREWAID_DISABLED_WORKER_GROUPS: 'work' }, /not yet enabled/i],
+    [{ REDIS_URL, CREWAID_DISABLED_WORKER_GROUPS: 'routines' }, /not yet enabled/i],
     [{ REDIS_URL, ROUTINE_WORKER: 'no' }, /ROUTINE_WORKER/],
     [{ ...worker, CREWAID_WORKER_MAX_ACTIVE_RUNS: '0' }, /CREWAID_WORKER_MAX_ACTIVE_RUNS/],
     [{ ...worker, WORKER_SHUTDOWN_TIMEOUT_MS: '1.5' }, /WORKER_SHUTDOWN_TIMEOUT_MS/],

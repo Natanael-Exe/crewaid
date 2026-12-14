@@ -1,4 +1,9 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { PROCESS_POLICY } from '../common/queue-core.module.js';
+import type { ProcessPolicy } from '../common/process-policy.js';
+import { WORK_NUDGE_CHANNEL, type WorkNudgeEvent } from '../common/redis-bus.protocol.js';
+import { RedisBusService } from '../common/redis-bus.service.js';
+import { trackWorkerTask } from '../common/worker-context.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 
 export type SeriesFiredEvent = {
@@ -41,7 +46,21 @@ export class WorkEvents {
   private readonly taskAssignedListeners = new Set<(event: TaskAssignedEvent) => void>();
   private readonly taskUnblockedListeners = new Set<(event: TaskUnblockedEvent) => void>();
 
-  constructor(@Inject(TurnEventBus) private readonly bus: TurnEventBus) {}
+  constructor(
+    @Inject(TurnEventBus) private readonly bus: TurnEventBus,
+    @Optional() @Inject(PROCESS_POLICY) private readonly policy?: ProcessPolicy,
+    @Optional() @Inject(RedisBusService) private readonly redis?: RedisBusService,
+  ) {}
+
+  get durable(): boolean {
+    // Disconnecting Pub/Sub must never change which path owns a wake-up.
+    return Boolean(this.policy?.redisUrl);
+  }
+
+  nudge(kind: WorkNudgeEvent['kind'], userId: string, taskId: string): void {
+    const event: WorkNudgeEvent = { v: 1, kind, userId, taskId };
+    trackWorkerTask(taskId, this.redis?.publish(WORK_NUDGE_CHANNEL, event));
+  }
 
   onSeriesFired(listener: (event: SeriesFiredEvent) => void): () => void {
     this.seriesFiredListeners.add(listener);

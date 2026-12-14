@@ -15,6 +15,8 @@ export type StoredTrigger = {
   readonly content: string;
   readonly chainId: string | null;
   readonly hopCount: number;
+  /** Server-issued Work intent. Concurrent API replicas must join the same run. */
+  readonly workIntentId?: string;
   readonly workflowCloseout?: true;
   readonly initiativeId?: string;
   readonly proactiveDelivery?: true;

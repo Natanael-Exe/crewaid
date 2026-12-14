@@ -18,7 +18,7 @@ export const WORKER_GROUPS = [
 export type WorkerGroup = (typeof WORKER_GROUPS)[number];
 
 /** A server may only hand off groups that a standalone worker can take over. */
-export const ENABLED_EXTERNAL_GROUPS: readonly WorkerGroup[] = ['skills'];
+export const ENABLED_EXTERNAL_GROUPS: readonly WorkerGroup[] = ['skills', 'artifacts', 'work'];
 
 export interface ProcessPolicy {
   readonly role: ProcessRole;
@@ -27,6 +27,7 @@ export interface ProcessPolicy {
   readonly redisBusPrefix: string;
   readonly httpEnabled: boolean;
   readonly ownsSchedules: boolean;
+  readonly routineSchedulesEnabled: boolean;
   readonly ownsMaintenance: boolean;
   readonly consumerGroups: ReadonlySet<WorkerGroup>;
   readonly disabledGroups: ReadonlySet<WorkerGroup>;
@@ -145,6 +146,9 @@ export function resolveProcessPolicy(env: Env = process.env): ProcessPolicy {
 
   const consumerGroups =
     role === 'combined' && redisUrl !== null ? combinedConsumers(env) : selected;
+  // ROUTINE_WORKER is the legacy opt-out for both routine and series schedules.
+  // Capture it before handing a consumer off to a separate process.
+  const routineSchedulesEnabled = role === 'combined' && consumerGroups.has('routines');
   for (const group of disabledGroups) consumerGroups.delete(group);
   const httpEnabled = role !== 'worker';
   return {
@@ -154,6 +158,7 @@ export function resolveProcessPolicy(env: Env = process.env): ProcessPolicy {
     redisBusPrefix: env['CREWAID_REDIS_BUS_PREFIX']?.trim() || 'crewaid',
     httpEnabled,
     ownsSchedules: httpEnabled,
+    routineSchedulesEnabled,
     ownsMaintenance: httpEnabled,
     consumerGroups,
     disabledGroups,

@@ -18,7 +18,7 @@ import { RoutinesController } from './routines.controller.js';
 import { RoutinesService } from './routines.service.js';
 import { RoutineToolsRegistrar } from './routine-tools.registrar.js';
 import {
-  ROUTINE_WORKER_ENABLED,
+  ROUTINE_SCHEDULES_ENABLED,
   RoutineScheduleReconciler,
 } from './routine-schedule.reconciler.js';
 
@@ -40,10 +40,10 @@ import {
     RoutineRunnerService,
     RoutineScheduleReconciler,
     {
-      provide: ROUTINE_WORKER_ENABLED,
+      provide: ROUTINE_SCHEDULES_ENABLED,
       inject: [PROCESS_POLICY],
       useFactory: (policy: ProcessPolicy) =>
-        policy.ownsSchedules && policy.consumerGroups.has('routines'),
+        policy.ownsSchedules && policy.redisUrl !== null && policy.routineSchedulesEnabled,
     },
     queuePort(ROUTINE_SCHEDULER, BullRoutineScheduler, UNCONFIGURED_SCHEDULER),
   ],

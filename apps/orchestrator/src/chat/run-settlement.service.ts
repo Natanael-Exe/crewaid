@@ -417,6 +417,14 @@ export class RunSettlementService {
       const settledMessageIds = [
         ...new Set([trigger.triggerMessageId, ...folded, ...steered.map((row) => row.id)]),
       ];
+      // Folded messages have no AgentTurn of their own. Save this exact
+      // membership so Work recovery never infers it from unrelated timestamps.
+      if (folded.length > 0) {
+        await this.prisma.pendingWorkTrigger.updateMany({
+          where: { userId, assigneeBotId: botId, dispatchedAt: null, messageId: { in: folded } },
+          data: { dispatchedAt: new Date() },
+        });
+      }
       // D-259: the request's stored reply across all its runs, never its last
       // step — a run cut by its ceiling ends on step text and has no reply.
       const reply = await findRequestReply(
