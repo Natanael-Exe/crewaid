@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Prisma } from '@prisma/client';
 
 import type { PrismaService } from '../prisma/prisma.service.js';
@@ -21,7 +22,10 @@ import type { PrismaService } from '../prisma/prisma.service.js';
  * The work is re-run whole, never resumed, so it must be a pure function of
  * the database (every read inside `work`, nothing carried in from outside).
  */
-const ATTEMPTS = 4;
+// Two full compile workers can finish eight same-name drafts together.
+// Spread retries out after rollback, without holding a connection or
+// repeating a provider call. Cap the total added delay below one second.
+const ATTEMPTS = 10;
 
 export async function withVersionWriteRetry<T>(
   prisma: Pick<PrismaService, '$transaction'>,
@@ -34,6 +38,10 @@ export async function withVersionWriteRetry<T>(
     } catch (error: unknown) {
       if (!isVersionWriteConflict(error)) throw error;
       last = error;
+      if (attempt < ATTEMPTS) {
+        const windowMs = Math.min(100, 4 * 2 ** (attempt - 1));
+        await delay(1 + Math.floor(Math.random() * windowMs));
+      }
     }
   }
   throw last;

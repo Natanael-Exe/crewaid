@@ -121,6 +121,31 @@ describe.skipIf(!process.env['DATABASE_URL'])('durable skill jobs', () => {
       data: { skillId, instruction: 'Change.', createdAt: old },
     });
 
+  it('persists simultaneous same-name drafts across two full compile workers without repeating model calls', async () => {
+    const rows = await Promise.all(Array.from({ length: 8 }, () => recording()));
+    const gate = Promise.withResolvers<void>();
+    let ready = 0;
+    model.mockImplementation(async () => {
+      if (++ready === rows.length) gate.resolve();
+      await gate.promise;
+      return answer;
+    });
+    const runs = rows.map(({ id }) => compiler.run(id));
+    try {
+      await vi.waitFor(() => expect(ready).toBe(rows.length), { timeout: 5000 });
+    } finally {
+      gate.resolve();
+      await Promise.all(runs);
+    }
+    const drafts = await prisma.skill.findMany({
+      where: { botId, sourceRecordingId: { in: rows.map(({ id }) => id) } },
+      select: { sourceRecordingId: true, version: true },
+    });
+    expect(model).toHaveBeenCalledTimes(rows.length);
+    expect(drafts.map((d) => d.sourceRecordingId).sort()).toEqual(rows.map((r) => r.id).sort());
+    expect(new Set(drafts.map((d) => d.version)).size).toBe(rows.length);
+  });
+
   it.each(['compile', 'revise'])(
     'protects a live %s through redelivery and fails an expired paid attempt without polling',
     async (kind) => {
