@@ -1688,6 +1688,67 @@ export const MemoryResponseSchema = z.object({
 });
 export type MemoryResponse = z.infer<typeof MemoryResponseSchema>;
 
+/**
+ * What nightly consolidation proposes for one scope. ARCHIVE_* and
+ * FLAG_ARTIFACT retire rows, DEDUPE_MERGE folds duplicates into one successor,
+ * RESOLVE_CONFLICT keeps one of two contradicting claims, PROMOTE_CANDIDATE
+ * confirms a suggestion the user stated on separate days.
+ */
+export const MemoryChangeOpSchema = z.enum([
+  'ARCHIVE_EXPIRED',
+  'ARCHIVE_STALE',
+  'DEDUPE_MERGE',
+  'RESOLVE_CONFLICT',
+  'FLAG_ARTIFACT',
+  'PROMOTE_CANDIDATE',
+]);
+export type MemoryChangeOp = z.infer<typeof MemoryChangeOpSchema>;
+
+export const MemoryChangeStatusSchema = z.enum(['PROPOSED', 'APPLIED', 'REJECTED', 'UNDONE']);
+export type MemoryChangeStatus = z.infer<typeof MemoryChangeStatusSchema>;
+
+/** `GET /memory/changes?botId=` — reviewable consolidation proposals, newest first. */
+export const MemoryChangesQuerySchema = z.object({
+  botId: CuidSchema.optional(),
+});
+export type MemoryChangesQuery = z.infer<typeof MemoryChangesQuerySchema>;
+
+/** One proposed or recently applied change, with the claims it acts on as they were proposed. */
+export const MemoryChangeRowSchema = z.object({
+  id: CuidSchema,
+  op: MemoryChangeOpSchema,
+  status: MemoryChangeStatusSchema,
+  /** Both null for a workspace change. */
+  botId: CuidSchema.nullable(),
+  groupId: CuidSchema.nullable(),
+  targets: z
+    .array(
+      z.object({
+        id: CuidSchema,
+        text: z.string(),
+        status: MemoryStatusSchema,
+        source: MemorySourceSchema,
+      }),
+    )
+    .min(1),
+  /** The claim kept by a merge or conflict resolution. */
+  survivorId: CuidSchema.nullable(),
+  /** A merge's combined sentence, when it differs from the survivor's. */
+  proposedText: z.string().nullable(),
+  reasonCode: z.string(),
+  rationale: z.string(),
+  /** UTC days of the messages behind the claims. */
+  evidenceDates: z.array(z.iso.date()),
+  createdAt: z.iso.datetime(),
+  appliedAt: z.iso.datetime().nullable(),
+});
+export type MemoryChangeRow = z.infer<typeof MemoryChangeRowSchema>;
+
+export const MemoryChangesResponseSchema = z.object({
+  rows: z.array(MemoryChangeRowSchema),
+});
+export type MemoryChangesResponse = z.infer<typeof MemoryChangesResponseSchema>;
+
 // Health
 
 /** `GET /health` — public liveness and dependency readiness probe. */
@@ -1963,6 +2024,10 @@ export const API_ROUTES = {
     checkout: 'POST /billing/checkout',
     portal: 'POST /billing/portal',
   },
+  memoryChanges: 'GET /memory/changes',
+  memoryChangeApply: 'POST /memory/changes/:id/apply',
+  memoryChangeReject: 'POST /memory/changes/:id/reject',
+  memoryChangeUndo: 'POST /memory/changes/:id/undo',
   memoryPromote: 'POST /memory/:id/promote',
   memoryUpdate: 'PATCH /memory/:id',
   memoryRemove: 'DELETE /memory/:id',

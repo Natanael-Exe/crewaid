@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import type { MemoryKind, MemoryStatus, Prisma } from '@prisma/client';
 import { containsVaultPlaceholder } from './memory-select.js';
 import type { MemoryQuery, MemoryRow } from '@crewaid/shared';
@@ -162,11 +167,17 @@ export class MemoryService {
    * (`botId = null, groupId = null`), the bot's private memories (`botId`),
    * and — when the bot belongs to a group — group-scoped memories (`groupId`).
    */
-  private scopeClauses(userId: string, botId: string, groupId?: string | null): Prisma.MemoryWhereInput[] {
+  private scopeClauses(
+    userId: string,
+    botId: string,
+    groupId?: string | null,
+  ): Prisma.MemoryWhereInput[] {
     return [
       { botId: null, groupId: null },
       { botId, groupId: null },
-      ...(groupId !== undefined && groupId !== null && groupId !== '' ? [{ groupId, botId: null, group:{userId,bots:{some:{id:botId,userId}}} }] : []),
+      ...(groupId !== undefined && groupId !== null && groupId !== ''
+        ? [{ groupId, botId: null, group: { userId, bots: { some: { id: botId, userId } } } }]
+        : []),
     ];
   }
 
@@ -481,9 +492,21 @@ export class MemoryService {
    * transcript that established it. The user-global row is checked too: a
    * claim erased globally stays erased for a bot that re-encounters it.
    */
-  async isTombstoned(userId: string, botId: string | null, claimHash: string, groupId: string | null = null): Promise<boolean> {
+  async isTombstoned(
+    userId: string,
+    botId: string | null,
+    claimHash: string,
+    groupId: string | null = null,
+  ): Promise<boolean> {
     const found = await this.prisma.memoryTombstone.findFirst({
-      where: { userId, claimHash, OR: [{ botId: null, groupId: null }, { botId, groupId }] },
+      where: {
+        userId,
+        claimHash,
+        OR: [
+          { botId: null, groupId: null },
+          { botId, groupId },
+        ],
+      },
       select: { id: true },
     });
     return found !== null;
@@ -518,11 +541,16 @@ export class MemoryService {
     }
 
     const rows = await this.prisma.memory.findMany({
-      include: {group: {select:{name:true}}},
+      include: { group: { select: { name: true } } },
       where: {
         userId,
         AND: [scope],
-        ...(query.includeInactive ? {} : { status: { in: ['ACTIVE', 'CANDIDATE'] }, OR: [{expiresAt:null},{expiresAt:{gt:new Date()}}] }),
+        ...(query.includeInactive
+          ? {}
+          : {
+              status: { in: ['ACTIVE', 'CANDIDATE'] },
+              OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+            }),
       },
       orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
       take: 500,
@@ -661,7 +689,7 @@ export class MemoryService {
         botId,
         groupId,
         status: { in: [...statuses] },
-        AND: [{OR:[{expiresAt:null},{expiresAt:{gt:new Date()}}]}],
+        AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }],
         OR: [{ claimHash: hash }, { claimHash: null }],
       },
       select: { id: true, text: true, confirmations: true },
@@ -699,7 +727,7 @@ export class MemoryService {
         AND: [
           { OR: this.scopeClauses(userId, botId, groupId) },
           { OR: [{ claimHash: hash }, { claimHash: null }] },
-          { OR: [{ expiresAt:null }, { expiresAt:{gt:new Date()} }] },
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
         ],
       },
       select: { id: true, botId: true, groupId: true, text: true },
@@ -711,22 +739,39 @@ export class MemoryService {
   async promote(userId: string, id: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       await lockMemoryDistillation(tx, userId);
-      await this.promoteLocked(tx,userId,id);
+      await this.promoteLocked(tx, userId, id);
     });
   }
 
-  private async promoteLocked(tx: Prisma.TransactionClient, userId: string, id: string): Promise<void> {
+  private async promoteLocked(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    id: string,
+  ): Promise<void> {
     const row = await tx.memory.findFirst({
       where: { id, userId },
-      select: { status: true, confirmedAt: true, expiresAt: true, detail: true, botId: true, groupId: true },
+      select: {
+        status: true,
+        confirmedAt: true,
+        expiresAt: true,
+        detail: true,
+        botId: true,
+        groupId: true,
+      },
     });
     if (!row) throw new NotFoundException('Memory not found.');
     const now = new Date();
-    if (row.expiresAt !== null && row.expiresAt <= now) throw new ConflictException('Memory expired.');
+    if (row.expiresAt !== null && row.expiresAt <= now)
+      throw new ConflictException('Memory expired.');
     if (row.status === 'ACTIVE' && row.confirmedAt !== null) return;
     const replaces = supersedeTargetOf(row.detail);
     const result = await tx.memory.updateMany({
-      where: { id, userId, status:'CANDIDATE', OR:[{expiresAt:null},{expiresAt:{gt:now}}] },
+      where: {
+        id,
+        userId,
+        status: 'CANDIDATE',
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
       data: {
         status: 'ACTIVE',
         source: 'TOLD',
@@ -766,8 +811,13 @@ export class MemoryService {
   async confirm(userId: string, id: string): Promise<void> {
     const now = new Date();
     const result = await this.prisma.memory.updateMany({
-      where:{ id, userId, status:'ACTIVE',OR:[{expiresAt:null},{expiresAt:{gt:now}}] },
-      data:{confirmations:{increment:1},lastUsedAt:now},
+      where: {
+        id,
+        userId,
+        status: 'ACTIVE',
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      data: { confirmations: { increment: 1 }, lastUsedAt: now },
     });
     if (result.count !== 1) throw new ConflictException('Memory is no longer active.');
   }
@@ -785,7 +835,8 @@ export class MemoryService {
     messageId?: string | undefined;
   }): Promise<void> {
     const groupId = input.groupId ?? null;
-    if (groupId !== null && input.botId !== null) throw new BadRequestException('Ambiguous memory scope.');
+    if (groupId !== null && input.botId !== null)
+      throw new BadRequestException('Ambiguous memory scope.');
     // TASK_STATE REPLACES; every other kind accumulates.
     //
     // Two live "where the work stands" rows for one scope is not a richer
@@ -856,9 +907,13 @@ export class MemoryService {
         where: { userId, id },
       });
       if (!old) throw new NotFoundException('Memory not found.');
-      if ((old.status !== 'ACTIVE' && old.status !== 'CANDIDATE') || (old.expiresAt !== null && old.expiresAt <= new Date())) throw new ConflictException('Memory is no longer current.');
+      if (
+        (old.status !== 'ACTIVE' && old.status !== 'CANDIDATE') ||
+        (old.expiresAt !== null && old.expiresAt <= new Date())
+      )
+        throw new ConflictException('Memory is no longer current.');
       if (old.text === text) {
-        if (old.status === 'CANDIDATE') await this.promoteLocked(tx,userId,id);
+        if (old.status === 'CANDIDATE') await this.promoteLocked(tx, userId, id);
         return;
       }
       const replacement = await tx.memory.create({
@@ -882,7 +937,9 @@ export class MemoryService {
         data: { status: 'SUPERSEDED', supersededAt: new Date(), supersededById: replacement.id },
       });
       await tx.memoryTombstone.createMany({
-        data: [{ userId, botId: old.botId, groupId:old.groupId, claimHash: claimHashOf(old.text) }],
+        data: [
+          { userId, botId: old.botId, groupId: old.groupId, claimHash: claimHashOf(old.text) },
+        ],
         skipDuplicates: true,
       });
     });
@@ -899,7 +956,14 @@ export class MemoryService {
         data: { status: 'FORGOTTEN', supersededAt: new Date() },
       });
       await tx.memoryTombstone.createMany({
-        data: [{ userId, botId: memory.botId, groupId:memory.groupId, claimHash: claimHashOf(memory.text) }],
+        data: [
+          {
+            userId,
+            botId: memory.botId,
+            groupId: memory.groupId,
+            claimHash: claimHashOf(memory.text),
+          },
+        ],
         skipDuplicates: true,
       });
     });
@@ -928,7 +992,7 @@ export class MemoryService {
   ): Promise<number> {
     const rows = await tx.memory.findMany({
       where: { userId, message: messages, status: { in: ['ACTIVE', 'CANDIDATE'] } },
-      select: { id: true, botId: true, groupId:true, text: true },
+      select: { id: true, botId: true, groupId: true, text: true },
     });
     if (rows.length === 0) return 0;
     await tx.memory.updateMany({
@@ -936,7 +1000,12 @@ export class MemoryService {
       data: { status: 'FORGOTTEN', supersededAt: new Date() },
     });
     await tx.memoryTombstone.createMany({
-      data: rows.map((row) => ({ userId, botId: row.botId, groupId:row.groupId, claimHash: claimHashOf(row.text) })),
+      data: rows.map((row) => ({
+        userId,
+        botId: row.botId,
+        groupId: row.groupId,
+        claimHash: claimHashOf(row.text),
+      })),
       skipDuplicates: true,
     });
     return rows.length;

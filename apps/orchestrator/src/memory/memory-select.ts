@@ -114,7 +114,8 @@ export function renderEntry(
  * prompt instead of silently changing what someone wrote.
  */
 /** Vault redaction placeholders that must never be persisted or echoed as durable memory. */
-const VAULT_PLACEHOLDER_RE = /\[\[(?:EMAIL|PHONE|SECRET|OTP|CARD|SSN)_T?\d+(?::[^\]\s]{1,80})?\]\]/i;
+const VAULT_PLACEHOLDER_RE =
+  /\[\[(?:EMAIL|PHONE|SECRET|OTP|CARD|SSN)_T?\d+(?::[^\]\s]{1,80})?\]\]/i;
 
 export function containsVaultPlaceholder(text: string): boolean {
   return VAULT_PLACEHOLDER_RE.test(text);

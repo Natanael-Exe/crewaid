@@ -10,9 +10,7 @@ export const MEMORY_JOB_QUEUE = 'MEMORY_JOB_QUEUE' as const;
 export const MEMORY_ON_QUEUE = 'MEMORY_ON_QUEUE' as const;
 
 export type MemoryQueueName =
-  | typeof MEMORY_CAPTURE_JOB
-  | typeof MEMORY_DREAM_JOB
-  | typeof MEMORY_REFLECT_JOB;
+  typeof MEMORY_CAPTURE_JOB | typeof MEMORY_DREAM_JOB | typeof MEMORY_REFLECT_JOB;
 
 export function memoryQueueNameOf(kind: MemoryJobKind): MemoryQueueName {
   switch (kind) {
@@ -44,7 +42,9 @@ export class BullMemoryJobQueue implements MemoryJobQueue {
   enqueue: MemoryJobQueue['enqueue'] = async (jobId, kind, options) => {
     const queueName = memoryQueueNameOf(kind);
     const delay =
-      options?.delayMs !== undefined && options.delayMs > 0 ? Math.floor(options.delayMs) : undefined;
+      options?.delayMs !== undefined && options.delayMs > 0
+        ? Math.floor(options.delayMs)
+        : undefined;
     await this.queues.withReadyQueue(queueName, (queue) =>
       queue.add(
         queueName,

@@ -194,7 +194,8 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
       data: {
         conversationId,
         author: 'USER',
-        content: 'Remember to keep replies concise bullets, and raise daily limit to 100 emails/day.',
+        content:
+          'Remember to keep replies concise bullets, and raise daily limit to 100 emails/day.',
         createdAt: new Date('2026-12-14T10:00:00Z'),
       },
     });
@@ -362,8 +363,15 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
       data: { status: 'COMPLETED', attempts: 1, endedAt: new Date() },
     });
     enqueued.length = 0;
+    // By default finished work stays finished: a nightly or per-run key must not repeat.
     expect(await jobs.scheduleJob({ userId, kind: 'CAPTURE', dedupeKey: key, botId })).toBe(id);
     let row = await prisma.memoryJob.findUniqueOrThrow({ where: { id } });
+    expect(row.status).toBe('COMPLETED');
+    expect(enqueued).toEqual([]);
+    expect(
+      await jobs.scheduleJob({ userId, kind: 'CAPTURE', dedupeKey: key, botId, reopen: 'settled' }),
+    ).toBe(id);
+    row = await prisma.memoryJob.findUniqueOrThrow({ where: { id } });
     expect(row.status).toBe('PENDING');
     expect(row.attempts).toBe(0);
     expect(enqueued).toEqual([id]);
@@ -426,7 +434,9 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
         lease,
         deltaExtractor: extractor,
       });
-      expect(res.deferredUntil?.getTime()).toBe(recent.createdAt.getTime() + MEMORY_CAPTURE_FLUSH_MS);
+      expect(res.deferredUntil?.getTime()).toBe(
+        recent.createdAt.getTime() + MEMORY_CAPTURE_FLUSH_MS,
+      );
     } finally {
       lease.stop();
     }
@@ -458,7 +468,9 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
       again.stop();
     }
     expect(extractor).toHaveBeenCalledTimes(1);
-    const mark = await prisma.memoryDistillation.findUniqueOrThrow({ where: { botId: fresh.botId } });
+    const mark = await prisma.memoryDistillation.findUniqueOrThrow({
+      where: { botId: fresh.botId },
+    });
     expect(mark.throughSequence).toBe(recent.sequence);
   });
 

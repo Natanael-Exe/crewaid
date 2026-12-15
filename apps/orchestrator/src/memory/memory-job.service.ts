@@ -15,10 +15,7 @@ export const MEMORY_JOB_MAX_ATTEMPTS = 4;
 /** First retry delay after a failure; doubles per attempt (5, 10, 20 minutes). */
 export const MEMORY_JOB_RETRY_BASE_MS = 5 * 60 * 1_000;
 
-export type MemoryJobHandler = (
-  job: MemoryJob,
-  lease: MemoryJobLease,
-) => Promise<void>;
+export type MemoryJobHandler = (job: MemoryJob, lease: MemoryJobLease) => Promise<void>;
 
 /**
  * Durable Postgres-first producer and leased execution dispatcher for Wave C
@@ -83,6 +80,7 @@ export class MemoryJobService {
       botId,
       payload: { afterSequence: seq },
       delayMs,
+      reopen: 'settled',
     });
   }
 
@@ -94,6 +92,14 @@ export class MemoryJobService {
     readonly groupId?: string | null | undefined;
     readonly payload?: Prisma.InputJsonValue | undefined;
     readonly delayMs?: number | undefined;
+    /**
+     * Which settled rows sharing the key may run again. `failed` (the
+     * default) retries failures with backoff and leaves completed work done:
+     * a nightly or per-run job that finished must not repeat. `settled` also
+     * re-opens completed rows, for keys like the capture watermark whose
+     * completion does not always move the key on.
+     */
+    readonly reopen?: 'failed' | 'settled' | undefined;
   }): Promise<string> {
     const dueAt = new Date(Date.now() + Math.max(0, input.delayMs ?? 0));
     let jobId: string;
@@ -106,7 +112,14 @@ export class MemoryJobService {
     if (existing !== null) {
       jobId = existing.id;
       shouldEnqueue =
-        existing.status === 'PENDING' || (await this.rearm(input.userId, existing.id, dueAt, input.payload));
+        existing.status === 'PENDING' ||
+        (await this.rearm(
+          input.userId,
+          existing.id,
+          dueAt,
+          input.payload,
+          input.reopen ?? 'failed',
+        ));
     } else {
       try {
         const created = await this.prisma.memoryJob.create({
@@ -131,7 +144,14 @@ export class MemoryJobService {
         if (raced === null) throw error;
         jobId = raced.id;
         shouldEnqueue =
-          raced.status === 'PENDING' || (await this.rearm(input.userId, raced.id, dueAt, input.payload));
+          raced.status === 'PENDING' ||
+          (await this.rearm(
+            input.userId,
+            raced.id,
+            dueAt,
+            input.payload,
+            input.reopen ?? 'failed',
+          ));
       }
     }
 
@@ -151,7 +171,7 @@ export class MemoryJobService {
   }
 
   /**
-   * Re-opens a settled intent that shares this dedupe key.
+   * Re-opens a settled intent that shares this dedupe key (see `reopen`).
    *
    * The key deduplicates LIVE work, not history. A capture keyed by its
    * watermark that completed without advancing it (a short window deferred,
@@ -167,8 +187,9 @@ export class MemoryJobService {
     id: string,
     dueAt: Date,
     payload: Prisma.InputJsonValue | undefined,
+    reopen: 'failed' | 'settled',
   ): Promise<boolean> {
-    const reopen = {
+    const fields = {
       status: 'PENDING' as const,
       dueAt,
       error: null,
@@ -177,17 +198,19 @@ export class MemoryJobService {
       modelStartedAt: null,
       ...(payload === undefined ? {} : { payload }),
     };
-    const settled = await this.prisma.memoryJob.updateMany({
-      where: {
-        id,
-        userId,
-        workerId: null,
-        attemptId: null,
-        status: { in: ['COMPLETED', 'CANCELLED'] },
-      },
-      data: { ...reopen, attempts: 0 },
-    });
-    if (settled.count === 1) return true;
+    if (reopen === 'settled') {
+      const settled = await this.prisma.memoryJob.updateMany({
+        where: {
+          id,
+          userId,
+          workerId: null,
+          attemptId: null,
+          status: { in: ['COMPLETED', 'CANCELLED'] },
+        },
+        data: { ...fields, attempts: 0 },
+      });
+      if (settled.count === 1) return true;
+    }
     const now = Date.now();
     const tiers = Array.from({ length: MEMORY_JOB_MAX_ATTEMPTS }, (_, attempts) => ({
       status: 'FAILED' as const,
@@ -198,7 +221,7 @@ export class MemoryJobService {
     }));
     const failed = await this.prisma.memoryJob.updateMany({
       where: { id, userId, workerId: null, attemptId: null, OR: tiers },
-      data: reopen,
+      data: fields,
     });
     return failed.count === 1;
   }

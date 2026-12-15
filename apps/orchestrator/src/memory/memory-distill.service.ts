@@ -46,7 +46,11 @@ function utcDayOf(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
-function lessonSignatureHash(toolName: string | null, domain: string, triggerPattern: string): string {
+function lessonSignatureHash(
+  toolName: string | null,
+  domain: string,
+  triggerPattern: string,
+): string {
   const key = [
     (toolName ?? '').trim().toLowerCase(),
     domain.trim().toLowerCase(),
@@ -58,7 +62,9 @@ function lessonSignatureHash(toolName: string | null, domain: string, triggerPat
 function summarizeToolRow(vault: PrivacyVault, content: string): string | null {
   const cleaned = vault.redactText(content).replace(/\s+/g, ' ').trim();
   if (cleaned === '' || SENSITIVE_TOKEN.test(cleaned)) return null;
-  if (!/(?:error|failed|denied|invalid|timeout|refused|blocked|conflict|not found)/i.test(cleaned)) {
+  if (
+    !/(?:error|failed|denied|invalid|timeout|refused|blocked|conflict|not found)/i.test(cleaned)
+  ) {
     return null;
   }
   return cleaned.length <= TOOL_NOTE_MAX_CHARS
@@ -494,10 +500,14 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         }
       }
 
-      const resolveSourceIds = (rawIds: readonly string[]): string[] =>
-        [...new Set(rawIds.filter((id) => sourceIds.has(id)))];
+      const resolveSourceIds = (rawIds: readonly string[]): string[] => [
+        ...new Set(rawIds.filter((id) => sourceIds.has(id))),
+      ];
 
-      const attachEvidence = async (memoryId: string, msgIds: readonly string[]): Promise<number> => {
+      const attachEvidence = async (
+        memoryId: string,
+        msgIds: readonly string[],
+      ): Promise<number> => {
         let added = 0;
         for (const msgId of msgIds) {
           const meta = messageMetaById.get(msgId);
@@ -536,7 +546,11 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           const addedCount = await attachEvidence(target.id, validSources);
           if (addedCount > 0) {
             await tx.memory.updateMany({
-              where: { id: target.id, userId: input.userId, status: { in: ['ACTIVE', 'CANDIDATE'] } },
+              where: {
+                id: target.id,
+                userId: input.userId,
+                status: { in: ['ACTIVE', 'CANDIDATE'] },
+              },
               data: { confirmations: { increment: addedCount } },
             });
             touchedMemoryIds.add(target.id);
@@ -619,9 +633,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           // behind it. In the live benchmarks the same model put one stated
           // preference in different scopes on different runs; a guess that
           // only the assistant said stays private to the bot that made it.
-          const userStated = validSources.some(
-            (id) => messageMetaById.get(id)?.author === 'user',
-          );
+          const userStated = validSources.some((id) => messageMetaById.get(id)?.author === 'user');
           if (op.scope === 'workspace' && userStated) {
             scopeBotId = null;
             scopeGroupId = null;
@@ -1161,7 +1173,9 @@ export function deltaModelExtractor(
             .map((m) => `- [${m.id}] (${m.scope}, ${m.kind}, ${m.status}): ${m.text}`)
             .join('\n');
     const toolBlock =
-      toolNotes.length === 0 ? '' : `\n\nCondensed tool failures in this window:\n${toolNotes.map((n) => `- ${n}`).join('\n')}`;
+      toolNotes.length === 0
+        ? ''
+        : `\n\nCondensed tool failures in this window:\n${toolNotes.map((n) => `- ${n}`).join('\n')}`;
     const timeout = AbortSignal.timeout(MEMORY_DISTILL_DEADLINE_MS);
     const combinedSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
     const started = Date.now();
@@ -1239,7 +1253,9 @@ export function deltaModelExtractor(
         case 'CONFIRM':
           return [{ op: 'CONFIRM', memoryId: raw.memoryId, sourceIds: mappedSources }];
         case 'SUPERSEDE':
-          return [{ op: 'SUPERSEDE', memoryId: raw.memoryId, text: raw.text, sourceIds: mappedSources }];
+          return [
+            { op: 'SUPERSEDE', memoryId: raw.memoryId, text: raw.text, sourceIds: mappedSources },
+          ];
         case 'ADD_LESSON':
           return [
             {

@@ -231,6 +231,43 @@ export function readMemoryDistillMinMessages(raw: string | undefined): number {
 /** The most messages one pass will read. Bounds the prompt, not the backlog. */
 export const MEMORY_DISTILL_WINDOW = 20;
 
+/**
+ * How far a background learning job may go: `off`, `shadow` (record what it
+ * would propose, for measurement only) or `review` (also offer it to the
+ * owner to apply). Nothing here ever applies a change on its own.
+ */
+export type MemoryLearningMode = 'off' | 'shadow' | 'review';
+
+export function readMemoryLearningMode(name: string, raw: string | undefined): MemoryLearningMode {
+  if (raw === undefined || raw.trim() === '') return 'off';
+  const value = raw.trim().toLowerCase();
+  if (value === 'off' || value === 'shadow' || value === 'review') return value;
+  throw new Error(`${name} must be off, shadow or review, got ${JSON.stringify(raw)}.`);
+}
+
+/** `AGENT_MEMORY_DREAM_MODE` — nightly consolidation of each changed memory scope. */
+export function readMemoryDreamMode(raw: string | undefined): MemoryLearningMode {
+  return readMemoryLearningMode('AGENT_MEMORY_DREAM_MODE', raw);
+}
+
+/** `AGENT_MEMORY_REFLECT_MODE` — lessons proposed after a run stalls or exhausts its continuations. */
+export function readMemoryReflectMode(raw: string | undefined): MemoryLearningMode {
+  return readMemoryLearningMode('AGENT_MEMORY_REFLECT_MODE', raw);
+}
+
+/**
+ * `SKILL_AUTO_REPAIR` — queue a DRAFT repair after repeated failures of one
+ * approved skill version. Off unless `true`/`1`; a draft never runs until the
+ * owner approves it.
+ */
+export function readSkillAutoRepair(raw: string | undefined): boolean {
+  if (raw === undefined || raw.trim() === '') return false;
+  const value = raw.trim().toLowerCase();
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  throw new Error(`SKILL_AUTO_REPAIR must be true or false, got ${JSON.stringify(raw)}.`);
+}
+
 export const DEFAULT_HISTORY_CHARS = 24_000;
 
 /** `AGENT_HISTORY_CHARS` — 0 disables the size bound, leaving only the count. */

@@ -1,11 +1,7 @@
 import { Inject } from '@nestjs/common';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import type { Job } from 'bullmq';
-import {
-  MEMORY_CAPTURE_JOB,
-  MEMORY_DREAM_JOB,
-  MEMORY_REFLECT_JOB,
-} from './memory-job.queue.js';
+import { MEMORY_CAPTURE_JOB, MEMORY_DREAM_JOB, MEMORY_REFLECT_JOB } from './memory-job.queue.js';
 import { MemoryJobService } from './memory-job.service.js';
 
 export const MEMORY_CAPTURE_CONCURRENCY = 4;

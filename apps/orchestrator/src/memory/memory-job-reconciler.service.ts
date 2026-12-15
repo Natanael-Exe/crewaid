@@ -10,11 +10,14 @@ import type { MemoryJobKind } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { readMemoryDistillIntervalMs } from '../agent/agent-loop.config.js';
 import { MemoryDistillService } from './memory-distill.service.js';
+import { MemoryDreamService } from './memory-dream.service.js';
 import { MemoryJobService } from './memory-job.service.js';
 import { MEMORY_JOB_QUEUE, type MemoryJobQueue } from './memory-job.queue.js';
 
 const RECONCILE_SWEEP_MS = 60_000;
 const BACKLOG_SCAN_MS = 15 * 60_000;
+/** Hourly, so every owner's 02:00–06:00 local window is visited at least once a night. */
+const DREAM_SCAN_MS = 60 * 60_000;
 const BATCH = 50;
 const INTERRUPTED_AFTER_MODEL =
   'Memory worker stopped after starting a model call; marked FAILED to avoid unbounded duplicate charges.';
@@ -37,12 +40,14 @@ interface ExpiredCandidate {
  *    if the crash happened before dispatch).
  * 2. Re-enqueues due `PENDING` jobs whose Redis publish was deferred during an outage.
  * 3. Runs a bounded 15-minute backlog scan so missed debounced triggers never strand a bot.
+ * 4. Hourly, schedules nightly consolidation for changed scopes when it is enabled.
  */
 @Injectable()
 export class MemoryJobReconciler implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(MemoryJobReconciler.name);
   private reconcileTimer: NodeJS.Timeout | undefined;
   private backlogTimer: NodeJS.Timeout | undefined;
+  private dreamTimer: NodeJS.Timeout | undefined;
   private running: Promise<void> | undefined;
 
   constructor(
@@ -50,6 +55,7 @@ export class MemoryJobReconciler implements OnApplicationBootstrap, OnModuleDest
     @Inject(MemoryDistillService) private readonly distill: MemoryDistillService,
     @Inject(MemoryJobService) private readonly jobs: MemoryJobService,
     @Optional() @Inject(MEMORY_JOB_QUEUE) private readonly queue?: MemoryJobQueue | null,
+    @Optional() @Inject(MemoryDreamService) private readonly dreams?: MemoryDreamService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -63,13 +69,26 @@ export class MemoryJobReconciler implements OnApplicationBootstrap, OnModuleDest
     if (readMemoryDistillIntervalMs(process.env['AGENT_MEMORY_DISTILL_INTERVAL_MS']) > 0) {
       this.backlogTimer = setInterval(() => void this.scanBacklog(), BACKLOG_SCAN_MS).unref();
     }
+    if (this.dreams !== undefined && this.dreams.mode !== 'off') {
+      this.dreamTimer = setInterval(() => {
+        void this.dreams
+          ?.scheduleDue()
+          .catch((error: unknown) =>
+            this.logger.warn(
+              `Memory consolidation scheduling failed: ${error instanceof Error ? error.message : 'unknown'}`,
+            ),
+          );
+      }, DREAM_SCAN_MS).unref();
+    }
   }
 
   async onModuleDestroy(): Promise<void> {
     clearInterval(this.reconcileTimer);
     clearInterval(this.backlogTimer);
+    clearInterval(this.dreamTimer);
     this.reconcileTimer = undefined;
     this.backlogTimer = undefined;
+    this.dreamTimer = undefined;
     await this.running;
   }
 

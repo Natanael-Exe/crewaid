@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '@heroui/react';
-import { API_ROUTES, type MemoryRow } from '@crewaid/shared';
-import { confirmMemory } from '../src/renderer/api/experience';
+import { API_ROUTES, type MemoryChangeRow, type MemoryRow } from '@crewaid/shared';
+import {
+  applyMemoryChange,
+  confirmMemory,
+  rejectMemoryChange,
+  undoMemoryChange,
+} from '../src/renderer/api/experience';
 import type { ApiClient } from '../src/renderer/api/apiClient';
-import { MemorySections } from '../src/renderer/experience/MemoryView';
+import { MemoryChangeList, MemorySections } from '../src/renderer/experience/MemoryView';
 
 const NOW_MS = Date.parse('2026-12-15T12:00:00.000Z');
 const noop = () => undefined;
@@ -86,5 +91,107 @@ describe('MemorySections', () => {
     const client = { request } as unknown as ApiClient;
     await confirmMemory(client, 'mem_123');
     expect(request).toHaveBeenCalledWith(API_ROUTES.memoryPromote, { params: { id: 'mem_123' } });
+  });
+});
+
+function change(over: Partial<MemoryChangeRow>): MemoryChangeRow {
+  return {
+    id: 'cmxo6vfa7000ct63bba7kof6a',
+    op: 'DEDUPE_MERGE',
+    status: 'PROPOSED',
+    botId: 'cmxo6vfa7000ct63bba7kof6b',
+    groupId: null,
+    targets: [
+      {
+        id: 'cmxo6vfa7000ct63bba7kof6c',
+        text: 'Likes short answers.',
+        status: 'CANDIDATE',
+        source: 'DISTILLED',
+      },
+      {
+        id: 'cmxo6vfa7000ct63bba7kof6d',
+        text: 'Prefers brief replies.',
+        status: 'ACTIVE',
+        source: 'TOLD',
+      },
+    ],
+    survivorId: 'cmxo6vfa7000ct63bba7kof6d',
+    proposedText: null,
+    reasonCode: 'duplicate',
+    rationale: 'Model prose that must not be shown untranslated.',
+    evidenceDates: ['2026-12-14'],
+    createdAt: '2026-12-15T03:00:00.000Z',
+    appliedAt: null,
+    ...over,
+  };
+}
+
+describe('MemoryChangeList', () => {
+  it('renders nothing when there is nothing to review', () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider>
+        <MemoryChangeList changes={[]} busy={false} onApply={noop} onDismiss={noop} onUndo={noop} />
+      </I18nProvider>,
+    );
+    expect(html).toBe('');
+  });
+
+  it('offers Apply and Dismiss on proposals, Undo on applied changes, and never the raw rationale', () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider>
+        <MemoryChangeList
+          changes={[
+            change({}),
+            change({
+              id: 'cmxo6vfa7000ct63bba7kof6e',
+              op: 'RESOLVE_CONFLICT',
+              status: 'APPLIED',
+              reasonCode: 'contradiction',
+              appliedAt: '2026-12-15T09:00:00.000Z',
+              targets: [
+                {
+                  id: 'cmxo6vfa7000ct63bba7kof6f',
+                  text: 'Invoices on the 1st.',
+                  status: 'ACTIVE',
+                  source: 'TOLD',
+                },
+                {
+                  id: 'cmxo6vfa7000ct63bba7kof6g',
+                  text: 'Invoices on the 15th.',
+                  status: 'ACTIVE',
+                  source: 'DISTILLED',
+                },
+              ],
+              survivorId: 'cmxo6vfa7000ct63bba7kof6f',
+            }),
+          ]}
+          busy={false}
+          onApply={noop}
+          onDismiss={noop}
+          onUndo={noop}
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain('Suggested changes');
+    expect(html).toContain('These say the same thing');
+    expect(html).toContain('Becomes: Prefers brief replies.');
+    expect(html).toContain('Keeps: Invoices on the 1st.');
+    expect(html.match(/>Apply</g)).toHaveLength(1);
+    expect(html.match(/>Dismiss</g)).toHaveLength(1);
+    expect(html.match(/>Undo</g)).toHaveLength(1);
+    expect(html).not.toContain('Model prose');
+  });
+
+  it('calls the review routes with the change id', async () => {
+    const request = vi.fn(async () => undefined);
+    const client = { request } as unknown as ApiClient;
+    await applyMemoryChange(client, 'c1');
+    await rejectMemoryChange(client, 'c2');
+    await undoMemoryChange(client, 'c3');
+    expect(request.mock.calls).toEqual([
+      [API_ROUTES.memoryChangeApply, { params: { id: 'c1' } }],
+      [API_ROUTES.memoryChangeReject, { params: { id: 'c2' } }],
+      [API_ROUTES.memoryChangeUndo, { params: { id: 'c3' } }],
+    ]);
   });
 });

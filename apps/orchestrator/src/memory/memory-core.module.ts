@@ -6,6 +6,7 @@ import { ModelResolutionModule } from '../models/model-resolution.module.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { AiTelemetryModule } from '../telemetry/ai-telemetry.module.js';
 import { MemoryDistillService } from './memory-distill.service.js';
+import { MemoryDreamService } from './memory-dream.service.js';
 import { MemoryJobReconciler } from './memory-job-reconciler.service.js';
 import {
   MemoryCaptureProcessor,
@@ -33,9 +34,16 @@ import { MemoryService } from './memory.service.js';
     MemoryService,
     MemoryDistillService,
     MemoryJobService,
+    MemoryDreamService,
     queuePort(MEMORY_JOB_QUEUE, BullMemoryJobQueue, null),
   ],
-  exports: [MemoryService, MemoryDistillService, MemoryJobService, MEMORY_JOB_QUEUE],
+  exports: [
+    MemoryService,
+    MemoryDistillService,
+    MemoryJobService,
+    MemoryDreamService,
+    MEMORY_JOB_QUEUE,
+  ],
 })
 export class MemoryJobServicesModule {}
 
@@ -60,9 +68,7 @@ export class MemoryCoreModule {
       ],
       providers: [
         { provide: MEMORY_ON_QUEUE, useValue: policy.redisUrl !== null },
-        ...(consume
-          ? [MemoryCaptureProcessor, MemoryDreamProcessor, MemoryReflectProcessor]
-          : []),
+        ...(consume ? [MemoryCaptureProcessor, MemoryDreamProcessor, MemoryReflectProcessor] : []),
         ...(policy.ownsMaintenance && policy.redisUrl !== null ? [MemoryJobReconciler] : []),
       ],
       exports: [MemoryJobServicesModule],

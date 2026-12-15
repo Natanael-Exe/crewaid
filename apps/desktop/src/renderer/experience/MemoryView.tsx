@@ -1,10 +1,19 @@
 import { Alert, Button, Input, Spinner } from '@heroui/react';
 import { IconLock, IconUsersGroup } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { MemoryRow } from '@crewaid/shared';
+import type { MemoryChangeRow, MemoryRow } from '@crewaid/shared';
 import { useApiClient } from '../api';
 import { isApiRequestError } from '../api/apiError';
-import { confirmMemory, editMemory, forgetMemory, listMemories } from '../api/experience';
+import {
+  applyMemoryChange,
+  confirmMemory,
+  editMemory,
+  forgetMemory,
+  listMemories,
+  listMemoryChanges,
+  rejectMemoryChange,
+  undoMemoryChange,
+} from '../api/experience';
 import { EmptyState } from '../components/ui';
 import { currentLocale, useT, t } from '../i18n/i18n';
 
@@ -105,16 +114,28 @@ export function MemorySections({
                     <Button
                       size="sm"
                       variant="secondary"
-                      isDisabled={busy || (row.expiresAt !== null && Date.parse(row.expiresAt) <= now)}
+                      isDisabled={
+                        busy || (row.expiresAt !== null && Date.parse(row.expiresAt) <= now)
+                      }
                       onPress={() => onConfirm(row.id)}
                     >
                       {t('experience.memoryView.confirm')}
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => onEditStart(row)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    isDisabled={busy}
+                    onPress={() => onEditStart(row)}
+                  >
                     {t('experience.memoryView.edit')}
                   </Button>
-                  <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => onForget(row.id)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    isDisabled={busy}
+                    onPress={() => onForget(row.id)}
+                  >
                     {t('experience.memoryView.forget')}
                   </Button>
                 </div>
@@ -156,6 +177,136 @@ export function MemorySections({
   );
 }
 
+type ReasonKey =
+  | 'experience.memoryView.reasonExpired'
+  | 'experience.memoryView.reasonPlaceholder'
+  | 'experience.memoryView.reasonUncorroborated'
+  | 'experience.memoryView.reasonCorroborated'
+  | 'experience.memoryView.reasonDuplicate'
+  | 'experience.memoryView.reasonContradiction';
+
+const REASON_KEYS: Readonly<Record<string, ReasonKey>> = {
+  expired: 'experience.memoryView.reasonExpired',
+  placeholder: 'experience.memoryView.reasonPlaceholder',
+  uncorroborated: 'experience.memoryView.reasonUncorroborated',
+  corroborated: 'experience.memoryView.reasonCorroborated',
+  duplicate: 'experience.memoryView.reasonDuplicate',
+  contradiction: 'experience.memoryView.reasonContradiction',
+};
+
+/** Whether applying `change` retires this claim: everything but a confirmation or the kept side. */
+function retires(change: MemoryChangeRow, targetId: string): boolean {
+  if (change.op === 'PROMOTE_CANDIDATE') return false;
+  if (change.op === 'RESOLVE_CONFLICT') return targetId !== change.survivorId;
+  return true;
+}
+
+export interface MemoryChangeListProps {
+  readonly changes: readonly MemoryChangeRow[];
+  readonly busy: boolean;
+  readonly onApply: (id: string) => void;
+  readonly onDismiss: (id: string) => void;
+  readonly onUndo: (id: string) => void;
+}
+
+/**
+ * Overnight consolidation proposals for this bot's audiences. The server's
+ * free-text rationale is not shown: it is English model output, and the
+ * reason code says the same thing in the person's language.
+ */
+export function MemoryChangeList({
+  changes,
+  busy,
+  onApply,
+  onDismiss,
+  onUndo,
+}: MemoryChangeListProps) {
+  const t = useT();
+  if (changes.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-1">
+      <h3 className="text-callout font-semibold">{t('experience.memoryView.suggestedChanges')}</h3>
+      <p className="text-caption text-muted">{t('experience.memoryView.suggestedChangesHint')}</p>
+      <ul className="flex flex-col">
+        {changes.map((change) => {
+          const survivor = change.targets.find((target) => target.id === change.survivorId);
+          const reasonKey = REASON_KEYS[change.reasonCode];
+          return (
+            <li key={change.id} className="border-b border-separator py-3">
+              <div className="flex flex-wrap items-start gap-3">
+                <div className="flex min-w-32 flex-1 flex-col gap-1 break-words">
+                  {reasonKey === undefined ? null : (
+                    <span className="text-caption text-muted">{t(reasonKey)}</span>
+                  )}
+                  {change.targets.map((target) => (
+                    <p
+                      key={target.id}
+                      className={
+                        retires(change, target.id)
+                          ? 'text-callout leading-5 text-muted line-through'
+                          : 'text-callout leading-5'
+                      }
+                    >
+                      {target.text}
+                    </p>
+                  ))}
+                  {change.op === 'DEDUPE_MERGE' ? (
+                    <p className="text-callout leading-5">
+                      {t('experience.memoryView.becomes', {
+                        text: change.proposedText ?? survivor?.text ?? '',
+                      })}
+                    </p>
+                  ) : change.op === 'RESOLVE_CONFLICT' && survivor !== undefined ? (
+                    <p className="text-callout leading-5">
+                      {t('experience.memoryView.keeps', { text: survivor.text })}
+                    </p>
+                  ) : null}
+                  {change.status === 'APPLIED' ? (
+                    <span className="text-caption text-muted">
+                      {t('experience.memoryView.applied')}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                  {change.status === 'PROPOSED' ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        isDisabled={busy}
+                        onPress={() => onApply(change.id)}
+                      >
+                        {t('experience.memoryView.apply')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        isDisabled={busy}
+                        onPress={() => onDismiss(change.id)}
+                      >
+                        {t('experience.memoryView.dismiss')}
+                      </Button>
+                    </>
+                  ) : change.status === 'APPLIED' ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      isDisabled={busy}
+                      onPress={() => onUndo(change.id)}
+                    >
+                      {t('experience.memoryView.undo')}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 /**
  * What a bot remembers about the person, opened from its settings.
  * Shared rows are what every bot is shown; private ones are this bot's alone.
@@ -170,6 +321,7 @@ function BotMemories({ botId, botName }: { botId: string; botName: string }) {
   const t = useT();
   const client = useApiClient();
   const [rows, setRows] = useState<MemoryRow[] | null>(null);
+  const [changes, setChanges] = useState<MemoryChangeRow[]>([]);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [text, setText] = useState('');
@@ -180,6 +332,9 @@ function BotMemories({ botId, botName }: { botId: string; botName: string }) {
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
     setError('');
+    // Suggestions are optional: a server without consolidation, or one that
+    // fails to list them, must not hide what the bot already knows.
+    const suggested = listMemoryChanges(client, botId).catch(() => null);
     try {
       const response = await listMemories(client, botId);
       if (version === loadVersion.current) setRows(response.rows);
@@ -187,6 +342,8 @@ function BotMemories({ botId, botName }: { botId: string; botName: string }) {
       if (version !== loadVersion.current) return;
       setError(t('experience.memoryView.couldNotLoad'));
     }
+    const proposals = await suggested;
+    if (version === loadVersion.current) setChanges(proposals?.rows ?? []);
   }, [client, botId, t]);
   useEffect(() => {
     void load();
@@ -239,23 +396,32 @@ function BotMemories({ botId, botName }: { botId: string; botName: string }) {
           </div>
         )
       ) : (
-        <MemorySections
-          botId={botId}
-          botName={botName}
-          rows={rows}
-          editing={editing}
-          text={text}
-          busy={busy}
-          onEditStart={(row) => {
-            setEditing(row.id);
-            setText(row.text);
-          }}
-          onEditCancel={() => setEditing(null)}
-          onTextChange={setText}
-          onEditSave={(id, value) => void change(() => editMemory(client, id, value))}
-          onConfirm={(id) => void change(() => confirmMemory(client, id))}
-          onForget={(id) => void change(() => forgetMemory(client, id))}
-        />
+        <>
+          <MemoryChangeList
+            changes={changes}
+            busy={busy}
+            onApply={(id) => void change(() => applyMemoryChange(client, id))}
+            onDismiss={(id) => void change(() => rejectMemoryChange(client, id))}
+            onUndo={(id) => void change(() => undoMemoryChange(client, id))}
+          />
+          <MemorySections
+            botId={botId}
+            botName={botName}
+            rows={rows}
+            editing={editing}
+            text={text}
+            busy={busy}
+            onEditStart={(row) => {
+              setEditing(row.id);
+              setText(row.text);
+            }}
+            onEditCancel={() => setEditing(null)}
+            onTextChange={setText}
+            onEditSave={(id, value) => void change(() => editMemory(client, id, value))}
+            onConfirm={(id) => void change(() => confirmMemory(client, id))}
+            onForget={(id) => void change(() => forgetMemory(client, id))}
+          />
+        </>
       )}
       {error ? (
         <Alert status="danger" role="alert">
