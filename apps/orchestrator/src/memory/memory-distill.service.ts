@@ -46,7 +46,7 @@ function utcDayOf(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
-function lessonSignatureHash(
+export function lessonSignatureHash(
   toolName: string | null,
   domain: string,
   triggerPattern: string,

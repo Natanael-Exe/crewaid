@@ -28,6 +28,7 @@ import type { RunLease } from '../agent/persistence/run-lease.js';
 import type { ProcessPolicy } from '../common/process-policy.js';
 import { PROCESS_POLICY } from '../common/queue-core.module.js';
 import { MemoryJobService } from '../memory/memory-job.service.js';
+import { MemoryReflectService, type ReflectCause } from '../memory/memory-reflect.service.js';
 import { triggerEnabled } from '../work/work-trigger.js';
 import type { ProducedTrigger, StoredTriggerStarter } from './chat-run.types.js';
 
@@ -61,7 +62,18 @@ export class RunSettlementService {
     @Optional() @Inject(SpokenReplyService) private readonly spokenReplies?: SpokenReplyService,
     @Optional() @Inject(PROCESS_POLICY) private readonly policy?: ProcessPolicy,
     @Optional() @Inject(MemoryJobService) private readonly memoryJobs?: MemoryJobService,
+    @Optional() @Inject(MemoryReflectService) private readonly reflection?: MemoryReflectService,
   ) {}
+
+  /**
+   * Queues a reflection on a run that stopped without finishing. Detached and
+   * best effort: learning from a failure must never delay or break settling it.
+   */
+  private reflectLater(lease: RunLease, cause: ReflectCause): void {
+    void this.reflection
+      ?.scheduleForRun({ userId: lease.userId, botId: lease.botId, runId: lease.runId, cause })
+      .catch(() => undefined);
+  }
 
   /**
    * True whenever durable `PendingWorkTrigger` intents govern Work wake-ups
@@ -91,6 +103,8 @@ export class RunSettlementService {
     try {
       const effectivePriorityTriggerId = await this.priorityTriggerForRun(lease);
       if (outcome.status === 'completed') {
+        if (outcome.stall !== undefined)
+          this.reflectLater(lease, { kind: 'stall', ...outcome.stall });
         // Voice synthesis is started detached, so a waiting trigger starts
         // without waiting on TTS.
         const triggerSpoken = (settledMessageIds: readonly string[]) => {
@@ -644,6 +658,7 @@ export class RunSettlementService {
     if ((await this.supersededSince(lease)) || signal?.aborted) return false;
     if (this.maxContinuations !== null && used >= this.maxContinuations) {
       logger.info('turn.continuation.exhausted', { limit: stop.kind, continuations: used });
+      this.reflectLater(lease, { kind: 'exhausted', limit: stop.kind, continuations: used });
       await this.announceLimit(bot.id, stop, { kind: 'exhausted', continuations: used }, logger);
       return this.summarizeStoppedWork(lease, bot, trigger, logger, runStored, signal);
     }

@@ -22,6 +22,7 @@ import {
   MEMORY_REFLECT_JOB,
 } from './memory-job.queue.js';
 import { MemoryJobService } from './memory-job.service.js';
+import { MemoryReflectService } from './memory-reflect.service.js';
 import { MemoryService } from './memory.service.js';
 
 /**
@@ -35,6 +36,7 @@ import { MemoryService } from './memory.service.js';
     MemoryDistillService,
     MemoryJobService,
     MemoryDreamService,
+    MemoryReflectService,
     queuePort(MEMORY_JOB_QUEUE, BullMemoryJobQueue, null),
   ],
   exports: [
@@ -42,6 +44,7 @@ import { MemoryService } from './memory.service.js';
     MemoryDistillService,
     MemoryJobService,
     MemoryDreamService,
+    MemoryReflectService,
     MEMORY_JOB_QUEUE,
   ],
 })

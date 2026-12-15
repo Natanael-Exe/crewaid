@@ -103,11 +103,15 @@ describe('the environment schema checks with the readers', () => {
         environmentProblems({
           ...minimal,
           AGENT_MEMORY_DREAM_MODE: mode,
-          AGENT_MEMORY_REFLECT_MODE: mode,
+          AGENT_MEMORY_REFLECT_MODE: mode === 'REVIEW' ? 'shadow' : mode,
           SKILL_AUTO_REPAIR: mode === '' ? '' : 'true',
         }),
       ).toEqual([]);
     }
+    // Reflected lessons are never offered for review, so the mode does not exist.
+    expect(
+      environmentProblems({ ...minimal, AGENT_MEMORY_REFLECT_MODE: 'review' }).join('\n'),
+    ).toContain('AGENT_MEMORY_REFLECT_MODE');
   });
 
   it('keeps legacy opt-outs independent from split storage and keyring requirements', () => {

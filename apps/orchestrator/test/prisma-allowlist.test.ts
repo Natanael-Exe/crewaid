@@ -8703,6 +8703,36 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     policy: 'scoped',
     ownershipToken: 'userId',
   })),
+  ...[
+    { scope: 'MemoryReflectService.scheduleForRun', model: 'memoryJob', operation: 'count' },
+    { scope: 'MemoryReflectService.processReflectJob', model: 'agentTurn', operation: 'findFirst' },
+    {
+      scope: 'MemoryReflectService.processReflectJob',
+      model: '$client',
+      operation: '$transaction',
+    },
+    {
+      scope: 'MemoryReflectService.processReflectJob',
+      receiver: 'tx',
+      model: 'memoryLesson',
+      operation: 'updateMany',
+    },
+    {
+      scope: 'MemoryReflectService.processReflectJob',
+      receiver: 'tx',
+      model: 'memoryLesson',
+      operation: 'upsert',
+    },
+    { scope: 'MemoryReflectService.evidenceFor', model: 'message', operation: 'findMany' },
+    { scope: 'MemoryReflectService.evidenceFor', model: 'message', operation: 'findFirst' },
+    { scope: 'MemoryReflectService.evidenceFor', model: 'memoryLesson', operation: 'findMany' },
+  ].map((entry): ScopedAllowlistEntry => ({
+    file: 'apps/orchestrator/src/memory/memory-reflect.service.ts',
+    receiver: 'prisma',
+    ...entry,
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  })),
 ];
 
 const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
@@ -11855,6 +11885,15 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
       operation: '$transaction',
       reason:
         'Completes the claimed DREAM MemoryJob lease when its scope is gone or already consolidated; fenced by job id, worker, attempt and lease epoch.',
+    },
+    {
+      file: 'apps/orchestrator/src/memory/memory-reflect.service.ts',
+      scope: 'MemoryReflectService.finish',
+      receiver: 'prisma',
+      model: '$client',
+      operation: '$transaction',
+      reason:
+        'Completes the claimed REFLECT MemoryJob lease when its run is gone or there is nothing to learn from; fenced by job id, worker, attempt and lease epoch.',
     },
     {
       file: 'apps/orchestrator/src/memory/memory-dream.service.ts',

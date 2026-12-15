@@ -238,21 +238,32 @@ export const MEMORY_DISTILL_WINDOW = 20;
  */
 export type MemoryLearningMode = 'off' | 'shadow' | 'review';
 
-export function readMemoryLearningMode(name: string, raw: string | undefined): MemoryLearningMode {
+export function readMemoryLearningMode<M extends MemoryLearningMode>(
+  name: string,
+  raw: string | undefined,
+  allowed: readonly M[],
+): M | 'off' {
   if (raw === undefined || raw.trim() === '') return 'off';
   const value = raw.trim().toLowerCase();
-  if (value === 'off' || value === 'shadow' || value === 'review') return value;
-  throw new Error(`${name} must be off, shadow or review, got ${JSON.stringify(raw)}.`);
+  if (value === 'off') return 'off';
+  const match = allowed.find((mode) => mode === value);
+  if (match !== undefined) return match;
+  throw new Error(`${name} must be off or ${allowed.join(' or ')}, got ${JSON.stringify(raw)}.`);
 }
 
 /** `AGENT_MEMORY_DREAM_MODE` — nightly consolidation of each changed memory scope. */
 export function readMemoryDreamMode(raw: string | undefined): MemoryLearningMode {
-  return readMemoryLearningMode('AGENT_MEMORY_DREAM_MODE', raw);
+  return readMemoryLearningMode('AGENT_MEMORY_DREAM_MODE', raw, ['shadow', 'review']);
 }
 
-/** `AGENT_MEMORY_REFLECT_MODE` — lessons proposed after a run stalls or exhausts its continuations. */
-export function readMemoryReflectMode(raw: string | undefined): MemoryLearningMode {
-  return readMemoryLearningMode('AGENT_MEMORY_REFLECT_MODE', raw);
+/**
+ * `AGENT_MEMORY_REFLECT_MODE` — a lesson proposed after a run stalls or
+ * exhausts its continuations. Only `shadow` exists so far: lessons are
+ * recorded and counted as failures recur, and nothing reads them into a
+ * prompt until their quality has been measured.
+ */
+export function readMemoryReflectMode(raw: string | undefined): 'off' | 'shadow' {
+  return readMemoryLearningMode('AGENT_MEMORY_REFLECT_MODE', raw, ['shadow']);
 }
 
 /**
