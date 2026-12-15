@@ -85,14 +85,7 @@ export async function projectToolHistory(
       }
     }),
   );
-  return stubOlderScreenshots(
-    projected,
-    new Set(
-      [...calls]
-        .filter(([, call]) => call.name === 'capture_screen' || call.name === 'screenshot')
-        .map(([id]) => id),
-    ),
-  );
+  return projected;
 }
 
 /**
@@ -141,13 +134,16 @@ export function toolImagePlacement(
 const NO_VISION_NOTE =
   '[the screenshot is not shown: this model does not accept images — read the screen another way, or ask the user]';
 const FOLLOW_UP_NOTE = '[screenshot attached in the next message]';
-const FOLLOW_UP_LEAD = 'The screenshot from the tool result above:';
+// Keep provenance off the wire. A matching caption on an upload cannot mark it as a screenshot.
+const syntheticScreenshots = new WeakSet<ContentPart>();
+export const FOLLOW_UP_LEAD = 'The screenshot from the tool result above:';
 
 export function placeToolImages(
   messages: readonly ModelMessage[],
   placement: ToolImagePlacement,
 ): ModelMessage[] {
   if (placement === 'tool-result') return [...messages];
+  const screenshotCalls = screenshotCallIds(messages);
   const out: ModelMessage[] = [];
   // Chat Completions requires every result of one assistant turn to follow it
   // directly, so the images wait until the run of tool messages ends.
@@ -166,7 +162,13 @@ export function placeToolImages(
       continue;
     }
     const images = message.content.filter((part) => part.type === 'image');
-    if (placement === 'follow-up') pending.push(...images);
+    if (placement === 'follow-up') {
+      for (const image of images) {
+        const copy = { ...image };
+        if (screenshotCalls.has(message.toolCallId ?? '')) syntheticScreenshots.add(copy);
+        pending.push(copy);
+      }
+    }
     const note = placement === 'follow-up' ? FOLLOW_UP_NOTE : NO_VISION_NOTE;
     out.push({
       ...message,
@@ -181,35 +183,51 @@ export function placeToolImages(
   return out;
 }
 
+export function screenshotCallIds(messages: readonly ModelMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) {
+      if (call.function.name === 'capture_screen' || call.function.name === 'screenshot')
+        ids.add(call.id);
+    }
+  }
+  return ids;
+}
+
+function isScreenshot(
+  message: ModelMessage,
+  part: ContentPart,
+  calls?: ReadonlySet<string>,
+): boolean {
+  if (part.type !== 'image') return false;
+  if (message.role === 'user') return syntheticScreenshots.has(part);
+  return message.role === 'tool' && (calls === undefined || calls.has(message.toolCallId ?? ''));
+}
+
+export function countRetainedScreenshots(
+  messages: readonly ModelMessage[],
+  calls?: ReadonlySet<string>,
+): number {
+  let count = 0;
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const part of message.content) if (isScreenshot(message, part, calls)) count++;
+  }
+  return count;
+}
+
 export function stubOlderScreenshots(
   messages: readonly ModelMessage[],
   screenshotCalls?: ReadonlySet<string>,
 ): ModelMessage[] {
-  const isScreenshot = (message: ModelMessage) =>
-    screenshotCalls === undefined ||
-    (message.toolCallId !== undefined && screenshotCalls.has(message.toolCallId));
-  let newestImage = -1;
-  for (let index = 0; index < messages.length; index++) {
-    const message = messages[index];
-    if (message === undefined || message.role !== 'tool' || !isScreenshot(message)) continue;
-    if (Array.isArray(message.content) && message.content.some((part) => part.type === 'image'))
-      newestImage = index;
-  }
-  if (newestImage < 0) return [...messages];
-  return messages.map((message, index) => {
-    if (
-      index === newestImage ||
-      message.role !== 'tool' ||
-      !isScreenshot(message) ||
-      !Array.isArray(message.content)
-    )
-      return message;
-    if (!message.content.some((part) => part.type === 'image')) return message;
-    return {
-      ...message,
-      content: message.content.map((part): ContentPart =>
-        part.type === 'image' ? { type: 'text', content: SCREENSHOT_STUB } : part,
-      ),
-    };
+  let remaining = countRetainedScreenshots(messages, screenshotCalls);
+  return messages.map((message) => {
+    if (remaining <= 1 || !Array.isArray(message.content)) return message;
+    const content = message.content.map((part): ContentPart =>
+      isScreenshot(message, part, screenshotCalls) && --remaining > 0
+        ? { type: 'text', content: SCREENSHOT_STUB }
+        : part,
+    );
+    return { ...message, content };
   });
 }

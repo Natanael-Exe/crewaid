@@ -9,6 +9,18 @@ export class ContextBudgetError extends ModelSetupError {
   }
 }
 
+export function estimateFixedOverhead(
+  systemPrompts: readonly unknown[],
+  tools: readonly { name: string; description?: string | undefined; inputSchema?: unknown }[],
+): number {
+  // The server's recursive output validators and executors never go to the provider.
+  const schemas = tools.map(({ name, description, inputSchema }) => ({
+    name,
+    description,
+    inputSchema,
+  }));
+  return Math.ceil(JSON.stringify([systemPrompts, schemas]).length / 4);
+}
 
 /** The share of a model's context window that triggers compaction. */
 const COMPACTION_TRIGGER_SHARE = 0.45;
@@ -18,7 +30,7 @@ const COMPACTION_TRIGGER_SHARE = 0.45;
  * cache lives on: the history grows from the target back to the trigger with
  * every byte before the newest message unchanged.
  */
-const COMPACTION_TARGET_SHARE = 0.58;
+const COMPACTION_TARGET_PERCENT = 58;
 
 /**
  * When a run's history compacts, and how far down it goes.
@@ -30,9 +42,18 @@ const COMPACTION_TARGET_SHARE = 0.58;
 export function compactionBudget(
   contextWindow: number,
   trimTokens: number,
+  fixedOverheadTokens = 0,
 ): { readonly maxTokens: number; readonly targetTokens: number } {
   if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0)
     throw new ContextBudgetError(contextWindow);
-  const maxTokens = Math.min(trimTokens, Math.floor(contextWindow * COMPACTION_TRIGGER_SHARE));
-  return { maxTokens, targetTokens: Math.floor(maxTokens * COMPACTION_TARGET_SHARE) };
+  // Reserve at least a quarter of the window for output and estimation error.
+  const available = Math.floor(contextWindow * 0.75) - Math.max(0, Math.ceil(fixedOverheadTokens));
+  const maxTokens = Math.min(
+    trimTokens,
+    Math.floor(contextWindow * COMPACTION_TRIGGER_SHARE),
+    available,
+  );
+  if (!Number.isSafeInteger(maxTokens) || maxTokens < 2)
+    throw new ContextBudgetError(contextWindow);
+  return { maxTokens, targetTokens: Math.floor((maxTokens * COMPACTION_TARGET_PERCENT) / 100) };
 }

@@ -284,7 +284,7 @@ describe('P0 Commit 6: output capping completeness and stall-guard failure detec
     it('the closing run refuses tools from its first call', async () => {
       const state = { stall: undefined } as unknown as RunExecutionState;
       const closing = buildStallCloseMiddleware(state, true);
-      expect(closing.onConfig?.({} as never, {} as never)).toEqual({ tools: [] });
+      expect(closing.onConfig?.({} as never, {} as never)).toEqual({ toolChoice: 'none' });
       expect(await closing.onBeforeToolCall?.({} as never, {} as never)).toEqual(
         expect.objectContaining({ type: 'skip' }),
       );

@@ -11,6 +11,7 @@ import {
 import type { ExecutionRequest } from './execution-backend.port.js';
 import type { PrivacyVault } from './privacy-vault.js';
 import { EPHEMERAL_CACHE, sendsCacheBreakpoints } from './prompt-cache.js';
+import { SESSION_STATE_ID } from './context-compaction.js';
 import { dedupeToolHistory } from './tool-history-dedupe.js';
 
 /**
@@ -28,19 +29,16 @@ export function executionSystemPrompts(
   upstreamModelId = '',
 ): SystemPrompt[] {
   const redact = (value: string): string => (vault === undefined ? value : vault.redactText(value));
-  // after the persona and after memory, so a continuation changes
-  // nothing above the cached prefix — a run that carries work on must not
-  // cost the whole prompt its cache hit.
-  const carryOn: SystemPrompt[] =
-    request.continuation === undefined ? [] : [{ content: redact(request.continuation) }];
   if (!sendsCacheBreakpoints({ kind, upstreamModelId })) {
-    return [redact(agentInstructions(request.instructions)), ...carryOn];
+    return [redact(agentInstructions(request.instructions))];
   }
-  const { prefix, memory } = agentInstructionBlocks(request.instructions);
+  const { sharedPrefix, botPrefix, memory } = agentInstructionBlocks(request.instructions);
   return [
-    { content: redact(prefix), metadata: { cache_control: EPHEMERAL_CACHE } },
+    ...[sharedPrefix, botPrefix].map((content) => ({
+      content: redact(content),
+      metadata: { cache_control: EPHEMERAL_CACHE },
+    })),
     ...(memory === null ? [] : [redact(memory)]),
-    ...carryOn,
   ];
 }
 
@@ -212,6 +210,8 @@ export function providerContext(
         message.role === 'user' && typeof message.content === 'string'
           ? {
               ...message,
+              // Only a server-generated checkpoint can carry the reserved summary id.
+              ...(message.id === SESSION_STATE_ID ? { id: 'user:' + message.id } : {}),
               content: userContent(
                 message.content,
                 attachments.get(message.id ?? '') ?? [],

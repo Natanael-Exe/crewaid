@@ -87,7 +87,10 @@ export class ScriptedAdapter extends BaseTextAdapter<
     const threadId = options.threadId ?? randomUUID();
     const signal = options.abortController?.signal;
     const last = options.messages[options.messages.length - 1];
-    const said = textOf(last);
+    // The continuation notice follows the original request on the first call.
+    const said = textOf(last).startsWith('Your previous turn was cut short.')
+      ? textOf(options.messages.at(-2))
+      : textOf(last);
     const messageId = `asst-${randomUUID()}`;
     const now = (): number => Date.now();
 

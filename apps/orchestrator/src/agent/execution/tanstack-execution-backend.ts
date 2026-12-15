@@ -26,7 +26,7 @@ import {
   providerLogDetail,
 } from '../../models/normalize-error.js';
 import type { AiTelemetryCostResolver, AiTelemetrySink } from '../../telemetry/ai-telemetry.js';
-import { compactionBudget } from '../../models/context-budget.js';
+import { compactionBudget, estimateFixedOverhead } from '../../models/context-budget.js';
 import { createTurnLimitAccount } from '../turn-limits.js';
 import {
   readContextTrimTokens,
@@ -191,10 +191,6 @@ export class TanStackExecutionBackend implements ExecutionBackend {
     const resolved = await this.deps.resolveModel(request.model);
     state.attachResolvedModel(persistence, resolved);
 
-    const budget = compactionBudget(
-      resolved.contextWindow,
-      readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
-    );
     const resolveUtility = this.deps.resolveUtility;
     const maxStepsLimit = readMaxSteps(
       request.maxSteps === undefined ? process.env['AGENT_MAX_STEPS'] : String(request.maxSteps),
@@ -313,7 +309,19 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           outcome: { type: 'success' },
         };
       } else {
+        let continuation = request.continuation;
         const runTools = resolved.capabilities.tools ? tanstackTools(request.tools) : [];
+        const systemPrompts = executionSystemPrompts(
+          request,
+          resolved.kind,
+          vault,
+          resolved.upstreamModelId,
+        );
+        const budget = compactionBudget(
+          resolved.contextWindow,
+          readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
+          estimateFixedOverhead(systemPrompts, runTools),
+        );
         const streamRehydrators = createStreamRehydratorRegistry(vault);
         for await (const chunk of chat({
           adapter: withModelCallRetry(resolved.adapter, {
@@ -343,12 +351,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           threadId: request.threadId,
           runId: request.runId,
           messages: [],
-          systemPrompts: executionSystemPrompts(
-            request,
-            resolved.kind,
-            vault,
-            resolved.upstreamModelId,
-          ),
+          systemPrompts,
           tools: runTools,
           ...reasoningChatOptions(resolved, 'standard', request.reasoningEffort),
           interrupts: [toolApproval],
@@ -362,6 +365,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             // Must precede policy so closing-call tools are refused before approval or transform.
             buildStallCloseMiddleware(state, request.closing === true),
             tanstackPolicy({
+              refusingTools: () => request.closing === true || state.stall !== undefined,
               botId: request.botId,
               tools: request.tools,
               policy: request.policy,
@@ -408,8 +412,11 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             promptCacheTail({
               target: { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId },
               readTail: () => {
+                const carry = continuation;
+                continuation = undefined;
                 const plan = request.readPlan?.();
                 return [
+                  ...(carry === undefined ? [] : [carry]),
                   ...(request.turnContext === undefined ? [] : [request.turnContext]),
                   ...(plan !== undefined && plan.length > 0 ? [formatPlanForTail(plan)] : []),
                   ...state.drainNotices(),

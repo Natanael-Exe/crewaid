@@ -180,7 +180,7 @@ export function buildStallCloseMiddleware(
   const refusing = () => closing || state.stall !== undefined;
   return {
     name: 'crewaid-stall-close',
-    onConfig: () => (refusing() ? { tools: [] } : undefined),
+    onConfig: () => (refusing() ? { toolChoice: 'none' } : undefined),
     onBeforeToolCall: () =>
       refusing() ? { type: 'skip', result: 'STALL_STOPPED: no action was dispatched.' } : undefined,
   };

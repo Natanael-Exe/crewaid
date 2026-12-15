@@ -154,11 +154,7 @@ describe('projectToolHistory screenshots', () => {
       screenshotResult('c2', 'second-png'),
     ];
     const projected = await projectToolHistory(messages, tools);
-    // The older projected image is stubbed; the newest survives verbatim.
-    expect(projected[2]?.content).toContainEqual({
-      type: 'text',
-      content: expect.stringContaining('an earlier screenshot was removed'),
-    });
+    expect(projected[2]?.content).toContainEqual(image('first-png'));
     expect(projected[4]?.content).toContainEqual(expect.objectContaining({ type: 'image' }));
   });
 });
@@ -260,7 +256,7 @@ describe('placeToolImages', () => {
       ],
       tools,
     );
-    const placed = placeToolImages(projected, 'follow-up');
+    const placed = placeToolImages(stubOlderScreenshots(projected), 'follow-up');
     expect(placed[2]?.content).toEqual(
       expect.stringContaining('an earlier screenshot was removed'),
     );

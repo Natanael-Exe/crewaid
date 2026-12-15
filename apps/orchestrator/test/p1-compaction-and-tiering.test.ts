@@ -64,7 +64,7 @@ function exchange(i: number, toolName = 'shell', output = words(300, `o${String(
       content: null,
       toolCalls: [{ id, type: 'function', function: { name: toolName, arguments: '{}' } }],
     },
-    { role: 'tool', toolCallId: id, content: `exit 0\n${output}` },
+    { role: 'tool', toolCallId: id, content: toolName === 'shell' ? `exit 0\n${output}` : output },
     { role: 'assistant', content: `answer ${String(i)}` },
   ] satisfies ModelMessage[];
 }
@@ -153,6 +153,24 @@ describe('PR 1.2 — hysteresis', () => {
 });
 
 describe('PR 1.2 — superseded page snapshots', () => {
+  it.each(['browser_navigate', 'browser_click', 'browser_type'])(
+    'clears the old snapshot embedded by %s while preserving receipts',
+    async (name) => {
+      const history = [
+        ...exchange(0, name, 'URL: https://example.org\nTitle: Old\n' + words(500, 'page_')),
+        ...exchange(1, name, 'Action completed.'),
+        ...exchange(2, 'browser_read', words(500, 'latest_')),
+      ];
+      const out = await step(providerCompaction({ maxTokens: total(history) - 300 }), history);
+      const results = out
+        .filter((message) => message.role === 'tool')
+        .map((message) => String(message.content));
+      expect(results[0]).toContain('superseded');
+      expect(results[1]).toBe('Action completed.');
+      expect(results[2]).toContain('latest_499');
+    },
+  );
+
   it('stubs every browser_read but the newest once compaction runs', async () => {
     const snapshot = (i: number) => exchange(i, 'browser_read', words(500, `page${String(i)}_`));
     const history = [...snapshot(0), ...snapshot(1), ...snapshot(2)];
@@ -226,6 +244,7 @@ describe('PR 1.2 — session state instead of amnesia', () => {
     const history: ModelMessage[] = [
       {
         role: 'user',
+        id: 'crewaid:compaction:session-state',
         content:
           '[The earlier part of this conversation, summarized to save context. It is a record, ' +
           'not a new request.]\n<session_state>\nold state\n</session_state>',
@@ -602,7 +621,9 @@ describe('PR 1.2 — the session summary call', () => {
   it('decouples hidden plan utility capabilities and context window from the visible crewaid/default row', async () => {
     const prisma = {
       userSettings: {
-        findFirst: vi.fn().mockResolvedValue({ utilityModelId: null, defaultModelId: 'pm_crewaid' }),
+        findFirst: vi
+          .fn()
+          .mockResolvedValue({ utilityModelId: null, defaultModelId: 'pm_crewaid' }),
       },
       providerModel: {
         findFirst: vi.fn().mockResolvedValue({

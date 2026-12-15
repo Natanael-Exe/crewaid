@@ -7,6 +7,14 @@ import {
   type CompactionStrategy,
 } from '@tanstack/ai-compaction';
 
+import {
+  countRetainedScreenshots,
+  screenshotCallIds,
+  stubOlderScreenshots,
+} from './tool-history-projection.js';
+
+export const MAX_SCREENSHOTS_BEFORE_COMPACT = 6;
+
 /**
  * What one model call is sent of a TanStack thread's history.
  *
@@ -17,8 +25,8 @@ import {
  * are untouched. It is not a spending cap: it decides how much
  * history one call carries, never whether a run may continue.
  *
- * Strategy (only triggered once estimated tokens exceed `maxTokens`, 100k by
- * default):
+ * Compact when the message budget or the screenshot limit is exceeded.
+ * Retain the latest screen and clear earlier captures before summarizing.
  * 1. Deduplicate superseded `fs_read` outputs (re-read over the same/wider
  *    line range or modified later by a successful `fs_edit`/`fs_write`).
  * 2. Semantically clear bulky tool results older than the last 12, keeping
@@ -666,7 +674,7 @@ function escalateToolClearing(): CompactionStrategy {
 }
 
 /**
- * Pass 1b: clear every `browser_read` snapshot but the newest.
+ * Pass 1b: clear superseded page reads and snapshots embedded in actions.
  *
  * A snapshot is the page as it was, and the agent acts on the page as it is;
  * an older one is never what the next click is about, and its element
@@ -680,12 +688,14 @@ function dedupeBrowserSnapshots(): CompactionStrategy {
     for (const index of collectToolResultIndices(messages)) {
       const message = messages[index];
       const call = callsById.get(message?.toolCallId ?? '');
-      if (call?.name !== 'browser_read' || message === undefined) continue;
-      if (isClearedStub(message.content)) continue;
-      if (
+      if (message === undefined || call === undefined) continue;
+      const hasReadAfter =
+        ['browser_navigate', 'browser_click', 'browser_type'].includes(call.name) &&
         typeof message.content === 'string' &&
-        isRefusalOrFailure('browser_read', message.content)
-      )
+        /^URL: .+\nTitle: /.test(message.content);
+      if (call.name !== 'browser_read' && !hasReadAfter) continue;
+      if (isClearedStub(message.content)) continue;
+      if (typeof message.content === 'string' && isRefusalOrFailure(call.name, message.content))
         continue;
       snapshots.push(index);
     }
@@ -769,6 +779,7 @@ const clearToolOutput = composeStrategies(
 export function providerCompaction(input: {
   readonly maxTokens: number;
   readonly targetTokens?: number;
+  readonly pinFirstMessage?: boolean;
   readonly summarize?: SessionSummarizer;
   readonly onCompact?: (info: CompactionReport) => void;
   /** Called whenever a new compacted rendition is produced, with the covered canonical messages. */
@@ -790,18 +801,22 @@ export function providerCompaction(input: {
       const working =
         reused === undefined ? source : [...reused.compacted, ...source.slice(reused.sourceCount)];
       const before = totalTokens(working, estimateTokens);
-      if (before <= trigger) {
+      const calls = screenshotCallIds(working);
+      const screenshots = countRetainedScreenshots(working, calls);
+      if (before <= trigger && screenshots <= MAX_SCREENSHOTS_BEFORE_COMPACT) {
         return reused === undefined ? undefined : { providerMessages: working };
       }
 
+      const trimmed = screenshots > 1 ? stubOlderScreenshots(working, calls) : working;
+      const goal = input.pinFirstMessage ? trimmed[0] : undefined;
       const result = await compactTo(
-        working,
-        trigger,
-        target,
+        goal ? trimmed.slice(1) : trimmed,
+        goal ? Math.max(1, target - estimateTokens(goal)) : target,
         input.summarize,
         ctx.signal,
         ctx.threadId,
       );
+      if (goal) result.messages.unshift(goal);
       checkpoint = {
         sourceCount: source.length,
         digests: source.map(digest),
@@ -838,7 +853,6 @@ function digest(message: ModelMessage): string {
 
 async function compactTo(
   messages: readonly ModelMessage[],
-  trigger: number,
   target: number,
   summarize: SessionSummarizer | undefined,
   signal: AbortSignal | undefined,
@@ -858,20 +872,25 @@ async function compactTo(
   if (clearedTokens <= target) {
     return { messages: cleared, summarized: false };
   }
+  let base = cleared;
   if (summarize !== undefined) {
     const summarized = await summarizeHead(cleared, target, summarize, signal);
-    if (summarized !== null) {
-      const summarizedTokens = totalTokens(summarized, estimateTokens);
-      if (summarizedTokens < clearedTokens && summarizedTokens <= trigger) {
-        return { messages: summarized, summarized: true };
-      }
-      // Summary still exceeds the trigger (or failed to shrink): fall back to
-      // eviction so compaction always re-establishes hysteresis headroom.
-      const base = summarizedTokens < clearedTokens ? summarized : cleared;
-      return { messages: (await evictWithMarker(base, ctx)) ?? base, summarized: false };
+    const summarySize = summarized ? totalTokens(summarized, estimateTokens) : Infinity;
+    if (summarized && summarySize < clearedTokens) {
+      if (summarySize <= target) return { messages: summarized, summarized: true };
+      base = summarized;
     }
   }
-  return { messages: (await evictWithMarker(cleared, ctx)) ?? cleared, summarized: false };
+  const state = base[0];
+  if (state && isSessionState(state)) {
+    const tail = base.slice(1);
+    const kept = await evictWithMarker(tail, {
+      ...ctx,
+      maxTokens: Math.max(1, target - estimateTokens(state)),
+    });
+    return { messages: [state, ...(kept ?? tail)], summarized: base !== cleared };
+  }
+  return { messages: (await evictWithMarker(base, ctx)) ?? base, summarized: false };
 }
 
 /** Upper bound on a handoff summary so a rambling utility model cannot blow the budget. */
@@ -913,6 +932,7 @@ async function summarizeHead(
   return [
     {
       role: 'user',
+      id: SESSION_STATE_ID,
       content: `${SESSION_STATE_HEADER}\n<session_state>\n${summary}\n</session_state>`,
     },
     ...messages.slice(cut),
@@ -920,15 +940,18 @@ async function summarizeHead(
 }
 
 /** How a summary row introduces itself, and how one is recognised. */
+export const SESSION_STATE_ID = 'crewaid:compaction:session-state';
 const SESSION_STATE_HEADER =
   '[The earlier part of this conversation, summarized to save context. ' +
   'It is a record, not a new request.]';
 
-function isSessionState(message: ModelMessage): boolean {
+export function isSessionState(message: ModelMessage): boolean {
   return (
     message.role === 'user' &&
     typeof message.content === 'string' &&
-    message.content.startsWith(SESSION_STATE_HEADER)
+    message.id === SESSION_STATE_ID &&
+    message.content.startsWith(SESSION_STATE_HEADER + '\n<session_state>\n') &&
+    message.content.endsWith('\n</session_state>')
   );
 }
 

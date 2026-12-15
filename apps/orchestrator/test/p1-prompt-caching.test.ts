@@ -148,11 +148,14 @@ describe('PR 1.1 — system prompt breakpoints by provider', () => {
 });
 
 describe('PR 1.1 — OpenAI is told which requests share a prefix', () => {
-  it('keys OpenAI requests by bot and leaves every other provider alone', () => {
+  it('keys OpenAI and OpenRouter requests by bot', () => {
     expect(cacheProviderOptions({ kind: 'openai', upstreamModelId: 'gpt-5' }, 'bot_1')).toEqual({
       prompt_cache_key: 'bot_1',
     });
-    for (const kind of ['anthropic', 'openrouter', 'custom'] as const) {
+    expect(cacheProviderOptions({ kind: 'openrouter', upstreamModelId: 'm' }, 'bot_1')).toEqual({
+      sessionId: 'bot_1',
+    });
+    for (const kind of ['anthropic', 'custom'] as const) {
       expect(cacheProviderOptions({ kind, upstreamModelId: 'm' }, 'bot_1'), kind).toBeUndefined();
     }
   });
@@ -221,7 +224,7 @@ describe('PR 1.1 — memory found for this turn leaves the system prompt', () =>
       triggerContent: 'short triggered',
     });
     expect(out?.standing).not.toBeNull();
-    expect(out?.standing).toContain('1 more not shown');
+    expect(out?.standing).toContain('More memories are stored');
     expect(out?.standing).not.toContain('<memory>');
     expect(out?.standing).not.toContain('</memory>');
     expect(out?.triggered).toContain('Short triggered fact.');
