@@ -319,16 +319,16 @@ describe('PR 1.2 — reasoning effort by turn', () => {
 
   it('maps standard, coding and utility turns per provider', () => {
     expect(reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'standard')).toEqual({
-      modelOptions: { reasoning: { effort: 'medium' } },
+      modelOptions: { reasoning: { effort: 'low' } },
     });
     expect(reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'coding')).toEqual({
       modelOptions: { reasoning: { effort: 'high' } },
     });
     expect(reasoningChatOptions({ kind: 'openrouter', capabilities: thinking }, 'utility')).toEqual(
-      { modelOptions: { reasoning: { effort: 'low' } } },
+      { modelOptions: { reasoning: { effort: 'none' } } },
     );
     expect(reasoningChatOptions({ kind: 'anthropic', capabilities: thinking }, 'coding')).toEqual({
-      reasoning: { level: 'high', budgetTokens: 16_384, summary: true },
+      reasoning: { level: 'high', budgetTokens: 16_384, summary: false },
     });
   });
 
@@ -408,7 +408,7 @@ describe('PR 1.2 — the session summary call', () => {
       included: true,
     }) as ResolvedTextModel;
 
-  it('asks the utility model for a handoff note, lightly reasoned', async () => {
+  it('asks the utility model for a handoff note with the utility policy', async () => {
     const adapter = new Recorder('Goal: migrate billing.');
     const summarize = createSessionSummarizer({
       threadId: 'thread-1',
@@ -422,7 +422,7 @@ describe('PR 1.2 — the session summary call', () => {
     const [sent] = adapter.sent;
     expect(sent?.systemPrompts).toEqual([SESSION_STATE_PROMPT]);
     expect(JSON.stringify(sent?.messages)).toContain('Goal: migrate the billing service.');
-    expect(sent?.modelOptions).toEqual({ reasoning: { effort: 'low' } });
+    expect(sent?.modelOptions).toEqual({ reasoning: { effort: 'none' } });
   });
 
   it('fails loudly so compaction can fall back, and says why in the log', async () => {

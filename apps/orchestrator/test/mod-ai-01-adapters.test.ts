@@ -402,7 +402,11 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
       adapter: built.adapter,
       messages: ask('Think, then answer.'),
       threadId: 'thread',
-      ...reasoningChatOptions({ kind: built.kind, capabilities: thinking }, turnKind, override),
+      ...reasoningChatOptions(
+        { kind: built.kind, upstreamModelId: c.model, capabilities: thinking },
+        turnKind,
+        override,
+      ),
     })) {
       void chunk;
     }
@@ -424,7 +428,7 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
     const adaptiveBody = await requestBody(adaptive, 'coding');
     expect(adaptiveBody['thinking']).toMatchObject({
       type: 'adaptive',
-      display: 'summarized',
+      display: 'omitted',
     });
     expect(adaptiveBody['output_config']).toEqual({ effort: 'high' });
   });
@@ -437,7 +441,17 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
 
   it('sends OpenRouter an effort, and switches it off explicitly', async () => {
     const openrouter = byKind('openrouter');
-    expect((await requestBody(openrouter, 'utility'))['reasoning']).toEqual({ effort: 'low' });
+    expect((await requestBody(openrouter, 'standard'))['reasoning']).toEqual({ effort: 'low' });
+    expect(
+      (await requestBody({ ...openrouter, model: 'deepseek/deepseek-v4.1-flash-1214' }, 'utility'))[
+        'reasoning'
+      ],
+    ).toEqual({ effort: 'none' });
+    expect(
+      (await requestBody({ ...openrouter, model: 'meta/muse-ember-1.1:free' }, 'utility'))[
+        'reasoning'
+      ],
+    ).toEqual({ effort: 'minimal' });
     expect((await requestBody(openrouter, 'standard', 'off'))['reasoning']).toEqual({
       effort: 'none',
     });

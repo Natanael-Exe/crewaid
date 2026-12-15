@@ -254,6 +254,7 @@ export class SkillReviseService {
       // R3: a resolved model, never an endpoint.
       reply = await withDeadline(SkillReviseService.DEADLINE_MS, (signal) =>
         askModelText(model, {
+          turnKind: 'coding',
           system: `${REVISE_SYSTEM_PROMPT}
 
 ${answerInstructions(CompiledSkillSchema)}`,
