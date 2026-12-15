@@ -1,0 +1,170 @@
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type { MemoryJob, MemoryJobKind, Prisma } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { MemoryJobLease } from './memory-job-lease.js';
+import { MEMORY_JOB_QUEUE, type MemoryJobQueue } from './memory-job.queue.js';
+import { MemoryDistillService } from './memory-distill.service.js';
+import { readMemoryDistillIntervalMs } from '../agent/agent-loop.config.js';
+
+/** Default debounce window (3 minutes) after durable turn settlement before capturing deltas. */
+export const MEMORY_CAPTURE_DEBOUNCE_MS = 3 * 60 * 1_000;
+
+export type MemoryJobHandler = (
+  job: MemoryJob,
+  lease: MemoryJobLease,
+) => Promise<void>;
+
+/**
+ * Durable Postgres-first producer and leased execution dispatcher for Wave C
+ * background memory jobs (`CAPTURE`, `DREAM`, `REFLECT`).
+ *
+ * Intent rows are committed in Postgres first with a unique `dedupeKey`; Redis
+ * carries only `{ jobId }`. Queue outages leave the `PENDING` row intact for
+ * `MemoryJobReconciler` to pick up later without losing work or creating dupes.
+ */
+@Injectable()
+export class MemoryJobService {
+  private readonly logger = new Logger(MemoryJobService.name);
+  private readonly handlers = new Map<MemoryJobKind, MemoryJobHandler>();
+
+  constructor(
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Inject(MemoryDistillService) private readonly distill: MemoryDistillService,
+    @Optional() @Inject(MEMORY_JOB_QUEUE) private readonly queue?: MemoryJobQueue | null,
+  ) {
+    this.handlers.set('CAPTURE', async (job, lease) => {
+      if (job.botId === null) {
+        await this.prisma.$transaction(async (tx) => {
+          await lease.complete(tx);
+        });
+        return;
+      }
+      await this.distill.processCaptureJob({
+        userId: job.userId,
+        botId: job.botId,
+        lease,
+      });
+    });
+  }
+
+  /** Allows Dream and Reflexion services to bind their leased handlers without circular DI. */
+  registerHandler(kind: MemoryJobKind, handler: MemoryJobHandler): void {
+    this.handlers.set(kind, handler);
+  }
+
+  /**
+   * Schedules a debounced delta capture after durable turn settlement.
+   * Honors `AGENT_MEMORY_DISTILL_INTERVAL_MS=0` as a hard off switch.
+   */
+  async scheduleDebouncedCapture(
+    userId: string,
+    botId: string,
+    delayMs = MEMORY_CAPTURE_DEBOUNCE_MS,
+  ): Promise<string | null> {
+    if (readMemoryDistillIntervalMs(process.env['AGENT_MEMORY_DISTILL_INTERVAL_MS']) <= 0) {
+      return null;
+    }
+    const watermark = await this.prisma.memoryDistillation.findFirst({
+      where: { botId, bot: { userId } },
+      select: { throughSequence: true },
+    });
+    const seq = watermark?.throughSequence ?? 0;
+    const dedupeKey = `capture:${userId}:${botId}:seq:${String(seq)}`;
+    return this.scheduleJob({
+      userId,
+      kind: 'CAPTURE',
+      dedupeKey,
+      botId,
+      payload: { afterSequence: seq },
+      delayMs,
+    });
+  }
+
+  async scheduleJob(input: {
+    readonly userId: string;
+    readonly kind: MemoryJobKind;
+    readonly dedupeKey: string;
+    readonly botId?: string | null | undefined;
+    readonly groupId?: string | null | undefined;
+    readonly payload?: Prisma.InputJsonValue | undefined;
+    readonly delayMs?: number | undefined;
+  }): Promise<string> {
+    const dueAt = new Date(Date.now() + Math.max(0, input.delayMs ?? 0));
+    let jobId: string;
+    let shouldEnqueue = true;
+
+    const existing = await this.prisma.memoryJob.findFirst({
+      where: { dedupeKey: input.dedupeKey, userId: input.userId },
+      select: { id: true, status: true },
+    });
+    if (existing !== null) {
+      jobId = existing.id;
+      shouldEnqueue = existing.status === 'PENDING';
+    } else {
+      try {
+        const created = await this.prisma.memoryJob.create({
+          data: {
+            userId: input.userId,
+            kind: input.kind,
+            dedupeKey: input.dedupeKey,
+            botId: input.botId ?? null,
+            groupId: input.groupId ?? null,
+            payload: input.payload ?? {},
+            dueAt,
+          },
+          select: { id: true },
+        });
+        jobId = created.id;
+      } catch (error) {
+        // Concurrent replica converged on the same unique `dedupeKey`.
+        const raced = await this.prisma.memoryJob.findFirst({
+          where: { dedupeKey: input.dedupeKey, userId: input.userId },
+          select: { id: true, status: true },
+        });
+        if (raced === null) throw error;
+        jobId = raced.id;
+        shouldEnqueue = raced.status === 'PENDING';
+      }
+    }
+
+    if (shouldEnqueue && this.queue !== undefined && this.queue !== null) {
+      try {
+        await this.queue.enqueue(jobId, input.kind, { delayMs: input.delayMs });
+      } catch (error) {
+        // Leave the durable PENDING row in Postgres for MemoryJobReconciler.
+        this.logger.warn(
+          `Deferred enqueue for memory job ${jobId} (${input.kind}): ${
+            error instanceof Error ? error.message : 'unknown'
+          }`,
+        );
+      }
+    }
+    return jobId;
+  }
+
+  /** Claims the job's database lease and runs its fenced handler. */
+  async processJob(jobId: string): Promise<'completed' | 'skipped' | 'failed'> {
+    const lease = new MemoryJobLease(this.prisma, jobId);
+    const claimed = await lease.claim();
+    if (!claimed) return 'skipped';
+
+    try {
+      const job = await this.prisma.memoryJob.findUnique({ where: { id: jobId } });
+      if (job === null) return 'skipped';
+      const handler = this.handlers.get(job.kind);
+      if (handler === undefined) {
+        await lease.fail(`No memory job handler registered for ${job.kind}`);
+        return 'failed';
+      }
+      await handler(job, lease);
+      return 'completed';
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown';
+      await lease.fail(detail).catch(() => undefined);
+      this.logger.warn(`Memory job ${jobId} failed: ${detail}`);
+      return 'failed';
+    } finally {
+      lease.stop();
+    }
+  }
+}

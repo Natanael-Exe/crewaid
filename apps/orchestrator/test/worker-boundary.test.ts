@@ -11,11 +11,12 @@ import { entryTests } from './worker-fixtures/entry.js';
 entryTests('dist/', 'selfhosted');
 
 it.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL).each([
-  ['skills', ['skill.compile', 'skill.revise']],
-  ['artifacts,work', ['artifact.reap', 'task.series']],
+  ['skills', ['skill.compile', 'skill.revise'], 2],
+  ['artifacts,work', ['artifact.reap', 'task.series'], 2],
+  ['memory', ['memory.capture', 'memory.dream', 'memory.reflect'], 3],
 ] as const)(
   'binds only the selected %s processors and a single registrar',
-  async (groups, queues) => {
+  async (groups, queues, expectedWorkers) => {
     const policy = resolveProcessPolicy({
       ...process.env,
       CREWAID_PROCESS_ROLE: 'worker',
@@ -31,10 +32,11 @@ it.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL).each([
       expect(modules.flatMap((m) => [...m.controllers.keys()])).toEqual([]);
       expect(modules.filter((m) => m.providers.has(BullRegistrar))).toHaveLength(1);
       const providers = modules.flatMap((m) => [...m.providers.values()]);
-      expect(providers.filter((p) => p.instance instanceof WorkerHost)).toHaveLength(2);
+      expect(providers.filter((p) => p.instance instanceof WorkerHost)).toHaveLength(expectedWorkers);
       const names = providers.map((p) => p.name);
       for (const name of [
         'SkillJobReconciler',
+        'MemoryJobReconciler',
         'TaskSeriesReconciler',
         'ArtifactReapScheduler',
         'TaskStartService',

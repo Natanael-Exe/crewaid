@@ -16,6 +16,7 @@ export class CloudWorkerModule {
     if (
       edition === 'cloud' &&
       !policy.consumerGroups.has('skills') &&
+      !policy.consumerGroups.has('memory') &&
       !hasTurnConsumers(policy.consumerGroups)
     ) {
       return { module: CloudWorkerModule, imports: [WorkerModule.forPolicy(policy)] };

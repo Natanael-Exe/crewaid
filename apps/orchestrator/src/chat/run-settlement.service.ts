@@ -27,6 +27,7 @@ import { isRetryableModelCode } from '../models/normalize-error.js';
 import type { RunLease } from '../agent/persistence/run-lease.js';
 import type { ProcessPolicy } from '../common/process-policy.js';
 import { PROCESS_POLICY } from '../common/queue-core.module.js';
+import { MemoryJobService } from '../memory/memory-job.service.js';
 import { triggerEnabled } from '../work/work-trigger.js';
 import type { ProducedTrigger, StoredTriggerStarter } from './chat-run.types.js';
 
@@ -59,6 +60,7 @@ export class RunSettlementService {
     // Optional so test suites that assemble chat services without voice still wire cleanly.
     @Optional() @Inject(SpokenReplyService) private readonly spokenReplies?: SpokenReplyService,
     @Optional() @Inject(PROCESS_POLICY) private readonly policy?: ProcessPolicy,
+    @Optional() @Inject(MemoryJobService) private readonly memoryJobs?: MemoryJobService,
   ) {}
 
   /**
@@ -107,6 +109,11 @@ export class RunSettlementService {
         if (!carriesOn) {
           const settledIds = await this.announceSettled(lease, trigger, 'completed', logger);
           triggerSpoken(settledIds);
+          if (trigger.chainId === null && trigger.proactiveDelivery !== true) {
+            void this.memoryJobs
+              ?.scheduleDebouncedCapture(lease.userId, lease.botId)
+              .catch(() => undefined);
+          }
         }
         if (
           await this.answerWaitingTrigger(

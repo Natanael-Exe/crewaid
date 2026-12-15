@@ -168,6 +168,11 @@ model User {
   sandboxes             Sandbox[] // D-046: the user's computers, defaulting to one
   memories              Memory[] // D-073: what this user's bots know
   tombstones            MemoryTombstone[] // D-073: what they have been told to forget
+  memoryEvidence        MemoryEvidence[]
+  memoryJobs            MemoryJob[]
+  dreamRuns             DreamRun[]
+  dreamChanges          DreamChange[]
+  memoryLessons         MemoryLesson[]
 
   providerConnections ProviderConnection[] // D-082: this user's model providers
   settings            UserSettings? // D-086: the per-user `default` alias
@@ -471,6 +476,9 @@ model Bot {
   /// work the claim describes.
   memoriesAuthored Memory[]            @relation("MemoryAuthor")
   distillation     MemoryDistillation?
+  memoryJobs       MemoryJob[]
+  dreamRuns        DreamRun[]
+  memoryLessons    MemoryLesson[]
 
   // D-133: Work. Deleting a bot unassigns its tasks and series (SetNull) and
   // deletes what it produced (D-136: deliverables cascade with the bot).
@@ -516,8 +524,10 @@ model BotGroup {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  bots     Bot[]
-  memories Memory[]
+  bots       Bot[]
+  memories   Memory[]
+  memoryJobs MemoryJob[]
+  dreamRuns  DreamRun[]
 
   @@index([userId, sortOrder])
 }
@@ -603,8 +613,10 @@ model Message {
   attachments  Attachment[]
   // D-073: what was learned here. SetNull on the far side — deleting a
   // transcript must not delete the fact it established.
-  memories     Memory[]
-  taskEvents   TaskEvent[]
+  memories       Memory[]
+  memoryEvidence MemoryEvidence[]
+  memoryLessons  MemoryLesson[]
+  taskEvents     TaskEvent[]
   deliverables Deliverable[]
 
   @@index([conversationId, createdAt])
@@ -1087,10 +1099,13 @@ model SkillRevision {
   startedAt     DateTime?
   endedAt       DateTime?
 
-  workerId String?
-  attemptId String?
+  workerId       String?
+  attemptId      String?
   leaseExpiresAt DateTime?
   modelStartedAt DateTime?
+  origin         String    @default("MANUAL")
+  baseVersion    Int?
+  evidenceRunIds String[]  @default([])
 
   @@index([skillId, createdAt])
   @@index([status, leaseExpiresAt])
@@ -1396,6 +1411,8 @@ model Memory {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  evidence MemoryEvidence[]
+
   /// The turn-start read: this user, this bot or global, still live.
   @@index([userId, botId, status])
   @@index([userId, botId, claimHash])
@@ -1488,6 +1505,175 @@ model MemoryDistillation {
   lastRunAt         DateTime @default(now())
   /// For the evidence pack: how much a sweep is actually producing.
   candidatesWritten Int      @default(0)
+}
+
+enum MemoryJobKind {
+  CAPTURE
+  DREAM
+  REFLECT
+}
+
+enum MemoryJobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum DreamRunMode {
+  SHADOW
+  REVIEW
+}
+
+enum DreamChangeOp {
+  ARCHIVE_EXPIRED
+  ARCHIVE_STALE
+  DEDUPE_MERGE
+  RESOLVE_CONFLICT
+  FLAG_ARTIFACT
+  PROMOTE_CANDIDATE
+}
+
+enum DreamChangeStatus {
+  PROPOSED
+  APPLIED
+  REJECTED
+  UNDONE
+}
+
+enum MemoryLessonStatus {
+  SHADOW
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+model MemoryEvidence {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  memoryId  String
+  memory    Memory   @relation(fields: [memoryId], references: [id], onDelete: Cascade)
+  messageId String
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  utcDay    String
+  author    String
+  createdAt DateTime @default(now())
+
+  @@unique([memoryId, messageId])
+  @@index([userId, memoryId])
+  @@index([messageId])
+}
+
+model MemoryJob {
+  id             String          @id @default(cuid())
+  userId         String
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind           MemoryJobKind
+  dedupeKey      String          @unique
+  botId          String?
+  bot            Bot?            @relation(fields: [botId], references: [id], onDelete: Cascade)
+  groupId        String?
+  group          BotGroup?       @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  status         MemoryJobStatus @default(PENDING)
+  payload        Json            @default("{}")
+  dueAt          DateTime        @default(now())
+  attempts       Int             @default(0)
+  workerId       String?
+  attemptId      String?
+  leaseEpoch     Int             @default(0)
+  leaseExpiresAt DateTime?
+  modelStartedAt DateTime?
+  error          String?         @db.Text
+  startedAt      DateTime?
+  endedAt        DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([status, dueAt])
+  @@index([userId, kind, status])
+  @@index([status, leaseExpiresAt])
+}
+
+model DreamRun {
+  id                 String        @id @default(cuid())
+  userId             String
+  user               User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scopeKey           String
+  botId              String?
+  bot                Bot?          @relation(fields: [botId], references: [id], onDelete: Cascade)
+  groupId            String?
+  group              BotGroup?     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  mode               DreamRunMode  @default(SHADOW)
+  policyVersion      String
+  localDate          String
+  inputRevision      String
+  candidatesReviewed Int           @default(0)
+  changesProposed    Int           @default(0)
+  createdAt          DateTime      @default(now())
+  completedAt        DateTime?
+  changes            DreamChange[]
+
+  @@unique([userId, scopeKey, localDate, policyVersion])
+  @@index([userId, createdAt])
+}
+
+model DreamChange {
+  id               String            @id @default(cuid())
+  dreamRunId       String
+  dreamRun         DreamRun          @relation(fields: [dreamRunId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scopeKey         String
+  botId            String?
+  groupId          String?
+  op               DreamChangeOp
+  status           DreamChangeStatus @default(PROPOSED)
+  targetMemoryIds  String[]          @default([])
+  survivorMemoryId String?
+  beforeSnapshot   Json
+  proposedText     String?           @db.Text
+  proposedKind     MemoryKind?
+  reasonCode       String
+  rationale        String            @db.Text
+  evidenceDates    String[]          @default([])
+  appliedMemoryId  String?
+  appliedAt        DateTime?
+  undoneAt         DateTime?
+  rejectedAt       DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@index([userId, status, createdAt])
+  @@index([dreamRunId])
+}
+
+model MemoryLesson {
+  id                   String             @id @default(cuid())
+  userId               String
+  user                 User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  botId                String
+  bot                  Bot                @relation(fields: [botId], references: [id], onDelete: Cascade)
+  toolName             String?
+  domain               String
+  triggerPattern       String
+  failureClass         String
+  suggestedAlternative String             @db.Text
+  sourceRunId          String?
+  sourceMessageId      String?
+  sourceMessage        Message?           @relation(fields: [sourceMessageId], references: [id], onDelete: Cascade)
+  signatureHash        String
+  status               MemoryLessonStatus @default(SHADOW)
+  exposures            Int                @default(0)
+  lastExposedAt        DateTime?
+  expiresAt            DateTime?
+  revision             Int                @default(1)
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  @@unique([userId, botId, signatureHash])
+  @@index([userId, botId, status])
 }
 
 // ── Provider connections (D-082 … D-086) ─────────────────────────────────────

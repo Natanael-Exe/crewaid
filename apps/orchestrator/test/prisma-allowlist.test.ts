@@ -8289,6 +8289,36 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     policy: 'scoped',
     ownershipToken: 'userId',
   })),
+  ...[
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'prisma', model: 'bot', operation: 'findFirst', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'prisma', model: 'message', operation: 'findMany', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'prisma', model: 'memory', operation: 'findMany', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'prisma', model: '$client', operation: '$transaction', occurrence: 3, ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'tx', model: 'message', operation: 'count', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.attachEvidence', receiver: 'tx', model: 'memoryEvidence', operation: 'createMany', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'tx', model: 'memory', operation: 'updateMany', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'tx', model: 'memoryLesson', operation: 'upsert', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'tx', model: 'memoryTombstone', operation: 'findFirst', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'tx', model: 'memory', operation: 'findMany', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.processCaptureJob', receiver: 'tx', model: 'memory', operation: 'create', ownershipToken: 'input.userId' },
+    { scope: 'MemoryDistillService.distillOne', receiver: 'tx', model: 'memoryEvidence', operation: 'createMany', ownershipToken: 'bot.userId' },
+  ].map((entry): ScopedAllowlistEntry => ({
+    file: 'apps/orchestrator/src/memory/memory-distill.service.ts',
+    ...entry,
+    policy: 'scoped',
+  })),
+  ...[
+    { scope: 'MemoryJobService.scheduleDebouncedCapture', model: 'memoryDistillation', operation: 'findFirst' },
+    { scope: 'MemoryJobService.scheduleJob', model: 'memoryJob', operation: 'findFirst' },
+    { scope: 'MemoryJobService.scheduleJob', model: 'memoryJob', operation: 'create' },
+    { scope: 'MemoryJobService.scheduleJob', model: 'memoryJob', operation: 'findFirst', occurrence: 2 },
+  ].map((entry): ScopedAllowlistEntry => ({
+    file: 'apps/orchestrator/src/memory/memory-job.service.ts',
+    receiver: 'prisma',
+    ...entry,
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  })),
 ];
 
 const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
@@ -11296,6 +11326,22 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     reason:
       'Graceful shutdown cleanup marking ONLINE local connectors owned by this orchestrator instanceId as OFFLINE.',
   },
+  ...[
+    { file: 'apps/orchestrator/src/memory/memory-distill.service.ts', scope: 'MemoryDistillService.processCaptureJob', receiver: 'prisma', model: '$client', operation: '$transaction', reason: 'Completes the MemoryJob lease when the owned bot or conversation no longer exists.' },
+    { file: 'apps/orchestrator/src/memory/memory-distill.service.ts', scope: 'MemoryDistillService.processCaptureJob', receiver: 'prisma', model: '$client', operation: '$transaction', occurrence: 2, reason: 'Completes the MemoryJob lease when no uncovered messages exist after the watermark.' },
+    { file: 'apps/orchestrator/src/memory/memory-distill.service.ts', scope: 'MemoryDistillService.processCaptureJob', receiver: 'prisma', model: 'memoryDistillation', operation: 'findUnique', reason: 'Reads the 1:1 MemoryDistillation watermark for a bot just ownership-verified via bot.findFirst({ id, userId }).' },
+    { file: 'apps/orchestrator/src/memory/memory-distill.service.ts', scope: 'MemoryDistillService.processCaptureJob', receiver: 'tx', model: 'memoryDistillation', operation: 'findUnique', reason: 'Re-reads the 1:1 MemoryDistillation watermark under lockMemoryDistillation(tx, input.userId) for the ownership-verified bot.' },
+    { file: 'apps/orchestrator/src/memory/memory-distill.service.ts', scope: 'MemoryDistillService.processCaptureJob', receiver: 'tx', model: 'memoryDistillation', operation: 'upsert', reason: 'Advances the 1:1 MemoryDistillation watermark under lockMemoryDistillation(tx, input.userId) for the ownership-verified bot.' },
+    { file: 'apps/orchestrator/src/memory/memory-job-lease.ts', scope: 'MemoryJobLease.claim', receiver: 'prisma', model: '$client', operation: '$queryRaw', reason: 'Wave C4 compare-and-set lease claim by durable jobId; handlers enforce job.userId ownership.' },
+    { file: 'apps/orchestrator/src/memory/memory-job-lease.ts', scope: 'MemoryJobLease.complete', receiver: 'tx', model: '$client', operation: '$executeRaw', reason: 'Wave C4 fenced lease completion on the already-claimed MemoryJob row.' },
+    { file: 'apps/orchestrator/src/memory/memory-job-lease.ts', scope: 'MemoryJobLease.fail', receiver: 'prisma', model: '$client', operation: '$executeRaw', reason: 'Wave C4 fenced failure transition on the already-claimed MemoryJob row.' },
+    { file: 'apps/orchestrator/src/memory/memory-job-lease.ts', scope: 'MemoryJobLease.renew', receiver: 'tx', model: '$client', operation: '$executeRaw', reason: 'Wave C4 heartbeat/fence renewal on the already-claimed MemoryJob row.' },
+    { file: 'apps/orchestrator/src/memory/memory-job-reconciler.service.ts', scope: 'MemoryJobReconciler.runSweep', receiver: 'prisma', model: '$client', operation: '$queryRaw', reason: 'Wave C4 maintenance sweep scans expired RUNNING MemoryJob rows across owners to release stale leases.' },
+    { file: 'apps/orchestrator/src/memory/memory-job-reconciler.service.ts', scope: 'MemoryJobReconciler.runSweep', receiver: 'prisma', model: '$client', operation: '$executeRaw', reason: 'Wave C4 compare-and-set release of an expired MemoryJob lease.' },
+    { file: 'apps/orchestrator/src/memory/memory-job-reconciler.service.ts', scope: 'MemoryJobReconciler.runSweep', receiver: 'prisma', model: '$client', operation: '$queryRaw', occurrence: 2, reason: 'Wave C4 maintenance sweep scans due PENDING MemoryJob rows to re-enqueue deferred deliveries.' },
+    { file: 'apps/orchestrator/src/memory/memory-job.service.ts', scope: 'MemoryJobService.constructor', receiver: 'prisma', model: '$client', operation: '$transaction', reason: 'Completes a CAPTURE MemoryJob lease when botId is null.' },
+    { file: 'apps/orchestrator/src/memory/memory-job.service.ts', scope: 'MemoryJobService.processJob', receiver: 'prisma', model: 'memoryJob', operation: 'findUnique', reason: 'Reads the claimed MemoryJob row by id; every handler operates strictly under job.userId.' },
+  ].map((entry): ExemptAllowlistEntry => ({ ...entry, policy: 'exempt' })),
   {
     file: 'apps/orchestrator/src/proactive/proactive.queue.ts',
     scope: 'ProactiveSweepService.runPass',
