@@ -80,6 +80,16 @@ export function claimHashOf(text: string): string {
   return createHash('sha256').update(normalizeClaim(text)).digest('hex');
 }
 
+/** Marks a captured CANDIDATE as a proposed replacement for the memory it names. */
+export const SUPERSEDE_PROPOSAL_PREFIX = 'proposed_supersedes:';
+
+/** The memory a proposed replacement would retire, or null for an ordinary candidate. */
+export function supersedeTargetOf(detail: string | null): string | null {
+  if (detail === null || !detail.startsWith(SUPERSEDE_PROPOSAL_PREFIX)) return null;
+  const id = detail.slice(SUPERSEDE_PROPOSAL_PREFIX.length).trim();
+  return id === '' ? null : id;
+}
+
 /** Serializes extraction commits with other extracts and erasures by this owner. */
 export async function lockMemoryDistillation(tx: Prisma.TransactionClient, userId: string) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(5390041::int, hashtext(${userId}))`;
@@ -706,16 +716,51 @@ export class MemoryService {
   }
 
   private async promoteLocked(tx: Prisma.TransactionClient, userId: string, id: string): Promise<void> {
-    const row = await tx.memory.findFirst({where:{id,userId},select:{status:true,confirmedAt:true,expiresAt:true}});
+    const row = await tx.memory.findFirst({
+      where: { id, userId },
+      select: { status: true, confirmedAt: true, expiresAt: true, detail: true, botId: true, groupId: true },
+    });
     if (!row) throw new NotFoundException('Memory not found.');
     const now = new Date();
     if (row.expiresAt !== null && row.expiresAt <= now) throw new ConflictException('Memory expired.');
     if (row.status === 'ACTIVE' && row.confirmedAt !== null) return;
+    const replaces = supersedeTargetOf(row.detail);
     const result = await tx.memory.updateMany({
       where: { id, userId, status:'CANDIDATE', OR:[{expiresAt:null},{expiresAt:{gt:now}}] },
-      data: { status:'ACTIVE',source:'TOLD',confirmedAt:now,confirmations:{increment:1} },
+      data: {
+        status: 'ACTIVE',
+        source: 'TOLD',
+        confirmedAt: now,
+        confirmations: { increment: 1 },
+        // The marker has done its job once the replacement is confirmed.
+        ...(replaces === null ? {} : { detail: null }),
+      },
     });
     if (result.count !== 1) throw new ConflictException('Memory is no longer a candidate.');
+    if (replaces === null) return;
+    // Confirming a proposed replacement is the correction it proposes. Leaving
+    // the old claim ACTIVE would inject both "20 a day" and "100 a day" as
+    // standing truth. Same exact scope only: a proposal can never reach out
+    // of its audience to retire someone else's row.
+    const old = await tx.memory.findFirst({
+      where: {
+        id: replaces,
+        userId,
+        botId: row.botId,
+        groupId: row.groupId,
+        status: { in: ['ACTIVE', 'CANDIDATE'] },
+      },
+      select: { id: true, botId: true, groupId: true, text: true },
+    });
+    if (old === null) return;
+    await tx.memory.update({
+      where: { id: old.id, userId },
+      data: { status: 'SUPERSEDED', supersededAt: now, supersededById: id },
+    });
+    await tx.memoryTombstone.createMany({
+      data: [{ userId, botId: old.botId, groupId: old.groupId, claimHash: claimHashOf(old.text) }],
+      skipDuplicates: true,
+    });
   }
 
   async confirm(userId: string, id: string): Promise<void> {

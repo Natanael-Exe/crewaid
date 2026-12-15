@@ -29,6 +29,7 @@ import {
   lockMemoryDistillation,
   MEMORY_FACT_MAX_CHARS,
   normalizeClaim,
+  SUPERSEDE_PROPOSAL_PREFIX,
 } from './memory.service.js';
 import {
   MEMORY_DISTILL_WINDOW,
@@ -67,6 +68,9 @@ function summarizeToolRow(vault: PrivacyVault, content: string): string | null {
 
 /** The most transcript one pass sends: bounds the prompt when messages are long. */
 export const MEMORY_DISTILL_MAX_CHARS = 24_000;
+
+/** How long a short, still-open capture window waits for more messages before it is read anyway. */
+export const MEMORY_CAPTURE_FLUSH_MS = 30 * 60 * 1_000;
 
 /** How long one extraction may take before the pass gives up on that bot. */
 export const MEMORY_DISTILL_DEADLINE_MS = 60_000;
@@ -269,7 +273,12 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
     readonly botId: string;
     readonly lease: MemoryJobLease;
     readonly deltaExtractor?: DeltaExtractor | undefined;
-  }): Promise<{ readonly written: number; readonly confirmed: number; readonly lessons: number }> {
+  }): Promise<{
+    readonly written: number;
+    readonly confirmed: number;
+    readonly lessons: number;
+    readonly deferredUntil?: Date;
+  }> {
     const bot = await this.prisma.bot.findFirst({
       where: { id: input.botId, userId: input.userId },
       select: { id: true, userId: true, groupId: true, conversation: { select: { id: true } } },
@@ -316,9 +325,16 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
     let last: (typeof fetched)[number] | undefined;
     let chars = 0;
 
+    // Whether something other than running out of rows ended the window: a
+    // topic boundary, a full window or the character ceiling. A closed window
+    // is processed however short it is; an open one may still be growing.
+    let closed = fetched.length >= MEMORY_DISTILL_WINDOW * 2;
     for (const message of fetched) {
       // Split window at `/new` topic boundaries once we have accumulated prior content.
-      if (message.startsTopic && speechWindow.length > 0) break;
+      if (message.startsTopic && speechWindow.length > 0) {
+        closed = true;
+        break;
+      }
       if (message.author === 'TOOL') {
         const note = summarizeToolRow(vault, message.content);
         if (note !== null && toolNotes.length < 10) toolNotes.push(note);
@@ -329,13 +345,19 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         last = message;
         continue;
       }
-      if (speechWindow.length >= MEMORY_DISTILL_WINDOW) break;
+      if (speechWindow.length >= MEMORY_DISTILL_WINDOW) {
+        closed = true;
+        break;
+      }
       const spoken = (
         message.author === 'BOT' ? projectPublicSpeech(message.content) : message.content
       ).trim();
       if (spoken !== '') {
         const redacted = vault.redactText(spoken);
-        if (speechWindow.length > 0 && chars + redacted.length > MEMORY_DISTILL_MAX_CHARS) break;
+        if (speechWindow.length > 0 && chars + redacted.length > MEMORY_DISTILL_MAX_CHARS) {
+          closed = true;
+          break;
+        }
         const text =
           redacted.length <= MEMORY_DISTILL_MAX_CHARS
             ? redacted
@@ -361,6 +383,25 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
     }
     const through = last;
     const now = new Date();
+
+    // Settlement schedules a capture after every finished turn. Without this
+    // gate each idle gap would cost one utility call for a window of two
+    // messages, which the interval sweep this replaced never did: it waited
+    // for `AGENT_MEMORY_DISTILL_MIN_MESSAGES`. A short open window is put back
+    // until it either grows or goes quiet for MEMORY_CAPTURE_FLUSH_MS, so the
+    // last few messages of a conversation are still read, just later.
+    if (
+      !closed &&
+      speechWindow.length > 0 &&
+      speechWindow.length < this.minMessages &&
+      now.getTime() - through.createdAt.getTime() < MEMORY_CAPTURE_FLUSH_MS
+    ) {
+      const dueAt = new Date(through.createdAt.getTime() + MEMORY_CAPTURE_FLUSH_MS);
+      await this.prisma.$transaction(async (tx) => {
+        await input.lease.defer(tx, dueAt);
+      });
+      return { written: 0, confirmed: 0, lessons: 0, deferredUntil: dueAt };
+    }
 
     // Load top-40 existing live/tentative facts in this bot's readable scopes.
     const existingRows =
@@ -571,13 +612,20 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           scopeBotId = target.botId;
           scopeGroupId = target.groupId;
           kind = target.kind;
-          detail = `proposed_supersedes:${target.id}`;
+          detail = `${SUPERSEDE_PROPOSAL_PREFIX}${target.id}`;
           touchedMemoryIds.add(target.id);
         } else {
-          if (op.scope === 'workspace') {
+          // Sharing widens who reads a claim, so it needs the user's own words
+          // behind it. In the live benchmarks the same model put one stated
+          // preference in different scopes on different runs; a guess that
+          // only the assistant said stays private to the bot that made it.
+          const userStated = validSources.some(
+            (id) => messageMetaById.get(id)?.author === 'user',
+          );
+          if (op.scope === 'workspace' && userStated) {
             scopeBotId = null;
             scopeGroupId = null;
-          } else if (op.scope === 'group' && bot.groupId !== null) {
+          } else if (op.scope === 'group' && userStated && bot.groupId !== null) {
             scopeBotId = null;
             scopeGroupId = bot.groupId;
           } else {

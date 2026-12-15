@@ -115,6 +115,40 @@ export class MemoryJobLease {
     if (changed !== 1) throw new Error(`Lost memory job lease for ${this.jobId}`);
   }
 
+  /**
+   * Hands the job back as PENDING, due at `dueAt`, without counting it done.
+   *
+   * Only valid before `beforeDispatch`: a deferred job is re-claimed later, and
+   * the claim refuses rows with `modelStartedAt` set so a paid attempt is never
+   * silently repeated. The attempt counter is rewound for the same reason it
+   * exists — it measures failures, and waiting for more messages is not one.
+   */
+  async defer(tx: Prisma.TransactionClient, dueAt: Date): Promise<void> {
+    this.signal.throwIfAborted();
+    const changed = await tx.$executeRaw`
+      WITH owned AS MATERIALIZED (
+        SELECT id, "leaseExpiresAt" AS expires FROM "MemoryJob"
+        WHERE id = ${this.jobId}
+          AND status = 'RUNNING'::"MemoryJobStatus"
+          AND "workerId" = ${workerId}
+          AND "attemptId" = ${this.attemptId}
+          AND "leaseEpoch" = ${this.claimedEpoch}
+          AND "modelStartedAt" IS NULL
+        FOR UPDATE
+      )
+      UPDATE "MemoryJob"
+      SET status = 'PENDING'::"MemoryJobStatus",
+          "dueAt" = ${dueAt},
+          attempts = GREATEST(attempts - 1, 0),
+          "workerId" = NULL,
+          "attemptId" = NULL,
+          "leaseExpiresAt" = NULL,
+          "updatedAt" = clock_timestamp()
+      FROM owned
+      WHERE "MemoryJob".id = owned.id AND owned.expires > clock_timestamp()`;
+    if (changed !== 1) throw new Error(`Lost memory job lease for ${this.jobId}`);
+  }
+
   /** Marks the job terminally failed if this worker still owns the lease. */
   async fail(detail: string): Promise<void> {
     await this.prisma.$executeRaw`

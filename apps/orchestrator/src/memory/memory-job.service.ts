@@ -9,6 +9,12 @@ import { readMemoryDistillIntervalMs } from '../agent/agent-loop.config.js';
 /** Default debounce window (3 minutes) after durable turn settlement before capturing deltas. */
 export const MEMORY_CAPTURE_DEBOUNCE_MS = 3 * 60 * 1_000;
 
+/** A job that has failed this many times stays FAILED until its key changes. */
+export const MEMORY_JOB_MAX_ATTEMPTS = 4;
+
+/** First retry delay after a failure; doubles per attempt (5, 10, 20 minutes). */
+export const MEMORY_JOB_RETRY_BASE_MS = 5 * 60 * 1_000;
+
 export type MemoryJobHandler = (
   job: MemoryJob,
   lease: MemoryJobLease,
@@ -99,7 +105,8 @@ export class MemoryJobService {
     });
     if (existing !== null) {
       jobId = existing.id;
-      shouldEnqueue = existing.status === 'PENDING';
+      shouldEnqueue =
+        existing.status === 'PENDING' || (await this.rearm(input.userId, existing.id, dueAt, input.payload));
     } else {
       try {
         const created = await this.prisma.memoryJob.create({
@@ -123,7 +130,8 @@ export class MemoryJobService {
         });
         if (raced === null) throw error;
         jobId = raced.id;
-        shouldEnqueue = raced.status === 'PENDING';
+        shouldEnqueue =
+          raced.status === 'PENDING' || (await this.rearm(input.userId, raced.id, dueAt, input.payload));
       }
     }
 
@@ -140,6 +148,59 @@ export class MemoryJobService {
       }
     }
     return jobId;
+  }
+
+  /**
+   * Re-opens a settled intent that shares this dedupe key.
+   *
+   * The key deduplicates LIVE work, not history. A capture keyed by its
+   * watermark that completed without advancing it (a short window deferred,
+   * sources deleted mid-generation) or failed on a provider hiccup would
+   * otherwise block that bot's capture forever, because every later
+   * settlement computes the same key. A completed or cancelled row re-opens at
+   * once; a failed one only after an exponential backoff and below
+   * `MEMORY_JOB_MAX_ATTEMPTS`, so a window that keeps failing stays visibly
+   * FAILED with its error instead of paying for the same refusal on a loop.
+   */
+  private async rearm(
+    userId: string,
+    id: string,
+    dueAt: Date,
+    payload: Prisma.InputJsonValue | undefined,
+  ): Promise<boolean> {
+    const reopen = {
+      status: 'PENDING' as const,
+      dueAt,
+      error: null,
+      startedAt: null,
+      endedAt: null,
+      modelStartedAt: null,
+      ...(payload === undefined ? {} : { payload }),
+    };
+    const settled = await this.prisma.memoryJob.updateMany({
+      where: {
+        id,
+        userId,
+        workerId: null,
+        attemptId: null,
+        status: { in: ['COMPLETED', 'CANCELLED'] },
+      },
+      data: { ...reopen, attempts: 0 },
+    });
+    if (settled.count === 1) return true;
+    const now = Date.now();
+    const tiers = Array.from({ length: MEMORY_JOB_MAX_ATTEMPTS }, (_, attempts) => ({
+      status: 'FAILED' as const,
+      attempts,
+      endedAt: {
+        lte: new Date(now - MEMORY_JOB_RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1)),
+      },
+    }));
+    const failed = await this.prisma.memoryJob.updateMany({
+      where: { id, userId, workerId: null, attemptId: null, OR: tiers },
+      data: reopen,
+    });
+    return failed.count === 1;
   }
 
   /** Claims the job's database lease and runs its fenced handler. */
