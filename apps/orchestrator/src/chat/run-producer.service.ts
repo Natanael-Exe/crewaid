@@ -25,7 +25,11 @@ import {
 } from '../work/workspace-file-capture.service.js';
 import { buildMemoryBlock, type TurnMemory } from '../agent/turn-memory.js';
 import { readReasoningEffort } from '../models/reasoning-policy.js';
-import { readDeferredToolsEnabled, readMemoryBudgetChars } from '../agent/agent-loop.config.js';
+import {
+  readDeferredToolsEnabled,
+  readMemoryBudgetChars,
+  readTurnClockEnabled,
+} from '../agent/agent-loop.config.js';
 import { formatTurnClockNotice } from '../agent/execution/prompt-cache.js';
 import { REMOVED_BOT_NAME } from '../agent/trigger-content.js';
 import { TanStackExecutionBackend } from '../agent/execution/tanstack-execution-backend.js';
@@ -128,7 +132,13 @@ export class RunProducerService {
         userId: lease.userId,
         botId: bot.id,
         groupId: bot.group?.id ?? null,
-        triggerContent: trigger.chainId === null && !trigger.proactiveDelivery && !trigger.initiativeId && !trigger.closing ? trigger.triggerContent : '',
+        triggerContent:
+          trigger.chainId === null &&
+          !trigger.proactiveDelivery &&
+          !trigger.initiativeId &&
+          !trigger.closing
+            ? trigger.triggerContent
+            : '',
       }).catch((error: unknown): TurnMemory | undefined => {
         logger.warn('turn.memory.unavailable', {
           detail: error instanceof Error ? error.message : 'unknown',
@@ -228,7 +238,9 @@ export class RunProducerService {
       ...(deferTools && assembled.toolDiscovery !== null
         ? { toolDiscovery: assembled.toolDiscovery }
         : {}),
-      turnClock: formatTurnClockNotice(assembled.instructions.person?.timezone),
+      ...(readTurnClockEnabled(process.env['AGENT_TURN_CLOCK'])
+        ? { turnClock: formatTurnClockNotice(assembled.instructions.person?.timezone) }
+        : {}),
       timings: { assemblyMs },
     };
     const ports: ExecutionPorts = {

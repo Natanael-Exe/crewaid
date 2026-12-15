@@ -381,16 +381,36 @@ export function readCodingMaxTokens(raw: string | undefined): number {
  */
 export const DEFAULT_MAX_RUN_RETRIES = MAX_RUN_RETRIES;
 
-/** Whether standard chat turns defer non-core built-in tools behind `discover_tools`. */
-export const DEFAULT_DEFERRED_TOOLS = true;
+/**
+ * Whether standard chat turns defer non-core built-in tools behind
+ * `discover_tools`. Off by default: a deferred tool is left out of the call's
+ * tool set, so a model that calls one by name — the instructions name several —
+ * is refused and spends a step on `discover_tools` before it can try again.
+ */
+export const DEFAULT_DEFERRED_TOOLS = false;
 
-/** `AGENT_DEFERRED_TOOLS` — `false` restores full eager exposure of all built-in tools. */
+/** `AGENT_DEFERRED_TOOLS` — `true` defers non-core built-in tools behind `discover_tools`. */
 export function readDeferredToolsEnabled(raw: string | undefined): boolean {
   if (raw === undefined || raw.trim() === '') return DEFAULT_DEFERRED_TOOLS;
   const normalized = raw.trim().toLowerCase();
   if (normalized === 'true' || normalized === '1') return true;
   if (normalized === 'false' || normalized === '0') return false;
   throw new Error(`AGENT_DEFERRED_TOOLS must be "true" or "false", got ${JSON.stringify(raw)}.`);
+}
+
+/**
+ * `AGENT_TURN_CLOCK` — `true` tells the model the person's local date and time
+ * on every call, as a row after the history so the cached prefix never moves.
+ * Off by default: that row then follows the person's message, and any tool
+ * results, as the last thing the model reads, which has not been measured
+ * against live models yet.
+ */
+export function readTurnClockEnabled(raw: string | undefined): boolean {
+  if (raw === undefined || raw.trim() === '') return false;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  throw new Error(`AGENT_TURN_CLOCK must be "true" or "false", got ${JSON.stringify(raw)}.`);
 }
 
 /** `AGENT_MAX_RUN_RETRIES` — 0 turns automatic retries off. */

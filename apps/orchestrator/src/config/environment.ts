@@ -10,6 +10,7 @@ import {
   readCodingMaxTokens,
   readContextTrimTokens,
   readDeferredToolsEnabled,
+  readTurnClockEnabled,
   readMaxContinuations,
   readMaxRunRetries,
   readMaxSteps,
@@ -120,6 +121,7 @@ export const ENVIRONMENT_VARIABLES = [
   // The agent loop
   'AGENT_MAX_STEPS',
   'AGENT_DEFERRED_TOOLS',
+  'AGENT_TURN_CLOCK',
   'AGENT_MAX_TURN_TOKENS',
   'AGENT_MAX_TURN_MS',
   'AGENT_MAX_CONTINUATIONS',
@@ -307,6 +309,7 @@ const CHECKS: Checks = [
   ['AGENT_MAX_CONTINUATIONS', (env) => readMaxContinuations(env['AGENT_MAX_CONTINUATIONS'])],
   ['AGENT_MAX_RUN_RETRIES', (env) => readMaxRunRetries(env['AGENT_MAX_RUN_RETRIES'])],
   ['AGENT_DEFERRED_TOOLS', (env) => readDeferredToolsEnabled(env['AGENT_DEFERRED_TOOLS'])],
+  ['AGENT_TURN_CLOCK', (env) => readTurnClockEnabled(env['AGENT_TURN_CLOCK'])],
   ['AGENT_CONTEXT_TRIM_TOKENS', (env) => readContextTrimTokens(env['AGENT_CONTEXT_TRIM_TOKENS'])],
   ['AGENT_MEMORY_BUDGET_CHARS', (env) => readMemoryBudgetChars(env['AGENT_MEMORY_BUDGET_CHARS'])],
   [

@@ -220,6 +220,7 @@ describe('the environment schema checks with the readers', () => {
       AGENT_MEMORY_DREAM_MODE: 'apply',
       AGENT_MEMORY_REFLECT_MODE: 'yes',
       SKILL_AUTO_REPAIR: 'sometimes',
+      AGENT_TURN_CLOCK: 'maybe',
     });
     for (const variable of [
       'CREWAID_EDITION',
@@ -232,6 +233,7 @@ describe('the environment schema checks with the readers', () => {
       'AGENT_MEMORY_DREAM_MODE',
       'AGENT_MEMORY_REFLECT_MODE',
       'SKILL_AUTO_REPAIR',
+      'AGENT_TURN_CLOCK',
     ]) {
       expect(problems.join('\n')).toContain(variable);
     }
