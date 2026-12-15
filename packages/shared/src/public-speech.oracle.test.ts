@@ -210,6 +210,7 @@ const MARKUPS = [
   '<tool_call>{"name":"fs_read"}</tool_call>',
   '[TOOL_CALLS][{"name":"x"}]',
   '<invoke name="x"><parameter>1</parameter></invoke>',
+  '<｜DSML｜ invoke name="x">\n<｜DSML｜ parameter name="a" string="true">1</｜DSML｜ parameter>\n</｜DSML｜ invoke>',
 ] as const;
 const MENTION_TAGS = ['tool_call', 'tool_use'] as const;
 

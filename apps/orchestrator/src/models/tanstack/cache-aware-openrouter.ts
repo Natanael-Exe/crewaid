@@ -1,6 +1,7 @@
 import { EventType, type ContentPart, type ModelMessage } from '@tanstack/ai';
 import { OpenRouterTextAdapter } from '@tanstack/ai-openrouter';
 import { httpStatusInBody } from '../normalize-error.js';
+import { withTextToolCalls } from './text-tool-calls.js';
 
 /**
  * Model families behind OpenRouter whose caching is driven by explicit
@@ -71,8 +72,9 @@ export function withBodyStatus(chunk: AdapterChunk): AdapterChunk {
  * collapses a lone text part into a plain string, which is a different shape.
  * Every other model's messages go through the library untouched.
  *
- * For every model it also bounds the SDK's 5xx retries and names a failed
- * response's status on its `RUN_ERROR` (see `withBodyStatus`).
+ * For every model it also bounds the SDK's 5xx retries, names a failed
+ * response's status on its `RUN_ERROR` (see `withBodyStatus`), and runs tool
+ * calls a model wrote as text (see `recoverTextToolCalls`).
  */
 export class CacheAwareOpenRouterTextAdapter extends OpenRouterTextAdapter<OpenRouterModel> {
   private readonly breakpoints: boolean;
@@ -83,7 +85,8 @@ export class CacheAwareOpenRouterTextAdapter extends OpenRouterTextAdapter<OpenR
   }
 
   override async *chatStream(options: ChatStreamOptions): AsyncIterable<AdapterChunk> {
-    for await (const chunk of super.chatStream(options)) yield withBodyStatus(chunk);
+    const stream = withTextToolCalls(super.chatStream(options), options.tools?.length ?? 0);
+    for await (const chunk of stream) yield withBodyStatus(chunk);
   }
 
   protected override convertMessage(

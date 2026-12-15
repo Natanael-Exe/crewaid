@@ -10,6 +10,7 @@ import { createGuardedFetch, type AddressResolver } from '../../providers/endpoi
 import { ProviderConfigError, type ProviderBinding } from '../provider-factory.js';
 import { CacheAwareAnthropicTextAdapter } from './cache-aware-anthropic.js';
 import { CacheAwareOpenRouterTextAdapter } from './cache-aware-openrouter.js';
+import { withTextToolCalls } from './text-tool-calls.js';
 
 /**
  * One connection, one TanStack text adapter: the TanStack half of
@@ -167,9 +168,16 @@ class StatelessOpenAITextAdapter extends OpenAITextAdapter<
 /**
  * OpenAI Chat Completions adapter that also extracts reasoning tokens from
  * OpenAI-compatible servers (DeepSeek, vLLM, and llama.cpp emit `reasoning_content`
- * or `reasoning`).
+ * or `reasoning`), and runs tool calls a model wrote as text (see
+ * `recoverTextToolCalls`).
  */
 class CompatibleChatAdapter extends OpenAIChatCompletionsTextAdapter<OpenAIChatModel> {
+  override chatStream(
+    options: Parameters<OpenAIChatCompletionsTextAdapter<OpenAIChatModel>['chatStream']>[0],
+  ): ReturnType<OpenAIChatCompletionsTextAdapter<OpenAIChatModel>['chatStream']> {
+    return withTextToolCalls(super.chatStream(options), options.tools?.length ?? 0);
+  }
+
   protected override extractReasoning(chunk: unknown): { text: string } | undefined {
     const delta = ReasoningChunkSchema.safeParse(chunk);
     if (!delta.success) return undefined;

@@ -298,6 +298,70 @@ describe.each(CASES)('MOD-AI-01 $kind adapter', (c) => {
   });
 });
 
+describe.each(CASES.filter((c) => c.kind === 'openrouter' || c.kind === 'custom'))(
+  'MOD-AI-01 $kind runs a call DeepSeek wrote as text',
+  (c) => {
+    it('runs it, shows none of the markup, and sends the model a call and its result', async () => {
+      const calls: unknown[] = [];
+      const update = toolDefinition({
+        name: 'task_update',
+        description: 'Update a task.',
+        inputSchema: z.object({ taskId: z.string(), status: z.string() }),
+      }).server((args) => {
+        calls.push(args);
+        return Promise.resolve({ updated: 'task-row-updated' });
+      });
+      const markup =
+        '<｜DSML｜ invoke name="task_update">\n' +
+        '<｜DSML｜ parameter name="taskId" string="true">cmx123</｜DSML｜ parameter>\n' +
+        '<｜DSML｜ parameter name="status" string="true">DONE</｜DSML｜ parameter>\n' +
+        '</｜DSML｜ invoke>';
+      const pieces = ['Marking it done. ', ...(markup.match(/[\s\S]{1,7}/g) ?? [])];
+      stub.answer(
+        { kind: 'sse', frames: c.wire.text(pieces, USAGE) },
+        { kind: 'sse', frames: c.wire.text(['Done.'], USAGE) },
+      );
+
+      const chunks = await run(c, ask('Mark cmx123 done.'), { tools: [update] });
+
+      expect(errors(chunks)).toEqual([]);
+      expect(calls).toEqual([{ taskId: 'cmx123', status: 'DONE' }]);
+      expect(text(chunks)).toBe('Marking it done. Done.');
+      expect(JSON.stringify(chunks)).not.toContain('DSML');
+      expect(stub.requests).toHaveLength(2);
+      // The model's own history holds a call and its result, not the markup it wrote.
+      const second = stub.requests[1]?.body as { messages?: unknown[] } | undefined;
+      expect(JSON.stringify(second)).not.toContain('DSML');
+      const history = second?.messages ?? [];
+      const call = history.find(
+        (
+          m,
+        ): m is {
+          tool_calls: Array<{ id: string; function: { name: string; arguments: string } }>;
+        } => typeof m === 'object' && m !== null && 'tool_calls' in m,
+      );
+      expect(
+        call?.tool_calls.map((t) => [t.function.name, JSON.parse(t.function.arguments)]),
+      ).toEqual([['task_update', { taskId: 'cmx123', status: 'DONE' }]]);
+      expect(history).toContainEqual(
+        expect.objectContaining({
+          role: 'tool',
+          tool_call_id: call?.tool_calls[0]?.id,
+          content: expect.stringContaining('task-row-updated'),
+        }),
+      );
+    });
+
+    it('leaves markup alone when the request declared no tools', async () => {
+      const markup = '<｜DSML｜ invoke name="task_update"></｜DSML｜ invoke>';
+      stub.answer({ kind: 'sse', frames: c.wire.text([markup], USAGE) });
+      const chunks = await run(c, ask('hello'));
+      expect(text(chunks)).toBe(markup);
+      expect(stub.requests).toHaveLength(1);
+    });
+  },
+);
+
 describe('MOD-AI-01 an OpenRouter failure keeps its status', () => {
   const openrouter = CASES.find((c) => c.kind === 'openrouter');
   if (openrouter === undefined) throw new Error('fixture');
