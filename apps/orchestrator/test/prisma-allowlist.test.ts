@@ -4159,6 +4159,33 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/memory/memory.service.ts',
+    scope: 'MemoryService.promoteLocked',
+    receiver: 'tx',
+    model: 'memory',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory.service.ts',
+    scope: 'MemoryService.promoteLocked',
+    receiver: 'tx',
+    model: 'memory',
+    operation: 'updateMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory.service.ts',
+    scope: 'MemoryService.confirm',
+    receiver: 'prisma',
+    model: 'memory',
+    operation: 'updateMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/memory/memory.service.ts',
     scope: 'MemoryService.candidatesForInjection',
     receiver: 'prisma',
     model: 'memory',
@@ -4217,15 +4244,6 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     receiver: 'prisma',
     model: 'memory',
     operation: 'findMany',
-    policy: 'scoped',
-    ownershipToken: 'userId',
-  },
-  {
-    file: 'apps/orchestrator/src/memory/memory.service.ts',
-    scope: 'MemoryService.forget',
-    receiver: 'tx',
-    model: 'memoryTombstone',
-    operation: 'create',
     policy: 'scoped',
     ownershipToken: 'userId',
   },
@@ -8228,6 +8246,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
 
 const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   {
+    file: 'apps/orchestrator/src/memory/memory.service.ts',
+    scope: 'MemoryService.promote',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$transaction',
+    policy: 'exempt',
+    reason: 'Transaction wrapper only. The owned candidate lookup and update are checked separately.',
+  },
+  {
     file: 'apps/orchestrator/src/work/task-start.service.ts',
     scope: 'TaskStartService.drainWork',
     receiver: 'prisma',
@@ -9560,46 +9587,6 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'CC-38: sweep bookkeeping keyed by botId, inside the advisory lock. Not user-owned data.',
-  },
-  {
-    file: 'apps/orchestrator/src/memory/memory.service.ts',
-    scope: 'MemoryService.confirm',
-    receiver: 'prisma',
-    model: 'memory',
-    operation: 'update',
-    policy: 'exempt',
-    reason:
-      "CC-39 promote(): turns a CANDIDATE the user has now stated out loud into an ACTIVE fact. By-id, where the id came from findEquivalent() under the caller's scope.",
-  },
-  {
-    file: 'apps/orchestrator/src/memory/memory.service.ts',
-    scope: 'MemoryService.forget',
-    receiver: 'prisma',
-    model: '$client',
-    operation: '$transaction',
-    policy: 'exempt',
-    reason:
-      'CC-31 forget(): the transaction wrapper touches no row. The two writes inside it are allowlisted separately.',
-  },
-  {
-    file: 'apps/orchestrator/src/memory/memory.service.ts',
-    scope: 'MemoryService.forget',
-    receiver: 'tx',
-    model: 'memory',
-    operation: 'update',
-    policy: 'exempt',
-    reason:
-      'CC-31 forget(): marks FORGOTTEN by id, where the id came from matching(), which is scoped by userId. Paired in one transaction with the tombstone write so a status change can never land without the tombstone that stops the extraction sweep re-deriving the claim.',
-  },
-  {
-    file: 'apps/orchestrator/src/memory/memory.service.ts',
-    scope: 'MemoryService.promote',
-    receiver: 'prisma',
-    model: 'memory',
-    operation: 'update',
-    policy: 'exempt',
-    reason:
-      "CC-31 confirm(): raises confirmations on a row whose id came from findEquivalent(), which is scoped by userId. By-id because the row was already resolved under the caller's scope.",
   },
   {
     file: 'apps/orchestrator/src/messages/messages.service.ts',

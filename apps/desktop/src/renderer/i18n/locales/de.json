@@ -749,6 +749,8 @@
   "experience.memoryView.correctThisMemory": "Diesen Gedächtniseintrag korrigieren",
   "experience.memoryView.cancel": "Abbrechen",
   "experience.memoryView.saveCorrection": "Korrektur speichern",
+  "experience.memoryView.confirm": "Bestätigen",
+  "experience.memoryView.updated": "Aktualisiert",
   "experience.memoryView.edit": "Bearbeiten",
   "experience.memoryView.forget": "Vergessen",
   "experience.memoryView.aLittleContextMakesThe": "Ein wenig Kontext macht die Hilfe nützlicher. Du entscheidest, was bleibt.",

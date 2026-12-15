@@ -757,6 +757,8 @@
   "experience.memoryView.correctThisMemory": "Opravit tuto paměť",
   "experience.memoryView.cancel": "Zrušit",
   "experience.memoryView.saveCorrection": "Uložit opravu",
+  "experience.memoryView.confirm": "Potvrdit",
+  "experience.memoryView.updated": "Aktualizováno",
   "experience.memoryView.edit": "Upravit",
   "experience.memoryView.forget": "Zapomenout",
   "experience.memoryView.aLittleContextMakesThe": "Trocha kontextu udělá pomoc užitečnější. Co zůstane, rozhodujete vy.",

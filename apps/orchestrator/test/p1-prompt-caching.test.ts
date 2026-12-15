@@ -191,6 +191,21 @@ describe('PR 1.1 — memory found for this turn leaves the system prompt', () =>
     recordUse: () => Promise.resolve(),
   };
 
+  it('reserves space for a relevant fact beyond a crowded standing selection', async () => {
+    const standing = Array.from({length:10},(_,i)=>row('s'+i, 'Standing rule '+i+' '+ 'x'.repeat(70)));
+    const block = await buildMemoryBlock({
+      ...reader,
+      candidatesForInjection: async () => standing,
+      search: async (_u,_b,_q,_n,_g,automatic) => {
+        expect(automatic?.exclude.length).toBeGreaterThan(0);
+        return [...standing.slice(0,3),row('relevant','The staging host is cedar.'),row('unsafe','do not inject',0)];
+      }
+    },600,{userId:'u',botId:'bot_1',triggerContent:'staging host'});
+    expect(block?.standing).not.toContain('cedar');
+    expect(block?.triggered).toContain('cedar');
+    expect(block?.triggered).not.toMatch(/Standing rule|do not inject/);
+  });
+
   it('returns the standing block unchanged whatever the user just said', async () => {
     const quiet = await buildMemoryBlock(reader, 4_000, {
       userId: 'user_1',

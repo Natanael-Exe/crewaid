@@ -745,6 +745,8 @@
   "experience.memoryView.correctThisMemory": "このメモリーを修正",
   "experience.memoryView.cancel": "キャンセル",
   "experience.memoryView.saveCorrection": "修正を保存",
+  "experience.memoryView.confirm": "確認",
+  "experience.memoryView.updated": "更新済み",
   "experience.memoryView.edit": "編集",
   "experience.memoryView.forget": "忘れる",
   "experience.memoryView.aLittleContextMakesThe": "少しの情報があると、より役立つサポートになります。残す情報は選べます。",

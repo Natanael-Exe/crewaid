@@ -375,6 +375,10 @@ describe('ProactiveRunnerService & RunProducerService proactive delivery (Review
   it('RunProducerService withholds sandbox/delegation tools on proactiveDelivery while keeping present_visual, and commits staged attachments to replyId', async () => {
     // Tested via RunProducerService instance check of helper filter
     expect(RunProducerService.filterProactiveDeliveryTools({
+      discover_tools: { description: 'discovery' },
+      find_plugin_tools: { description: 'plugin enumeration' },
+      future_connector: { description: 'new integration' },
+      task_update: { description: 'mutation' },
       shell: { description: 'shell' },
       browser_navigate: { description: 'nav' },
       fs_write: { description: 'write' },

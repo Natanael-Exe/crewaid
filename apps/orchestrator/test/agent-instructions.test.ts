@@ -191,6 +191,18 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
 });
 
 describe('teamInstructions', () => {
+  it('routes immediate answers separately from queued requests and respects withheld tools', () => {
+    const team = [{ id: 'bot_atlas', name: 'Atlas', role: 'Revenue analyst' }];
+    const render = (...names: string[]) => agentInstructions({ team, mainAssistant: true, availableTools: new Set(names) });
+    const full = render('delegate_task', 'send_message', 'task_list');
+    expect(full).toContain('this turn, use delegate_task');
+    expect(full).toContain('expectReply: false');
+    expect(full).toContain('status "open" and assignee "any"');
+    expect(render('send_message')).not.toContain('delegate_task');
+    expect(render('delegate_task')).not.toContain('send_message');
+    expect(render()).not.toMatch(/delegate_task|send_message|task_list/);
+  });
+
   it('names the teammates and says a teammate is someone you message', () => {
     // Measured in the wild: "introduce yourself to Nathan" produced a
     // self-introduction posted to the OPERATOR, because nothing in the prompt

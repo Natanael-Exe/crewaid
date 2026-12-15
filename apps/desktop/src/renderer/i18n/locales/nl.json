@@ -749,6 +749,8 @@
   "experience.memoryView.correctThisMemory": "Dit geheugen corrigeren",
   "experience.memoryView.cancel": "Annuleren",
   "experience.memoryView.saveCorrection": "Correctie opslaan",
+  "experience.memoryView.confirm": "Bevestigen",
+  "experience.memoryView.updated": "Bijgewerkt",
   "experience.memoryView.edit": "Bewerken",
   "experience.memoryView.forget": "Vergeten",
   "experience.memoryView.aLittleContextMakesThe": "Een beetje context maakt de hulp nuttiger. Jij bepaalt wat blijft.",

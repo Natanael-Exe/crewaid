@@ -612,6 +612,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'supersededById',
     'supersededAt',
     'expiresAt',
+    'confirmedAt',
     'confirmations',
     'lastUsedAt',
     'useCount',
@@ -621,7 +622,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
   // Not an audit table: without it the extraction sweep re-derives a fact the
   // user erased from the transcript that established it, and the correction
   // silently undoes itself.
-  MemoryTombstone: ['id', 'userId', 'botId', 'claimHash', 'createdAt'],
+  MemoryTombstone: ['groupId', 'legacyShared', 'id', 'userId', 'botId', 'claimHash', 'createdAt'],
   // D-078, CC-38: the extraction sweep's watermark. A row per bot, and
   // deliberately not a column on Bot — this is sweep bookkeeping rather than
   // part of what a bot IS, and §3's Bot is the table five people code against.

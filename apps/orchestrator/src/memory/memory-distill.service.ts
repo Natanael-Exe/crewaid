@@ -17,6 +17,7 @@ import {
 import { ModelSetupError } from '../models/model-setup-error.js';
 import { askModelText } from '../models/text-call.js';
 import { answerInstructions, parseJsonAnswer } from '../models/structured-answer.js';
+import { containsVaultPlaceholder } from './memory-select.js';
 import { PrivacyVault } from '../agent/execution/privacy-vault.js';
 import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
 import {
@@ -320,6 +321,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         if (
           text === '' ||
           text.length > MEMORY_FACT_MAX_CHARS ||
+          containsVaultPlaceholder(text) ||
           SENSITIVE_TOKEN.test(new PrivacyVault().redactText(text))
         )
           continue;
@@ -336,6 +338,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           where: {
             userId: bot.userId,
             claimHash: hash,
+            groupId: null,
             OR: [{ botId: null }, { botId: scopeBotId }],
           },
           select: { id: true },

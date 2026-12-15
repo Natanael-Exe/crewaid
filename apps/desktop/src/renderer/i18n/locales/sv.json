@@ -749,6 +749,8 @@
   "experience.memoryView.correctThisMemory": "Rätta det här minnet",
   "experience.memoryView.cancel": "Avbryt",
   "experience.memoryView.saveCorrection": "Spara rättelse",
+  "experience.memoryView.confirm": "Bekräfta",
+  "experience.memoryView.updated": "Uppdaterad",
   "experience.memoryView.edit": "Redigera",
   "experience.memoryView.forget": "Glöm",
   "experience.memoryView.aLittleContextMakesThe": "Lite kontext gör hjälpen mer användbar. Du bestämmer vad som sparas.",

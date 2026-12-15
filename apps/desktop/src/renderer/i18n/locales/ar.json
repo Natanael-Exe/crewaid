@@ -765,6 +765,8 @@
   "experience.memoryView.correctThisMemory": "صحّح هذه الذاكرة",
   "experience.memoryView.cancel": "إلغاء",
   "experience.memoryView.saveCorrection": "حفظ التصحيح",
+  "experience.memoryView.confirm": "تأكيد",
+  "experience.memoryView.updated": "حُدّث",
   "experience.memoryView.edit": "تعديل",
   "experience.memoryView.forget": "نسيان",
   "experience.memoryView.aLittleContextMakesThe": "قليل من السياق يجعل المساعدة أنفع. وأنت من يقرر ما يبقى.",

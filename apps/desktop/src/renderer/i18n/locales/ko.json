@@ -745,6 +745,8 @@
   "experience.memoryView.correctThisMemory": "이 기억 수정하기",
   "experience.memoryView.cancel": "취소",
   "experience.memoryView.saveCorrection": "수정 저장",
+  "experience.memoryView.confirm": "확인",
+  "experience.memoryView.updated": "업데이트됨",
   "experience.memoryView.edit": "편집",
   "experience.memoryView.forget": "잊기",
   "experience.memoryView.aLittleContextMakesThe": "맥락이 조금만 있어도 도움이 더 유용해져요. 무엇을 남길지는 직접 정할 수 있어요.",

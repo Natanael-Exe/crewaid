@@ -753,6 +753,8 @@
   "experience.memoryView.correctThisMemory": "Corrigir esta memória",
   "experience.memoryView.cancel": "Cancelar",
   "experience.memoryView.saveCorrection": "Salvar correção",
+  "experience.memoryView.confirm": "Confirmar",
+  "experience.memoryView.updated": "Atualizado",
   "experience.memoryView.edit": "Editar",
   "experience.memoryView.forget": "Esquecer",
   "experience.memoryView.aLittleContextMakesThe": "Um pouco de contexto deixa a ajuda mais útil. Você decide o que fica.",

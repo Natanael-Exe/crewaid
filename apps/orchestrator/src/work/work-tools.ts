@@ -76,8 +76,8 @@ export function workTools(
     observing('task_list', (context) =>
       tool({
         description:
-          "The user's tasks, default your open ones. assignee: me/any/none/a bot. " +
-          'status: one/open/any. Dates YYYY-MM-DD.',
+          "The user's tasks (your open by default). assignee: me/any/none/bot. " +
+          'YYYY-MM-DD dates.',
         inputSchema: NativeToolInputs.task_list,
         execute: (input: TaskListInput) =>
           answer(() => port.list(context.userId, context.botId, input)),
@@ -94,7 +94,7 @@ export function workTools(
     contained('task_create', (context) =>
       tool({
         description:
-          "Add a task to the user's To do; starts nothing. Only when asked; suggest big " +
+          "Create only on request. Starts nothing. Suggest big " +
           "splits first. repeat: 'cron zone'.",
         inputSchema: NativeToolInputs.task_create,
         execute: (input: TaskCreateInput, options) =>
@@ -106,7 +106,7 @@ export function workTools(
     contained('task_update', (context) =>
       tool({
         description:
-          'Update a task; pass files only for finished user deliverables, add a note on status change. repeat: null stops it.',
+          'Note status changes. Files only for final deliverables. repeat: null stops it.',
         inputSchema: NativeToolInputs.task_update,
         execute: (input: TaskUpdateInput, options) =>
           answer(async () => {

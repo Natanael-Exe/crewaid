@@ -50,29 +50,9 @@ export type ProducerHooks = {
   readonly postSystemMessage: SystemMessagePoster;
 };
 
-const PROACTIVE_DELIVERY_BLOCKED_EXACT: ReadonlySet<string> = new Set([
-  'use_identity',
-  'shell',
-  'screenshot',
-  'capture_screen',
-  'run_skill',
-  'code_task',
-  'local_code_task',
-  'delegate_task',
-  'send_message',
-  'attach_file',
-  'send_email',
-  'use_plugin_tool',
-  'keyboard',
-]);
-
-const PROACTIVE_DELIVERY_BLOCKED_PREFIXES = [
-  'fs_',
-  'process_',
-  'browser_',
-  'record_screen_',
-  'mouse_',
-];
+// Delivery renders already prepared results. New integrations must never become
+// callable here merely because they were added to a bot's normal catalog.
+const DELIVERY_TOOLS = new Set(['present_visual', 'memory_read']);
 
 /**
  * Assembles memory, plugins, tools, and sandbox seats for a leased run, then
@@ -88,12 +68,7 @@ export class RunProducerService {
   static filterProactiveDeliveryTools(toolSet: ToolSet): ToolSet {
     const filtered: ToolSet = {};
     for (const [name, definition] of Object.entries(toolSet)) {
-      if (
-        PROACTIVE_DELIVERY_BLOCKED_EXACT.has(name) ||
-        PROACTIVE_DELIVERY_BLOCKED_PREFIXES.some((prefix) => name.startsWith(prefix))
-      ) {
-        continue;
-      }
+      if (!DELIVERY_TOOLS.has(name)) continue;
       filtered[name] = definition;
     }
     return filtered;
@@ -146,7 +121,7 @@ export class RunProducerService {
         userId: lease.userId,
         botId: bot.id,
         groupId: bot.group?.id ?? null,
-        triggerContent: trigger.triggerContent,
+        triggerContent: trigger.chainId === null && !trigger.proactiveDelivery && !trigger.initiativeId && !trigger.closing ? trigger.triggerContent : '',
       }).catch((error: unknown): TurnMemory | undefined => {
         logger.warn('turn.memory.unavailable', {
           detail: error instanceof Error ? error.message : 'unknown',

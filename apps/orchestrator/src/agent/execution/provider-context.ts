@@ -29,10 +29,14 @@ export function executionSystemPrompts(
   upstreamModelId = '',
 ): SystemPrompt[] {
   const redact = (value: string): string => (vault === undefined ? value : vault.redactText(value));
+  const instructions = {
+    ...request.instructions,
+    availableTools: new Set(request.closing ? [] : Object.keys(request.tools ?? {})),
+  };
   if (!sendsCacheBreakpoints({ kind, upstreamModelId })) {
-    return [redact(agentInstructions(request.instructions))];
+    return [redact(agentInstructions(instructions))];
   }
-  const { sharedPrefix, botPrefix, memory } = agentInstructionBlocks(request.instructions);
+  const { sharedPrefix, botPrefix, memory } = agentInstructionBlocks(instructions);
   return [
     ...[sharedPrefix, botPrefix].map((content) => ({
       content: redact(content),

@@ -62,6 +62,10 @@ const EXEMPT: readonly Exemption[] = [
       'D-229: a first-party catalog definition, identical for every authenticated account; no user-owned resource is addressed.',
   },
   {
+    route: 'POST /memory/:id/promote',
+    reason: 'MemoryService.promoteLocked checks id and principal.userId under the owner lock before activation.',
+  },
+  {
     route: 'PATCH /memory/:id',
     reason:
       'D-229: MemoryService.editOwned resolves the memory by id AND principal.userId inside the correction transaction.',

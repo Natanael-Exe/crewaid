@@ -3176,6 +3176,9 @@ const pairs: Record<string, Pair> = {
     valid: {
       id: CUID,
       botId: CUID,
+      groupId: null,
+      groupName: null,
+      expiresAt: null,
       kind: 'CONVENTION',
       source: 'TOLD',
       status: 'ACTIVE',
@@ -3195,6 +3198,9 @@ const pairs: Record<string, Pair> = {
       {
         id: CUID,
         botId: null,
+        groupId: null,
+        groupName: null,
+        expiresAt: null,
         kind: 'PREFERENCE',
         source: 'TOLD',
         status: 'ACTIVE',
@@ -3214,6 +3220,9 @@ const pairs: Record<string, Pair> = {
       {
         id: CUID,
         botId: null,
+        groupId: null,
+        groupName: null,
+        expiresAt: null,
         kind: 'CONVENTION',
         source: 'OBSERVED',
         status: 'ACTIVE',
@@ -3231,6 +3240,9 @@ const pairs: Record<string, Pair> = {
       {
         id: CUID,
         botId: CUID,
+        groupId: null,
+        groupName: null,
+        expiresAt: null,
         kind: 'FACT',
         source: 'DISTILLED',
         status: 'SUPERSEDED',
@@ -3249,6 +3261,9 @@ const pairs: Record<string, Pair> = {
     invalid: {
       id: CUID,
       botId: CUID,
+      groupId: null,
+      groupName: null,
+      expiresAt: null,
       kind: 'CONVENTION',
       source: 'TOLD',
       status: 'ACTIVE',

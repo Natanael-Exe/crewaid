@@ -1386,6 +1386,7 @@ model Memory {
   /// Raised when a turn re-establishes something already held. A ranking
   /// input, never the FIRST one: a model inference confirmed repeatedly must
   /// not outrank something the user stated once (D-074).
+  confirmedAt   DateTime?
   confirmations Int       @default(1)
   lastUsedAt    DateTime?
   useCount      Int       @default(0)
@@ -1409,6 +1410,9 @@ model Memory {
 /// normalised claim, so a reworded restatement of the same thing is caught
 /// too.
 model MemoryTombstone {
+  // Retain the erased audience even after its group is deleted.
+  groupId      String?
+  legacyShared Boolean @default(false)
   id        String   @id @default(cuid())
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)

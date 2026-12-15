@@ -745,6 +745,8 @@
   "experience.memoryView.correctThisMemory": "Sửa lại mục bộ nhớ này",
   "experience.memoryView.cancel": "Hủy",
   "experience.memoryView.saveCorrection": "Lưu chỉnh sửa",
+  "experience.memoryView.confirm": "Xác nhận",
+  "experience.memoryView.updated": "Đã cập nhật",
   "experience.memoryView.edit": "Sửa",
   "experience.memoryView.forget": "Xóa khỏi bộ nhớ",
   "experience.memoryView.aLittleContextMakesThe": "Thêm chút ngữ cảnh sẽ giúp ích nhiều hơn. Bạn quyết định giữ lại gì.",

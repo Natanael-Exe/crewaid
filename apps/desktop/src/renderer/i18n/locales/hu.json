@@ -749,6 +749,8 @@
   "experience.memoryView.correctThisMemory": "Memória javítása",
   "experience.memoryView.cancel": "Mégse",
   "experience.memoryView.saveCorrection": "Javítás mentése",
+  "experience.memoryView.confirm": "Megerősítés",
+  "experience.memoryView.updated": "Frissítve",
   "experience.memoryView.edit": "Szerkesztés",
   "experience.memoryView.forget": "Elfelejtés",
   "experience.memoryView.aLittleContextMakesThe": "Egy kis kontextustól hasznosabb a segítség. Te döntöd el, mi marad meg.",

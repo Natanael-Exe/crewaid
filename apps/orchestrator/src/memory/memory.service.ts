@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import type { MemoryKind, MemoryStatus, Prisma } from '@prisma/client';
+import { containsVaultPlaceholder } from './memory-select.js';
 import type { MemoryQuery, MemoryRow } from '@crewaid/shared';
 
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -84,22 +85,6 @@ export async function lockMemoryDistillation(tx: Prisma.TransactionClient, userI
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(5390041::int, hashtext(${userId}))`;
 }
 
-/**
- * Postgres's unique-violation code, as Prisma reports it.
- *
- * Narrowed structurally rather than by importing Prisma's error class: the
- * class is a runtime value from the generated client, and the one property
- * that matters here is the code.
- */
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'P2002'
-  );
-}
-
 /** One excerpt from a past conversation, with the matched words marked. */
 export interface TranscriptHit {
   readonly id: string;
@@ -167,11 +152,11 @@ export class MemoryService {
    * (`botId = null, groupId = null`), the bot's private memories (`botId`),
    * and — when the bot belongs to a group — group-scoped memories (`groupId`).
    */
-  private scopeClauses(botId: string, groupId?: string | null): Prisma.MemoryWhereInput[] {
+  private scopeClauses(userId: string, botId: string, groupId?: string | null): Prisma.MemoryWhereInput[] {
     return [
       { botId: null, groupId: null },
-      { botId },
-      ...(groupId !== undefined && groupId !== null && groupId !== '' ? [{ groupId }] : []),
+      { botId, groupId: null },
+      ...(groupId !== undefined && groupId !== null && groupId !== '' ? [{ groupId, botId: null, group:{userId,bots:{some:{id:botId,userId}}} }] : []),
     ];
   }
 
@@ -196,7 +181,7 @@ export class MemoryService {
         userId,
         status: 'ACTIVE',
         AND: [
-          { OR: this.scopeClauses(botId, groupId) },
+          { OR: this.scopeClauses(userId, botId, groupId) },
           { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         ],
       },
@@ -260,6 +245,7 @@ export class MemoryService {
     query: string,
     limit = 8,
     groupId?: string | null,
+    automatic?: { exclude: readonly string[] },
   ): Promise<MemorySearchHit[]> {
     const trimmed = query.trim();
     if (trimmed === '') return [];
@@ -271,6 +257,9 @@ export class MemoryService {
     const pool = Math.max(FUSION_POOL, bounded);
     const groupScope = groupId !== undefined && groupId !== null && groupId !== '' ? groupId : null;
 
+    // Apply before every LIMIT so a page of standing facts cannot hide a new hit.
+    const excluded = [...(automatic?.exclude ?? [])];
+    const explicit = automatic === undefined;
     const strict = await this.prisma.$queryRaw<FusionRow[]>`
       WITH matched AS (
         SELECT id, "botId", "groupId", "authorBotId", kind, source, status, text, detail,
@@ -285,10 +274,11 @@ export class MemoryService {
         WHERE "userId" = ${userId}
           AND (
             ("botId" IS NULL AND "groupId" IS NULL)
-            OR "botId" = ${botId}
-            OR (${groupScope}::text IS NOT NULL AND "groupId" = ${groupScope})
+            OR ("botId" = ${botId} AND "groupId" IS NULL)
+            OR (${groupScope}::text IS NOT NULL AND EXISTS (SELECT 1 FROM "Bot" b WHERE b.id = ${botId} AND b."userId" = ${userId} AND b."groupId" = ${groupScope}) AND "groupId" = ${groupScope} AND "botId" IS NULL)
           )
           AND status IN ('ACTIVE', 'CANDIDATE')
+          AND (${explicit}::boolean OR (status = 'ACTIVE' AND source <> 'OBSERVED' AND id <> ALL(${excluded}::text[])))
           AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
           AND (to_tsvector('english', "text") @@ english.q OR to_tsvector('simple', "text") @@ simple.q)
       )
@@ -350,10 +340,11 @@ export class MemoryService {
         WHERE m."userId" = ${userId}
           AND (
             (m."botId" IS NULL AND m."groupId" IS NULL)
-            OR m."botId" = ${botId}
-            OR (${groupScope}::text IS NOT NULL AND m."groupId" = ${groupScope})
+            OR (m."botId" = ${botId} AND m."groupId" IS NULL)
+            OR (${groupScope}::text IS NOT NULL AND EXISTS (SELECT 1 FROM "Bot" b WHERE b.id = ${botId} AND b."userId" = ${userId} AND b."groupId" = ${groupScope}) AND m."groupId" = ${groupScope} AND m."botId" IS NULL)
           )
           AND m.status IN ('ACTIVE', 'CANDIDATE')
+          AND (${explicit}::boolean OR (m.status = 'ACTIVE' AND m.source <> 'OBSERVED' AND m.id <> ALL(${excluded}::text[])))
           AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
           AND to_tsvector('english', m."text") @@ any_terms.q
         ORDER BY "englishRank" DESC, m.confirmations DESC, m."updatedAt" DESC, m.id COLLATE "C"
@@ -372,10 +363,11 @@ export class MemoryService {
         WHERE "userId" = ${userId}
           AND (
             ("botId" IS NULL AND "groupId" IS NULL)
-            OR "botId" = ${botId}
-            OR (${groupScope}::text IS NOT NULL AND "groupId" = ${groupScope})
+            OR ("botId" = ${botId} AND "groupId" IS NULL)
+            OR (${groupScope}::text IS NOT NULL AND EXISTS (SELECT 1 FROM "Bot" b WHERE b.id = ${botId} AND b."userId" = ${userId} AND b."groupId" = ${groupScope}) AND "groupId" = ${groupScope} AND "botId" IS NULL)
           )
           AND status IN ('ACTIVE', 'CANDIDATE')
+          AND (${explicit}::boolean OR (status = 'ACTIVE' AND source <> 'OBSERVED' AND id <> ALL(${excluded}::text[])))
           AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
           AND memory_word_similarity(${trimmed}::text, "text") >= ${MEMORY_FUZZY_FLOOR}
         ORDER BY similarity DESC, confirmations DESC, "updatedAt" DESC, id COLLATE "C"
@@ -479,9 +471,9 @@ export class MemoryService {
    * transcript that established it. The user-global row is checked too: a
    * claim erased globally stays erased for a bot that re-encounters it.
    */
-  async isTombstoned(userId: string, botId: string | null, claimHash: string): Promise<boolean> {
+  async isTombstoned(userId: string, botId: string | null, claimHash: string, groupId: string | null = null): Promise<boolean> {
     const found = await this.prisma.memoryTombstone.findFirst({
-      where: { userId, claimHash, OR: [{ botId: null }, { botId }] },
+      where: { userId, claimHash, OR: [{ botId: null, groupId: null }, { botId, groupId }] },
       select: { id: true },
     });
     return found !== null;
@@ -499,6 +491,7 @@ export class MemoryService {
    * what just changed, not what has been true longest.
    */
   async listFor(userId: string, query: MemoryQuery): Promise<MemoryRow[]> {
+    let scope: Prisma.MemoryWhereInput = {};
     if (query.botId !== undefined) {
       // 404 for both absent and foreign, like every other owned lookup here
       // (bots.service.ts). Without it a typo'd or foreign botId answers 200
@@ -508,16 +501,18 @@ export class MemoryService {
       // out what a bot believes.
       const owned = await this.prisma.bot.findFirst({
         where: { id: query.botId, userId },
-        select: { id: true },
+        select: { id: true, groupId: true },
       });
       if (owned === null) throw new NotFoundException('bot not found');
+      scope = { OR: this.scopeClauses(userId, owned.id, owned.groupId) };
     }
 
     const rows = await this.prisma.memory.findMany({
+      include: {group: {select:{name:true}}},
       where: {
         userId,
-        ...(query.botId === undefined ? {} : { OR: [{ botId: null }, { botId: query.botId }] }),
-        ...(query.includeInactive ? {} : { status: { in: ['ACTIVE', 'CANDIDATE'] } }),
+        AND: [scope],
+        ...(query.includeInactive ? {} : { status: { in: ['ACTIVE', 'CANDIDATE'] }, OR: [{expiresAt:null},{expiresAt:{gt:new Date()}}] }),
       },
       orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
       take: 500,
@@ -526,6 +521,9 @@ export class MemoryService {
     return rows.map((row) => ({
       id: row.id,
       botId: row.botId,
+      groupId: row.groupId,
+      groupName: row.group?.name ?? null,
+      expiresAt: row.expiresAt?.toISOString() ?? null,
       kind: row.kind,
       source: row.source,
       status: row.status,
@@ -563,7 +561,7 @@ export class MemoryService {
         userId,
         status: { in: [...statuses] },
         AND: [
-          { OR: this.scopeClauses(botId, groupId) },
+          { OR: this.scopeClauses(userId, botId, groupId) },
           { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         ],
       },
@@ -612,7 +610,7 @@ export class MemoryService {
         userId,
         status: 'ACTIVE',
         AND: [
-          { OR: this.scopeClauses(botId, groupId) },
+          { OR: this.scopeClauses(userId, botId, groupId) },
           { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
         ],
       },
@@ -653,6 +651,7 @@ export class MemoryService {
         botId,
         groupId,
         status: { in: [...statuses] },
+        AND: [{OR:[{expiresAt:null},{expiresAt:{gt:new Date()}}]}],
         OR: [{ claimHash: hash }, { claimHash: null }],
       },
       select: { id: true, text: true, confirmations: true },
@@ -688,8 +687,9 @@ export class MemoryService {
         userId,
         status: { in: ['ACTIVE', 'CANDIDATE'] },
         AND: [
-          { OR: this.scopeClauses(botId, groupId) },
+          { OR: this.scopeClauses(userId, botId, groupId) },
           { OR: [{ claimHash: hash }, { claimHash: null }] },
+          { OR: [{ expiresAt:null }, { expiresAt:{gt:new Date()} }] },
         ],
       },
       select: { id: true, botId: true, groupId: true, text: true },
@@ -697,36 +697,34 @@ export class MemoryService {
     return rows.filter((r) => normalizeClaim(r.text) === target);
   }
 
-  /**
-   * A user confirming a guess makes it a fact.
-   *
-   * The only promotion path, deliberately. The tempting second one — promote
-   * a candidate the sweep re-derived N times — does not work: the sweep
-   * deduplicates against its own candidates, so a re-derivation never even
-   * inserts, and a count that only ever reaches 1 is not a signal. Worse, if
-   * it did climb it would measure how often a model repeated itself.
-   *
-   * A person saying the thing out loud is evidence of a different kind, and
-   * it is the kind D-074 already ranks highest.
-   */
-  async promote(id: string): Promise<void> {
-    await this.prisma.memory.update({
-      where: { id },
-      data: {
-        status: 'ACTIVE',
-        source: 'TOLD',
-        confirmations: { increment: 1 },
-        lastUsedAt: new Date(),
-      },
+  /** Confirmation, correction and forgetting share the extraction commit lock. */
+  async promote(userId: string, id: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await lockMemoryDistillation(tx, userId);
+      await this.promoteLocked(tx,userId,id);
     });
   }
 
-  /** Re-establishing a held fact raises its confirmations rather than duplicating it. */
-  async confirm(id: string): Promise<void> {
-    await this.prisma.memory.update({
-      where: { id },
-      data: { confirmations: { increment: 1 }, lastUsedAt: new Date() },
+  private async promoteLocked(tx: Prisma.TransactionClient, userId: string, id: string): Promise<void> {
+    const row = await tx.memory.findFirst({where:{id,userId},select:{status:true,confirmedAt:true,expiresAt:true}});
+    if (!row) throw new NotFoundException('Memory not found.');
+    const now = new Date();
+    if (row.expiresAt !== null && row.expiresAt <= now) throw new ConflictException('Memory expired.');
+    if (row.status === 'ACTIVE' && row.confirmedAt !== null) return;
+    const result = await tx.memory.updateMany({
+      where: { id, userId, status:'CANDIDATE', OR:[{expiresAt:null},{expiresAt:{gt:now}}] },
+      data: { status:'ACTIVE',source:'TOLD',confirmedAt:now,confirmations:{increment:1} },
     });
+    if (result.count !== 1) throw new ConflictException('Memory is no longer a candidate.');
+  }
+
+  async confirm(userId: string, id: string): Promise<void> {
+    const now = new Date();
+    const result = await this.prisma.memory.updateMany({
+      where:{ id, userId, status:'ACTIVE',OR:[{expiresAt:null},{expiresAt:{gt:now}}] },
+      data:{confirmations:{increment:1},lastUsedAt:now},
+    });
+    if (result.count !== 1) throw new ConflictException('Memory is no longer active.');
   }
 
   async write(input: {
@@ -742,6 +740,7 @@ export class MemoryService {
     messageId?: string | undefined;
   }): Promise<void> {
     const groupId = input.groupId ?? null;
+    if (groupId !== null && input.botId !== null) throw new BadRequestException('Ambiguous memory scope.');
     // TASK_STATE REPLACES; every other kind accumulates.
     //
     // Two live "where the work stands" rows for one scope is not a richer
@@ -798,41 +797,30 @@ export class MemoryService {
     userId: string,
     memory: { id: string; botId: string | null; text: string },
   ): Promise<void> {
-    const claimHash = claimHashOf(memory.text);
-    await this.prisma.$transaction(async (tx) => {
-      await lockMemoryDistillation(tx, userId);
-      await tx.memory.update({
-        where: { id: memory.id },
-        data: { status: 'FORGOTTEN', supersededAt: new Date() },
-      });
-      try {
-        await tx.memoryTombstone.create({ data: { userId, botId: memory.botId, claimHash } });
-      } catch (error) {
-        // Already tombstoned. Not `upsert`, because the uniqueness that
-        // actually holds here is a COALESCE EXPRESSION index — Prisma cannot
-        // name an expression as a conflict target, so there is no compound
-        // unique for it to key on. Catching the violation is what keeps a
-        // second erasure of the same claim idempotent instead of fatal, and
-        // it stays race-safe because the database, not a prior read, is what
-        // decides.
-        if (!isUniqueViolation(error)) throw error;
-      }
-    });
+    await this.forgetOwned(userId, memory.id);
   }
 
   /** Direct user corrections preserve scope and suppress re-extraction of the old claim. */
   async editOwned(userId: string, id: string, text: string): Promise<void> {
+    if (containsVaultPlaceholder(text)) {
+      throw new BadRequestException('Memory cannot contain redacted privacy placeholders.');
+    }
     await this.prisma.$transaction(async (tx) => {
       await lockMemoryDistillation(tx, userId);
       const old = await tx.memory.findFirst({
-        where: { userId, id, status: { in: ['ACTIVE', 'CANDIDATE'] } },
+        where: { userId, id },
       });
       if (!old) throw new NotFoundException('Memory not found.');
-      if (old.text === text) return;
+      if ((old.status !== 'ACTIVE' && old.status !== 'CANDIDATE') || (old.expiresAt !== null && old.expiresAt <= new Date())) throw new ConflictException('Memory is no longer current.');
+      if (old.text === text) {
+        if (old.status === 'CANDIDATE') await this.promoteLocked(tx,userId,id);
+        return;
+      }
       const replacement = await tx.memory.create({
         data: {
           userId,
           botId: old.botId,
+          groupId: old.groupId,
           authorBotId: old.authorBotId,
           kind: old.kind,
           source: 'TOLD',
@@ -849,7 +837,7 @@ export class MemoryService {
         data: { status: 'SUPERSEDED', supersededAt: new Date(), supersededById: replacement.id },
       });
       await tx.memoryTombstone.createMany({
-        data: [{ userId, botId: old.botId, claimHash: claimHashOf(old.text) }],
+        data: [{ userId, botId: old.botId, groupId:old.groupId, claimHash: claimHashOf(old.text) }],
         skipDuplicates: true,
       });
     });
@@ -860,12 +848,13 @@ export class MemoryService {
       await lockMemoryDistillation(tx, userId);
       const memory = await tx.memory.findFirst({ where: { id, userId } });
       if (!memory) throw new NotFoundException('Memory not found.');
+      if (memory.status === 'FORGOTTEN') return;
       await tx.memory.update({
         where: { id, userId },
         data: { status: 'FORGOTTEN', supersededAt: new Date() },
       });
       await tx.memoryTombstone.createMany({
-        data: [{ userId, botId: memory.botId, claimHash: claimHashOf(memory.text) }],
+        data: [{ userId, botId: memory.botId, groupId:memory.groupId, claimHash: claimHashOf(memory.text) }],
         skipDuplicates: true,
       });
     });
@@ -894,7 +883,7 @@ export class MemoryService {
   ): Promise<number> {
     const rows = await tx.memory.findMany({
       where: { userId, message: messages, status: { in: ['ACTIVE', 'CANDIDATE'] } },
-      select: { id: true, botId: true, text: true },
+      select: { id: true, botId: true, groupId:true, text: true },
     });
     if (rows.length === 0) return 0;
     await tx.memory.updateMany({
@@ -902,7 +891,7 @@ export class MemoryService {
       data: { status: 'FORGOTTEN', supersededAt: new Date() },
     });
     await tx.memoryTombstone.createMany({
-      data: rows.map((row) => ({ userId, botId: row.botId, claimHash: claimHashOf(row.text) })),
+      data: rows.map((row) => ({ userId, botId: row.botId, groupId:row.groupId, claimHash: claimHashOf(row.text) })),
       skipDuplicates: true,
     });
     return rows.length;

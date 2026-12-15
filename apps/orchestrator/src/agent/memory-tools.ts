@@ -21,7 +21,11 @@ import {
 const SEARCH_MAX_FACTS = 8;
 const SEARCH_MAX_EXCERPTS = 5;
 const SEARCH_MAX_CHARS = 4_000;
-import { neutralizeDelimiters, renderEntry } from '../memory/memory-select.js';
+import {
+  containsVaultPlaceholder,
+  neutralizeDelimiters,
+  renderEntry,
+} from '../memory/memory-select.js';
 
 /**
  * A fact's `detail`, on the line below it: a DECISION's reason, where an
@@ -174,6 +178,9 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
           ) => {
             const claim = fact.trim();
             if (claim === '') return 'remember refused: a fact is required';
+            if (containsVaultPlaceholder(claim)) {
+              return 'remember refused: cannot store redacted privacy placeholders or sensitive credentials.';
+            }
             if (claim.length > MEMORY_FACT_MAX_CHARS) {
               return (
                 `remember refused: ${claim.length} characters, over the ` +
@@ -208,7 +215,7 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               groupId,
             );
             if (candidate !== null) {
-              await memories.promote(candidate.id);
+              await memories.promote(context.userId, candidate.id);
               return `Remembered: ${candidate.text}`;
             }
 
@@ -225,7 +232,7 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               // it another way. The confirmation count is the ranking signal
               // this produces, where it is a TIEBREAK and never the
               // first thing compared.
-              await memories.confirm(existing.id);
+              await memories.confirm(context.userId, existing.id);
               return `Already remembered: ${existing.text}`;
             }
 

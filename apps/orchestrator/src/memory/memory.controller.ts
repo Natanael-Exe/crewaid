@@ -7,6 +7,7 @@ import {
   Inject,
   Param,
   Patch,
+  Post,
   Query,
 } from '@nestjs/common';
 import {
@@ -45,6 +46,12 @@ import { MemoryService } from './memory.service.js';
 @Controller('memory')
 export class MemoryController {
   constructor(@Inject(MemoryService) private readonly memories: MemoryService) {}
+
+  @Post(':id/promote')
+  @HttpCode(204)
+  async promote(@CurrentUser() principal: Principal, @Param('id') id: string): Promise<void> {
+    await this.memories.promote(principal.userId,id);
+  }
 
   @Patch(':id')
   @HttpCode(204)

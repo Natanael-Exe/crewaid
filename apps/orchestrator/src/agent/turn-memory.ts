@@ -87,7 +87,7 @@ export async function buildMemoryBlock(
   const now = new Date();
   const { selected, droppedCount } = selectForInjection(candidates, {
     botId,
-    budgetChars,
+    budgetChars: Math.floor((budgetChars * 7) / 13),
     now,
     authorNames,
   });
@@ -95,13 +95,11 @@ export async function buildMemoryBlock(
   const chosen = new Set(selected.map((m) => m.id));
   const used = renderBlock(selected, authorNames).length;
 
-  // The triggered half gets whatever the standing half did not spend, up to
-  // its own share. It is additive rather than competing: a fact the user
-  // just referred to should not evict a standing convention.
+  // Reserve space for current evidence. Retrieval may also use unspent standing space.
   const triggered: MemorySearchHit[] = [];
   let spare = Math.max(0, budgetChars - used);
   if (spare > 0 && triggerContent.trim() !== '') {
-    const hits = await memories.search(userId, botId, triggerContent, 3, groupId);
+    const hits = await memories.search(userId, botId, triggerContent, 12, groupId, { exclude: [...chosen] });
     await mergeAuthorNames(memories, userId, authorNames, hits);
     for (const hit of hits) {
       if (chosen.has(hit.id)) continue;
@@ -111,21 +109,22 @@ export async function buildMemoryBlock(
       const cost = renderBlock([hit], authorNames).length;
       if (cost > spare) continue;
       triggered.push(hit);
+      chosen.add(hit.id);
+      if (triggered.length === 3) break;
       spare -= cost;
     }
   }
 
   if (selected.length === 0 && triggered.length === 0) return undefined;
-  // A memory this turn's message pulled in was used. The standing ones are
-  // not counted: they are shown every turn, so counting them would measure
-  // turns, not use.
-  if (triggered.length > 0)
-    await memories
+  // Record triggered usage off the first-response critical path.
+  if (triggered.length > 0) {
+    void memories
       .recordUse(
         userId,
         triggered.map((hit) => hit.id),
       )
       .catch(() => undefined);
+  }
 
   return {
     // A standing block that selected nothing still says what it left out.

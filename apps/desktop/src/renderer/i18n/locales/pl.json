@@ -757,6 +757,8 @@
   "experience.memoryView.correctThisMemory": "Popraw tę pamięć",
   "experience.memoryView.cancel": "Anuluj",
   "experience.memoryView.saveCorrection": "Zapisz poprawkę",
+  "experience.memoryView.confirm": "Potwierdź",
+  "experience.memoryView.updated": "Zaktualizowano",
   "experience.memoryView.edit": "Edytuj",
   "experience.memoryView.forget": "Zapomnij",
   "experience.memoryView.aLittleContextMakesThe": "Odrobina kontekstu sprawia, że pomoc jest bardziej przydatna. Ty decydujesz, co zostaje.",

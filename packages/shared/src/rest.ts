@@ -1658,8 +1658,11 @@ export type MemoryStatus = z.infer<typeof MemoryStatusSchema>;
  */
 export const MemoryRowSchema = z.object({
   id: CuidSchema,
-  /** `null` is the user-global memory every bot is shown. */
+  /** Both audience IDs are null for workspace memories. */
   botId: CuidSchema.nullable(),
+  groupId: CuidSchema.nullable(),
+  groupName: z.string().nullable(),
+  expiresAt: z.iso.datetime().nullable(),
   kind: MemoryKindSchema,
   source: MemorySourceSchema,
   status: MemoryStatusSchema,
@@ -1960,6 +1963,7 @@ export const API_ROUTES = {
     checkout: 'POST /billing/checkout',
     portal: 'POST /billing/portal',
   },
+  memoryPromote: 'POST /memory/:id/promote',
   memoryUpdate: 'PATCH /memory/:id',
   memoryRemove: 'DELETE /memory/:id',
   memory: 'GET /memory',

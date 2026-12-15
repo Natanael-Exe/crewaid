@@ -113,6 +113,13 @@ export function renderEntry(
  * Replaced rather than stripped, so the neutralisation is visible in the
  * prompt instead of silently changing what someone wrote.
  */
+/** Vault redaction placeholders that must never be persisted or echoed as durable memory. */
+const VAULT_PLACEHOLDER_RE = /\[\[(?:EMAIL|PHONE|SECRET|OTP|CARD|SSN)_T?\d+(?::[^\]\s]{1,80})?\]\]/i;
+
+export function containsVaultPlaceholder(text: string): boolean {
+  return VAULT_PLACEHOLDER_RE.test(text);
+}
+
 export function neutralizeDelimiters(text: string): string {
   return text.replace(/<\s*(\/?)\s*memory\b[^>]*>/gi, '[$1memory]');
 }
@@ -187,8 +194,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * user confirmed), decayed by time since it was last used.
  */
 export function memoryUtility(memory: SelectableMemory, now: Date): number {
-  const last = (memory.lastUsedAt ?? memory.createdAt).getTime();
-  const ageDays = Math.max(0, now.getTime() - last) / DAY_MS;
+  const lastDate = memory.lastUsedAt ?? memory.createdAt;
+  // Bucket decay by UTC day so standing order never shifts mid-session and busts KV prompt cache.
+  const nowDay = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const lastDay = Date.UTC(
+    lastDate.getUTCFullYear(),
+    lastDate.getUTCMonth(),
+    lastDate.getUTCDate(),
+  );
+  const ageDays = Math.max(0, nowDay - lastDay) / DAY_MS;
   const decay = 0.5 ** (ageDays / MEMORY_USE_HALF_LIFE_DAYS);
   const floor = memory.source === 'TOLD' ? TOLD_DECAY_FLOOR : 0;
   const weight = memory.confirmations + Math.min(memory.useCount ?? 0, 20) / 4;

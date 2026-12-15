@@ -3,6 +3,8 @@ export const experience = {
   'experience.memoryView.correctThisMemory': 'Correct this memory',
   'experience.memoryView.cancel': 'Cancel',
   'experience.memoryView.saveCorrection': 'Save correction',
+  'experience.memoryView.confirm': 'Confirm',
+  'experience.memoryView.updated': 'Updated',
   'experience.memoryView.edit': 'Edit',
   'experience.memoryView.forget': 'Forget',
   'experience.memoryView.aLittleContextMakesThe':

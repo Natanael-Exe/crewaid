@@ -246,7 +246,7 @@ export function readHistoryChars(raw: string | undefined): number {
   return parsed;
 }
 
-export const DEFAULT_MEMORY_BUDGET_CHARS = 2_000;
+export const DEFAULT_MEMORY_BUDGET_CHARS = 2_600;
 
 /** `AGENT_MEMORY_BUDGET_CHARS` — 0 injects nothing, the pre-CC-32 behaviour. */
 export function readMemoryBudgetChars(raw: string | undefined): number {

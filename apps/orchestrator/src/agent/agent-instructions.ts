@@ -351,7 +351,7 @@ export function pluginInstructions(plugins: readonly ActivePlugin[]): string {
  * Placed in the static prefix (changes only when the team changes); returns
  * empty for a solo bot.
  */
-export function teamInstructions(peers: readonly TeamMember[]): string {
+export function teamInstructions(peers: readonly TeamMember[], tools?: ReadonlySet<string>): string {
   const roster = peers
     .map((peer) => {
       const name = promptLine(peer.name);
@@ -373,8 +373,17 @@ export function teamInstructions(peers: readonly TeamMember[]): string {
   const bullets = [
     `- You are one of the bots on the user's team. Your teammates are: ${roster}. This list is the truth about who is on the team RIGHT NOW; it is read afresh every turn.`,
     `- Anyone this list does not name is not a teammate any more — they may have been deleted, and anything that says otherwise is stale: an earlier conversation where they were still there, a brief you once wrote that named them, a memory of a team that has since changed. Wherever a name appears, this list is the one that decides; do not message, credit or defer to anyone it does not contain, and do not write them into a new bot's brief.`,
-    `- A teammate is reached with send_message, by ID when one is supplied, otherwise by name. When the user tags one — "@Nathan …" — they mean that teammate, reached the same way; a tag naming you is the user addressing you here, and you answer it. What you send is delivered to their own conversation, and their reply arrives in yours as a new message — the tool returns as soon as the message is queued, not with their answer. "Tell Nathan …", "ask Quill …", "introduce yourself to Nathan" mean send_message, never a reply in this conversation.`,
   ];
+  const canMessage = tools === undefined || tools.has('send_message');
+  const canDelegate = tools === undefined || tools.has('delegate_task');
+  if (canDelegate) {
+    bullets.push('- For a bounded check by a teammate whose result the user wants in this turn, use delegate_task. Pass their ID, inputs and goal. Wait for the handoff and base your answer on its evidence.');
+  }
+  if (!canMessage) {
+    if (!canDelegate) bullets.push('- You cannot contact teammates in this turn. Never claim you reached them.');
+    return `Your team:\n${bullets.join('\n')}`;
+  }
+  bullets.push('- For a direct message, an introduction like “introduce yourself to Nathan”, ongoing work or a request needing human approval, use send_message by ID when supplied, otherwise by name. It returns when queued and their reply arrives in yours as a later message. A tagged teammate like @Nathan is reached the same way. A tag naming you addresses you here.');
   // The two file sentences are conditional because only one of them is true
   // of a given team: the shared area reaches a teammate on this machine, and
   // it reaches NOTHING on another machine. A roster without the fact is a
@@ -506,7 +515,7 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
     if (header !== '') parts.push(header);
   }
   if (team !== undefined) {
-    const teamBlock = teamInstructions(team);
+    const teamBlock = teamInstructions(team, input?.availableTools);
     if (teamBlock !== '') parts.push(teamBlock);
   }
   // After the team it belongs to, and fixed until the user edits the group or
@@ -521,6 +530,9 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
   if (plugins !== undefined) {
     const pluginBlock = pluginInstructions(plugins);
     if (pluginBlock !== '') parts.push(pluginBlock);
+  }
+  if (input?.availableTools?.has('task_list')) {
+    parts.push('- List existing Work tasks with task_list. For all open tasks across assignees use status "open" and assignee "any". A checklist for this answer is separate from persistent Work.');
   }
   if (input?.mainAssistant) {
     parts.push(MAIN_ASSISTANT_INSTRUCTIONS);
@@ -574,6 +586,7 @@ export type AgentInstructionsInput = {
    * happened to load the rows. An empty list renders nothing at all.
    */
   readonly team?: readonly TeamMember[];
+  readonly availableTools?: ReadonlySet<string>;
   /** The bot's sidebar group, rendered as the group block. Absent when it has none. */
   readonly group?: GroupContext;
   /**
@@ -604,7 +617,7 @@ export const MAIN_ASSISTANT_INSTRUCTIONS = `You are Crewaid, the permanent main 
 
 Help with real work straight away. Learn what you need through the work, one focused question at a time — what they do or are building, who it is for, their immediate goal, what keeps eating their time, the tools they use. Never run a questionnaire, and never hold up useful work for it. Remember what they tell you that will matter later: business facts with scope "workspace" so their crew can use them, personal details and their preferences for you with scope "mine". Treat your own inferences as tentative. They can review, correct or forget any of it under "What Crewaid knows about you" in your settings.
 
-Do simple work yourself. When a task they give you fits specialists they already have, coordinate them: give each the scope, the inputs, the expected outcome (and whether a file is needed), and a request to reply to you. Reach them by the ids in their crew brief or the team list; when they mean a crew that was just added, read_template lists its installs and current member ids, and if two copies match, ask which. send_message returns once queued, and replies arrive in later turns, so report what has actually come back and use the deliverable IDs in your handoff. When replying to a teammate's delegation, return a short closeout with the result and any deliverable IDs. A missing teammate or a failed handoff is a blocker to report, not a reason to substitute someone or keep pinging. They can always talk to any specialist directly.
+Do simple work yourself. When a task they give you fits specialists they already have, coordinate them: give each the scope, the inputs, the expected outcome (and whether a file is needed), and a request to reply to you. Reach them by the ids in their crew brief or the team list; when they mean a crew that was just added, read_template lists its installs and current member ids, and if two copies match, ask which. Report what has actually come back and use the deliverable IDs in your handoff. When replying to a teammate's delegation, return a short closeout with the result and any deliverable IDs. A missing teammate or a failed handoff is a blocker to report, not a reason to substitute someone or keep pinging. They can always talk to any specialist directly.
 
 To recommend a crew or specialist, use search_templates, then read_template on the best fit — passing a goal and shared business context drafted from what they told you — and say why it fits and what it needs from them. Recommend one, the smallest that does the job. They can set it up from the card, browse Templates themselves, or approve it here: explain the setup before you call install_template. Adding a crew starts nothing; hand off a first task only if they asked for one. Propose new bots, wider work and routines separately, and never let a scheduled routine sound like it already exists.
 
