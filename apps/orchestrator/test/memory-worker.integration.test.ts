@@ -165,6 +165,8 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
         status: 'ACTIVE',
         text: 'Daily limit is 20 emails per day.',
         claimHash: claimHashOf('Daily limit is 20 emails per day.'),
+        // Older than the window below: a window may only replace what predates it.
+        createdAt: new Date('2026-12-14T09:00:00Z'),
       },
     });
     const existingCandidate = await prisma.memory.create({
@@ -533,6 +535,90 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
       where: { userId, text: 'Everyone prefers dark mode.' },
     });
     expect([kept.botId, kept.groupId]).toEqual([fresh.botId, null]);
+  });
+
+  it('C5: a window cannot propose replacing a memory saved after it', async () => {
+    const distill = new MemoryDistillService(prisma, {} as never);
+    const fresh = await freshBot('Lune');
+    const old = new Date(Date.now() - MEMORY_CAPTURE_FLUSH_MS - 120_000);
+    const said = await prisma.message.create({
+      data: {
+        conversationId: fresh.conversationId,
+        author: 'USER',
+        content: 'Write the weekly report in French.',
+        createdAt: old,
+      },
+    });
+    // The bot saved the user's later switch before this capture ran; the
+    // message that carried the switch is past the window's end.
+    const before = await prisma.memory.create({
+      data: {
+        userId,
+        botId: fresh.botId,
+        kind: 'PREFERENCE',
+        source: 'TOLD',
+        status: 'ACTIVE',
+        text: 'The weekly report is written in Spanish.',
+        claimHash: claimHashOf('The weekly report is written in Spanish.'),
+        createdAt: new Date(old.getTime() - 60_000),
+      },
+    });
+    const after = await prisma.memory.create({
+      data: {
+        userId,
+        botId: fresh.botId,
+        kind: 'PREFERENCE',
+        source: 'TOLD',
+        status: 'ACTIVE',
+        text: 'The weekly report is written in English.',
+        claimHash: claimHashOf('The weekly report is written in English.'),
+        createdAt: new Date(old.getTime() + 60_000),
+      },
+    });
+    const job = await prisma.memoryJob.create({
+      data: { userId, kind: 'CAPTURE', dedupeKey: `after:${randomUUID()}`, botId: fresh.botId },
+    });
+    const lease = new MemoryJobLease(prisma, job.id);
+    expect(await lease.claim()).toBe(true);
+    let marked: Record<string, boolean> = {};
+    try {
+      await distill.processCaptureJob({
+        userId,
+        botId: fresh.botId,
+        lease,
+        deltaExtractor: async ({ existingMemories }) => {
+          marked = Object.fromEntries(existingMemories.map((m) => [m.id, m.writtenAfterWindow]));
+          return [
+            {
+              op: 'SUPERSEDE',
+              memoryId: after.id,
+              text: 'The weekly report is written in French.',
+              sourceIds: [said.id],
+            },
+            {
+              op: 'SUPERSEDE',
+              memoryId: before.id,
+              text: 'The weekly report is written in French, not Spanish.',
+              sourceIds: [said.id],
+            },
+          ];
+        },
+      });
+    } finally {
+      lease.stop();
+    }
+    expect(marked).toMatchObject({ [before.id]: false, [after.id]: true });
+    const captured = await prisma.memory.findMany({
+      where: { userId, botId: fresh.botId, source: 'DISTILLED' },
+      select: { text: true, detail: true },
+    });
+    // Only the older row may be proposed for replacement.
+    expect(captured).toEqual([
+      {
+        text: 'The weekly report is written in French, not Spanish.',
+        detail: `proposed_supersedes:${before.id}`,
+      },
+    ]);
   });
 
   it('C3/C5: confirming a proposed replacement retires the claim it replaces', async () => {

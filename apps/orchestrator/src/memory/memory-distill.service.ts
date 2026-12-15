@@ -22,7 +22,12 @@ import { askModelText } from '../models/text-call.js';
 import { answerInstructions, parseJsonAnswer } from '../models/structured-answer.js';
 import { containsVaultPlaceholder } from './memory-select.js';
 import { PrivacyVault } from '../agent/execution/privacy-vault.js';
-import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
+import {
+  AI_TELEMETRY,
+  type AiTelemetrySink,
+  reportedUsageFields,
+  type ReportedCallUsage,
+} from '../telemetry/ai-telemetry.js';
 import type { MemoryJobLease } from './memory-job-lease.js';
 import {
   claimHashOf,
@@ -437,9 +442,18 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
               botId: true,
               groupId: true,
               text: true,
+              createdAt: true,
             },
           });
 
+    // Capture runs minutes behind the conversation and a window stops at 40
+    // rows, so the bot has often already saved what the user said next. In a
+    // live week the window held "report in French" while the store already
+    // held the user's later switch to English, saved with `remember`; all
+    // three accounts then proposed English be replaced by French. A memory
+    // written after the window's last message is newer than all of it.
+    const writtenAfterWindow = (row: { readonly createdAt: Date }) =>
+      row.createdAt.getTime() > through.createdAt.getTime();
     const existingById = new Map(existingRows.map((row) => [row.id, row]));
     const existingPromptRows: ExistingMemorySummary[] = existingRows.map((row) => ({
       id: row.id,
@@ -447,6 +461,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
       status: row.status,
       scope: row.botId !== null ? 'bot' : row.groupId !== null ? 'group' : 'workspace',
       text: vault.redactText(row.text),
+      writtenAfterWindow: writtenAfterWindow(row),
     }));
 
     let ops: DeltaOperation[] = [];
@@ -613,7 +628,6 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         ) {
           continue;
         }
-
         let scopeBotId: string | null;
         let scopeGroupId: string | null;
         let kind: 'PREFERENCE' | 'CONVENTION' | 'FACT' | 'DECISION' | 'TASK_STATE' | 'RESOURCE' =
@@ -623,6 +637,8 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         if (op.op === 'SUPERSEDE') {
           const target = existingById.get(op.memoryId);
           if (target === undefined || touchedMemoryIds.has(target.id)) continue;
+          // Older evidence cannot outdate a newer memory, whatever the model says.
+          if (writtenAfterWindow(target)) continue;
           scopeBotId = target.botId;
           scopeGroupId = target.groupId;
           kind = target.kind;
@@ -1008,8 +1024,9 @@ export function modelExtractor(
   return async (window) => {
     const transcript = window.map((m, index) => `${index + 1}. ${m.author}: ${m.text}`).join('\n');
     const started = Date.now();
-    // Recorded with usage unknown: this plain-text call does not report it,
-    // and an unknown must never read as a measured zero.
+    // Usage is what the provider reported; a call that failed first reports
+    // none, and that unknown must never read as a measured zero.
+    let reported: ReportedCallUsage | null = null;
     const record = (outcome: 'success' | 'error' | 'interrupted', errorCode?: string) => {
       try {
         void Promise.resolve(
@@ -1019,14 +1036,8 @@ export function modelExtractor(
             outcome,
             provider: model.kind,
             model: model.upstreamModelId,
-            inputTokens: null,
-            outputTokens: null,
-            totalTokens: null,
-            cachedInputTokens: null,
-            cacheCreationTokens: null,
-            usageUnknown: true,
+            ...reportedUsageFields(model.kind, model.upstreamModelId, reported),
             latencyMs: Date.now() - started,
-            estimatedCostUsd: null,
             ...(errorCode === undefined ? {} : { errorCode }),
           }),
         ).catch(() => undefined);
@@ -1038,6 +1049,9 @@ export function modelExtractor(
     let text: string;
     try {
       text = await askModelText(model, {
+        onUsage: (usage) => {
+          reported = usage;
+        },
         signal: deadline,
         system: answerInstructions(CandidateSchema),
         prompt:
@@ -1074,6 +1088,8 @@ export interface ExistingMemorySummary {
   readonly status: string;
   readonly scope: 'bot' | 'group' | 'workspace';
   readonly text: string;
+  /** Saved after the window's last message, so it already reflects the window. */
+  readonly writtenAfterWindow: boolean;
 }
 
 export type DeltaOperation =
@@ -1111,6 +1127,9 @@ export type DeltaExtractor = (input: {
   readonly existingMemories: readonly ExistingMemorySummary[];
   readonly toolNotes: readonly string[];
 }) => Promise<DeltaOperation[]>;
+
+const DELTA_MAX_OPERATIONS = 8;
+const DELTA_MAX_SOURCES = 5;
 
 const RawDeltaOperationSchema = z.discriminatedUnion('op', [
   z
@@ -1151,11 +1170,83 @@ const RawDeltaOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('SKIP') }).strict(),
 ]);
 
+/** What the model is asked to answer; `readDeltaAnswer` is what it is held to. */
 export const DeltaExtractionSchema = z
   .object({
-    operations: z.array(RawDeltaOperationSchema).max(8),
+    operations: z.array(RawDeltaOperationSchema).max(DELTA_MAX_OPERATIONS),
   })
   .strict();
+
+export type RawDeltaOperation = z.infer<typeof RawDeltaOperationSchema>;
+
+export type DeltaAnswerReading =
+  | { readonly ok: true; readonly operations: RawDeltaOperation[]; readonly dropped: number }
+  | { readonly ok: false; readonly problem: string };
+
+/**
+ * Reads a capture answer one operation at a time. Held to the whole schema, a
+ * single fact a few characters over the limit, or six cited lines where five
+ * are allowed, threw the window away along with every sound operation beside
+ * it; live runs lost one capture in five that way. An operation that breaks a
+ * limit is dropped on its own (an over-long fact is never cut, since a clipped
+ * sentence can say something else), a citation list keeps its first five, and
+ * only an answer with no operations list at all is unreadable.
+ */
+export function readDeltaAnswer(value: unknown): DeltaAnswerReading {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { ok: false, problem: 'not an object' };
+  }
+  const listed: unknown = (value as { readonly operations?: unknown }).operations;
+  if (!Array.isArray(listed)) return { ok: false, problem: 'no operations list' };
+  const operations: RawDeltaOperation[] = [];
+  let dropped = 0;
+  for (const entry of listed as readonly unknown[]) {
+    const read = RawDeltaOperationSchema.safeParse(trimDeltaOperation(entry));
+    if (!read.success || operations.length >= DELTA_MAX_OPERATIONS) {
+      dropped += 1;
+      continue;
+    }
+    operations.push(read.data);
+  }
+  return { ok: true, operations, dropped };
+}
+
+const DELTA_OPERATION_KEYS: Readonly<Record<string, readonly string[]>> = {
+  ADD: ['op', 'kind', 'text', 'scope', 'sourceMessages'],
+  CONFIRM: ['op', 'memoryId', 'sourceMessages'],
+  SUPERSEDE: ['op', 'memoryId', 'text', 'sourceMessages'],
+  ADD_LESSON: [
+    'op',
+    'toolName',
+    'domain',
+    'triggerPattern',
+    'failureClass',
+    'suggestedAlternative',
+    'sourceMessages',
+  ],
+  SKIP: ['op'],
+};
+
+/**
+ * Keeps only the fields the operation's kind defines, and a citation list's
+ * first `DELTA_MAX_SOURCES` entries, so the strict per-operation schema judges
+ * what matters rather than an extra key or one citation too many.
+ */
+function trimDeltaOperation(entry: unknown): unknown {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return entry;
+  const record = entry as Readonly<Record<string, unknown>>;
+  const op = record['op'];
+  const keys = typeof op === 'string' ? DELTA_OPERATION_KEYS[op] : undefined;
+  if (keys === undefined) return entry;
+  const kept: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (record[key] === undefined || record[key] === null) continue;
+    kept[key] = record[key];
+  }
+  const sources = kept['sourceMessages'];
+  if (Array.isArray(sources)) kept['sourceMessages'] = sources.slice(0, DELTA_MAX_SOURCES);
+  return kept;
+}
 
 export function deltaModelExtractor(
   model: Pick<ResolvedTextModel, 'adapter' | 'kind' | 'upstreamModelId'>,
@@ -1170,7 +1261,10 @@ export function deltaModelExtractor(
       existingMemories.length === 0
         ? '(none)'
         : existingMemories
-            .map((m) => `- [${m.id}] (${m.scope}, ${m.kind}, ${m.status}): ${m.text}`)
+            .map(
+              (m) =>
+                `- [${m.id}] (${m.scope}, ${m.kind}, ${m.status}${m.writtenAfterWindow ? ', written after this window' : ''}): ${m.text}`,
+            )
             .join('\n');
     const toolBlock =
       toolNotes.length === 0
@@ -1179,6 +1273,7 @@ export function deltaModelExtractor(
     const timeout = AbortSignal.timeout(MEMORY_DISTILL_DEADLINE_MS);
     const combinedSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
     const started = Date.now();
+    let reported: ReportedCallUsage | null = null;
     const record = (outcome: 'success' | 'error' | 'interrupted', errorCode?: string) => {
       try {
         void Promise.resolve(
@@ -1188,14 +1283,8 @@ export function deltaModelExtractor(
             outcome,
             provider: model.kind,
             model: model.upstreamModelId,
-            inputTokens: null,
-            outputTokens: null,
-            totalTokens: null,
-            cachedInputTokens: null,
-            cacheCreationTokens: null,
-            usageUnknown: true,
+            ...reportedUsageFields(model.kind, model.upstreamModelId, reported),
             latencyMs: Date.now() - started,
-            estimatedCostUsd: null,
             ...(errorCode === undefined ? {} : { errorCode }),
           }),
         ).catch(() => undefined);
@@ -1206,6 +1295,9 @@ export function deltaModelExtractor(
     let text: string;
     try {
       text = await askModelText(model, {
+        onUsage: (usage) => {
+          reported = usage;
+        },
         signal: combinedSignal,
         system: answerInstructions(DeltaExtractionSchema),
         prompt:
@@ -1214,7 +1306,11 @@ export function deltaModelExtractor(
           'Rules:\n' +
           '- If a fact already exists below with the same meaning, emit CONFIRM with its exact memoryId (do NOT emit ADD).\n' +
           '- If a new fact directly updates or replaces an existing memoryId, emit SUPERSEDE with its memoryId and replacement text.\n' +
-          '- Emit ADD only for genuinely new durable facts; default scope to "bot" unless clearly shared across the "group" or "workspace".\n' +
+          '- Check every existing memory against the window. One the window shows to be outdated (the user switched a preference, a plan changed) gets SUPERSEDE with the current version, even when another existing memory already states the new version; confirming the new one does not retire the old one.\n' +
+          '- A memory marked "written after this window" is newer than every message in it and already accounts for them: never SUPERSEDE it, and never ADD anything that contradicts it.\n' +
+          '- Emit ADD only for genuinely new durable facts that will still hold next week; default scope to "bot" unless clearly shared across the "group" or "workspace".\n' +
+          '- ADD and SUPERSEDE never record passing conditions: an outage, an unreachable machine or tool, an error, or what one attempt did. A one-off exception ("just this week") is TASK_STATE, never a standing PREFERENCE.\n' +
+          '- Do not restate tasks, projects, goals, reminders or schedules the assistant just created or listed; the app already tracks them.\n' +
           '- Emit ADD_LESSON only when a concrete tool or workflow failure was clearly resolved with a verified remedy.\n' +
           '- Emit {"operations": [{"op": "SKIP"}]} when nothing durable changed.\n\n' +
           `Existing memories:\n${heldBlock}\n\n` +
@@ -1230,9 +1326,9 @@ export function deltaModelExtractor(
     }
     const parsed = parseJsonAnswer(text);
     if (!parsed.ok) throw new Error(`delta memory capture unreadable: ${parsed.problem}`);
-    const shape = DeltaExtractionSchema.safeParse(parsed.value);
-    if (!shape.success) throw new Error('delta memory capture did not match schema');
-    return shape.data.operations.flatMap((raw): DeltaOperation[] => {
+    const read = readDeltaAnswer(parsed.value);
+    if (!read.ok) throw new Error(`delta memory capture did not match schema: ${read.problem}`);
+    return read.operations.flatMap((raw): DeltaOperation[] => {
       if (raw.op === 'SKIP') return [{ op: 'SKIP' }];
       const mappedSources = raw.sourceMessages.flatMap((idx) => {
         const msg = messages[idx - 1];
