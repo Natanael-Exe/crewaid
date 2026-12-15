@@ -73,6 +73,7 @@ export type ExecutionRequest = {
    * shares — the instruction belongs to this run, not to what was asked.
    */
   readonly continuation?: string;
+  readonly isFinalContinuation?: true;
   /**
    * D-259: this run closes a request that stopped without a reply. Every tool
    * is refused from its first call, so the model can only write the summary.

@@ -231,6 +231,7 @@ export class RunProducerService {
       ...(trigger.resume === undefined ? {} : { resume: trigger.resume }),
       ...(trigger.parentRunId === undefined ? {} : { parentRunId: trigger.parentRunId }),
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
+      ...(trigger.isFinalContinuation ? { isFinalContinuation: true } : {}),
       // D-259: the closing summary answers in one step and can call nothing.
       ...(trigger.closing === true
         ? { closing: true, maxSteps: 1 }
@@ -310,7 +311,11 @@ export class RunProducerService {
       logger.info('turn.complete', { stopReason: outcome.finishReason ?? outcome.status });
       return outcome;
     } finally {
-      if (!stagedCommitted && trigger.stagedPrep !== undefined && trigger.stagedPrep.attachments.length > 0) {
+      if (
+        !stagedCommitted &&
+        trigger.stagedPrep !== undefined &&
+        trigger.stagedPrep.attachments.length > 0
+      ) {
         await this.agentAttachments
           ?.discardStaged(lease.userId, trigger.stagedPrep.attachments)
           .catch(() => undefined);

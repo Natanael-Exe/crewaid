@@ -246,6 +246,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       // Only a run whose step stop is not carried on needs to finish inside it.
       wrapUp:
         request.maxSteps !== undefined ||
+        request.isFinalContinuation === true ||
         readMaxContinuations(process.env['AGENT_MAX_CONTINUATIONS']) === 0,
       checkpointer,
       controller,

@@ -104,7 +104,13 @@ function harness(
       runStored,
       signal,
     );
-  return { carryOn, retryFailed, started, notices };
+  return {
+    carryOn,
+    retryFailed,
+    started,
+    notices,
+    restore: (from: ProducedTrigger) => service.restoreContinuation(lease, bot, from),
+  };
 }
 
 afterEach(() => {
@@ -112,6 +118,42 @@ afterEach(() => {
 });
 
 describe('a request that ends without a reply', () => {
+  it.each([1, 4])('flags only the final working segment at cap %i', async (cap) => {
+    vi.stubEnv('AGENT_MAX_CONTINUATIONS', String(cap));
+    for (let used = 0; used < cap; used++) {
+      const h = harness({ runs: Array.from({ length: used + 1 }, () => 'completed') });
+      await expect(h.carryOn()).resolves.toBe(true);
+      expect(h.started[0]?.isFinalContinuation).toBe(used + 1 === cap ? true : undefined);
+      expect(h.started[0]?.closing).toBeUndefined();
+    }
+  });
+
+  it('retains the wrap-up instruction on a transient retry of the final segment', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({ runs: ['failed'] });
+      const retry = h.retryFailed({ ...trigger, isFinalContinuation: true });
+      await vi.runAllTimersAsync();
+      await expect(retry).resolves.toBe(true);
+      expect(h.started).toEqual([expect.objectContaining({ isFinalContinuation: true })]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores wrap-up on approval and a tool-free closing summary after lease recovery', async () => {
+    vi.stubEnv('AGENT_MAX_CONTINUATIONS', '1');
+    const segment = harness({ runs: ['completed', 'interrupted'] });
+    await expect(segment.restore({ ...trigger, resume: [] })).resolves.toMatchObject({
+      isFinalContinuation: true,
+    });
+    const summary = harness({ runs: ['completed', 'completed'] });
+    const restored = await summary.restore(trigger);
+    expect(restored).toMatchObject({ closing: true, continuation: noReplySummaryInstruction() });
+    await expect(summary.carryOn(restored)).resolves.toBe(false);
+    expect(summary.started).toEqual([]);
+  });
+
   it('an exhausted request asks for one tool-less summary run', async () => {
     vi.stubEnv('AGENT_MAX_CONTINUATIONS', '1');
     const h = harness({ runs: ['completed', 'completed'] });

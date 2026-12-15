@@ -105,27 +105,19 @@ export const SPECIFIED_MAX_TURN_MS = 600_000;
  * that continues is better than a 10,000-step turn: the work is checkpointed
  * per step and cheap to lose.
  *
- * Unbounded by default. A bot is meant to work unattended for hours or days,
- * and any fixed count of continuations is a point where it stops mid-task and
- * waits for someone to type "continue". The person stays in control without
- * it: Stop ends the work, a new message takes over, and the stall guard ends
- * a turn that repeats itself without progress — a stall stop is never
- * continued. Operators who want a hard bound set one; `0` disables
- * continuation entirely and restores the stop-and-wait.
+ * Four automatic continuations bound unattended work per request. Operators
+ * can opt into unlimited segments or disable them with zero.
  */
-export const DEFAULT_MAX_CONTINUATIONS: number | null = null;
+export const DEFAULT_MAX_CONTINUATIONS = 4;
 
-/**
- * `AGENT_MAX_CONTINUATIONS` — absent means no bound, 0 means a limit stop ends
- * the work, any other whole number bounds the continuations per message.
- */
 export function readMaxContinuations(raw: string | undefined): number | null {
   if (raw === undefined || raw.trim() === '') return DEFAULT_MAX_CONTINUATIONS;
+  if (raw.trim().toLowerCase() === 'unlimited') return null;
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed < 0) {
     throw new Error(
       `AGENT_MAX_CONTINUATIONS must be a whole number >= 0 (0 disables continuation; ` +
-        `leave it unset for no bound), got ${JSON.stringify(raw)}.`,
+        `use "unlimited" for no bound), got ${JSON.stringify(raw)}.`,
     );
   }
   return parsed;
