@@ -96,6 +96,49 @@ export function projectUsageForEvent(usage: AiTelemetryUsageWithUnknown): {
   };
 }
 
+/** What `askModelText`'s `onUsage` reports for one call (`NormalizedUsage`). */
+export type ReportedCallUsage = {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly cacheCreationTokens: number;
+};
+
+/**
+ * The usage and cost fields of a background call's `ai.model-call` event.
+ * `null` means the provider reported nothing, or the call failed before it
+ * could, which stays unknown rather than reading as a free call.
+ */
+export function reportedUsageFields(
+  provider: string,
+  model: string,
+  reported: ReportedCallUsage | null,
+): ReturnType<typeof projectUsageForEvent> & { estimatedCostUsd: number | null } {
+  if (reported === null) {
+    return {
+      inputTokens: null,
+      outputTokens: null,
+      totalTokens: null,
+      cachedInputTokens: null,
+      cacheCreationTokens: null,
+      usageUnknown: true,
+      estimatedCostUsd: null,
+    };
+  }
+  const usage: AiTelemetryUsageWithUnknown = {
+    inputTokens: reported.inputTokens,
+    outputTokens: reported.outputTokens,
+    totalTokens: reported.inputTokens + reported.outputTokens,
+    cacheReadTokens: reported.cachedInputTokens,
+    cacheWriteTokens: reported.cacheCreationTokens,
+    usageUnknown: false,
+  };
+  return {
+    ...projectUsageForEvent(usage),
+    estimatedCostUsd: safeCostEstimate(productionCostEstimate, provider, model, usage),
+  };
+}
+
 /**
  * Wraps the cost resolver so pricing can never alter turn semantics. A
  * resolver failure is a telemetry gap (null), never a turn failure.

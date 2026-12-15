@@ -7,6 +7,7 @@ import { MemoryDistillService } from '../src/memory/memory-distill.service.js';
 import {
   DREAM_STALE_CANDIDATE_MS,
   MemoryDreamService,
+  readDreamAnswer,
   type DreamJudge,
 } from '../src/memory/memory-dream.service.js';
 import { MemoryJobLease } from '../src/memory/memory-job-lease.js';
@@ -232,6 +233,88 @@ describe.skipIf(!hasDb)('C6 nightly consolidation with review and undo', () => {
     expect(changes.flatMap((change) => change.targetMemoryIds)).not.toContain(guess.id);
   });
 
+  it('keeps the groups it can stand behind when others overstep a limit', async () => {
+    const cove = (
+      await prisma.bot.create({
+        data: {
+          userId,
+          name: 'Cove',
+          role: 'Analyst',
+          avatarColor: '#6366F1',
+          systemPrompt: 'Help.',
+          modelId: 'pm_test',
+        },
+      })
+    ).id;
+    const cluster: string[] = [];
+    for (let index = 1; index <= 8; index += 1) {
+      cluster.push(
+        (await memory({ botId: cove, text: `Weekly report goes out Monday (${index}).` })).id,
+      );
+    }
+    for (let index = 1; index <= 13; index += 1) {
+      await memory({ botId: cove, kind: 'CONVENTION', text: `Use British spelling (${index}).` });
+    }
+    const english = await memory({ botId: cove, text: 'Reports are written in English.' });
+    const french = await memory({ botId: cove, text: 'Reports are written in French.' });
+
+    const result = await dream(
+      service('review'),
+      '2026-12-12',
+      async (claims) => {
+        const refOf = (text: string) => claims.find((claim) => claim.text === text)!.ref;
+        const refs = (prefix: string, count: number) =>
+          Array.from({ length: count }, (_, index) => refOf(`${prefix} (${String(index + 1)}).`));
+        return {
+          duplicates: [
+            // Eight members is a real cluster; the merged sentence is too long to keep.
+            {
+              members: refs('Weekly report goes out Monday', 8),
+              keep: refOf('Weekly report goes out Monday (1).'),
+              mergedText: `Weekly report on Monday. ${'Detail. '.repeat(60)}`,
+              reason: 'Same preference. '.repeat(30),
+            },
+            // Thirteen members is over the limit: dropped on its own.
+            {
+              members: refs('Use British spelling', 13),
+              keep: refOf('Use British spelling (1).'),
+            },
+            // Also called contradictory below, so never merged.
+            {
+              members: [
+                refOf('Reports are written in English.'),
+                refOf('Reports are written in French.'),
+              ],
+              keep: refOf('Reports are written in English.'),
+              reason: 'Same topic.',
+            },
+          ],
+          contradictions: [
+            {
+              members: [
+                refOf('Reports are written in English.'),
+                refOf('Reports are written in French.'),
+              ],
+              keep: refOf('Reports are written in English.'),
+              reason: 'They cannot both hold.',
+            },
+          ],
+        };
+      },
+      cove,
+    );
+    const changes = await prisma.dreamChange.findMany({
+      where: { dreamRunId: result.runId! },
+      orderBy: { op: 'asc' },
+    });
+    expect(changes.map((change) => change.op)).toEqual(['DEDUPE_MERGE', 'RESOLVE_CONFLICT']);
+    expect(new Set(changes[0]!.targetMemoryIds)).toEqual(new Set(cluster));
+    expect(changes[0]!.proposedText).toBeNull();
+    expect(changes[0]!.rationale.length).toBeLessThanOrEqual(240);
+    expect(new Set(changes[1]!.targetMemoryIds)).toEqual(new Set([english.id, french.id]));
+    expect(changes[1]!.survivorMemoryId).toBe(english.id);
+  });
+
   it('applies, replays, undoes and refuses stale or foreign review actions', async () => {
     const reviewing = service('review');
     const [change] = await reviewing.listChanges(userId, botA);
@@ -344,5 +427,28 @@ describe.skipIf(!hasDb)('C6 nightly consolidation with review and undo', () => {
     });
     expect(scheduled.map((job) => job.botId)).toContain(botB);
     expect(scheduled.every((job) => job.status === 'PENDING')).toBe(true);
+  });
+});
+
+describe('reading a consolidation answer', () => {
+  it('reads past limits, extra keys and nulls instead of discarding the answer', () => {
+    const groups = Array.from({ length: 29 }, (_, index) => ({
+      members: [`m${String(index * 2 + 1)}`, `m${String(index * 2 + 2)}`],
+      keep: `m${String(index * 2 + 1)}`,
+      mergedText: null,
+      reason: 'x'.repeat(400),
+      confidence: 0.9,
+    }));
+    const read = readDreamAnswer(JSON.stringify({ duplicates: groups, notes: 'extra' }));
+    expect(read.ok).toBe(true);
+    if (read.ok) {
+      expect(read.answer.duplicates).toHaveLength(29);
+      expect(read.answer.contradictions).toEqual([]);
+    }
+  });
+
+  it('still reports a reply with no answer in it', () => {
+    expect(readDreamAnswer('I could not decide.').ok).toBe(false);
+    expect(readDreamAnswer('{"duplicates": "none"}').ok).toBe(false);
   });
 });

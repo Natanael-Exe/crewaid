@@ -14,7 +14,12 @@ import { ModelSetupError } from '../models/model-setup-error.js';
 import { answerInstructions, parseJsonAnswer } from '../models/structured-answer.js';
 import { askModelText } from '../models/text-call.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
+import {
+  AI_TELEMETRY,
+  type AiTelemetrySink,
+  reportedUsageFields,
+  type ReportedCallUsage,
+} from '../telemetry/ai-telemetry.js';
 import { lessonSignatureHash } from './memory-distill.service.js';
 import type { MemoryJobLease } from './memory-job-lease.js';
 import { MemoryJobService } from './memory-job.service.js';
@@ -449,6 +454,7 @@ export function reflectModelJudge(
 ): ReflectJudge {
   return async (evidence, signal) => {
     const started = Date.now();
+    let reported: ReportedCallUsage | null = null;
     const record = (outcome: 'success' | 'error' | 'interrupted') => {
       try {
         void Promise.resolve(
@@ -458,14 +464,8 @@ export function reflectModelJudge(
             outcome,
             provider: model.kind,
             model: model.upstreamModelId,
-            inputTokens: null,
-            outputTokens: null,
-            totalTokens: null,
-            cachedInputTokens: null,
-            cacheCreationTokens: null,
-            usageUnknown: true,
+            ...reportedUsageFields(model.kind, model.upstreamModelId, reported),
             latencyMs: Date.now() - started,
-            estimatedCostUsd: null,
           }),
         ).catch(() => undefined);
       } catch {
@@ -485,6 +485,9 @@ export function reflectModelJudge(
     let text: string;
     try {
       text = await askModelText(model, {
+        onUsage: (usage) => {
+          reported = usage;
+        },
         signal,
         system: answerInstructions(ReflectAnswerSchema),
         prompt:

@@ -10,6 +10,7 @@ import {
   modelKeyOf,
   productionCostEstimate,
   projectUsageForEvent,
+  reportedUsageFields,
   safeCostEstimate,
   usdForTokenCounters,
   type AiTelemetryCostResolver as CostResolver,
@@ -337,5 +338,48 @@ describe('CC-03 model-call telemetry contract', () => {
     expect(projectedZero.outputTokens).toBe(0);
     expect(projectedZero.totalTokens).toBe(0);
     expect(projectedZero).not.toEqual(projectUsageForEvent(unknown));
+  });
+});
+
+describe('background call usage', () => {
+  it('records reported tokens and prices them', () => {
+    const fields = reportedUsageFields('mock-provider', 'mock-model', {
+      inputTokens: 1_000_000,
+      outputTokens: 500_000,
+      cachedInputTokens: 0,
+      cacheCreationTokens: 0,
+    });
+    expect(fields).toMatchObject({
+      inputTokens: 1_000_000,
+      outputTokens: 500_000,
+      totalTokens: 1_500_000,
+      cachedInputTokens: 0,
+      cacheCreationTokens: 0,
+      usageUnknown: false,
+    });
+    expect(fields.estimatedCostUsd).toBeCloseTo(5);
+  });
+
+  it('keeps an unreported call unknown, never free', () => {
+    expect(reportedUsageFields('mock-provider', 'mock-model', null)).toEqual({
+      inputTokens: null,
+      outputTokens: null,
+      totalTokens: null,
+      cachedInputTokens: null,
+      cacheCreationTokens: null,
+      usageUnknown: true,
+      estimatedCostUsd: null,
+    });
+  });
+
+  it('leaves an unpriced model with measured tokens and no cost', () => {
+    const fields = reportedUsageFields('openrouter', 'nobody/unpriced-model', {
+      inputTokens: 10,
+      outputTokens: 2,
+      cachedInputTokens: 4,
+      cacheCreationTokens: 0,
+    });
+    expect(fields).toMatchObject({ inputTokens: 10, cachedInputTokens: 4, usageUnknown: false });
+    expect(fields.estimatedCostUsd).toBeNull();
   });
 });

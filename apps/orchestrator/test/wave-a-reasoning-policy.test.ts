@@ -119,5 +119,17 @@ describe('Wave A Task 2 — reasoning policy & askModelText', () => {
       { system: 's', prompt: 'p' },
     );
     expect(adapter.calls[0]?.modelOptions).toMatchObject({ reasoning: { effort: 'none' } });
+
+    // A call that needs judgement asks for more than its turn kind's default.
+    await askModelText(
+      {
+        adapter,
+        kind: 'openrouter',
+        upstreamModelId: 'deepseek/deepseek-v4.1-flash-1214',
+        capabilities: thinking,
+      },
+      { system: 's', prompt: 'p', reasoningEffort: 'low' },
+    );
+    expect(adapter.calls[1]?.modelOptions).toMatchObject({ reasoning: { effort: 'low' } });
   });
 });

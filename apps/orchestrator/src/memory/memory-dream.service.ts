@@ -17,6 +17,7 @@ import type {
   Prisma,
 } from '@prisma/client';
 import { z } from 'zod';
+import type { ReasoningEffort } from '@crewaid/shared';
 
 import { readMemoryDreamMode, type MemoryLearningMode } from '../agent/agent-loop.config.js';
 import { PrivacyVault } from '../agent/execution/privacy-vault.js';
@@ -29,7 +30,12 @@ import { answerInstructions, parseJsonAnswer } from '../models/structured-answer
 import { askModelText } from '../models/text-call.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { effectiveTimezone, localPartsInZone } from '../proactive/proactive-schedule.js';
-import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
+import {
+  AI_TELEMETRY,
+  type AiTelemetrySink,
+  reportedUsageFields,
+  type ReportedCallUsage,
+} from '../telemetry/ai-telemetry.js';
 import type { MemoryJobLease } from './memory-job-lease.js';
 import { MemoryJobService } from './memory-job.service.js';
 import { containsVaultPlaceholder } from './memory-select.js';
@@ -41,7 +47,7 @@ import {
 } from './memory.service.js';
 
 /** Bumped when the proposal rules change, so a scope is reviewed again under the new rules. */
-export const DREAM_POLICY_VERSION = 'dream-v1';
+export const DREAM_POLICY_VERSION = 'dream-v2';
 
 export type DreamMode = MemoryLearningMode;
 
@@ -53,9 +59,21 @@ export const DREAM_STALE_CANDIDATE_MS = 21 * DAY_MS;
 /** Local hours [start, end) a scope may be consolidated in. */
 const NIGHT_START_HOUR = 2;
 const NIGHT_END_HOUR = 6;
-const DREAM_DEADLINE_MS = 90_000;
-const MAX_GROUP_SIZE = 6;
+/**
+ * A full 120-row scope took 52 s at low reasoning against a live provider.
+ * The lease heartbeats, and nobody waits on a nightly pass.
+ */
+const DREAM_DEADLINE_MS = 180_000;
+/** Real stores hold clusters of ten or more restatements of one preference. */
+const MAX_GROUP_SIZE = 12;
 const MAX_MODEL_GROUPS = 10;
+/**
+ * Grouping claims is judgement, not recall. Measured on a labelled corpus,
+ * reasoning off proposed merges of a rule with its exception and of a range
+ * with a value inside it, and merged contradictions; low reasoning made none
+ * of those mistakes, for about twice the cost of one small call a night.
+ */
+const DREAM_REASONING_EFFORT: ReasoningEffort = 'low';
 /** Applied changes stay listed this long so they can still be undone from the view. */
 const APPLIED_VISIBLE_MS = 7 * DAY_MS;
 
@@ -164,7 +182,52 @@ const DreamAnswerSchema = z
   })
   .strict();
 
-export type DreamAnswer = z.infer<typeof DreamAnswerSchema>;
+/**
+ * What is read back. The model is shown the limits above but is not held to
+ * them all-or-nothing: one oversized group would otherwise discard the whole
+ * night's answer, and the stores with the most duplicates — the ones that
+ * need consolidating — failed that way on every large scope. Each group is
+ * checked on its own in `validateDreamAnswer` instead.
+ */
+const DreamAnswerReadSchema = z.object({
+  duplicates: z
+    .array(
+      z.object({
+        members: z.array(z.string()),
+        keep: z.string(),
+        mergedText: z.string().nullish(),
+        reason: z.string().nullish(),
+      }),
+    )
+    .default([]),
+  contradictions: z
+    .array(
+      z.object({
+        members: z.array(z.string()),
+        keep: z.string(),
+        reason: z.string().nullish(),
+      }),
+    )
+    .default([]),
+});
+
+export type DreamAnswer = z.input<typeof DreamAnswerReadSchema>;
+
+/** The model's reply as groups to check, or a sentence saying why it has none. */
+export function readDreamAnswer(
+  text: string,
+):
+  | { readonly ok: true; readonly answer: z.output<typeof DreamAnswerReadSchema> }
+  | { readonly ok: false; readonly problem: string } {
+  const parsed = parseJsonAnswer(text);
+  if (!parsed.ok)
+    return { ok: false, problem: `memory consolidation was unreadable: ${parsed.problem}` };
+  const shape = DreamAnswerReadSchema.safeParse(parsed.value);
+  if (!shape.success) {
+    return { ok: false, problem: 'memory consolidation did not match the requested shape' };
+  }
+  return { ok: true, answer: shape.data };
+}
 
 /** Asks for duplicate and contradiction groups over labelled, redacted claims. */
 export type DreamJudge = (
@@ -855,10 +918,11 @@ export function deterministicProposals(rows: readonly ScopeRow[], now: Date): Pr
  * smuggle in a placeholder or a secret.
  */
 export function validateDreamAnswer(
-  answer: DreamAnswer,
+  reply: DreamAnswer,
   byRef: ReadonlyMap<string, ScopeRow>,
   vault: PrivacyVault,
 ): Proposal[] {
+  const answer = DreamAnswerReadSchema.parse(reply);
   const used = new Set<string>();
   const proposals: Proposal[] = [];
   const resolve = (refs: readonly string[]): ScopeRow[] | null => {
@@ -870,8 +934,16 @@ export function validateDreamAnswer(
   };
   const outranked = (keep: ScopeRow, members: readonly ScopeRow[]) =>
     members.some((row) => AUTHORITY[row.source] > AUTHORITY[keep.source]);
+  const reasonOf = (reason: string | null | undefined, fallback: string) =>
+    (reason ?? '').trim().slice(0, 240) || fallback;
+  const contradictions = answer.contradictions.slice(0, MAX_MODEL_GROUPS);
+  // A claim the model also called contradictory is never merged: a merge would
+  // blend two statements that cannot both be true into one.
+  const contested = new Set(contradictions.flatMap((pair) => pair.members));
 
-  for (const group of answer.duplicates) {
+  for (const group of answer.duplicates.slice(0, MAX_MODEL_GROUPS)) {
+    if (group.members.length < 2 || group.members.length > MAX_GROUP_SIZE) continue;
+    if (group.members.some((ref) => contested.has(ref))) continue;
     const members = resolve(group.members);
     const keep = byRef.get(group.keep);
     if (
@@ -884,17 +956,17 @@ export function validateDreamAnswer(
     }
     if (new Set(members.map((row) => row.kind)).size !== 1) continue;
     let proposedText: string | null = null;
-    if (group.mergedText !== undefined) {
-      const text = vault.resolveText(group.mergedText).trim();
+    const merged = vault.resolveText(group.mergedText ?? '').trim();
+    if (merged !== '') {
+      // A secret or an unresolved placeholder refuses the group; a merged
+      // sentence that is merely too long falls back to the survivor's own text.
       if (
-        text === '' ||
-        text.length > MEMORY_FACT_MAX_CHARS ||
-        containsVaultPlaceholder(text) ||
-        SENSITIVE_TOKEN.test(new PrivacyVault().redactText(text))
+        containsVaultPlaceholder(merged) ||
+        SENSITIVE_TOKEN.test(new PrivacyVault().redactText(merged))
       ) {
         continue;
       }
-      proposedText = text === keep.text ? null : text;
+      if (merged.length <= MEMORY_FACT_MAX_CHARS && merged !== keep.text) proposedText = merged;
     }
     for (const row of members) used.add(row.id);
     proposals.push({
@@ -903,10 +975,11 @@ export function validateDreamAnswer(
       survivorId: keep.id,
       proposedText,
       reasonCode: 'duplicate',
-      rationale: group.reason.trim() || 'These say the same thing.',
+      rationale: reasonOf(group.reason, 'These say the same thing.'),
     });
   }
-  for (const pair of answer.contradictions) {
+  for (const pair of contradictions) {
+    if (pair.members.length !== 2) continue;
     const members = resolve(pair.members);
     const keep = byRef.get(pair.keep);
     if (
@@ -924,7 +997,7 @@ export function validateDreamAnswer(
       survivorId: keep.id,
       proposedText: null,
       reasonCode: 'contradiction',
-      rationale: pair.reason.trim() || 'These cannot both be true.',
+      rationale: reasonOf(pair.reason, 'These cannot both be true.'),
     });
   }
   return proposals;
@@ -937,6 +1010,7 @@ export function dreamModelJudge(
 ): DreamJudge {
   return async (claims, signal) => {
     const started = Date.now();
+    let reported: ReportedCallUsage | null = null;
     const record = (outcome: 'success' | 'error' | 'interrupted') => {
       try {
         void Promise.resolve(
@@ -946,14 +1020,8 @@ export function dreamModelJudge(
             outcome,
             provider: model.kind,
             model: model.upstreamModelId,
-            inputTokens: null,
-            outputTokens: null,
-            totalTokens: null,
-            cachedInputTokens: null,
-            cacheCreationTokens: null,
-            usageUnknown: true,
+            ...reportedUsageFields(model.kind, model.upstreamModelId, reported),
             latencyMs: Date.now() - started,
-            estimatedCostUsd: null,
           }),
         ).catch(() => undefined);
       } catch {
@@ -963,6 +1031,10 @@ export function dreamModelJudge(
     let text: string;
     try {
       text = await askModelText(model, {
+        onUsage: (usage) => {
+          reported = usage;
+        },
+        reasoningEffort: DREAM_REASONING_EFFORT,
         signal,
         system: answerInstructions(DreamAnswerSchema),
         prompt:
@@ -982,10 +1054,8 @@ export function dreamModelJudge(
       record(signal.aborted ? 'interrupted' : 'error');
       throw error;
     }
-    const parsed = parseJsonAnswer(text);
-    if (!parsed.ok) throw new Error(`memory consolidation was unreadable: ${parsed.problem}`);
-    const shape = DreamAnswerSchema.safeParse(parsed.value);
-    if (!shape.success) throw new Error('memory consolidation did not match the requested shape');
-    return shape.data;
+    const read = readDreamAnswer(text);
+    if (!read.ok) throw new Error(read.problem);
+    return read.answer;
   };
 }
