@@ -7850,13 +7850,34 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
-    scope: 'SkillReviseService.request',
+    scope: 'SkillReviseService.dispatch',
     receiver: 'prisma',
     model: 'skillRevision',
     operation: 'findFirstOrThrow',
     policy: 'scoped',
     ownershipToken: 'userId',
   },
+  {
+    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
+    scope: 'SkillReviseService.persist',
+    receiver: 'tx',
+    model: 'skillRevision',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  ...[
+    { receiver: 'prisma', model: 'skillRun', operation: 'findFirst' },
+    { receiver: 'tx', model: 'skill', operation: 'findFirst' },
+    { receiver: 'tx', model: 'skillRevision', operation: 'findFirst' },
+    { receiver: 'tx', model: 'skillRun', operation: 'findMany' },
+  ].map((entry): ScopedAllowlistEntry => ({
+    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
+    scope: 'SkillReviseService.requestAutoRepair',
+    ...entry,
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  })),
   {
     file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
     scope: 'SkillReviseService.status',
@@ -11020,13 +11041,43 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
-    scope: 'SkillReviseService.request',
+    scope: 'SkillReviseService.dispatch',
     receiver: 'prisma',
     model: 'skillRevision',
     operation: 'updateMany',
     policy: 'exempt',
     reason:
-      'This revision was created for the owner-checked skill above. A definite publication refusal may only settle that same unclaimed row.',
+      'This revision was just created by request or requestAutoRepair for an owner-checked skill. A definite publication refusal may only settle that same unclaimed row.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
+    scope: 'SkillReviseService.requestAutoRepair',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$transaction',
+    policy: 'exempt',
+    reason:
+      'Transaction wrapper only; every query inside is owner-scoped through `skill: { bot: { userId } }` or `bot: { userId }`.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
+    scope: 'SkillReviseService.requestAutoRepair',
+    receiver: 'tx',
+    model: '$client',
+    operation: '$executeRaw',
+    policy: 'exempt',
+    reason:
+      'Transaction-scoped advisory lock keyed by the owner-checked skill id, so concurrent failures queue at most one repair; reads and writes no rows.',
+  },
+  {
+    file: 'apps/orchestrator/src/skills/skill-revise.service.ts',
+    scope: 'SkillReviseService.requestAutoRepair',
+    receiver: 'tx',
+    model: 'skillRevision',
+    operation: 'create',
+    policy: 'exempt',
+    reason:
+      'The automatic repair row for a skill resolved with `bot: { userId }` from a failed run of the same owner; SkillRevision has no owner column of its own.',
   },
   {
     file: 'apps/orchestrator/src/skills/skill-compile.service.ts',

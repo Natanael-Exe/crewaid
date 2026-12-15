@@ -5,7 +5,14 @@ import type { Skill } from '@prisma/client';
 import { JsonSchema } from '@crewaid/shared';
 import { SeatControlService } from '../screen/seat-control.service.js';
 import type { SeatAdmission } from '../screen/seat-control.js';
-import { ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { SANDBOX_PORTS } from '@crewaid/sandbox-core';
 import type { RunSkillBody, RunSkillResponse } from '@crewaid/shared';
 import type { RunStatus } from '@prisma/client';
@@ -14,6 +21,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { SandboxReadinessService } from '../sandbox/sandbox-readiness.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox.provider.js';
 import { SeatService } from '../sandbox/seat.service.js';
+import { SKILL_SCRIPT_FAILURE, SkillReviseService } from './skill-revise.service.js';
 import { computerOfBot } from '../sandbox/attached-computer.js';
 
 /**
@@ -93,6 +101,7 @@ export class SkillRunService {
     @Inject(SeatService) private readonly seats: SeatService,
     @Inject(SeatControlService) private readonly seatControl?: SeatControlService,
     @Inject(SkillExecutionPolicy) private readonly skillPolicy?: SkillExecutionPolicy,
+    @Optional() @Inject(SkillReviseService) private readonly revisions?: SkillReviseService,
   ) {}
 
   /** Accept a run: gate it, create its row, and start it in the background. */
@@ -404,7 +413,21 @@ export class SkillRunService {
         return result;
       });
       await standalone?.finish(outcome.error === null ? 'completed' : 'failed');
-      await this.settle(userId, runId, outcome, ownerScoped);
+      await this.settle(
+        userId,
+        runId,
+        outcome,
+        ownerScoped,
+        outcome.error === null ? null : SKILL_SCRIPT_FAILURE,
+      );
+      if (outcome.error !== null && ownerScoped) {
+        // Detached: whether a repair is worth drafting never delays the caller.
+        void this.revisions?.requestAutoRepair(userId, runId).catch((error: unknown) => {
+          this.logger.warn(
+            `skill run ${runId}: automatic repair was not queued: ${messageOf(error)}`,
+          );
+        });
+      }
       this.logger.log(
         `skill run ${runId} (${skill.name}) settled ${outcome.error === null ? 'SUCCEEDED' : 'FAILED'}`,
       );
@@ -444,6 +467,7 @@ export class SkillRunService {
     runId: string,
     outcome: BridgeRunOutcome,
     ownerScoped: boolean,
+    failureCategory: string | null = null,
   ): Promise<void> {
     // The terminal write is fenced the same way the compile's is: pinned to
     // the non-terminal states this process owns, so a row boot recovery
@@ -457,7 +481,13 @@ export class SkillRunService {
       data:
         outcome.error === null
           ? { status: 'SUCCEEDED', logs: outcome.logs, error: null, endedAt: new Date() }
-          : { status: 'FAILED', logs: outcome.logs, error: outcome.error, endedAt: new Date() },
+          : {
+              status: 'FAILED',
+              logs: outcome.logs,
+              error: outcome.error,
+              endedAt: new Date(),
+              ...(failureCategory === null ? {} : { failureCategory }),
+            },
     });
   }
 
