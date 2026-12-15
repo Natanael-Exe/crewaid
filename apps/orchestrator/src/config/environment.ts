@@ -9,6 +9,7 @@ import {
   readCodingMaxSteps,
   readCodingMaxTokens,
   readContextTrimTokens,
+  readDeferredToolsEnabled,
   readMaxContinuations,
   readMaxRunRetries,
   readMaxSteps,
@@ -115,6 +116,7 @@ export const ENVIRONMENT_VARIABLES = [
   'ARTIFACT_R2_BUCKET',
   // The agent loop
   'AGENT_MAX_STEPS',
+  'AGENT_DEFERRED_TOOLS',
   'AGENT_MAX_TURN_TOKENS',
   'AGENT_MAX_TURN_MS',
   'AGENT_MAX_CONTINUATIONS',
@@ -298,6 +300,7 @@ const CHECKS: Checks = [
   ['AGENT_MAX_TURN_MS', (env) => readMaxTurnMs(env['AGENT_MAX_TURN_MS'])],
   ['AGENT_MAX_CONTINUATIONS', (env) => readMaxContinuations(env['AGENT_MAX_CONTINUATIONS'])],
   ['AGENT_MAX_RUN_RETRIES', (env) => readMaxRunRetries(env['AGENT_MAX_RUN_RETRIES'])],
+  ['AGENT_DEFERRED_TOOLS', (env) => readDeferredToolsEnabled(env['AGENT_DEFERRED_TOOLS'])],
   ['AGENT_CONTEXT_TRIM_TOKENS', (env) => readContextTrimTokens(env['AGENT_CONTEXT_TRIM_TOKENS'])],
   ['AGENT_MEMORY_BUDGET_CHARS', (env) => readMemoryBudgetChars(env['AGENT_MEMORY_BUDGET_CHARS'])],
   [

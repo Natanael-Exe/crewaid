@@ -163,6 +163,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
   }
 
   async admit(userId: string, botId: string, params: ParsedBody): Promise<AdmittedTurn> {
+    const admitStart = performance.now();
     const bot = await this.prisma.bot.findFirst({
       where: { id: botId, userId },
       select: TURN_BOT_SELECT,
@@ -535,6 +536,11 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       return { kind: 'deferred' };
     }
     if (admitted.kind === 'joined') return { kind: 'joined', runId: admitted.runId };
+    this.logger.info('turn.admitted', {
+      runId: admitted.lease.runId,
+      botId,
+      admissionMs: Math.max(0, Math.round(performance.now() - admitStart)),
+    });
     void this.start(admitted.lease, bot, {
       triggerMessageId: id,
       triggerContent: content,

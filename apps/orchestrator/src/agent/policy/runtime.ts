@@ -203,7 +203,7 @@ export function createPolicyRuntime(deps: {
         if (policy.decision === 'deny' || policy.binding === null) {
           return {
             type: 'denied',
-            reason: policy.code ?? 'POLICY_DENIED: this call is not authorized.',
+            reason: projected.denyReason ?? policy.code ?? 'POLICY_DENIED: this call is not authorized.',
           };
         }
         const plan: Plan = {

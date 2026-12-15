@@ -534,6 +534,15 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
   if (input?.availableTools?.has('task_list')) {
     parts.push('- List existing Work tasks with task_list. For all open tasks across assignees use status "open" and assignee "any". A checklist for this answer is separate from persistent Work.');
   }
+  if (input?.availableTools?.has('discover_tools')) {
+    parts.push('- Additional specialized tools are indexed in discover_tools; call discover_tools with exact names to load them before calling them on the next step.');
+  }
+  if (input?.availableTools?.has('board_read')) {
+    parts.push('- Shared operational state across teammates lives on the board (board_read / board_write); read it before duplicating team notes.');
+  }
+  if (input?.availableTools?.has('list_skills')) {
+    parts.push('- Reusable automations are stored as skills (list_skills / run_skill); check existing skills before writing a fresh script from scratch.');
+  }
   if (input?.mainAssistant) {
     parts.push(MAIN_ASSISTANT_INSTRUCTIONS);
     if (input.edition)

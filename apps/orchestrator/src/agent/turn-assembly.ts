@@ -20,9 +20,14 @@ import {
   type ToolDispatchPort,
 } from './policy/runtime.js';
 import {
+  createToolDiscovery,
+  type ToolDiscoveryController,
+} from './tool-discovery.js';
+import {
   SEAT_BUILTIN,
   type DelegatedUsageReport,
   type ResolvedTools,
+  type ToolContext,
   type ToolRegistry,
 } from './tool-registry.js';
 import { SEAT_TOOL_KINDS } from './seat-admission.js';
@@ -124,6 +129,11 @@ export type TurnAssemblyInput = {
    * those exact tools are bound for the resumed run so approval still executes.
    */
   readonly resumeToolNames?: ReadonlySet<string>;
+  /**
+   * When true, non-core authorized tools are deferred behind `discover_tools`
+   * on Step 1 and projected onto the provider tool list only after discovery.
+   */
+  readonly deferTools?: boolean | undefined;
 };
 
 export type AssembledTurn = {
@@ -131,6 +141,8 @@ export type AssembledTurn = {
   /** The account's language, for the words the server writes for the person. */
   readonly language: Locale | null;
   readonly resolvedTools: ResolvedTools;
+  /** Per-run deferred tool projection controller, or `null` when eager. */
+  readonly toolDiscovery: ToolDiscoveryController | null;
   readonly policy: PolicyRuntime;
   readonly computer: TurnComputer;
   readonly fileTracker: TurnFileTracker;
@@ -250,61 +262,71 @@ export async function assembleTurn(
       : (pluginTools.directTools ?? []).filter(
           (tool) => input.resumeToolNames?.has(tool.name) === true && !bridgeNames.has(tool.name),
         );
-  const resolvedTools = services.tools.resolveFor(
-    {
-      userId,
-      language: preferences.language,
-      reportDelegatedUsage: (usage) => delegatedUsageReporter?.(usage),
-      updatePlan: (steps) => {
-        activePlan = steps;
-      },
-      policy: dispatch,
-      seat: services.seatControl?.portFor(bot.id),
-      botId: bot.id,
-      botKind: bot.kind ?? 'STANDARD',
-      runId: input.runId,
-      botModelId: bot.modelId,
-      codingModelId: bot.codingModelId ?? bot.user?.settings?.codingModelId ?? null,
-      reasoningEffort: readReasoningEffort(bot.reasoningEffort),
-      botName: bot.name,
-      sandboxId: bot.sandboxId,
-      groupId: botGroup?.id ?? null,
-      attachmentHost: input.attachmentHost,
-      fileTracker,
-      computerWasRequested: () => computer.wasRequested(),
-      trigger: input.trigger,
-      browser: () => browser.page(),
-      // Lazy, and it WAKES the computer first: `attachSession` reattaches
-      // without starting anything, so a session taken straight from it would
-      // exec against a container that is not running. `ensure` is memoised,
-      // so this costs nothing after the first call.
-      session: async () => {
-        await computer.ensure();
-        return services.sessions.restrictedFor(bot.id);
-      },
-      // M5-BE-27. The order is the whole thing: the grant is written first, so
-      // a crash between the steps leaves a bot that will open on the identity
-      // next time rather than one that lost its window for nothing; the seat
-      // goes second, because a seat's profile is fixed at creation and the
-      // machine refuses to hand back a window on the wrong one; the turn's
-      // page goes last, because it is attached to the target the release just
-      // closed and every later browser_* call would act on it.
-      useIdentity: async (name: string) => {
-        identitySelected = false;
-        const granted = await services.identities.grant(userId, bot.id, name);
-        try {
-          await services.seats.releaseSeatForBot(bot.id);
-        } finally {
-          // Even a failed closer cannot keep a memoized client authorized for
-          // the profile selection that was just superseded.
-          await browser.reset();
-        }
-        identitySelected = true;
-        return granted;
-      },
+  const toolContext: ToolContext = {
+    userId,
+    language: preferences.language,
+    reportDelegatedUsage: (usage) => delegatedUsageReporter?.(usage),
+    updatePlan: (steps) => {
+      activePlan = steps;
     },
-    [...pluginTools.tools, ...resumedDirectTools, ...connectorTools.tools],
-  );
+    policy: dispatch,
+    seat: services.seatControl?.portFor(bot.id),
+    botId: bot.id,
+    botKind: bot.kind ?? 'STANDARD',
+    runId: input.runId,
+    botModelId: bot.modelId,
+    codingModelId: bot.codingModelId ?? bot.user?.settings?.codingModelId ?? null,
+    reasoningEffort: readReasoningEffort(bot.reasoningEffort),
+    botName: bot.name,
+    sandboxId: bot.sandboxId,
+    groupId: botGroup?.id ?? null,
+    attachmentHost: input.attachmentHost,
+    fileTracker,
+    computerWasRequested: () => computer.wasRequested(),
+    trigger: input.trigger,
+    browser: () => browser.page(),
+    // Lazy, and it WAKES the computer first: `attachSession` reattaches
+    // without starting anything, so a session taken straight from it would
+    // exec against a container that is not running. `ensure` is memoised,
+    // so this costs nothing after the first call.
+    session: async () => {
+      await computer.ensure();
+      return services.sessions.restrictedFor(bot.id);
+    },
+    // M5-BE-27. The order is the whole thing: the grant is written first, so
+    // a crash between the steps leaves a bot that will open on the identity
+    // next time rather than one that lost its window for nothing; the seat
+    // goes second, because a seat's profile is fixed at creation and the
+    // machine refuses to hand back a window on the wrong one; the turn's
+    // page goes last, because it is attached to the target the release just
+    // closed and every later browser_* call would act on it.
+    useIdentity: async (name: string) => {
+      identitySelected = false;
+      const granted = await services.identities.grant(userId, bot.id, name);
+      try {
+        await services.seats.releaseSeatForBot(bot.id);
+      } finally {
+        // Even a failed closer cannot keep a memoized client authorized for
+        // the profile selection that was just superseded.
+        await browser.reset();
+      }
+      identitySelected = true;
+      return granted;
+    },
+  };
+  const baseExtras = [...pluginTools.tools, ...resumedDirectTools, ...connectorTools.tools];
+  const baseResolved = services.tools.resolveFor(toolContext, baseExtras);
+  const toolDiscovery =
+    input.deferTools === true
+      ? createToolDiscovery({
+          authorizedTools: baseResolved.toolSet,
+          resumeToolNames: input.resumeToolNames,
+        })
+      : null;
+  const resolvedTools =
+    toolDiscovery === null
+      ? baseResolved
+      : services.tools.resolveFor(toolContext, [...baseExtras, toolDiscovery.registeredTool]);
   const policy = createPolicyRuntime({
     stepCache: true,
     project: (name, args) => resolvedTools.projectCall(name, args),
@@ -374,6 +396,7 @@ export async function assembleTurn(
       ...(input.memory !== undefined && { memory: input.memory }),
     },
     resolvedTools,
+    toolDiscovery,
     policy,
     computer,
     fileTracker,

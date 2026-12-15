@@ -25,7 +25,8 @@ import {
 } from '../work/workspace-file-capture.service.js';
 import { buildMemoryBlock, type TurnMemory } from '../agent/turn-memory.js';
 import { readReasoningEffort } from '../models/reasoning-policy.js';
-import { readMemoryBudgetChars } from '../agent/agent-loop.config.js';
+import { readDeferredToolsEnabled, readMemoryBudgetChars } from '../agent/agent-loop.config.js';
+import { formatTurnClockNotice } from '../agent/execution/prompt-cache.js';
 import { REMOVED_BOT_NAME } from '../agent/trigger-content.js';
 import { TanStackExecutionBackend } from '../agent/execution/tanstack-execution-backend.js';
 import {
@@ -115,6 +116,12 @@ export class RunProducerService {
     logger: StructuredLogger,
     hooks: ProducerHooks,
   ): Promise<ExecutionOutcome> {
+    const assemblyStart = performance.now();
+    const deferTools =
+      readDeferredToolsEnabled(process.env['AGENT_DEFERRED_TOOLS']) &&
+      trigger.chainId === null &&
+      trigger.closing !== true &&
+      trigger.proactiveDelivery !== true;
     // Run memory selection and turn assembly concurrently so pre-flight DB lookups overlap (D-247).
     const [memory, assembled] = await Promise.all([
       buildMemoryBlock(this.memories, this.memoryBudgetChars, {
@@ -165,11 +172,13 @@ export class RunProducerService {
             signal: controller.signal,
             lease,
             fileTracker,
+            deferTools,
             ...(resumeToolNames.size === 0 ? {} : { resumeToolNames }),
           },
         ),
       ),
     ]);
+    const assemblyMs = Math.max(0, Math.round(performance.now() - assemblyStart));
     await this.notePluginsUnavailable(
       bot.id,
       assembled.pluginTools.unavailable,
@@ -216,6 +225,11 @@ export class RunProducerService {
       language: assembled.language,
       bindDelegatedUsage: assembled.bindDelegatedUsage,
       readPlan: assembled.readPlan,
+      ...(deferTools && assembled.toolDiscovery !== null
+        ? { toolDiscovery: assembled.toolDiscovery }
+        : {}),
+      turnClock: formatTurnClockNotice(assembled.instructions.person?.timezone),
+      timings: { assemblyMs },
     };
     const ports: ExecutionPorts = {
       signal: controller.signal,

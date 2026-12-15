@@ -373,6 +373,8 @@ export type UnwrappedToolCall = {
   readonly validate?: ArgumentValidator;
   readonly resource?: { readonly toolName: string; readonly revision: string };
   readonly repackArgs?: (args: Json) => Json;
+  /** Optional policy-denial explanation (e.g. ranked suggestions for an unknown plugin tool). */
+  readonly denyReason?: string;
 };
 
 /**
@@ -721,6 +723,8 @@ export type ToolCallProjection = {
   readonly validate?: ArgumentValidator;
   readonly resource?: { readonly toolName: string; readonly revision: string };
   readonly repackArgs?: (args: Json) => Json;
+  /** Optional policy-denial explanation (e.g. ranked suggestions for an unknown plugin tool). */
+  readonly denyReason?: string;
 };
 
 /**

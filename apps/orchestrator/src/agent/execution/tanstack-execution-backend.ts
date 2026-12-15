@@ -2,8 +2,10 @@ import {
   chat,
   EventType,
   RUN_CANCEL_REASON,
+  type ChatMiddleware,
   type ModelMessage,
   type StreamChunk,
+  type Tool,
 } from '@tanstack/ai';
 import {
   createPublicOutputGuard,
@@ -101,6 +103,19 @@ export class TanStackExecutionBackend implements ExecutionBackend {
   constructor(private readonly deps: TanStackExecutionDeps) {}
 
   async execute(request: ExecutionRequest, ports: ExecutionPorts): Promise<ExecutionOutcome> {
+    const runStart = performance.now();
+    const timings = {
+      openPersistenceMs: null as number | null,
+      resolveModelMs: null as number | null,
+      firstProviderRequestMs: null as number | null,
+      firstVisibleTextMs: null as number | null,
+      firstToolEventMs: null as number | null,
+      retryCount: 0,
+      toolCount: 0,
+      visibleToolCount: 0,
+    };
+    const elapsedSinceStart = () => Math.max(0, Math.round(performance.now() - runStart));
+
     const controller = new AbortController();
     const cancel = () => controller.abort(RUN_CANCEL_REASON);
     ports.signal?.addEventListener('abort', cancel, { once: true });
@@ -135,7 +150,17 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         // the owned execution wrapper closes the run row immediately on return.
         state.status = 'aborted';
       } else {
-        await this.runPersisted(request, ports, state, crashCheckpoint, close, append, controller);
+        await this.runPersisted(
+          request,
+          ports,
+          state,
+          crashCheckpoint,
+          close,
+          append,
+          controller,
+          timings,
+          elapsedSinceStart,
+        );
       }
     } catch (error) {
       await this.handleExecutionError(error, request, state, close, controller);
@@ -157,6 +182,28 @@ export class TanStackExecutionBackend implements ExecutionBackend {
     await ports.status(state.botStatus());
     state.finalizeTerminal(request);
     if (state.terminal !== undefined) await append(state.terminal);
+    this.deps.logger.info?.('turn.timings', {
+      runId: request.runId,
+      botId: request.botId,
+      modelId: state.usage.modelId,
+      status: state.status,
+      totalMs: elapsedSinceStart(),
+      ...(request.timings?.assemblyMs === undefined
+        ? {}
+        : { assemblyMs: request.timings.assemblyMs }),
+      ...(request.timings?.queueWaitMs === undefined
+        ? {}
+        : { queueWaitMs: request.timings.queueWaitMs }),
+      openPersistenceMs: timings.openPersistenceMs,
+      resolveModelMs: timings.resolveModelMs,
+      firstProviderRequestMs: timings.firstProviderRequestMs,
+      firstVisibleTextMs: timings.firstVisibleTextMs,
+      firstToolEventMs: timings.firstToolEventMs,
+      missingTextLatency: timings.firstVisibleTextMs === null,
+      retryCount: timings.retryCount,
+      toolCount: timings.toolCount,
+      visibleToolCount: timings.visibleToolCount,
+    });
     return state.toOutcome(request.runId);
   }
 
@@ -168,8 +215,21 @@ export class TanStackExecutionBackend implements ExecutionBackend {
     close: CloseRunBoundary,
     append: (event: StreamChunk) => Promise<void>,
     controller: AbortController,
+    timings: {
+      openPersistenceMs: number | null;
+      resolveModelMs: number | null;
+      firstProviderRequestMs: number | null;
+      firstVisibleTextMs: number | null;
+      firstToolEventMs: number | null;
+      retryCount: number;
+      toolCount: number;
+      visibleToolCount: number;
+    },
+    elapsedSinceStart: () => number,
   ): Promise<void> {
+    const openPersistenceStart = performance.now();
     const rawPersistence = await this.deps.openPersistence(request);
+    timings.openPersistenceMs = Math.max(0, Math.round(performance.now() - openPersistenceStart));
     const vault = process.env['AGENT_PRIVACY_VAULT'] === 'false' ? undefined : new PrivacyVault();
     // Proxy saveThread once so canonical persistence (including TanStack's own
     // withPersistence hooks) always strips leaked model control tags and
@@ -188,7 +248,9 @@ export class TanStackExecutionBackend implements ExecutionBackend {
     state.runtime = persistence;
     await persistence.assertLive();
 
+    const resolveModelStart = performance.now();
     const resolved = await this.deps.resolveModel(request.model);
+    timings.resolveModelMs = Math.max(0, Math.round(performance.now() - resolveModelStart));
     state.attachResolvedModel(persistence, resolved);
 
     const resolveUtility = this.deps.resolveUtility;
@@ -311,6 +373,12 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       } else {
         let continuation = request.continuation;
         const runTools = resolved.capabilities.tools ? tanstackTools(request.tools) : [];
+        const initialVisibleTools =
+          request.toolDiscovery === undefined
+            ? runTools
+            : runTools.filter((candidate) => request.toolDiscovery!.visibleNames().has(candidate.name));
+        timings.toolCount = runTools.length;
+        timings.visibleToolCount = initialVisibleTools.length;
         const systemPrompts = executionSystemPrompts(
           request,
           resolved.kind,
@@ -320,7 +388,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         const budget = compactionBudget(
           resolved.contextWindow,
           readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
-          estimateFixedOverhead(systemPrompts, runTools),
+          estimateFixedOverhead(systemPrompts, initialVisibleTools),
         );
         const streamRehydrators = createStreamRehydratorRegistry(vault);
         for await (const chunk of chat({
@@ -328,6 +396,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             classify: (error) =>
               normalizeRunError(error, state.errorContext(resolved.modelId)).code,
             onFailedAttempt: ({ error, code, attempt, retryInMs }) => {
+              timings.retryCount += 1;
               this.deps.logger.warn('turn.model.error', {
                 runId: request.runId,
                 botId: request.botId,
@@ -362,6 +431,10 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           agentLoopStrategy: ({ lastTurnToolCallCount }) => lastTurnToolCallCount > 0,
           middleware: [
             persistenceCommit,
+            // Project deferred tools before stall-close so `toolChoice: 'none'` always wins.
+            ...(request.toolDiscovery === undefined
+              ? []
+              : [buildToolDiscoveryMiddleware(request.toolDiscovery, runTools)]),
             // Must precede policy so closing-call tools are refused before approval or transform.
             buildStallCloseMiddleware(state, request.closing === true),
             tanstackPolicy({
@@ -412,11 +485,15 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             promptCacheTail({
               target: { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId },
               readTail: () => {
+                if (timings.firstProviderRequestMs === null) {
+                  timings.firstProviderRequestMs = elapsedSinceStart();
+                }
                 const carry = continuation;
                 continuation = undefined;
                 const plan = request.readPlan?.();
                 return [
                   ...(carry === undefined ? [] : [carry]),
+                  ...(request.turnClock === undefined ? [] : [request.turnClock]),
                   ...(request.turnContext === undefined ? [] : [request.turnContext]),
                   ...(plan !== undefined && plan.length > 0 ? [formatPlanForTail(plan)] : []),
                   ...state.drainNotices(),
@@ -427,6 +504,16 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             }),
           ],
         })) {
+          if (
+            timings.firstVisibleTextMs === null &&
+            chunk.type === EventType.TEXT_MESSAGE_CONTENT &&
+            chunk.delta.length > 0
+          ) {
+            timings.firstVisibleTextMs = elapsedSinceStart();
+          }
+          if (timings.firstToolEventMs === null && chunk.type === EventType.TOOL_CALL_START) {
+            timings.firstToolEventMs = elapsedSinceStart();
+          }
           await consumeStreamChunk(
             chunk,
             request,
@@ -547,6 +634,20 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       }
     }
   }
+}
+
+function buildToolDiscoveryMiddleware(
+  controller: NonNullable<ExecutionRequest['toolDiscovery']>,
+  allSdkTools: readonly Tool[],
+): ChatMiddleware {
+  return {
+    name: 'crewaid-tool-discovery',
+    onConfig(ctx) {
+      if (ctx.phase !== 'beforeModel') return;
+      const visible = controller.visibleNames();
+      return { tools: allSdkTools.filter((candidate) => visible.has(candidate.name)) };
+    },
+  };
 }
 
 function sanitizeAssistantControlTags(messages: readonly ModelMessage[]): ModelMessage[] {

@@ -13,6 +13,7 @@ import type { PendingToolApproval, ToolApprovalHook } from '../tool-approval.js'
 import type { PolicyPrompt } from '../policy/runtime.js';
 import type { TurnLimitStop } from '../turn-limits.js';
 import type { TurnPlanStep } from '../plan-tool.js';
+import type { ToolDiscoveryController } from '../tool-discovery.js';
 import type { StallDetail } from './stall-guard.js';
 
 /** no provider client, credential, SDK transcript or caller history crosses this seam. */
@@ -96,6 +97,15 @@ export type ExecutionRequest = {
   readonly bindDelegatedUsage?: (reporter: (usage: DelegatedUsageReport) => void) => void;
   /** Reads the turn's live `update_plan` checklist for the ephemeral `promptCacheTail`. */
   readonly readPlan?: () => readonly TurnPlanStep[] | undefined;
+  /** Per-run deferred tool projection controller; absent offers all `tools` eagerly. */
+  readonly toolDiscovery?: ToolDiscoveryController | undefined;
+  /** Per-turn local date/time/zone notice appended in the ephemeral `promptCacheTail`. */
+  readonly turnClock?: string | undefined;
+  /** Monotonic pre-flight phase timings captured by the producer before backend execution. */
+  readonly timings?: {
+    readonly assemblyMs?: number | undefined;
+    readonly queueWaitMs?: number | undefined;
+  };
 };
 export type ExecutionUsage = {
   readonly modelId: string;
