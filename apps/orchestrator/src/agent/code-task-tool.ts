@@ -1,11 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { MODEL_REF_DEFAULT, NativeToolInputs, type Json } from '@crewaid/shared';
 
-import {
-  readCodingMaxMs,
-  readCodingMaxSteps,
-  readCodingMaxTokens,
-} from './agent-loop.config.js';
+import { readCodingMaxMs, readCodingMaxSteps, readCodingMaxTokens } from './agent-loop.config.js';
 import type { CodingRunStore } from './coding/coding-run-store.service.js';
 import type {
   CodingProgressEvent,
@@ -111,10 +107,7 @@ function formatCodingResult(cwd: string, result: CodingResult): string {
   if (result.usage !== undefined) {
     metaParts.push(result.usage.modelLabel);
   }
-  const lines: string[] = [
-    `code_task · ${result.status} (${metaParts.join(', ')})`,
-    `cwd: ${cwd}`,
-  ];
+  const lines: string[] = [`code_task · ${result.status} (${metaParts.join(', ')})`, `cwd: ${cwd}`];
 
   if (result.summary !== '') {
     lines.push('', 'Summary:', result.summary);
@@ -267,19 +260,12 @@ export function codeTaskTool(deps: CodeTaskToolDeps): RegisteredTool {
                 },
               },
             );
-            if (result.usage !== undefined) {
-              context.reportDelegatedUsage?.({
-                inputTokens: result.usage.inputTokens,
-                outputTokens: result.usage.outputTokens,
-                cachedInputTokens: result.usage.cachedInputTokens,
-                cacheCreationTokens: result.usage.cacheCreationTokens,
-              });
-            }
             return formatCodingResult(verdict.path, result);
           } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
             return `code_task failed: ${detail}`;
           } finally {
+            let separatelyBilled = false;
             if (persisted && deps.runs !== undefined) {
               await deps.runs
                 .settle({
@@ -297,7 +283,29 @@ export function codeTaskTool(deps: CodeTaskToolDeps): RegisteredTool {
                   filesChanged: result?.filesChanged ?? [],
                   errorCode: result?.error?.code ?? (result === undefined ? 'UNKNOWN' : null),
                 })
-                .catch(() => undefined);
+                .then(
+                  () => {
+                    separatelyBilled = true;
+                  },
+                  () => undefined,
+                );
+            }
+            if (result?.usage !== undefined) {
+              const {
+                modelKey,
+                inputTokens,
+                outputTokens,
+                cachedInputTokens,
+                cacheCreationTokens,
+              } = result.usage;
+              context.reportDelegatedUsage?.({
+                modelKey,
+                separatelyBilled,
+                inputTokens,
+                outputTokens,
+                cachedInputTokens,
+                cacheCreationTokens,
+              });
             }
           }
         },

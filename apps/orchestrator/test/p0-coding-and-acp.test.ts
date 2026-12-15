@@ -195,6 +195,8 @@ describe('P0 Commit 7: BuiltInCodingRunner process_start policy, code_task token
       expect(output).toContain('code_task · completed');
       expect(reported).toEqual([
         {
+          modelKey: 'anthropic:claude-sonnet-4',
+          separatelyBilled: false,
           inputTokens: 12_500,
           outputTokens: 1_800,
           cachedInputTokens: 4_000,

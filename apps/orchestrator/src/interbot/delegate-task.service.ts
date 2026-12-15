@@ -55,7 +55,7 @@ import { IdentityService } from '../sandbox/identity.service.js';
 import { SandboxReadinessService } from '../sandbox/sandbox-readiness.service.js';
 import { SeatService } from '../sandbox/seat.service.js';
 import { SeatControlService } from '../screen/seat-control.service.js';
-import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
+import { modelKeyOf, AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
 import { effectiveTokenBudget, isWithinHopLimit, isWithinTokenBudget, nextHop } from './chain.js';
 import { ChainBudgetService } from './chain-budget.service.js';
 import { CHAIN_LIMITS, type ChainLimits } from './chain.config.js';
@@ -1038,7 +1038,10 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         for (const path of fileTracker.attachedPaths) {
           params.context?.fileTracker?.recordAttached(path);
         }
-        params.context?.reportDelegatedUsage?.(outcome.usage);
+        params.context?.reportDelegatedUsage?.({
+          ...outcome.usage,
+          modelKey: modelKeyOf(resolvedModel.kind, resolvedModel.upstreamModelId),
+        });
       }
 
       const blockedOnlyPrep =

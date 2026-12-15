@@ -169,6 +169,9 @@ export function toolReach(behavior: ToolBehavior, identity: string | null = null
 }
 
 export type DelegatedUsageReport = {
+  readonly modelKey?: string;
+  /** A settled CodingRun is already counted separately in /usage. */
+  readonly separatelyBilled?: boolean;
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly cachedInputTokens?: number;

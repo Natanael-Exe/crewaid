@@ -1,3 +1,4 @@
+import { delegatedCounters } from '../agent/persistence/run-usage.js';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import type { UsageQuery, UsageResponse } from '@crewaid/shared';
 import { catalogPriceForModel, usdForTokenCounters } from '../telemetry/ai-telemetry.js';
@@ -196,6 +197,22 @@ export function bucketTurnsByUtcDay(turns: readonly TurnUsageRow[]): UsageDayBuc
     }));
 }
 
+// AgentTurn includes all delegated spend for enforcing the chain budget.
+// Price each specialist at its own rate and count settled CodingRuns once.
+function billableRows(turn: TurnUsageRow & { usage: unknown }): TurnUsageRow[] {
+  const parent = { ...turn };
+  const rows: TurnUsageRow[] = [parent];
+  for (const child of delegatedCounters(turn.usage)) {
+    parent.inputTokens -= child.inputTokens;
+    parent.outputTokens -= child.outputTokens;
+    parent.cachedInputTokens -= child.cachedInputTokens;
+    parent.cacheCreationTokens -= child.cacheCreationTokens;
+    if (!child.separatelyBilled)
+      rows.push({ ...child, botId: turn.botId, startedAt: turn.startedAt });
+  }
+  return rows;
+}
+
 /**
  * The daily token-spend rollup behind `GET /usage?from=&to=`:
  * the D-009(3) counters per (bot, day) plus the money they cost.
@@ -235,6 +252,7 @@ export class UsageService {
           cachedInputTokens: true,
           cacheCreationTokens: true,
           modelId: true,
+          usage: true,
         },
       }),
       this.prisma.codingRun.findMany({
@@ -255,7 +273,7 @@ export class UsageService {
     ]);
 
     return {
-      rows: bucketTurnsByUtcDay([...turns, ...codingRuns]).map(
+      rows: bucketTurnsByUtcDay([...turns.flatMap(billableRows), ...codingRuns]).map(
         ({ botId, day, inputTokens, outputTokens, estimatedCostUsd }) => ({
           botId,
           day,

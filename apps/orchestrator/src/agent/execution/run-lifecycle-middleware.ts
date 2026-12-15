@@ -465,6 +465,19 @@ export function buildPersistenceCommitMiddleware(input: {
   readonly onComplete?: () => Promise<void>;
 }): ChatMiddleware {
   const { request, persistence, state, limits, checkpointer, close, signal, onComplete } = input;
+  // TanStack's terminal usage only covers its own calls. Reconcile inside
+  // the same fenced transaction, before making the run visible to readers.
+  const saveProgress = (extraSteps = 0) =>
+    persistence.progress({
+      ...state.billingProgress(),
+      steps: state.completedSteps(persistence.budget.steps) + extraSteps,
+      workingMs: limits.elapsedMs(),
+      usage: state.snapshotUsage(persistence.budget.usage.unreportedCalls),
+    });
+  const finishProgress = async () => {
+    await saveProgress();
+    await onComplete?.();
+  };
   const persistenceMiddleware = withPersistence(persistence.persistence, {
     snapshotStreaming: false,
   });
@@ -475,11 +488,7 @@ export function buildPersistenceCommitMiddleware(input: {
       if (chunk.type === EventType.RUN_FINISHED && chunk.outcome?.type === 'interrupt') {
         await close('interrupted', async () => {
           await persistenceMiddleware.onChunk?.(ctx, chunk);
-          // A pause never reaches a checkpoint; persist its working time so continuations account for it.
-          await persistence.progress({
-            steps: state.completedSteps(persistence.budget.steps),
-            workingMs: limits.elapsedMs(),
-          });
+          await finishProgress();
         });
       } else {
         await persistenceMiddleware.onChunk?.(ctx, chunk);
@@ -509,10 +518,7 @@ export function buildPersistenceCommitMiddleware(input: {
           if (leaked.id !== undefined) {
             await persistence.withdraw(request.threadId, leaked.id);
           }
-          await persistence.progress({
-            steps: state.completedSteps(persistence.budget.steps) + 1,
-            workingMs: limits.elapsedMs(),
-          });
+          await saveProgress(1);
           await persistence.persistence.stores.runs.update(request.runId, {
             status: 'failed',
             finishedAt: Date.now(),
@@ -524,18 +530,22 @@ export function buildPersistenceCommitMiddleware(input: {
       await close('completed', async () => {
         await checkpointer.checkpointStep(ctx, info.finishReason);
         await persistenceMiddleware.onFinish?.(ctx, info);
-        await onComplete?.();
+        await finishProgress();
       });
     },
     async onError(ctx, info) {
       if (state.closedStatus !== undefined) return;
       if (wasStopped(signal, state, limits)) {
-        await close('aborted', async () =>
-          persistenceMiddleware.onAbort?.(ctx, { duration: info.duration }),
-        );
+        await close('aborted', async () => {
+          await persistenceMiddleware.onAbort?.(ctx, { duration: info.duration });
+          await saveProgress();
+        });
         return;
       }
-      await close('failed', async () => persistenceMiddleware.onError?.(ctx, info));
+      await close('failed', async () => {
+        await persistenceMiddleware.onError?.(ctx, info);
+        await saveProgress();
+      });
     },
     async onAbort(ctx, info) {
       // Once parked, cancel settles the run separately; a released producer cannot reclaim it.
@@ -553,10 +563,7 @@ export function buildPersistenceCommitMiddleware(input: {
             await persistence.persistence.stores.messages.saveThread(request.threadId, preserved);
           }
           await persistence.withdraw(request.threadId, corruptId).catch(() => undefined);
-          await persistence.progress({
-            steps: state.completedSteps(persistence.budget.steps),
-            workingMs: limits.elapsedMs(),
-          });
+          await saveProgress();
           await persistence.persistence.stores.runs.update(request.runId, {
             status: 'failed',
             finishedAt: Date.now(),
@@ -573,9 +580,13 @@ export function buildPersistenceCommitMiddleware(input: {
             duration: info.duration,
             content: '',
           });
+          await finishProgress();
         });
       } else {
-        await close('aborted', async () => persistenceMiddleware.onAbort?.(ctx, info));
+        await close('aborted', async () => {
+          await persistenceMiddleware.onAbort?.(ctx, info);
+          await saveProgress();
+        });
       }
     },
   };

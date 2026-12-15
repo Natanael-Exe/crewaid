@@ -184,10 +184,30 @@ describe('CC-04 — wire projection', () => {
         botId: 'clx1a2b3c4d5e6f7g8h9i0j1',
         startedAt: new Date('2026-09-01T10:00:00.000Z'),
         inputTokens: 500_000,
-        outputTokens: 0,
+        outputTokens: 500_000,
         cachedInputTokens: 0,
         cacheCreationTokens: 0,
         modelId: 'mock-provider:mock-model',
+        usage: {
+          crewaidDelegated: [
+            {
+              modelId: 'mock-provider:mock-model',
+              separatelyBilled: true,
+              inputTokens: 0,
+              outputTokens: 500_000,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+            },
+            {
+              modelId: 'anthropic:claude-haiku-4-5',
+              separatelyBilled: false,
+              inputTokens: 100_000,
+              outputTokens: 0,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+            },
+          ],
+        },
       },
     ]);
     const codingRunFindMany = vi.fn().mockResolvedValue([
@@ -208,14 +228,14 @@ describe('CC-04 — wire projection', () => {
     } as unknown as PrismaService);
 
     const response = await service.daily('user-1', { from: '2026-09-01', to: '2026-09-01' });
-    // mock-provider:mock-model is $2/M input + $6/M output -> 0.5M * 2 + 0.5M * 6 = $4.
+    // Parent $0.80, specialist $0.10, separately billed coding $3.00.
     expect(response.rows).toEqual([
       {
         botId: 'clx1a2b3c4d5e6f7g8h9i0j1',
         day: '2026-09-01',
         inputTokens: 500_000,
         outputTokens: 500_000,
-        estimatedCostUsd: 4,
+        estimatedCostUsd: 3.9,
       },
     ]);
     expect(codingRunFindMany).toHaveBeenCalledWith(

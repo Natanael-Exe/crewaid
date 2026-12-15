@@ -145,30 +145,31 @@ export function createRunCheckpointer(input: {
       const completed = state.completedSteps(persistence.budget.steps);
       // Persist token usage step by step so chained budgets see spend while this run is active.
       await persistence.progress({
+        ...state.billingProgress(),
         steps: completed + 1,
         workingMs: limits.elapsedMs(),
         usage: usageSnapshot,
       });
       const start = state.iterationStarts.get(ctx.iteration) ?? ctx.messages.length;
       const stepSlice = ctx.messages.slice(start);
-      const resolvedSlice = (vault === undefined ? stepSlice : vault.resolveMessages(stepSlice)).map(
-        (message) => {
-          if (message.role !== 'assistant' || message.content === null) return message;
-          if (typeof message.content === 'string') {
-            const cleaned = projectPublicSpeech(message.content);
-            return cleaned === message.content ? message : { ...message, content: cleaned };
-          }
-          let changed = false;
-          const nextParts = message.content.map((part) => {
-            if (part.type !== 'text' || typeof part.content !== 'string') return part;
-            const cleaned = projectPublicSpeech(part.content);
-            if (cleaned === part.content) return part;
-            changed = true;
-            return { ...part, content: cleaned };
-          });
-          return changed ? { ...message, content: nextParts } : message;
-        },
-      );
+      const resolvedSlice = (
+        vault === undefined ? stepSlice : vault.resolveMessages(stepSlice)
+      ).map((message) => {
+        if (message.role !== 'assistant' || message.content === null) return message;
+        if (typeof message.content === 'string') {
+          const cleaned = projectPublicSpeech(message.content);
+          return cleaned === message.content ? message : { ...message, content: cleaned };
+        }
+        let changed = false;
+        const nextParts = message.content.map((part) => {
+          if (part.type !== 'text' || typeof part.content !== 'string') return part;
+          const cleaned = projectPublicSpeech(part.content);
+          if (cleaned === part.content) return part;
+          changed = true;
+          return { ...part, content: cleaned };
+        });
+        return changed ? { ...message, content: nextParts } : message;
+      });
       const bodies = resolvedSlice.map(({ id: _id, createdAt: _date, ...body }) =>
         JsonSchema.parse(TranscriptBodySchema.parse(body)),
       );
@@ -195,6 +196,7 @@ export function createRunCheckpointer(input: {
       crashCheckpoint.clearPersisted(ctx.messages);
       // Persist spend before tools run so downstream work spawned by a tool sees current usage.
       await persistence.progress({
+        ...state.billingProgress(),
         steps: state.completedSteps(persistence.budget.steps),
         workingMs: limits.elapsedMs(),
         usage: state.snapshotUsage(persistence.budget.usage.unreportedCalls),
@@ -208,6 +210,7 @@ export function createRunCheckpointer(input: {
       state.iterationStarts.set(0, ctx.messages.length);
       await persistence.persistence.stores.messages.saveThread(threadId, [...ctx.messages]);
       await persistence.progress({
+        ...state.billingProgress(),
         steps: persistence.budget.steps + state.carried,
         workingMs: limits.elapsedMs(),
         usage: state.snapshotUsage(persistence.budget.usage.unreportedCalls),
