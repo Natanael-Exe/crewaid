@@ -724,8 +724,10 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
       const prompts: string[] = [];
       const natural = adapter.chatStream.bind(adapter);
       const spy = vi.spyOn(adapter, 'chatStream').mockImplementation((options) => {
-        // Entries are strings or `{ content }` blocks; either way the words show.
-        prompts.push(JSON.stringify(options.systemPrompts ?? []));
+        expect(JSON.stringify(options.systemPrompts ?? [])).not.toContain(
+          'the person asked you to continue',
+        );
+        prompts.push(JSON.stringify(options.messages));
         return natural(options);
       });
       const payload = continueBody(f.threadId, f.failedRunId);

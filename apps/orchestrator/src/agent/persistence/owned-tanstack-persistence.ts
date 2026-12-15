@@ -1,3 +1,4 @@
+import { delegatedCounters, type DelegatedCounters } from './run-usage.js';
 import type { Prisma } from '@prisma/client';
 import { JsonSchema } from '@crewaid/shared';
 import { batchRunEvents } from './batched-events.js';
@@ -60,7 +61,7 @@ export async function openOwnedTanStackPersistence(
   chain?: { readonly chainId: string | null; readonly hopCount: number },
   initiativeId?: string,
 ): Promise<TanStackExecutionPersistence> {
-  const { budget, ancestors, parentRunId } = await readChainBudget(prisma, lease);
+  const { budget, ancestors, parentRunId, priorDelegated } = await readChainBudget(prisma, lease);
   const boundary = new OwnedRunBoundary(prisma, lease);
   const scope = { userId: lease.userId };
   const messages = createPrismaMessageStore(prisma, {
@@ -120,10 +121,17 @@ export async function openOwnedTanStackPersistence(
     // The backend reports cumulative figures; the row keeps only this run's
     // share so summing a chain never counts an ancestor twice. Inside a
     // closing transaction this joins it.
-    progress: ({ steps, workingMs, usage }) =>
+    progress: ({ steps, workingMs, usage, modelId, delegated }) =>
       boundary.transaction(async (tx) => {
         await boundary.fence(tx);
         const own = (total: number, ancestors: number) => Math.max(0, total - ancestors);
+        const breakdown = [...priorDelegated, ...(delegated ?? [])];
+        const counts = usage && {
+          inputTokens: own(usage.inputTokens, ancestors.usage.inputTokens),
+          outputTokens: own(usage.outputTokens, ancestors.usage.outputTokens),
+          cachedInputTokens: own(usage.cachedInputTokens, ancestors.usage.cachedInputTokens),
+          cacheCreationTokens: own(usage.cacheCreationTokens, ancestors.usage.cacheCreationTokens),
+        };
         const written = await tx.agentTurn.updateMany({
           where: {
             id: lease.runId,
@@ -132,22 +140,24 @@ export async function openOwnedTanStackPersistence(
             bot: { userId: lease.userId },
           },
           data: {
+            ...(modelId === undefined ? {} : { modelId }),
             stepIndex: Math.max(0, steps - ancestors.steps),
             workingMs: Math.max(0, Math.round(workingMs - ancestors.workingMs)),
-            ...(usage === undefined
-              ? {}
-              : {
-                  inputTokens: own(usage.inputTokens, ancestors.usage.inputTokens),
-                  outputTokens: own(usage.outputTokens, ancestors.usage.outputTokens),
-                  cachedInputTokens: own(
-                    usage.cachedInputTokens,
-                    ancestors.usage.cachedInputTokens,
-                  ),
-                  cacheCreationTokens: own(
-                    usage.cacheCreationTokens,
-                    ancestors.usage.cacheCreationTokens,
-                  ),
-                }),
+            ...counts,
+            ...(counts && breakdown.length > 0
+              ? {
+                  usage: {
+                    promptTokens: counts.inputTokens,
+                    completionTokens: counts.outputTokens,
+                    totalTokens: counts.inputTokens + counts.outputTokens,
+                    promptTokensDetails: {
+                      cachedTokens: counts.cachedInputTokens,
+                      cacheWriteTokens: counts.cacheCreationTokens,
+                    },
+                    crewaidDelegated: breakdown,
+                  },
+                }
+              : {}),
           },
         });
         if (written.count !== 1) throw new RunOwnershipError('STALE_WORKER');
@@ -212,6 +222,7 @@ async function readChainBudget(
 ): Promise<{
   readonly budget: Budget;
   readonly ancestors: Budget;
+  readonly priorDelegated: DelegatedCounters[];
   readonly parentRunId: string | null;
 }> {
   const budget = {
@@ -226,6 +237,7 @@ async function readChainBudget(
       unreportedCalls: 0,
     },
   };
+  let priorDelegated: DelegatedCounters[] = [];
   const seen = new Set<string>();
   let current:
     | {
@@ -242,6 +254,7 @@ async function readChainBudget(
     const run: {
       id: string;
       resumesRunId: string | null;
+      usage: unknown;
       stepIndex: number;
       workingMs: number;
       inputTokens: number;
@@ -258,6 +271,7 @@ async function readChainBudget(
       select: {
         id: true,
         resumesRunId: true,
+        usage: true,
         stepIndex: true,
         workingMs: true,
         inputTokens: true,
@@ -275,6 +289,7 @@ async function readChainBudget(
       budget.usage.cachedInputTokens += run.cachedInputTokens;
       budget.usage.cacheCreationTokens += run.cacheCreationTokens;
     } else {
+      priorDelegated = delegatedCounters(run.usage);
       current = {
         steps: run.stepIndex,
         workingMs: run.workingMs,
@@ -292,6 +307,7 @@ async function readChainBudget(
   }
   if (current === undefined) throw new RunOwnershipError('RUN_NOT_OWNED');
   return {
+    priorDelegated,
     ancestors: budget,
     parentRunId: current.parentRunId,
     budget: {

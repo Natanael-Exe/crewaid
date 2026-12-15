@@ -483,18 +483,11 @@ export function agentInstructions(input?: AgentInstructionsInput): string {
   return memory === null ? prefix : `${prefix}\n\n${memory}`;
 }
 
-/**
- * The same instructions as {@link agentInstructions}, cut where the cache
- * breakpoint goes: `prefix` is everything that is byte-identical
- * across a bot's turns, and `memory` is the one block that is not.
- *
- * A provider's cache is keyed on the bytes up to a breakpoint, so the
- * breakpoint has to sit at the end of `prefix` — after the memory block it
- * would be keyed on the memory too, and every turn that learned something
- * would write a fresh entry for the whole prompt. Joining the two with a blank
- * line gives back exactly what `agentInstructions` returns.
- */
+// Static rules share a cache boundary across bots. Personalized blocks
+// stay ahead of live memory, which changes independently of the roster.
 export function agentInstructionBlocks(input?: AgentInstructionsInput): {
+  readonly sharedPrefix: string;
+  readonly botPrefix: string;
   readonly prefix: string;
   readonly memory: string | null;
 } {
@@ -508,12 +501,6 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
 
   const parts: string[] = [];
 
-  // Who it is, then who it works with, then the character the operator wrote,
-  // then how the house expects that character to behave. The order is the
-  // order a person would be told these things. Everything up to `memory` is
-  // fixed for the life of the row — the team block changes only when the
-  // team's roster does, which is the same operator action as renaming — see
-  // the memory block's comment for why that matters.
   if (identity !== undefined) {
     const header = identityHeader(identity);
     if (header !== '') parts.push(header);
@@ -547,7 +534,6 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
   parts.push(
     botPrompt !== undefined && botPrompt.trim() !== '' ? botPrompt : DEFAULT_BOT_CHARACTER,
   );
-  parts.push(CONVERSATION_STYLE_INSTRUCTIONS, HOUSE_CHARACTER_INSTRUCTIONS, MACHINE_INSTRUCTIONS);
   if (input?.hasLocalConnectors) {
     parts.push(LOCAL_CONNECTOR_INSTRUCTIONS);
   }
@@ -560,9 +546,17 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
     const personBlock = personInstructions(input.person);
     if (personBlock !== '') parts.push(personBlock);
   }
-  parts.push(MEMORY_INSTRUCTIONS);
+  const sharedPrefix = [
+    CONVERSATION_STYLE_INSTRUCTIONS,
+    HOUSE_CHARACTER_INSTRUCTIONS,
+    MACHINE_INSTRUCTIONS,
+    MEMORY_INSTRUCTIONS,
+  ].join('\n\n');
+  const botPrefix = parts.join('\n\n');
   return {
-    prefix: parts.join('\n\n'),
+    sharedPrefix,
+    botPrefix,
+    prefix: [sharedPrefix, botPrefix].join('\n\n'),
     memory: memory !== undefined && memory.trim() !== '' ? memory : null,
   };
 }

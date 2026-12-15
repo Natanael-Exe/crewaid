@@ -191,8 +191,9 @@ describe('the retry between runs', () => {
 
 describe('carrying on past a step ceiling', () => {
   it('keeps going however many times the work has already carried on', async () => {
-    // AGENT_MAX_CONTINUATIONS is unset in tests, which is the shipped default.
+    vi.stubEnv('AGENT_MAX_CONTINUATIONS', 'unlimited');
     const h = harness(Array.from({ length: 200 }, () => 'completed'));
+    vi.unstubAllEnvs();
     await expect(h.carryOn()).resolves.toBe(true);
     expect(h.started).toHaveLength(1);
     expect(h.started[0]).toContain('Continue the work from where it stopped');
@@ -201,6 +202,13 @@ describe('carrying on past a step ceiling', () => {
       limit: 'steps',
       continuation: 200,
     });
+  });
+
+  it('closes once after the fourth automatic continuation by default', async () => {
+    const h = harness(Array.from({ length: 5 }, () => 'completed'));
+    await expect(h.carryOn()).resolves.toBe(true);
+    expect(h.started).toEqual([expect.stringContaining('Do not call tools')]);
+    expect(h.notices).toHaveLength(1);
   });
 
   it('still obeys an explicit AGENT_MAX_CONTINUATIONS ceiling when configured', async () => {

@@ -3,6 +3,23 @@ import { JsonSchema } from '@crewaid/shared';
 import type { TokenUsage } from '@tanstack/ai';
 
 const counter = z.number().int().nonnegative().max(2_147_483_647);
+const delegatedSchema = z.array(
+  z.object({
+    modelId: z.string().nullable(),
+    separatelyBilled: z.boolean(),
+    inputTokens: counter,
+    outputTokens: counter,
+    cachedInputTokens: counter,
+    cacheCreationTokens: counter,
+  }),
+);
+export type DelegatedCounters = z.infer<typeof delegatedSchema>[number];
+
+export function delegatedCounters(usage: unknown): DelegatedCounters[] {
+  if (!usage || typeof usage !== 'object' || !('crewaidDelegated' in usage)) return [];
+  return delegatedSchema.parse(usage.crewaidDelegated);
+}
+
 const total = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const measure = z.number().nonnegative();
 const details = z.record(z.string(), counter);

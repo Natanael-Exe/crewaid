@@ -16,10 +16,16 @@ import type { BuiltTextAdapter } from './tanstack/text-adapter.js';
 export type TurnKind = 'standard' | 'coding' | 'utility';
 
 export const DEFAULT_REASONING_EFFORT: Readonly<Record<TurnKind, ReasoningEffort>> = {
-  standard: 'medium',
+  standard: 'low',
   coding: 'high',
-  utility: 'low',
+  utility: 'off',
 };
+
+// OpenRouter rejects 'none' on this endpoint. Keep the exception narrow:
+// a family prefix cannot establish a model's reasoning requirements.
+export function openRouterRequiresReasoning(modelId?: string): boolean {
+  return modelId === 'meta/muse-ember-1.1:free';
+}
 
 /**
  * Claude's thinking budget for each level. The Messages API takes a token
@@ -66,7 +72,11 @@ export type ReasoningChatOptions = {
  * effort `none` because its SDK strips any other field, `enabled` included.
  */
 export function reasoningChatOptions(
-  model: { readonly kind: BuiltTextAdapter['kind']; readonly capabilities: ModelCapabilities },
+  model: {
+    readonly kind: BuiltTextAdapter['kind'];
+    readonly capabilities: ModelCapabilities;
+    readonly upstreamModelId?: string;
+  },
   turnKind: TurnKind,
   override?: ReasoningEffort | null,
 ): ReasoningChatOptions {
@@ -82,14 +92,25 @@ export function reasoningChatOptions(
               // The adapter uses the budget on a model that takes one, and
               // adaptive thinking at this level on one that does not.
               budgetTokens: ANTHROPIC_THINKING_BUDGET[effort],
-              // Thinking text streams back as it did when thinking was enabled directly.
-              summary: true,
+              // The transcript does not expose reasoning summaries.
+              summary: false,
             },
           };
     case 'openai':
       return effort === 'off' ? {} : { modelOptions: { reasoning: { effort } } };
     case 'openrouter':
-      return { modelOptions: { reasoning: { effort: effort === 'off' ? 'none' : effort } } };
+      return {
+        modelOptions: {
+          reasoning: {
+            effort:
+              effort !== 'off'
+                ? effort
+                : openRouterRequiresReasoning(model.upstreamModelId)
+                  ? 'minimal'
+                  : 'none',
+          },
+        },
+      };
     case 'custom':
       return {};
   }

@@ -296,6 +296,7 @@ export class SkillCompileService {
     return this.measured(input.model, input.call, (onUsage) =>
       withDeadline(SkillCompileService.DEADLINE_MS, (signal) =>
         askModelText(input.model, {
+          turnKind: 'coding',
           system: `${SYSTEM_PROMPT}
 
 ${answerInstructions(CompiledSkillSchema)}`,

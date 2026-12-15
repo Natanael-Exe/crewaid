@@ -20,7 +20,7 @@ import type {
   ExecutionCheckpoint,
 } from '../src/agent/execution/execution-backend.port.js';
 import { executionSystemPrompts } from '../src/agent/execution/provider-context.js';
-import { agentInstructions } from '../src/agent/agent-instructions.js';
+import { agentInstructions, agentInstructionBlocks } from '../src/agent/agent-instructions.js';
 import { toolFixture, ToolScriptAdapter } from './mod-ai02-harness.js';
 
 const emptyUsage = {
@@ -307,12 +307,33 @@ describe('D-176 canonical TanStack execution backend (real library, controlled m
     expect(result.usage.unreportedCalls).toBe(1);
     expect(h.adapter.prompts[0]).toEqual([agentInstructions(h.request.instructions)]);
   });
+  it('sends a continuation only on the first provider call and leaves the transcript intact', async () => {
+    const h = fixture();
+    const seen: string[] = [];
+    const natural = h.adapter.chatStream.bind(h.adapter);
+    h.adapter.chatStream = (options) => {
+      seen.push(JSON.stringify(options.messages));
+      return natural(options);
+    };
+    const continuation = 'Resume with step delta.';
+    const result = await h.start({ continuation });
+    expect(result.status).toBe('completed');
+    expect(seen.map((call) => call.includes(continuation))).toEqual([true, false]);
+    expect(JSON.stringify(h.adapter.prompts)).not.toContain(continuation);
+    expect(
+      JSON.stringify(await h.f.persistence.stores.messages.loadThread(h.f.threadId)),
+    ).not.toContain(continuation);
+  });
   it('gives a stalled model one closing call with no executable tools or approval', async () => {
     const h = fixture();
     h.effect.mockImplementation(() => 'unchanged');
-    const observed: Array<{ messages: unknown; tools: unknown }> = [];
+    const observed: Array<{ messages: unknown; tools: unknown; choice: unknown }> = [];
     h.adapter.chatStream = (options) => {
-      observed.push({ messages: structuredClone(options.messages), tools: options.tools });
+      observed.push({
+        messages: structuredClone(options.messages),
+        tools: options.tools,
+        choice: options.toolChoice,
+      });
       // Ignore the notice deliberately: a stop must hold even when the model
       // tries another tool call on its closing step.
       const scripted = new ToolScriptAdapter(
@@ -328,7 +349,8 @@ describe('D-176 canonical TanStack execution backend (real library, controlled m
       stall: { repeats: 5, tool: 'fixture_action' },
     });
     expect(observed).toHaveLength(6);
-    expect(observed.at(-1)?.tools).toEqual([]);
+    expect(observed.at(-1)?.tools).toEqual(observed[0]?.tools);
+    expect(observed.at(-1)?.choice).toBe('none');
     expect(h.effect).toHaveBeenCalledTimes(5);
     expect(JSON.stringify(observed[3]?.messages)).toContain('Change approach');
     expect(JSON.stringify(observed[5]?.messages)).toContain('final answer');
@@ -762,14 +784,10 @@ describe('D-176 canonical TanStack execution backend (real library, controlled m
   });
   it('uses the existing stable instruction prefix for Anthropic cache metadata', () => {
     const h = fixture();
+    const { sharedPrefix, botPrefix } = agentInstructionBlocks(h.request.instructions);
     expect(executionSystemPrompts(h.request, 'anthropic')).toEqual([
-      {
-        content: agentInstructions({
-          identity: h.request.instructions.identity!,
-          botPrompt: h.request.instructions.botPrompt!,
-        }),
-        metadata: { cache_control: { type: 'ephemeral' } },
-      },
+      { content: sharedPrefix, metadata: { cache_control: { type: 'ephemeral' } } },
+      { content: botPrefix, metadata: { cache_control: { type: 'ephemeral' } } },
       'Use English.',
     ]);
   });

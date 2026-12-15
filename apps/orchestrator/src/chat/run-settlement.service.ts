@@ -652,6 +652,7 @@ export class RunSettlementService {
         chainId: trigger.chainId,
         hopCount: trigger.hopCount,
         continuation: continuationInstruction(stop),
+        ...(used + 1 === this.maxContinuations ? { isFinalContinuation: true } : {}),
       })) !== null;
     // It could not start because another run holds the conversation; say so.
     if (!started) {
@@ -705,7 +706,21 @@ export class RunSettlementService {
     return latest !== null && latest.id !== lease.runId;
   }
 
-  /** Includes the run whose ceiling just fired. */
+  /** A resumed approval or a reclaimed lease has lost the in-memory segment flags. */
+  async restoreContinuation(
+    lease: RunLease,
+    bot: TurnBot,
+    trigger: ProducedTrigger,
+  ): Promise<ProducedTrigger> {
+    if (this.maxContinuations === null || trigger.closing) return trigger;
+    const completed = await this.completedRunsForTrigger(lease, bot, trigger.triggerMessageId);
+    if (completed > this.maxContinuations && trigger.resume === undefined) {
+      return { ...trigger, closing: true, continuation: noReplySummaryInstruction() };
+    }
+    return completed >= this.maxContinuations ? { ...trigger, isFinalContinuation: true } : trigger;
+  }
+
+  /** Count each segment once, even if several approvals split it into multiple runs. */
   private async completedRunsForTrigger(
     lease: RunLease,
     bot: TurnBot,
@@ -717,6 +732,7 @@ export class RunSettlementService {
         botId: bot.id,
         conversationId: lease.threadId,
         status: 'completed',
+        continuations: { none: {} },
         bot: { userId: lease.userId },
       },
     });
@@ -806,6 +822,7 @@ export class RunSettlementService {
       chainId: trigger.chainId,
       hopCount: trigger.hopCount,
       continuation: retryContinuationInstruction(error.code),
+      ...(trigger.isFinalContinuation ? { isFinalContinuation: true } : {}),
     });
     if (started === null) return false;
     logger.info('turn.retry.started', {

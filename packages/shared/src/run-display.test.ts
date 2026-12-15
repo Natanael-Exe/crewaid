@@ -291,3 +291,16 @@ describe('D-259 — which bot text is the reply', () => {
     expect(d.outputMessageIds).toEqual(['b', 'r-present_visual']);
   });
 });
+
+it('toolResultFailed recognizes quoted-target fs errors, plugin bridge errors, and server refusal codes without false positives', () => {
+  expect(toolResultFailed('fs_edit', 'fs_edit "/app.ts" failed: target not found')).toBe(true);
+  expect(
+    toolResultFailed('use_plugin_tool', 'gmail__send could not be called: server offline', {
+      tool: 'gmail__send',
+      arguments: {},
+    }),
+  ).toBe(true);
+  expect(toolResultFailed('browser_click', 'STALE_REFERENCE: read page again')).toBe(true);
+  expect(toolResultFailed('shell', 'Tests: 0 failed, 10 passed')).toBe(false);
+  expect(toolResultFailed('shell', 'shell: the turn was cancelled')).toBe(false);
+});

@@ -1,4 +1,6 @@
 /** PostgreSQL, rather than a process-local map, arbitrates producer ownership. */
+import { openOwnedTanStackPersistence } from '../src/agent/persistence/owned-tanstack-persistence.js';
+import { delegatedCounters } from '../src/agent/persistence/run-usage.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModelMessage } from '@tanstack/ai';
@@ -79,6 +81,61 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-06 producer leases (real db)', () => {
       fence: (tx) => assertRunLease(tx, lease),
     });
   }
+
+  it('keeps child spend once across takeover and fences a failed checkpoint close', async () => {
+    const input = await fixture();
+    const lease = await claim(input);
+    const initial = await openOwnedTanStackPersistence(prisma, lease);
+    const child = {
+      inputTokens: 40,
+      outputTokens: 10,
+      cachedInputTokens: 5,
+      cacheCreationTokens: 0,
+      modelId: 'openrouter:child',
+      separatelyBilled: true,
+    };
+    const progress = {
+      steps: 1,
+      workingMs: 150,
+      modelId: 'openrouter:parent',
+      usage: {
+        inputTokens: 130,
+        outputTokens: 20,
+        cachedInputTokens: 15,
+        cacheCreationTokens: 0,
+        reportedCalls: 1,
+        unreportedCalls: 0,
+      },
+    };
+    await initial.progress({ ...progress, delegated: [child] });
+    await expire(lease);
+    const successor = await claim(input);
+    const current = await openOwnedTanStackPersistence(prisma, successor);
+    expect(current.budget.usage.inputTokens).toBe(130);
+    await expect(initial.progress(progress)).rejects.toMatchObject({ code: 'STALE_WORKER' });
+    await current.progress(progress);
+    const restored = await row(successor);
+    expect(restored).toMatchObject({
+      inputTokens: 130,
+      outputTokens: 20,
+      modelId: 'openrouter:parent',
+    });
+    expect(delegatedCounters(restored.usage)).toEqual([child]);
+    await current.persistence.stores.messages.loadThread(input.threadId);
+    // Fail the final status fence after both writes. Neither change may escape.
+    await expect(
+      current.boundary('completed', async () => {
+        await current.progress({ ...progress, steps: 2 });
+        await current.saveCompactionState!({
+          throughMessageId: input.triggerMessageId,
+          compacted: [{ role: 'user', content: 'checkpoint' }],
+        });
+      }),
+    ).rejects.toMatchObject({ code: 'STALE_WORKER' });
+    expect((await row(successor)).stepIndex).toBe(1);
+    const thread = await prisma.conversation.findUniqueOrThrow({ where: { id: input.threadId } });
+    expect(thread.compactionState).toBeNull();
+  });
 
   it('claims an admitted trigger, persists an opaque worker and joins healthy repeats', async () => {
     const input = await fixture();

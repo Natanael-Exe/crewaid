@@ -22,8 +22,10 @@ import type { ExecutionRequest } from '../src/agent/execution/execution-backend.
 describe('shared conversation style', () => {
   it('keeps the bot role and adds the human-facing communication policy', () => {
     const instructions = agentInstructions({ botPrompt: 'You are a research assistant.' });
-    expect(instructions).toMatch(/^You are a research assistant\./);
-    expect(instructions).toContain('open with ONE short sentence saying what you are about to check');
+    expect(instructions).toMatch(/You are a research assistant\./);
+    expect(instructions).toContain(
+      'open with ONE short sentence saying what you are about to check',
+    );
     expect(instructions).toContain('do not narrate further steps');
     expect(instructions).toContain('Lead the answer with the outcome');
     expect(instructions).toContain('Never call them "the operator"');
@@ -38,11 +40,11 @@ describe('shared conversation style', () => {
     // not require one — so the blank case has to be SOMEBODY rather than
     // the shared blocks talking to themselves.
     const shared = [
-      DEFAULT_BOT_CHARACTER,
       CONVERSATION_STYLE_INSTRUCTIONS,
       HOUSE_CHARACTER_INSTRUCTIONS,
       MACHINE_INSTRUCTIONS,
       MEMORY_INSTRUCTIONS,
+      DEFAULT_BOT_CHARACTER,
     ].join('\n\n');
     expect(agentInstructions()).toBe(shared);
     expect(agentInstructions({})).toBe(shared);
@@ -87,8 +89,10 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
       identity: { name: 'Quill', role: 'Outbound Writer' },
       botPrompt: 'You are a research assistant.',
     });
-    expect(text).toMatch(/^You are Quill, the Outbound Writer/);
-    expect(text.indexOf('You are a research assistant.')).toBeGreaterThan(0);
+    expect(text).toMatch(/You are Quill, the Outbound Writer/);
+    expect(text.indexOf('You are a research assistant.')).toBeGreaterThan(
+      text.indexOf('You are Quill'),
+    );
   });
 
   it('degrades to whichever half it has rather than printing an empty slot', () => {
@@ -98,7 +102,9 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
     );
     expect(identityHeader({ name: '  ', role: '  ' })).toBe('');
     // An identity with nothing in it must not open the prompt with a blank line.
-    expect(agentInstructions({ identity: { name: '', role: '' }, botPrompt: 'P' })).toMatch(/^P/);
+    expect(agentInstructions({ identity: { name: '', role: '' }, botPrompt: 'P' })).toMatch(
+      /\n\nP$/,
+    );
   });
 
   it('refuses the two answers a bot would otherwise improvise', () => {
@@ -287,8 +293,8 @@ describe('workspaceInstructions', () => {
     const text = agentInstructions({ workspace: { home: '/home/bot/agents/bot_exe' } });
     expect(text).toContain('Where your files live:');
     expect(text).toContain('/home/bot/agents/bot_exe');
-    // And it sits before the memory block, in the cached prefix.
-    expect(text.indexOf('Where your files live')).toBeLessThan(text.indexOf('Durable memory'));
+    // The common instructions precede the workspace-specific prefix.
+    expect(text.indexOf('Where your files live')).toBeGreaterThan(text.indexOf('Durable memory'));
   });
 
   it('renders nothing when there is no workspace to name', () => {
@@ -330,7 +336,7 @@ describe('personInstructions (D-234)', () => {
     const shared = a.slice(0, a.indexOf('What you already know:'));
     expect(shared).toContain('The person you work for:');
     expect(b.startsWith(shared)).toBe(true);
-    expect(a.indexOf('The person you work for')).toBeLessThan(a.indexOf('Durable memory'));
+    expect(a.indexOf('The person you work for')).toBeGreaterThan(a.indexOf('Durable memory'));
   });
 });
 

@@ -46,6 +46,7 @@ export function cacheProviderOptions(
   target: CacheTarget,
   cacheKey: string,
 ): Record<string, unknown> | undefined {
+  if (target.kind === 'openrouter') return { sessionId: cacheKey.slice(0, 256) };
   return target.kind === 'openai' ? { prompt_cache_key: cacheKey } : undefined;
 }
 

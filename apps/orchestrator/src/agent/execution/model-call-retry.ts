@@ -1,6 +1,7 @@
 import { EventType, type AnyTextAdapter } from '@tanstack/ai';
 import type { ModelErrorCode } from '@crewaid/shared';
-import { isRetryableModelCode } from '../../models/normalize-error.js';
+import type { StructuredLogger } from '../../logging/structured-logger.js';
+import { isRetryableModelCode, normalizeRunError } from '../../models/normalize-error.js';
 import { modelCallRetryDelayMs, waitUnlessAborted } from '../turn-retry.js';
 
 type ChatStreamOptions = Parameters<AnyTextAdapter['chatStream']>[0];
@@ -92,4 +93,18 @@ export function withModelCallRetry<A extends AnyTextAdapter>(
 function signalOf(options: ChatStreamOptions): AbortSignal | undefined {
   const signal: unknown = options.request?.signal;
   return signal instanceof AbortSignal ? signal : undefined;
+}
+
+/** Apply the same pre-output retry boundary to a child model, never replay its tools. */
+export function withChildModelRetry<A extends AnyTextAdapter>(
+  adapter: A,
+  modelId: string,
+  logger?: Pick<StructuredLogger, 'warn'>,
+): A {
+  return withModelCallRetry(adapter, {
+    classify: (error) => normalizeRunError(error, { modelId }).code,
+    onFailedAttempt: ({ code, attempt, retryInMs }) => {
+      logger?.warn('turn.child.model.error', { modelId, errorCode: code, attempt, retryInMs });
+    },
+  });
 }

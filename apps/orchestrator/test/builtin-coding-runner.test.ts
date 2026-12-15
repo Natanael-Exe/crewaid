@@ -57,7 +57,12 @@ function makeFakeSession(
     files?: Record<string, string>;
     /** What the end-of-run scan (`find … -newermt`) prints. */
     modifiedSince?: string;
-    onRun?: (command: string, cwd?: string) => { exitCode: number; stdout: string; stderr: string };
+    onRun?: (
+      command: string,
+      cwd?: string,
+    ) =>
+      | { exitCode: number; stdout: string; stderr: string }
+      | Promise<{ exitCode: number; stdout: string; stderr: string }>;
   } = {},
 ): {
   session: ToolSandboxSession;
@@ -169,6 +174,64 @@ function makeRunner(options: {
 }
 
 describe('BuiltInCodingRunner', () => {
+  it('serializes two shell mutations requested in a single model step', async () => {
+    let active = 0;
+    let peak = 0;
+    const commands: string[] = [];
+    const { session } = makeFakeSession({
+      onRun: async (command) => {
+        if (command.includes('echo first') || command.includes('echo second')) {
+          commands.push(command.includes('echo first') ? 'first' : 'second');
+          peak = Math.max(peak, ++active);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          active--;
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+    const model = scriptedModel([
+      [
+        {
+          type: 'tool-call',
+          toolCallId: 's1',
+          toolName: 'shell',
+          input: { command: 'echo first' },
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 's2',
+          toolName: 'shell',
+          input: { command: 'echo second' },
+        },
+        {
+          type: 'finish',
+          finishReason: 'tool-calls',
+          usage: { inputTokens: 50, outputTokens: 20 },
+        },
+      ],
+    ]);
+    await makeRunner({ model }).run(
+      { goal: 'Run two commands', cwd: REPO },
+      {
+        sessionId: 'code_pair',
+        userId: 'user-1',
+        botId: BOT,
+        groupId: null,
+        parentRunId: 'parent',
+        parentModelRef: 'default',
+        codingModelRef: null,
+        maxSteps: 3,
+        maxDurationMs: 60000,
+        maxTokens: 0,
+        language: 'en',
+        session: async () => session,
+        onProgress: () => undefined,
+      },
+    );
+    expect(commands).toEqual(['first', 'second']);
+    expect(peak).toBe(1);
+  });
+
   it('runs a multi-step read/edit/test/finish_task loop, diffs git status, emits progress, and records telemetry', async () => {
     const telemetry: AiTelemetryEvent[] = [];
     const progress: CodingProgressEvent[] = [];

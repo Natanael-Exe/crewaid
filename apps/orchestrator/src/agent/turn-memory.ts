@@ -170,7 +170,7 @@ function standingBlock(rendered: string, droppedCount: number): string {
     // putting it inside would make one line of the record something no user
     // and no bot ever wrote.
     lines.push(
-      `(${droppedCount} more not shown — use memory_read for all of it, or memory_search to look something up.)`,
+      '(More memories are stored — use memory_read for all of it, or memory_search to look something up.)',
     );
   }
   return lines.join('\n\n');

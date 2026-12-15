@@ -64,7 +64,7 @@ function exchange(i: number, toolName = 'shell', output = words(300, `o${String(
       content: null,
       toolCalls: [{ id, type: 'function', function: { name: toolName, arguments: '{}' } }],
     },
-    { role: 'tool', toolCallId: id, content: `exit 0\n${output}` },
+    { role: 'tool', toolCallId: id, content: toolName === 'shell' ? `exit 0\n${output}` : output },
     { role: 'assistant', content: `answer ${String(i)}` },
   ] satisfies ModelMessage[];
 }
@@ -153,6 +153,24 @@ describe('PR 1.2 — hysteresis', () => {
 });
 
 describe('PR 1.2 — superseded page snapshots', () => {
+  it.each(['browser_navigate', 'browser_click', 'browser_type'])(
+    'clears the old snapshot embedded by %s while preserving receipts',
+    async (name) => {
+      const history = [
+        ...exchange(0, name, 'URL: https://example.org\nTitle: Old\n' + words(500, 'page_')),
+        ...exchange(1, name, 'Action completed.'),
+        ...exchange(2, 'browser_read', words(500, 'latest_')),
+      ];
+      const out = await step(providerCompaction({ maxTokens: total(history) - 300 }), history);
+      const results = out
+        .filter((message) => message.role === 'tool')
+        .map((message) => String(message.content));
+      expect(results[0]).toContain('superseded');
+      expect(results[1]).toBe('Action completed.');
+      expect(results[2]).toContain('latest_499');
+    },
+  );
+
   it('stubs every browser_read but the newest once compaction runs', async () => {
     const snapshot = (i: number) => exchange(i, 'browser_read', words(500, `page${String(i)}_`));
     const history = [...snapshot(0), ...snapshot(1), ...snapshot(2)];
@@ -226,6 +244,7 @@ describe('PR 1.2 — session state instead of amnesia', () => {
     const history: ModelMessage[] = [
       {
         role: 'user',
+        id: 'crewaid:compaction:session-state',
         content:
           '[The earlier part of this conversation, summarized to save context. It is a record, ' +
           'not a new request.]\n<session_state>\nold state\n</session_state>',
@@ -319,16 +338,16 @@ describe('PR 1.2 — reasoning effort by turn', () => {
 
   it('maps standard, coding and utility turns per provider', () => {
     expect(reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'standard')).toEqual({
-      modelOptions: { reasoning: { effort: 'medium' } },
+      modelOptions: { reasoning: { effort: 'low' } },
     });
     expect(reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'coding')).toEqual({
       modelOptions: { reasoning: { effort: 'high' } },
     });
     expect(reasoningChatOptions({ kind: 'openrouter', capabilities: thinking }, 'utility')).toEqual(
-      { modelOptions: { reasoning: { effort: 'low' } } },
+      { modelOptions: { reasoning: { effort: 'none' } } },
     );
     expect(reasoningChatOptions({ kind: 'anthropic', capabilities: thinking }, 'coding')).toEqual({
-      reasoning: { level: 'high', budgetTokens: 16_384, summary: true },
+      reasoning: { level: 'high', budgetTokens: 16_384, summary: false },
     });
   });
 
@@ -408,7 +427,7 @@ describe('PR 1.2 — the session summary call', () => {
       included: true,
     }) as ResolvedTextModel;
 
-  it('asks the utility model for a handoff note, lightly reasoned', async () => {
+  it('asks the utility model for a handoff note with the utility policy', async () => {
     const adapter = new Recorder('Goal: migrate billing.');
     const summarize = createSessionSummarizer({
       threadId: 'thread-1',
@@ -422,7 +441,7 @@ describe('PR 1.2 — the session summary call', () => {
     const [sent] = adapter.sent;
     expect(sent?.systemPrompts).toEqual([SESSION_STATE_PROMPT]);
     expect(JSON.stringify(sent?.messages)).toContain('Goal: migrate the billing service.');
-    expect(sent?.modelOptions).toEqual({ reasoning: { effort: 'low' } });
+    expect(sent?.modelOptions).toEqual({ reasoning: { effort: 'none' } });
   });
 
   it('fails loudly so compaction can fall back, and says why in the log', async () => {
@@ -602,7 +621,9 @@ describe('PR 1.2 — the session summary call', () => {
   it('decouples hidden plan utility capabilities and context window from the visible crewaid/default row', async () => {
     const prisma = {
       userSettings: {
-        findFirst: vi.fn().mockResolvedValue({ utilityModelId: null, defaultModelId: 'pm_crewaid' }),
+        findFirst: vi
+          .fn()
+          .mockResolvedValue({ utilityModelId: null, defaultModelId: 'pm_crewaid' }),
       },
       providerModel: {
         findFirst: vi.fn().mockResolvedValue({

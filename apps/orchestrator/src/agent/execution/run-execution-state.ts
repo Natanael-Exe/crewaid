@@ -1,3 +1,5 @@
+import { modelKeyOf } from '../../telemetry/ai-telemetry.js';
+import type { DelegatedCounters } from '../persistence/run-usage.js';
 import { EventType, type ModelMessage, type StreamChunk } from '@tanstack/ai';
 import type { ChatWithInterruptsPersistence } from '@tanstack/ai-persistence';
 import type {
@@ -38,7 +40,10 @@ export type TanStackExecutionPersistence = {
   readonly progress: (progress: {
     readonly steps: number;
     readonly workingMs: number;
-    /** Cumulative, as `snapshotUsage` reports it; the row keeps this run's share. */
+    /** Stable provider and upstream model key for catalog pricing. */
+    readonly modelId?: string;
+    readonly delegated?: readonly DelegatedCounters[];
+    /** Cumulative counters. Persistence subtracts the ancestor runs. */
     readonly usage?: Omit<ExecutionUsage, 'modelId'>;
   }) => Promise<void>;
   readonly budget: {
@@ -95,6 +100,16 @@ export class RunExecutionState {
   deliveryFailed = false;
 
   usage: ExecutionUsage;
+  billingModelId: string | undefined;
+  private readonly delegated: DelegatedCounters[] = [];
+
+  billingProgress() {
+    return {
+      ...(this.billingModelId === undefined ? {} : { modelId: this.billingModelId }),
+      ...(this.delegated.length ? { delegated: this.delegated } : {}),
+    };
+  }
+
   // Set to 1 once a resumed run has charged the paused step it continues.
   carried = 0;
   readonly observedIterations = new Set<number>();
@@ -124,6 +139,7 @@ export class RunExecutionState {
     persistence: TanStackExecutionPersistence,
     resolved: ResolvedTextModel,
   ): void {
+    this.billingModelId = modelKeyOf(resolved.kind, resolved.upstreamModelId);
     this.usage = { ...persistence.budget.usage, modelId: resolved.modelId };
     this.explainedBy = resolved.included ? undefined : resolved.connectionName;
     this.modelLabel = resolved.label;
@@ -166,6 +182,14 @@ export class RunExecutionState {
   }
 
   recordDelegatedUsage(delegated: DelegatedUsageReport): void {
+    this.delegated.push({
+      modelId: delegated.modelKey ?? null,
+      separatelyBilled: delegated.separatelyBilled === true,
+      inputTokens: delegated.inputTokens,
+      outputTokens: delegated.outputTokens,
+      cachedInputTokens: delegated.cachedInputTokens ?? 0,
+      cacheCreationTokens: delegated.cacheCreationTokens ?? 0,
+    });
     this.usage = {
       ...this.usage,
       inputTokens: this.usage.inputTokens + delegated.inputTokens,

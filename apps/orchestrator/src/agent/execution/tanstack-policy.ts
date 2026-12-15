@@ -23,6 +23,7 @@ type PreparedCall = { args: Json } | { reason: string };
 export function tanstackPolicy(deps: {
   readonly botId: string;
   readonly tools: ToolSet;
+  readonly refusingTools?: () => boolean;
   readonly policy: Pick<TurnApprovalPolicy, 'decide'> & {
     readonly prompt: (pending: PendingToolApproval) => PolicyPrompt;
     readonly restore: () => Promise<void>;
@@ -37,7 +38,7 @@ export function tanstackPolicy(deps: {
   return {
     name: 'crewaid-tool-policy',
     async onInterruptBoundary(ctx) {
-      if (ctx.phase !== 'beforeTools') return;
+      if (ctx.phase !== 'beforeTools' || deps.refusingTools?.()) return;
       const assistant = [...ctx.messages].reverse().find((message) => message.role === 'assistant');
       const completed = new Set(
         ctx.messages
@@ -74,9 +75,7 @@ export function tanstackPolicy(deps: {
               : deps.vault.resolveValue(rawInput, maskSecrets ? { maskSecrets: true } : undefined);
           let args: Json;
           try {
-            args = JsonSchema.parse(
-              await parseToolInput(definition.inputSchema, resolvedInput),
-            );
+            args = JsonSchema.parse(await parseToolInput(definition.inputSchema, resolvedInput));
           } catch (error) {
             if (error instanceof z.ZodError) {
               throw new Error(`INVALID_ARGUMENTS: ${formatZodIssues(error)}`, { cause: error });

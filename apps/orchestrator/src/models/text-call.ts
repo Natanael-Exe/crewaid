@@ -1,3 +1,4 @@
+import { reasoningChatOptions, type TurnKind } from './reasoning-policy.js';
 import { randomUUID } from 'node:crypto';
 import { chat, type ChatMiddleware, type ContentPart, type SystemPrompt } from '@tanstack/ai';
 import type { ResolvedTextModel } from './model-resolution.service.js';
@@ -13,7 +14,7 @@ export type TextCallImage = { readonly data: Uint8Array; readonly mimeType: stri
  * a caller that wants neither may pass the adapter alone.
  */
 export type TextCallModel = Pick<ResolvedTextModel, 'adapter'> &
-  Partial<Pick<ResolvedTextModel, 'kind' | 'upstreamModelId'>>;
+  Partial<Pick<ResolvedTextModel, 'kind' | 'upstreamModelId' | 'capabilities'>>;
 
 /**
  * One background model call that answers in text: a skill compile or
@@ -39,6 +40,7 @@ export type TextCallModel = Pick<ResolvedTextModel, 'adapter'> &
 export async function askModelText(
   model: TextCallModel,
   input: {
+    readonly turnKind?: TurnKind;
     readonly system: string;
     readonly prompt: string;
     /** Text after the cached task: a corrective retry's defects. */
@@ -103,6 +105,18 @@ export async function askModelText(
   try {
     const { text } = await chat({
       adapter: model.adapter,
+      ...(model.kind && model.capabilities
+        ? reasoningChatOptions(
+            {
+              kind: model.kind,
+              capabilities: model.capabilities,
+              ...(model.upstreamModelId === undefined
+                ? {}
+                : { upstreamModelId: model.upstreamModelId }),
+            },
+            input.turnKind ?? 'utility',
+          )
+        : {}),
       // The default library error logger prints unredacted provider transport objects.
       debug: false,
       // One question with no history: a conversation of its own, never stored.

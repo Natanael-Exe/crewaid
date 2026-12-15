@@ -23,6 +23,7 @@ export type ProducedTrigger = {
   readonly hopCount: number;
   /** Continuation instruction when carrying on from a ceiling or transient failure. */
   readonly continuation?: string;
+  readonly isFinalContinuation?: true;
   /** D-259: the request's closing summary run: no tools, one step, never continued. */
   readonly closing?: true;
   readonly parentRunId?: string;
@@ -42,7 +43,11 @@ export type StoredTriggerStarter = (
   userId: string,
   bot: TurnBot,
   threadId: string,
-  trigger: StoredTrigger & { readonly continuation?: string; readonly closing?: true },
+  trigger: StoredTrigger & {
+    readonly continuation?: string;
+    readonly isFinalContinuation?: true;
+    readonly closing?: true;
+  },
 ) => Promise<{ readonly settled: Promise<void> } | null>;
 
 export type StatusWriter = (botId: string, status: BotStatus) => Promise<void>;

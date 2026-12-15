@@ -680,7 +680,11 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     bot: TurnBot,
     threadId: string,
-    trigger: StoredTrigger & { readonly continuation?: string; readonly closing?: true },
+    trigger: StoredTrigger & {
+      readonly continuation?: string;
+      readonly isFinalContinuation?: true;
+      readonly closing?: true;
+    },
   ): Promise<{ readonly settled: Promise<void> } | null> {
     const logger = this.logger.child({
       botId: bot.id,
@@ -712,6 +716,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       chainId: trigger.chainId,
       hopCount: trigger.hopCount,
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
+      ...(trigger.isFinalContinuation ? { isFinalContinuation: true } : {}),
       ...(trigger.closing === true ? { closing: true } : {}),
       ...(trigger.initiativeId === undefined ? {} : { initiativeId: trigger.initiativeId }),
       ...(trigger.proactiveDelivery === true ? { proactiveDelivery: true } : {}),
@@ -870,7 +875,11 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     botId: string,
     threadId: string,
-    trigger: StoredTrigger & { readonly continuation?: string; readonly closing?: true },
+    trigger: StoredTrigger & {
+      readonly continuation?: string;
+      readonly isFinalContinuation?: true;
+      readonly closing?: true;
+    },
   ): Promise<RunClaim | null> {
     if (trigger.continuation !== undefined || trigger.closing === true) {
       return this.claim(userId, botId, threadId, ChatSendService.nextRunId(), trigger.id);
@@ -1205,6 +1214,9 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
     let outcome: SettlementOutcome | undefined;
     let failure: { readonly error: unknown } | undefined;
     try {
+      if (trigger.resume !== undefined || lease.epoch > 1) {
+        trigger = await this.settlement.restoreContinuation(lease, bot, trigger);
+      }
       outcome = await this.producer.execute(lease, bot, trigger, controller, logger, {
         writeStatus: (botId, status) => this.writeStatus(botId, status),
         postSystemMessage: (botId, content) => this.settlement.postSystemMessage(botId, content),
