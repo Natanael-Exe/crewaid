@@ -9,8 +9,10 @@ import { z } from 'zod';
 import { JsonSchema, projectPublicSpeech, type Json } from '@crewaid/shared';
 import type { ToolSandboxSession } from '@crewaid/sandbox-core';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
+import { withChildModelRetry } from './model-call-retry.js';
+import { createSessionSummarizer } from './session-summary.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
-import { compactionBudget } from '../../models/context-budget.js';
+import { compactionBudget, estimateFixedOverhead } from '../../models/context-budget.js';
 import { normalizeModelError, normalizeRunError } from '../../models/normalize-error.js';
 import { normalizeUsage, type NormalizedUsage } from '../../models/tanstack/usage.js';
 import {
@@ -32,7 +34,13 @@ import type { ToolPolicyStateService } from '../policy/state.service.js';
 import { processTools } from '../process-tools.js';
 import type { MachineProcessPort } from '../../sandbox/machine-process.service.js';
 import { parseToolInput, tool, type ToolDefinition, type ToolSet } from '../tool-contract.js';
-import { OBSERVING_BUILTIN, type RegisteredTool, type ToolContext } from '../tool-registry.js';
+import {
+  createMutationQueue,
+  SERIALIZED_MUTATING_TOOLS,
+  OBSERVING_BUILTIN,
+  type RegisteredTool,
+  type ToolContext,
+} from '../tool-registry.js';
 import { withCappedOutputs } from '../tool-result-projection.js';
 import { projectToolHistory } from './tool-history-projection.js';
 import {
@@ -126,6 +134,7 @@ export interface CodingProcessPort extends MachineProcessPort {
 }
 
 export interface BuiltInCodingRunnerDeps {
+  readonly resolveUtility?: (userId: string) => Promise<ResolvedTextModel>;
   readonly resolveModel: (userId: string, modelRef: string) => Promise<ResolvedTextModel>;
   readonly machines: MachineSeatPort;
   readonly processes?: CodingProcessPort | undefined;
@@ -589,6 +598,7 @@ export class BuiltInCodingRunner implements CodingRunner {
     ];
 
     const subToolSet: ToolSet = {};
+    const runSerialized = createMutationQueue();
     for (const entry of rawEntries) {
       const built = entry.build(subContext);
       const execute = built.execute;
@@ -736,7 +746,14 @@ export class BuiltInCodingRunner implements CodingRunner {
           return output;
         },
       };
-      subToolSet[entry.name] = wrapped;
+      const dispatch = wrapped.execute;
+      subToolSet[entry.name] =
+        dispatch && SERIALIZED_MUTATING_TOOLS.has(entry.name)
+          ? {
+              ...wrapped,
+              execute: (args, options) => runSerialized(() => dispatch(args, options)),
+            }
+          : wrapped;
     }
 
     const cappedToolSet = withCappedOutputs(subToolSet);
@@ -752,11 +769,6 @@ export class BuiltInCodingRunner implements CodingRunner {
       now,
     );
     limits.resume();
-
-    const budget = compactionBudget(
-      resolved.contextWindow,
-      readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
-    );
 
     const codingLifecycleMiddleware: ChatMiddleware = {
       name: 'crewaid-coding-lifecycle',
@@ -876,15 +888,22 @@ export class BuiltInCodingRunner implements CodingRunner {
         }),
         vault,
       );
+      const threadId = `coding:${invocation.sessionId}`;
+      const resolveUtility = this.deps.resolveUtility;
+      const budget = compactionBudget(
+        resolved.contextWindow,
+        readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
+        estimateFixedOverhead(systemPrompts, cappedTools),
+      );
       const initialUserMessage: ModelMessage = {
         role: 'user',
         content: codingTaskUserPrompt(task),
       };
 
       for await (const chunk of chat({
-        adapter: resolved.adapter,
+        adapter: withChildModelRetry(resolved.adapter, resolved.modelId, logger),
         debug: false,
-        threadId: `coding:${invocation.sessionId}`,
+        threadId,
         messages: [initialUserMessage],
         systemPrompts,
         tools: cappedTools,
@@ -895,6 +914,16 @@ export class BuiltInCodingRunner implements CodingRunner {
         middleware: [
           codingLifecycleMiddleware,
           providerCompaction({
+            pinFirstMessage: true,
+            ...(resolveUtility
+              ? {
+                  summarize: createSessionSummarizer({
+                    threadId,
+                    resolve: () => resolveUtility(invocation.userId),
+                    logger,
+                  }),
+                }
+              : {}),
             maxTokens: budget.maxTokens,
             targetTokens: budget.targetTokens,
             onCompact: (info) =>

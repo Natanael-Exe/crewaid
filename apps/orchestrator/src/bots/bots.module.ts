@@ -108,6 +108,7 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
         telemetry: AiTelemetryService,
       ): CodingRunner =>
         new BuiltInCodingRunner({
+          resolveUtility: (userId) => models.resolveUtility(userId),
           resolveModel: (userId, modelRef) => models.resolveText(userId, modelRef),
           machines: browsers,
           processes,

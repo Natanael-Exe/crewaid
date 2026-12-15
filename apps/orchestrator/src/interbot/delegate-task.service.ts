@@ -622,11 +622,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         signal,
       });
 
-      runStatus = signal.aborted
-        ? 'aborted'
-        : outcome.status === 'failed'
-          ? 'failed'
-          : 'completed';
+      runStatus = signal.aborted ? 'aborted' : outcome.status === 'failed' ? 'failed' : 'completed';
 
       if (
         outcome.status === 'failed' ||
@@ -981,11 +977,16 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         parentRunId: params.parentRunId,
         resolved: resolvedModel,
         reasoningEffort: readReasoningEffort(specialist.reasoningEffort),
-        systemPrefix: blocks.prefix,
+        sharedPrefix: blocks.sharedPrefix,
+        systemPrefix: blocks.botPrefix,
         systemMemory: blocks.memory,
         triggeredMemory: memory?.triggered ?? null,
         userPrompt: params.goal,
         toolSet: filteredToolSet,
+        resolveUtility: () => this.models.resolveUtility(params.userId),
+        observationTools: Object.keys(filteredToolSet).filter(
+          (name) => resolvedTools.behaviorOf(name)?.effect === 'read',
+        ),
         maxSteps: params.maxSteps,
         signal: params.signal,
         logger: specialistLogger,

@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { chat, EventType, type ChatMiddleware, type ModelMessage, type SystemPrompt } from '@tanstack/ai';
+import {
+  chat,
+  EventType,
+  type ChatMiddleware,
+  type ModelMessage,
+  type SystemPrompt,
+} from '@tanstack/ai';
 import { projectPublicSpeech, type ReasoningEffort } from '@crewaid/shared';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
+import { withChildModelRetry } from './model-call-retry.js';
+import { createSessionSummarizer } from './session-summary.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
 import { normalizeModelError, normalizeRunError } from '../../models/normalize-error.js';
 import { reasoningChatOptions } from '../../models/reasoning-policy.js';
@@ -17,7 +25,20 @@ import {
 import type { ToolSet } from '../tool-contract.js';
 import { EPHEMERAL_CACHE, promptCacheTail, sendsCacheBreakpoints } from './prompt-cache.js';
 import { tanstackTools } from './tanstack-tools.js';
-import { projectToolHistory } from './tool-history-projection.js';
+import { providerCompaction } from './context-compaction.js';
+import { readContextTrimTokens } from '../agent-loop.config.js';
+import { compactionBudget, estimateFixedOverhead } from '../../models/context-budget.js';
+import {
+  scanForStall,
+  stallWarnCopy,
+  stallBlockCopy,
+  stallToolFailureBlockCopy,
+} from './stall-guard.js';
+import {
+  placeToolImages,
+  toolImagePlacement,
+  projectToolHistory,
+} from './tool-history-projection.js';
 
 export const DEFAULT_DELEGATE_MAX_STEPS = 8;
 export const MAX_DELEGATE_STEPS = 20;
@@ -31,7 +52,10 @@ export interface DelegatedTurnInput {
   readonly chainId?: string | undefined;
   readonly parentRunId?: string | undefined;
   readonly resolved: ResolvedTextModel;
+  readonly resolveUtility?: () => Promise<ResolvedTextModel>;
+  readonly observationTools?: readonly string[];
   readonly reasoningEffort?: ReasoningEffort | null | undefined;
+  readonly sharedPrefix?: string;
   readonly systemPrefix: string;
   readonly systemMemory?: string | null | undefined;
   readonly triggeredMemory?: string | null | undefined;
@@ -40,7 +64,8 @@ export interface DelegatedTurnInput {
   readonly maxSteps?: number | undefined;
   readonly maxDurationMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
-  readonly logger?: (Pick<StructuredLogger, 'warn'> & Partial<Pick<StructuredLogger, 'info'>>) | undefined;
+  readonly logger?:
+    (Pick<StructuredLogger, 'warn'> & Partial<Pick<StructuredLogger, 'info'>>) | undefined;
   readonly telemetry?: AiTelemetrySink | undefined;
   readonly costResolver?: AiTelemetryCostResolver | undefined;
 }
@@ -64,13 +89,13 @@ function buildDelegatedSystemPrompts(
   resolved: ResolvedTextModel,
   prefix: string,
   memory: string | null | undefined,
+  sharedPrefix?: string,
 ): SystemPrompt[] {
   const target = { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId };
-  const prompts: SystemPrompt[] = [
-    sendsCacheBreakpoints(target)
-      ? { content: prefix, metadata: EPHEMERAL_CACHE }
-      : { content: prefix },
-  ];
+  const prefixes = sharedPrefix ? [sharedPrefix, prefix] : [prefix];
+  const prompts: SystemPrompt[] = sendsCacheBreakpoints(target)
+    ? prefixes.map((content) => ({ content, metadata: { cache_control: EPHEMERAL_CACHE } }))
+    : [{ content: prefixes.join('\n\n') }];
   if (memory !== null && memory !== undefined && memory.trim() !== '') {
     prompts.push({ content: memory });
   }
@@ -118,7 +143,6 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
   let triggeredEmitted = false;
   const callStarts = new Map<number, number>();
   const recordedIterations = new Set<number>();
-  const sdkTools = tanstackTools(input.toolSet);
 
   const costResolver: AiTelemetryCostResolver = input.costResolver ?? productionCostEstimate;
 
@@ -172,6 +196,11 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     }
   };
 
+  const pendingNotices: string[] = [];
+  const observationTools = new Set(input.observationTools ?? ['capture_screen']);
+  const warned = new Set<string>();
+  let closing = false;
+  const placement = toolImagePlacement(input.resolved.kind, input.resolved.capabilities.vision);
   const lifecycle: ChatMiddleware = {
     name: 'crewaid-delegated-lifecycle',
     async onConfig(ctx, config) {
@@ -179,7 +208,10 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       callStarts.set(ctx.iteration, Date.now());
       const baseMessages = config.providerMessages ?? config.messages;
       const projected = await projectToolHistory(baseMessages, input.toolSet);
-      return { providerMessages: [...projected] };
+      return {
+        providerMessages: placeToolImages(projected, placement),
+        ...(closing ? { toolChoice: 'none' as const } : {}),
+      };
     },
     onUsage(ctx, reported) {
       const normalized = normalizeUsage(reported);
@@ -191,6 +223,8 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       usageTotals.cacheCreationTokens += normalized.cacheCreationTokens;
     },
     onBeforeToolCall(ctx) {
+      if (closing)
+        return { type: 'skip', result: 'TOOL_CANCELLED: write the final answer without tools.' };
       if (ctx.signal?.aborted || controller.signal.aborted) {
         return { type: 'skip', result: 'TOOL_CANCELLED: delegation aborted.' };
       }
@@ -202,15 +236,35 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       if (loopState.finishReason != null && loopState.finishReason !== 'tool_calls') {
         return false;
       }
+      if (closing) return false;
       if (stepsDone >= maxSteps) {
         hitMaxSteps = true;
         return false;
+      }
+      const found = scanForStall(ctx.messages, undefined, observationTools);
+      if (found.worst === 'block') {
+        closing = true;
+        pendingNotices.push(
+          found.why === 'same-result'
+            ? stallBlockCopy(found.repeats)
+            : stallToolFailureBlockCopy(found.tool, found.repeats),
+        );
+        input.logger?.warn('interbot.delegate.stalled', {
+          botId: input.botId,
+          tool: found.tool,
+          repeats: found.repeats,
+        });
+      } else if (found.worst === 'warn' && !warned.has(found.tool)) {
+        warned.add(found.tool);
+        pendingNotices.push(stallWarnCopy(found.repeats));
       }
       return !controller.signal.aborted;
     },
   };
 
   try {
+    controller.signal.throwIfAborted();
+    const sdkTools = tanstackTools(input.toolSet);
     const initialUserMessage: ModelMessage = {
       role: 'user',
       content: input.userPrompt,
@@ -219,13 +273,20 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       input.resolved,
       input.systemPrefix,
       input.systemMemory,
+      input.sharedPrefix,
     );
 
+    const threadId = `delegated:${randomUUID()}`;
+    const budget = compactionBudget(
+      input.resolved.contextWindow,
+      readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
+      estimateFixedOverhead(systemPrompts, sdkTools),
+    );
     for await (const chunk of chat({
-      adapter: input.resolved.adapter,
+      adapter: withChildModelRetry(input.resolved.adapter, input.resolved.modelId, input.logger),
       debug: false,
       // A delegated turn is a conversation of its own, started fresh and never stored.
-      threadId: `delegated:${randomUUID()}`,
+      threadId,
       messages: [initialUserMessage],
       systemPrompts,
       tools: sdkTools,
@@ -235,12 +296,25 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
         lastTurnToolCallCount > 0 && stepsDone < maxSteps && !controller.signal.aborted,
       middleware: [
         lifecycle,
+        providerCompaction({
+          ...budget,
+          ...(input.resolveUtility
+            ? {
+                summarize: createSessionSummarizer({
+                  threadId,
+                  resolve: input.resolveUtility,
+                  logger: input.logger,
+                }),
+              }
+            : {}),
+        }),
         promptCacheTail({
           target: { kind: input.resolved.kind, upstreamModelId: input.resolved.upstreamModelId },
           readTail: () => {
-            if (triggeredEmitted || !input.triggeredMemory) return [];
+            const tail = pendingNotices.splice(0);
+            if (!triggeredEmitted && input.triggeredMemory) tail.unshift(input.triggeredMemory);
             triggeredEmitted = true;
-            return [input.triggeredMemory];
+            return tail;
           },
           cacheKey: `${input.botId}:delegate`,
         }),
@@ -259,6 +333,8 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
         recordTelemetry(stepsDone + 1, 'error', null, normalized.code);
       }
     }
+    // TanStack can close the stream normally when a parent cancels during backoff.
+    controller.signal.throwIfAborted();
   } catch (error: unknown) {
     streamError = error;
     const normalized = normalizeModelError(error, {

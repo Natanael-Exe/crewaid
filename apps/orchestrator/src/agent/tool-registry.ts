@@ -380,10 +380,13 @@ export type UnwrappedToolCall = {
  * from one model step never race on files, shell state, or the browser display,
  * while read-only tools (`fs_read`, `fs_grep`, `browser_read`, etc.) run in parallel.
  */
-const SERIALIZED_MUTATING_TOOLS: ReadonlySet<string> = new Set([
+export const SERIALIZED_MUTATING_TOOLS: ReadonlySet<string> = new Set([
   'fs_write',
   'fs_edit',
   'shell',
+  'code_task',
+  'process_start',
+  'process_stop',
   'mouse_move',
   'mouse_click',
   'mouse_scroll',
@@ -397,6 +400,19 @@ const SERIALIZED_MUTATING_TOOLS: ReadonlySet<string> = new Set([
   'browser_tabs',
   'use_identity',
 ]);
+
+export function createMutationQueue() {
+  let mutationTail: Promise<unknown> = Promise.resolve();
+  const runSerialized = <T>(work: () => T | Promise<T>): Promise<T> => {
+    const next = mutationTail.then(work, work);
+    mutationTail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+  return runSerialized;
+}
 
 /**
  * The tool-name shape the model providers accept (Anthropic's documented
@@ -599,15 +615,7 @@ export class ToolRegistry {
     }
 
     const set: ToolSet = {};
-    let mutationTail: Promise<unknown> = Promise.resolve();
-    const runSerialized = <T>(work: () => Promise<T>): Promise<T> => {
-      const next = mutationTail.then(work, work);
-      mutationTail = next.then(
-        () => undefined,
-        () => undefined,
-      );
-      return next;
-    };
+    const runSerialized = createMutationQueue();
     for (const [name, entry] of entries) {
       const definition = entry.build(context);
       set[name] = definition;
