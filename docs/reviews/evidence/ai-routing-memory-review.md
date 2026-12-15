@@ -94,7 +94,7 @@ The orchestrator ran with `--no-file-parallelism` against one PostgreSQL databas
 ## Not done
 
 - **Weekly per-bot scorecard (C9):** not started.
-- **Lessons in prompts:** reflection lessons stay in shadow until their quality has been measured on real stalls.
+- **Lessons in prompts:** reflection lessons stay in shadow. Their quality has been measured on 12 labelled stalls, but only one real stall has produced a lesson so far.
 - **Desktop indicator for automatic repairs:** the desktop does not yet mark a draft as an automatic repair. It shows as an ordinary draft version.
 - **Translations:** the new Memory view strings are English only, and every locale falls back to English. `pnpm i18n:check` fails on this branch and on `main` because of seven untranslated `plugins.custom.*` keys. Run `pnpm i18n:translate`, which needs an OpenRouter key, before release.
-- **Live testing:** consolidation, reflection and skill repair have not run against live providers. A useful staging run would compare proposal precision in shadow mode, the share of reflections that find a lesson or a known one, and the repair-draft approval rate.
+- **Live testing:** consolidation, reflection, capture and six end-to-end weeks have run against DeepSeek V4.1 Flash; see [ai-learning-live.md](ai-learning-live.md). Skill repair has not run live, and no repair-draft approval rate exists yet.
