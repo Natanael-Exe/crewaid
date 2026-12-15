@@ -24,17 +24,23 @@ describe('D-175 shared native tool contracts', () => {
 
 describe('Work status and calendar contracts', () => {
   it('keeps list selectors out of mutations and accepts existing lowercase callers', () => {
-    for (const status of ['open','any']) {
-      expect(NativeToolInputs.task_list.parse({status,assignee:'Atlas'}).status).toBe(status);
-      expect(NativeToolInputs.task_update.safeParse({taskId:'t',status}).success).toBe(false);
+    for (const status of ['open', 'any']) {
+      expect(NativeToolInputs.task_list.parse({ status, assignee: 'Atlas' }).status).toBe(status);
+      expect(NativeToolInputs.task_update.safeParse({ taskId: 't', status }).success).toBe(false);
     }
-    expect(NativeToolInputs.task_update.parse({taskId:'t',status:'done', dueOn:null})).toEqual({taskId:'t',status:'done',dueOn:null});
+    expect(
+      NativeToolInputs.task_update.parse({ taskId: 't', status: 'done', dueOn: null }),
+    ).toEqual({ taskId: 't', status: 'done', dueOn: null });
     const schema = z.toJSONSchema(NativeToolInputs.task_update);
-    expect(schema.properties?.['status']).toMatchObject({enum:expect.arrayContaining(['IN_REVIEW'])});
+    expect(schema.properties?.['status']).toMatchObject({
+      enum: expect.arrayContaining(['IN_REVIEW']),
+    });
   });
   it('rejects impossible dates while retaining leap days', () => {
-    expect(NativeToolInputs.task_create.safeParse({title:'Ship',dueOn:'2025-02-29'}).success).toBe(false);
-    expect(NativeToolInputs.task_list.safeParse({occursFrom:'2028-02-29'}).success).toBe(true);
+    expect(
+      NativeToolInputs.task_create.safeParse({ title: 'Ship', dueOn: '2025-02-29' }).success,
+    ).toBe(false);
+    expect(NativeToolInputs.task_list.safeParse({ occursFrom: '2028-02-29' }).success).toBe(true);
   });
   it('accepts revise_skill with runId and failureCategory and rejects unknown categories', () => {
     expect(

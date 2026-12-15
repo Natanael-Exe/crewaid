@@ -31,7 +31,10 @@ export type CacheTarget = {
  * Kept out of the system prompt so the cached prefix never moves with the
  * clock, and evaluated once per turn so multi-step runs stay consistent.
  */
-export function formatTurnClockNotice(timezone: string | undefined, now: Date = new Date()): string {
+export function formatTurnClockNotice(
+  timezone: string | undefined,
+  now: Date = new Date(),
+): string {
   const trimmed = timezone?.trim();
   const formatIn = (zone: string): string => {
     const formatted = new Intl.DateTimeFormat('en-US', {

@@ -351,7 +351,10 @@ export function pluginInstructions(plugins: readonly ActivePlugin[]): string {
  * Placed in the static prefix (changes only when the team changes); returns
  * empty for a solo bot.
  */
-export function teamInstructions(peers: readonly TeamMember[], tools?: ReadonlySet<string>): string {
+export function teamInstructions(
+  peers: readonly TeamMember[],
+  tools?: ReadonlySet<string>,
+): string {
   const roster = peers
     .map((peer) => {
       const name = promptLine(peer.name);
@@ -377,13 +380,18 @@ export function teamInstructions(peers: readonly TeamMember[], tools?: ReadonlyS
   const canMessage = tools === undefined || tools.has('send_message');
   const canDelegate = tools === undefined || tools.has('delegate_task');
   if (canDelegate) {
-    bullets.push('- For a bounded check by a teammate whose result the user wants in this turn, use delegate_task. Pass their ID, inputs and goal. Wait for the handoff and base your answer on its evidence.');
+    bullets.push(
+      '- For a bounded check by a teammate whose result the user wants in this turn, use delegate_task. Pass their ID, inputs and goal. Wait for the handoff and base your answer on its evidence.',
+    );
   }
   if (!canMessage) {
-    if (!canDelegate) bullets.push('- You cannot contact teammates in this turn. Never claim you reached them.');
+    if (!canDelegate)
+      bullets.push('- You cannot contact teammates in this turn. Never claim you reached them.');
     return `Your team:\n${bullets.join('\n')}`;
   }
-  bullets.push('- For a direct message, an introduction like “introduce yourself to Nathan”, ongoing work or a request needing human approval, use send_message by ID when supplied, otherwise by name. It returns when queued and their reply arrives in yours as a later message. A tagged teammate like @Nathan is reached the same way. A tag naming you addresses you here.');
+  bullets.push(
+    '- For a direct message, an introduction like “introduce yourself to Nathan”, ongoing work or a request needing human approval, use send_message by ID when supplied, otherwise by name. It returns when queued and their reply arrives in yours as a later message. A tagged teammate like @Nathan is reached the same way. A tag naming you addresses you here.',
+  );
   // The two file sentences are conditional because only one of them is true
   // of a given team: the shared area reaches a teammate on this machine, and
   // it reaches NOTHING on another machine. A roster without the fact is a
@@ -532,16 +540,24 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
     if (pluginBlock !== '') parts.push(pluginBlock);
   }
   if (input?.availableTools?.has('task_list')) {
-    parts.push('- List existing Work tasks with task_list. For all open tasks across assignees use status "open" and assignee "any". A checklist for this answer is separate from persistent Work.');
+    parts.push(
+      '- List existing Work tasks with task_list. For all open tasks across assignees use status "open" and assignee "any". A checklist for this answer is separate from persistent Work.',
+    );
   }
   if (input?.availableTools?.has('discover_tools')) {
-    parts.push('- Additional specialized tools are indexed in discover_tools; call discover_tools with exact names to load them before calling them on the next step.');
+    parts.push(
+      '- Additional specialized tools are indexed in discover_tools; call discover_tools with exact names to load them before calling them on the next step.',
+    );
   }
   if (input?.availableTools?.has('board_read')) {
-    parts.push('- Shared operational state across teammates lives on the board (board_read / board_write); read it before duplicating team notes.');
+    parts.push(
+      '- Shared operational state across teammates lives on the board (board_read / board_write); read it before duplicating team notes.',
+    );
   }
   if (input?.availableTools?.has('list_skills')) {
-    parts.push('- Reusable automations are stored as skills (list_skills / run_skill); check existing skills before writing a fresh script from scratch.');
+    parts.push(
+      '- Reusable automations are stored as skills (list_skills / run_skill); check existing skills before writing a fresh script from scratch.',
+    );
   }
   if (input?.mainAssistant) {
     parts.push(MAIN_ASSISTANT_INSTRUCTIONS);

@@ -376,7 +376,9 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         const initialVisibleTools =
           request.toolDiscovery === undefined
             ? runTools
-            : runTools.filter((candidate) => request.toolDiscovery!.visibleNames().has(candidate.name));
+            : runTools.filter((candidate) =>
+                request.toolDiscovery!.visibleNames().has(candidate.name),
+              );
         timings.toolCount = runTools.length;
         timings.visibleToolCount = initialVisibleTools.length;
         const systemPrompts = executionSystemPrompts(

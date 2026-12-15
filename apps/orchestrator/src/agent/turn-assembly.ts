@@ -19,10 +19,7 @@ import {
   type PolicyRuntime,
   type ToolDispatchPort,
 } from './policy/runtime.js';
-import {
-  createToolDiscovery,
-  type ToolDiscoveryController,
-} from './tool-discovery.js';
+import { createToolDiscovery, type ToolDiscoveryController } from './tool-discovery.js';
 import {
   SEAT_BUILTIN,
   type DelegatedUsageReport,

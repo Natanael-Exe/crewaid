@@ -32,7 +32,9 @@ it.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL).each([
       expect(modules.flatMap((m) => [...m.controllers.keys()])).toEqual([]);
       expect(modules.filter((m) => m.providers.has(BullRegistrar))).toHaveLength(1);
       const providers = modules.flatMap((m) => [...m.providers.values()]);
-      expect(providers.filter((p) => p.instance instanceof WorkerHost)).toHaveLength(expectedWorkers);
+      expect(providers.filter((p) => p.instance instanceof WorkerHost)).toHaveLength(
+        expectedWorkers,
+      );
       const names = providers.map((p) => p.name);
       for (const name of [
         'SkillJobReconciler',

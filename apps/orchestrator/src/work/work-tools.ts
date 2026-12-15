@@ -94,7 +94,7 @@ export function workTools(
     contained('task_create', (context) =>
       tool({
         description:
-          "Create only on request. Starts nothing. Suggest big " +
+          'Create only on request. Starts nothing. Suggest big ' +
           "splits first. repeat: 'cron zone'.",
         inputSchema: NativeToolInputs.task_create,
         execute: (input: TaskCreateInput, options) =>

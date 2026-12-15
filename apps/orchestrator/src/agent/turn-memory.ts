@@ -99,7 +99,9 @@ export async function buildMemoryBlock(
   const triggered: MemorySearchHit[] = [];
   let spare = Math.max(0, budgetChars - used);
   if (spare > 0 && triggerContent.trim() !== '') {
-    const hits = await memories.search(userId, botId, triggerContent, 12, groupId, { exclude: [...chosen] });
+    const hits = await memories.search(userId, botId, triggerContent, 12, groupId, {
+      exclude: [...chosen],
+    });
     await mergeAuthorNames(memories, userId, authorNames, hits);
     for (const hit of hits) {
       if (chosen.has(hit.id)) continue;

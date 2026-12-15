@@ -10,8 +10,14 @@ const calendar = z.iso.date();
 const workDate = z.string().refine((value) => calendar.safeParse(value).success, 'Use YYYY-MM-DD.');
 // Tool dispatch preserves the exact arguments that were reviewed. Accept
 // legacy lowercase callers but advertise the canonical spellings to the model.
-const taskStatus = z.string().refine(value => TaskStatusSchema.safeParse(value.trim().toUpperCase()).success).meta({enum: [...TaskStatusSchema.options]});
-const listStatus = z.string().refine(value => ['open', 'any'].includes(value.trim()) || taskStatus.safeParse(value).success).meta({enum: [...TaskStatusSchema.options, 'open','any']});
+const taskStatus = z
+  .string()
+  .refine((value) => TaskStatusSchema.safeParse(value.trim().toUpperCase()).success)
+  .meta({ enum: [...TaskStatusSchema.options] });
+const listStatus = z
+  .string()
+  .refine((value) => ['open', 'any'].includes(value.trim()) || taskStatus.safeParse(value).success)
+  .meta({ enum: [...TaskStatusSchema.options, 'open', 'any'] });
 const KIND = z.enum(['preference', 'convention', 'fact', 'decision', 'task_state', 'resource']);
 const SCOPE = z.enum(['workspace', 'group', 'mine']);
 const MAX_CONTENT_CHARS = 8000;

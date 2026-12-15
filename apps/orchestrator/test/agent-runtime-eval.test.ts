@@ -146,7 +146,10 @@ async function runEvalCase(input: {
     },
   }));
 
-  const base = toolFixture(wrappedEntries, [], { mode: input.mode ?? 'AUTO', botId: `bot-${input.id}` });
+  const base = toolFixture(wrappedEntries, [], {
+    mode: input.mode ?? 'AUTO',
+    botId: `bot-${input.id}`,
+  });
   const discovery =
     input.deferTools === false
       ? null
@@ -216,9 +219,7 @@ async function runEvalCase(input: {
       runId: `run-${input.id}`,
       triggerMessageId: `msg-${input.id}`,
       tools: f.resolved.toolSet,
-      observationTools: allEntries
-        .filter((e) => e.behavior.effect === 'read')
-        .map((e) => e.name),
+      observationTools: allEntries.filter((e) => e.behavior.effect === 'read').map((e) => e.name),
       policy: f.policy,
       instructions: {
         identity: { name: 'Avery', role: 'Operations Coordinator' },
@@ -264,7 +265,10 @@ function standardCatalog(): RegisteredTool[] {
         tool({
           description: 'List persistent Work tasks.',
           inputSchema: NativeToolInputs.task_list,
-          execute: (args) => ({ tasks: [{ id: 'task-42', title: 'Audit Q4', status: 'IN_PROGRESS' }], filter: args }),
+          execute: (args) => ({
+            tasks: [{ id: 'task-42', title: 'Audit Q4', status: 'IN_PROGRESS' }],
+            filter: args,
+          }),
         }),
     },
     {
@@ -303,7 +307,11 @@ function standardCatalog(): RegisteredTool[] {
       build: () =>
         tool({
           description: 'Send async message to a teammate.',
-          inputSchema: z.object({ to: z.string(), message: z.string(), expectReply: z.boolean().optional() }),
+          inputSchema: z.object({
+            to: z.string(),
+            message: z.string(),
+            expectReply: z.boolean().optional(),
+          }),
           execute: () => ({ queued: true }),
         }),
     },
@@ -403,7 +411,8 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
     const res = await runEvalCase({
       id: 'known-memory',
       prompt: 'Which currency should we format invoices in?',
-      memory: 'What you already know:\n\n<memory>\n- All client invoices are billed in EUR.\n</memory>',
+      memory:
+        'What you already know:\n\n<memory>\n- All client invoices are billed in EUR.\n</memory>',
       entries: standardCatalog(),
       steps: [{ kind: 'text', text: 'Format invoices in EUR.' }],
     });
@@ -494,7 +503,11 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
             {
               id: 'msg-1',
               name: 'send_message',
-              args: { to: 'bot-atlas', message: 'Please review the Q4 slides later today.', expectReply: false },
+              args: {
+                to: 'bot-atlas',
+                message: 'Please review the Q4 slides later today.',
+                expectReply: false,
+              },
             },
           ],
         },
@@ -513,7 +526,9 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
       steps: [
         {
           kind: 'calls',
-          calls: [{ id: 'nav-1', name: 'browser_navigate', args: { url: 'https://example.test/q4' } }],
+          calls: [
+            { id: 'nav-1', name: 'browser_navigate', args: { url: 'https://example.test/q4' } },
+          ],
         },
         {
           kind: 'calls',
@@ -540,7 +555,11 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
         serverId: 'srv-gh',
         toolName: 'create_issue',
         description: 'Open a GitHub issue',
-        inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
+        inputSchema: {
+          type: 'object',
+          properties: { title: { type: 'string' } },
+          required: ['title'],
+        },
         readOnly: false,
         behavior: mcpToolBehavior('srv-gh', false),
       },
@@ -576,7 +595,8 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
   it('9. Repairing a semantically wrong skill run proposes a reviewed revise_skill without forking save_skill', async () => {
     const res = await runEvalCase({
       id: 'repair-skill',
-      prompt: 'Skill export_csv run run-99 returned empty rows even though it succeeded; propose a fix.',
+      prompt:
+        'Skill export_csv run run-99 returned empty rows even though it succeeded; propose a fix.',
       mode: 'AUTO',
       entries: standardCatalog(),
       steps: [
@@ -593,7 +613,8 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
               args: {
                 name: 'export_csv',
                 runId: 'run-99',
-                failureSummary: 'Expected 12 rows; observed 0 rows because table selector missed tbody.',
+                failureSummary:
+                  'Expected 12 rows; observed 0 rows because table selector missed tbody.',
                 script: 'export default async function(ctx) { return { rows: 12 }; }',
               },
             },

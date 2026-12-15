@@ -197,7 +197,9 @@ describe('revise_skill (Wave B4)', () => {
       computerWasRequested: () => false,
       session: async () => {
         sessionCalls += 1;
-        return { writeTextFile: async (o: { path: string; content: string }) => void wrote.push(o) };
+        return {
+          writeTextFile: async (o: { path: string; content: string }) => void wrote.push(o),
+        };
       },
     } as never) as Tool & { execute: (input: unknown, options: unknown) => Promise<string> };
     expect(asleepTool.description).toContain('ctx.page');

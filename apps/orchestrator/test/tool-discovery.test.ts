@@ -270,7 +270,11 @@ describe('B2 deferred tool discovery', () => {
         {
           kind: 'calls',
           calls: [
-            { id: 'c1', name: DISCOVER_TOOLS_NAME, args: { names: ['alpha_deploy', 'beta_billing'] } },
+            {
+              id: 'c1',
+              name: DISCOVER_TOOLS_NAME,
+              args: { names: ['alpha_deploy', 'beta_billing'] },
+            },
             { id: 'c2', name: 'alpha_deploy', args: { input: 'too-early' } },
             { id: 'c3', name: 'beta_billing', args: { input: 'cross-bot' } },
           ],
@@ -305,7 +309,11 @@ describe('B2 deferred tool discovery', () => {
 
     // Step 1 offered only eager tools + discover_tools; Step 2 expanded to include alpha_deploy
     expect(botA.adapter.offeredTools[0]).toEqual(['task_list', DISCOVER_TOOLS_NAME]);
-    expect(botA.adapter.offeredTools[1]).toEqual(['task_list', 'alpha_deploy', DISCOVER_TOOLS_NAME]);
+    expect(botA.adapter.offeredTools[1]).toEqual([
+      'task_list',
+      'alpha_deploy',
+      DISCOVER_TOOLS_NAME,
+    ]);
     expect(botB.adapter.offeredTools[0]).toEqual(['task_list', DISCOVER_TOOLS_NAME]);
     expect(botB.adapter.offeredTools[1]).toEqual(['task_list', DISCOVER_TOOLS_NAME]);
 

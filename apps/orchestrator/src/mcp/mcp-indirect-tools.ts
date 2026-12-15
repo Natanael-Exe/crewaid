@@ -500,15 +500,24 @@ async function run(
  */
 function unknownTool(name: string, catalogue: readonly CatalogueEntry[]): string {
   const lower = name.toLowerCase();
-  const [reqServer = '', reqAction = ''] = lower.includes('__') ? lower.split('__', 2) : ['', lower];
+  const [reqServer = '', reqAction = ''] = lower.includes('__')
+    ? lower.split('__', 2)
+    : ['', lower];
   const scored: Array<{ readonly name: string; readonly score: number }> = [];
   for (const entry of catalogue) {
     const cand = entry.name.toLowerCase();
-    const [candServer = '', candAction = ''] = cand.includes('__') ? cand.split('__', 2) : ['', cand];
+    const [candServer = '', candAction = ''] = cand.includes('__')
+      ? cand.split('__', 2)
+      : ['', cand];
     let score = 0;
     if (cand === lower) score = 100;
     else if (reqAction !== '' && candAction === reqAction) score = 80;
-    else if (reqServer !== '' && candServer === reqServer && reqAction !== '' && candAction.includes(reqAction))
+    else if (
+      reqServer !== '' &&
+      candServer === reqServer &&
+      reqAction !== '' &&
+      candAction.includes(reqAction)
+    )
       score = 65;
     else if (cand.includes(lower) || lower.includes(cand)) score = 50;
     else if (reqServer !== '' && candServer === reqServer) score = 35;

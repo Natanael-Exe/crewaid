@@ -355,7 +355,12 @@ describe('D-113 calling through a door', () => {
       entry({ name: 'github__issue_events', toolName: 'issue_events' }),
       entry({ name: 'github__issue_assign', toolName: 'issue_assign' }),
       entry({ name: 'github__list_issues', toolName: 'list_issues' }),
-      entry({ name: 'linear__list_issues', serverName: 'Linear', serverId: 'srv-linear', toolName: 'list_issues' }),
+      entry({
+        name: 'linear__list_issues',
+        serverName: 'Linear',
+        serverId: 'srv-linear',
+        toolName: 'list_issues',
+      }),
     ];
     const { find } = doors(many);
     const unwrapped = find('use_plugin_tool').unwrap?.({ tool: 'list_issues' });

@@ -47,7 +47,9 @@ const MAX_SUMMARY_CHARS = 180;
 function firstLineSummary(description: string | undefined): string {
   const line = (description ?? '').split('\n', 1)[0]?.trim() ?? '';
   if (line === '') return 'Available on the next step.';
-  return line.length <= MAX_SUMMARY_CHARS ? line : `${line.slice(0, MAX_SUMMARY_CHARS - 1).trimEnd()}…`;
+  return line.length <= MAX_SUMMARY_CHARS
+    ? line
+    : `${line.slice(0, MAX_SUMMARY_CHARS - 1).trimEnd()}…`;
 }
 
 function suggestDeferred(unknown: string, deferredSorted: readonly string[]): readonly string[] {
@@ -93,7 +95,9 @@ export function createToolDiscovery(input: {
   const entries = Object.entries(input.authorizedTools);
   if (entries.length === 0) return null;
   if (Object.hasOwn(input.authorizedTools, DISCOVER_TOOLS_NAME)) {
-    throw new Error(`Reserved tool name collision: "${DISCOVER_TOOLS_NAME}" is already authorized.`);
+    throw new Error(
+      `Reserved tool name collision: "${DISCOVER_TOOLS_NAME}" is already authorized.`,
+    );
   }
 
   const descriptions = new Map<string, string | undefined>();
