@@ -33,7 +33,10 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
-const RUN_ID = randomUUID().slice(0, 8);
+// The letter prefix keeps the id one full-text token. A bare hex slice such as
+// `262e769c` parses as the float `262e769` plus the word `c`, so ts_headline
+// marks it `<<262e769>><<c>>` and excerpt assertions fail on those runs.
+const RUN_ID = `run${randomUUID().slice(0, 8)}`;
 
 describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
   'D-251 memory v2 (real db)',
