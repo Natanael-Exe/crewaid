@@ -198,12 +198,16 @@ export function providerContext(
           : [],
       );
       if (missing.length > 0) {
-        const loaded = await loadAttachments(request, missing, vision);
-        for (const id of missing) attachments.set(id, loaded.get(id) ?? []);
-        // The same ids, in the same pass: both questions are about the user
-        // rows this call has not seen before, and both answers last the run.
-        const named = await loadSenders?.(request, missing);
-        for (const id of missing) senders.set(id, named?.get(id));
+        // Load missing attachments and teammate sender names concurrently so
+        // pre-flight DB lookups overlap instead of serializing (Wave B5).
+        const [loaded, named] = await Promise.all([
+          loadAttachments(request, missing, vision),
+          loadSenders === undefined ? Promise.resolve(undefined) : loadSenders(request, missing),
+        ]);
+        for (const id of missing) {
+          attachments.set(id, loaded.get(id) ?? []);
+          senders.set(id, named?.get(id));
+        }
       }
       const head = readCompactedHead?.() ?? [];
       const projected = await projectToolHistory(config.messages, request.tools);

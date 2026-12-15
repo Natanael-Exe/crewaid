@@ -36,4 +36,23 @@ describe('Work status and calendar contracts', () => {
     expect(NativeToolInputs.task_create.safeParse({title:'Ship',dueOn:'2025-02-29'}).success).toBe(false);
     expect(NativeToolInputs.task_list.safeParse({occursFrom:'2028-02-29'}).success).toBe(true);
   });
+  it('accepts revise_skill with runId and failureCategory and rejects unknown categories', () => {
+    expect(
+      NativeToolInputs.revise_skill.safeParse({
+        name: 'export_csv',
+        runId: 'run-123',
+        failureCategory: 'wrong_result',
+        failureSummary: 'Expected 12 rows; observed 0.',
+        updatedScript: 'export default async function() {}',
+      }).success,
+    ).toBe(true);
+    expect(
+      NativeToolInputs.revise_skill.safeParse({
+        name: 'export_csv',
+        failureCategory: 'invented_category',
+        failureSummary: 'Expected 12 rows; observed 0.',
+        updatedScript: 'export default async function() {}',
+      }).success,
+    ).toBe(false);
+  });
 });

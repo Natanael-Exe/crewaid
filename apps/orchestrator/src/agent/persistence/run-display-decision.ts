@@ -138,12 +138,110 @@ export async function decideStaleRuns(
         OR r."displayStatus" IS DISTINCT FROM r.status)
     ORDER BY r.sequence DESC
     LIMIT ${limit}`;
-  let decided = 0;
-  for (const run of stale) {
-    const display = await prisma.$transaction((tx) =>
-      recordRunDisplay(tx, { ...scope, runId: run.id }, run.status),
+  if (stale.length === 0) return 0;
+
+  const staleIds = stale.map((run) => run.id);
+  const [allRows, allInterrupts] = await Promise.all([
+    prisma.message.findMany({
+      where: {
+        runId: { in: staleIds },
+        conversationId: scope.threadId,
+        author: { in: ['BOT', 'TOOL'] },
+        conversation: { bot: { id: scope.botId, userId: scope.userId } },
+      },
+      orderBy: { sequence: 'asc' },
+      select: {
+        id: true,
+        author: true,
+        fromBotId: true,
+        runId: true,
+        parts: true,
+        content: true,
+        createdAt: true,
+        _count: { select: { attachments: true } },
+      },
+    }),
+    prisma.runInterrupt.findMany({
+      where: { runId: { in: staleIds }, userId: scope.userId },
+      select: { runId: true, payload: true, status: true, response: true },
+    }),
+  ]);
+
+  const rowsByRun = new Map<string, StoredRow[]>();
+  for (const row of allRows) {
+    if (row.runId === null) continue;
+    let bucket = rowsByRun.get(row.runId);
+    if (bucket === undefined) {
+      bucket = [];
+      rowsByRun.set(row.runId, bucket);
+    }
+    bucket.push(row);
+  }
+  const interruptsByRun = new Map<
+    string,
+    Array<{ payload: unknown; status: string; response: unknown }>
+  >();
+  for (const interrupt of allInterrupts) {
+    let bucket = interruptsByRun.get(interrupt.runId);
+    if (bucket === undefined) {
+      bucket = [];
+      interruptsByRun.set(interrupt.runId, bucket);
+    }
+    bucket.push(interrupt);
+  }
+
+  const decisions = stale.map((run) => {
+    const asked = new Set<string>();
+    const denied = new Set<string>();
+    for (const interrupt of interruptsByRun.get(run.id) ?? []) {
+      const proposal = ApprovalProposalSchema.safeParse(interrupt.payload);
+      if (!proposal.success) continue;
+      asked.add(proposal.data.toolCallId);
+      if (
+        interrupt.status === 'resolved' &&
+        typeof interrupt.response === 'object' &&
+        interrupt.response !== null &&
+        !Array.isArray(interrupt.response) &&
+        (interrupt.response as Record<string, unknown>)['approved'] === false
+      ) {
+        denied.add(proposal.data.toolCallId);
+      }
+    }
+    const display = decideRunDisplay(
+      stepsOf(rowsByRun.get(run.id) ?? [], asked, denied, scope.botId),
+      ruleStatus(run.status),
     );
-    if (display !== null) decided += 1;
+    return { run, display };
+  });
+
+  const BATCH_SIZE = 20;
+  let decided = 0;
+  for (let start = 0; start < decisions.length; start += BATCH_SIZE) {
+    const chunk = decisions.slice(start, start + BATCH_SIZE);
+    decided += await prisma.$transaction(async (tx) => {
+      let updatedCount = 0;
+      for (const { run, display } of chunk) {
+        const res = await tx.agentTurn.updateMany({
+          where: {
+            id: run.id,
+            botId: scope.botId,
+            conversationId: scope.threadId,
+            status: run.status,
+            bot: { userId: scope.userId },
+          },
+          data: {
+            replyMessageId: display.replyMessageId,
+            askMessageIds: [...display.askMessageIds],
+            outputMessageIds: [...display.outputMessageIds],
+            failedSteps: display.failedSteps,
+            displayRule: RUN_DISPLAY_RULE,
+            displayStatus: run.status,
+          },
+        });
+        if (res.count > 0) updatedCount += 1;
+      }
+      return updatedCount;
+    });
   }
   return decided;
 }

@@ -315,22 +315,26 @@ export class ProactiveService {
       if (initiative.status !== 'DISMISSED_ANGLE') {
         throw new ConflictException('Only muted angles can be allowed again');
       }
-      const transitioned = await this.prisma.initiative.updateMany({
-        where: { id: initiative.id, userId, status: 'DISMISSED_ANGLE' },
-        data: { status: 'SKIPPED', resolvedAt: now },
+      const transitioned = await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.initiative.updateMany({
+          where: { id: initiative.id, userId, status: 'DISMISSED_ANGLE' },
+          data: { status: 'SKIPPED', unmutedAt: now },
+        });
+        if (updated.count === 0) return 0;
+        await tx.memory.updateMany({
+          where: {
+            userId,
+            kind: 'PREFERENCE',
+            status: 'ACTIVE',
+            detail: dismissMemoryDetail(initiative.topicKey),
+          },
+          data: { status: 'FORGOTTEN', supersededAt: now },
+        });
+        return updated.count;
       });
-      if (transitioned.count === 0) {
+      if (transitioned === 0) {
         return { ok: true, status: 'SKIPPED', idempotent: true };
       }
-      await this.prisma.memory.updateMany({
-        where: {
-          userId,
-          kind: 'PREFERENCE',
-          status: 'ACTIVE',
-          detail: dismissMemoryDetail(initiative.topicKey),
-        },
-        data: { status: 'FORGOTTEN', supersededAt: now },
-      });
       this.events.emitProactiveUpdated(userId, {
         initiativeId: initiative.id,
         reason: 'resolved',

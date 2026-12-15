@@ -160,6 +160,18 @@ export class BoardStoreService {
       try {
         await this.ensureInitialized(context, scope);
         const entries = await this.listActive(this.prisma, context.userId, scopeKey);
+        // Fast path: when managed entries already live in Postgres and the bot's
+        // sandbox seat is asleep, serve Postgres directly without cold-booting a
+        // 2 GiB container. Any outside disk edits reconcile on the next write,
+        // restore, or read once the seat is awake.
+        if (
+          options?.restore !== true &&
+          entries.length > 0 &&
+          context.computerWasRequested !== undefined &&
+          !context.computerWasRequested()
+        ) {
+          return { kind: 'read', text: renderManagedBoard(entries) };
+        }
         const disk = await this.readDisk(context, scope.path);
         if (entries.length === 0) {
           if (!disk.ok) return { kind: 'failed', detail: `could not read ${scope.path}` };

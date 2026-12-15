@@ -143,6 +143,7 @@ export class CrewDigestService {
             feedbackNote: true,
             createdAt: true,
             resolvedAt: true,
+            unmutedAt: true,
           },
         }),
         this.prisma.initiative.findMany({
@@ -258,15 +259,26 @@ export class CrewDigestService {
       ),
     ];
     const blockedSet = new Set(blockedTopicKeys);
+    const latestUnmutedByTopic = new Map<string, number>();
+    for (const item of initiatives) {
+      if (item.unmutedAt === null) continue;
+      const ts = item.unmutedAt.getTime();
+      const prev = latestUnmutedByTopic.get(item.topicKey);
+      if (prev === undefined || ts > prev) latestUnmutedByTopic.set(item.topicKey, ts);
+    }
     const cooldownTopicKeys = [
       ...new Set(
         initiatives
-          .filter(
-            (i) =>
-              (i.status === 'SKIPPED' || i.status === 'IGNORED') &&
-              (i.resolvedAt ?? i.createdAt) >= cooldownCutoff &&
-              !blockedSet.has(i.topicKey),
-          )
+          .filter((i) => {
+            if (i.status !== 'SKIPPED' && i.status !== 'IGNORED') return false;
+            if (i.unmutedAt !== null) return false;
+            if (blockedSet.has(i.topicKey)) return false;
+            const effectiveAt = i.resolvedAt ?? i.createdAt;
+            if (effectiveAt < cooldownCutoff) return false;
+            const unmutedAt = latestUnmutedByTopic.get(i.topicKey);
+            if (unmutedAt !== undefined && effectiveAt.getTime() <= unmutedAt) return false;
+            return true;
+          })
           .map((i) => i.topicKey),
       ),
     ];

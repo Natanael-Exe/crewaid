@@ -282,12 +282,31 @@ export const NativeToolInputs = {
         .string()
         .regex(/^[a-z][a-z0-9_]*$/, 'snake_case: lower-case words joined by underscores')
         .describe('The skill to repair, as list_skills names it'),
+      runId: z
+        .string()
+        .min(1)
+        .max(128)
+        .optional()
+        .describe(
+          'Settled SkillRun ID of the approved version being repaired. Required when repairing a SUCCEEDED run that returned a wrong result; optional when repairing the latest FAILED run.',
+        ),
+      failureCategory: z
+        .enum([
+          'selector_drift',
+          'wrong_result',
+          'timeout',
+          'auth_or_session',
+          'runtime_error',
+          'other',
+        ])
+        .optional()
+        .describe('Short category for why the run failed or produced an incorrect result.'),
       failureSummary: z
         .string()
         .min(1)
         .max(2000)
         .describe(
-          'What broke in the failed run and what the repair changes, in one or two sentences.',
+          'Concrete expected-vs-observed explanation of what broke and what the repair changes, in one or two sentences.',
         ),
       updatedScript: z.string().describe('The whole repaired TypeScript module source.'),
     })

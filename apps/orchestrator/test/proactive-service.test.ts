@@ -152,6 +152,7 @@ function makeHarness(overrides?: {
     memory: {
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
+    $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
   };
 
   const models = {
@@ -326,6 +327,12 @@ describe('ProactiveService', () => {
 
     const undismissed = await h.service.respond('user-1', 'init-1', { action: 'undismiss' });
     expect(undismissed).toEqual({ ok: true, status: 'SKIPPED', idempotent: false });
+    expect(h.prisma.initiative.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'init-1', userId: 'user-1', status: 'DISMISSED_ANGLE' }),
+        data: expect.objectContaining({ status: 'SKIPPED', unmutedAt: expect.any(Date) }),
+      }),
+    );
     expect(h.prisma.memory.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({

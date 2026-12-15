@@ -268,4 +268,78 @@ describe('codeTaskTool', () => {
       }),
     );
   });
+
+  it('injects bounded standing CONVENTION/FACT memories for the invoking bot only', async () => {
+    let seenConventions: readonly string[] | undefined;
+    const entry = codeTaskTool({
+      runner: {
+        id: 'builtin',
+        kind: 'builtin',
+        run: async (task) => {
+          seenConventions = task.codingConventions;
+          return {
+            status: 'completed',
+            runnerKind: 'builtin',
+            runnerId: 'builtin',
+            sessionId: 's1',
+            summary: 'Done.',
+            filesChanged: [],
+            tests: { status: 'not_run' },
+            commandsRun: [],
+            blockedActions: [],
+            steps: 1,
+            durationMs: 100,
+          };
+        },
+      },
+      memories: {
+        listFor: async () => [
+          {
+            id: 'm1',
+            userId: 'user-1',
+            botId: null,
+            groupId: null,
+            kind: 'CONVENTION',
+            status: 'ACTIVE',
+            text: 'Use strict TypeScript with pnpm test.',
+          },
+          {
+            id: 'm2',
+            userId: 'user-1',
+            botId: BOT,
+            groupId: null,
+            kind: 'FACT',
+            status: 'ACTIVE',
+            text: 'API runs on port 3100.',
+          },
+          {
+            id: 'm3',
+            userId: 'user-1',
+            botId: 'other-bot',
+            groupId: null,
+            kind: 'CONVENTION',
+            status: 'ACTIVE',
+            text: 'FOREIGN BOT SECRET CONVENTION',
+          },
+          {
+            id: 'm4',
+            userId: 'user-1',
+            botId: null,
+            groupId: null,
+            kind: 'PREFERENCE',
+            status: 'CANDIDATE',
+            text: 'Unconfirmed preference',
+          },
+        ] as never,
+      },
+    });
+    const built = entry.build(makeContext()) as ToolDefinition & {
+      execute: (input: unknown, options: unknown) => Promise<string>;
+    };
+    await built.execute({ goal: 'Add health check' }, { toolCallId: 'tc-mem' });
+    expect(seenConventions).toEqual([
+      'Use strict TypeScript with pnpm test.',
+      'API runs on port 3100.',
+    ]);
+  });
 });

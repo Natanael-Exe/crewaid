@@ -436,7 +436,18 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'sourceRecordingId',
     'createdAt',
   ],
-  SkillRun: ['id', 'skillId', 'params', 'status', 'logs', 'error', 'startedAt', 'endedAt'],
+  SkillRun: [
+    'id',
+    'skillId',
+    'params',
+    'status',
+    'logs',
+    'error',
+    'failureSummary',
+    'failureCategory',
+    'startedAt',
+    'endedAt',
+  ],
   // D-252: a plain-language revision is a queued job; the row is what the
   // route answers and the client polls, and the job settles it.
   SkillRevision: [
@@ -1031,6 +1042,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'deliverableIds',
     'feedbackNote',
     'resolvedAt',
+    'unmutedAt',
     'createdAt',
     'updatedAt',
   ],

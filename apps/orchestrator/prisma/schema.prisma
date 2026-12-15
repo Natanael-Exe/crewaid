@@ -1103,15 +1103,17 @@ enum SkillStatus {
 }
 
 model SkillRun {
-  id        String    @id @default(cuid())
-  skillId   String
-  skill     Skill     @relation(fields: [skillId], references: [id], onDelete: Cascade)
-  params    Json
-  status    RunStatus @default(PENDING)
-  logs      String?   @db.Text
-  error     String?   @db.Text
-  startedAt DateTime?
-  endedAt   DateTime?
+  id              String    @id @default(cuid())
+  skillId         String
+  skill           Skill     @relation(fields: [skillId], references: [id], onDelete: Cascade)
+  params          Json
+  status          RunStatus @default(PENDING)
+  logs            String?   @db.Text
+  error           String?   @db.Text
+  failureSummary  String?   @db.Text
+  failureCategory String?
+  startedAt       DateTime?
+  endedAt         DateTime?
 }
 
 enum RunStatus {
@@ -2498,6 +2500,7 @@ model Initiative {
   deliverableIds String[]         @default([])
   feedbackNote   String?          @db.Text
   resolvedAt     DateTime?
+  unmutedAt      DateTime?
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
