@@ -174,6 +174,110 @@ describe('M5-BE-04 the page is opened once for the turn', () => {
   });
 });
 
+describe('the turn page forwards every browser action unchanged', () => {
+  /**
+   * A driver that records each call with the arguments it received. Every
+   * `browser_*` tool reaches the driver through this handle, so a member it
+   * leaves out is a tool that answers "unsupported by browser driver", and an
+   * argument it drops is an option the model asked for and silently did not
+   * get (a screenshot sent as PNG while labelled JPEG, a paged read that
+   * always returns page one).
+   */
+  function recordingDriver() {
+    const calls: Array<[string, unknown[]]> = [];
+    const record =
+      (name: string, result: unknown) =>
+      async (...args: unknown[]) => {
+        calls.push([name, args]);
+        return result;
+      };
+    const page: BrowserPage = {
+      navigate: record('navigate', { url: 'https://example.com/' }) as BrowserPage['navigate'],
+      read: record('read', 'snapshot') as BrowserPage['read'],
+      click: record('click', undefined) as BrowserPage['click'],
+      type: record('type', undefined) as BrowserPage['type'],
+      scroll: record('scroll', undefined) as NonNullable<BrowserPage['scroll']>,
+      pressKey: record('pressKey', undefined) as NonNullable<BrowserPage['pressKey']>,
+      wait: record('wait', 'waited') as NonNullable<BrowserPage['wait']>,
+      select: record('select', ['b']) as NonNullable<BrowserPage['select']>,
+      tabs: record('tabs', []) as NonNullable<BrowserPage['tabs']>,
+      screenshot: record('screenshot', Buffer.from('jpeg')) as BrowserPage['screenshot'],
+      stopLoading: async () => undefined,
+    };
+    return { page, calls };
+  }
+
+  it('offers scroll, key presses, waits, selects and tabs, with their arguments', async () => {
+    const driver = recordingDriver();
+    const handle = createTurnBrowser({
+      computer: fakeComputer(),
+      connect: async () => ({ page: driver.page, close: async () => undefined }),
+    });
+    const page = await handle.page();
+    const signal = new AbortController().signal;
+
+    await page.read(signal, { interactiveOnly: true, startLine: 501, selector: 'main' });
+    await page.screenshot(signal, { format: 'jpeg', quality: 80 });
+    await page.scroll?.({ direction: 'down', amount: 3, reference: 'r1abcd_e2' }, signal);
+    await page.pressKey?.('Enter', 'r1abcd_e3', signal);
+    await page.wait?.({ text: 'Saved' }, signal);
+    await page.select?.('r1abcd_e4', 'b', signal);
+    await page.tabs?.({ action: 'switch', index: 1 }, signal);
+
+    expect(driver.calls).toEqual([
+      ['read', [signal, { interactiveOnly: true, startLine: 501, selector: 'main' }]],
+      ['screenshot', [signal, { format: 'jpeg', quality: 80 }]],
+      ['scroll', [{ direction: 'down', amount: 3, reference: 'r1abcd_e2' }, signal]],
+      ['pressKey', ['Enter', 'r1abcd_e3', signal]],
+      ['wait', [{ text: 'Saved' }, signal]],
+      ['select', ['r1abcd_e4', 'b', signal]],
+      ['tabs', [{ action: 'switch', index: 1 }, signal]],
+    ]);
+    await handle.dispose();
+  });
+
+  it('drops a stale login connection when one of the added actions finds it', async () => {
+    const first = fakeConnection();
+    const second = fakeConnection();
+    let opens = 0;
+    const handle = createTurnBrowser({
+      computer: fakeComputer(),
+      connect: async () => {
+        opens += 1;
+        const next = opens === 1 ? first : second;
+        const page = fakePage(`session-${opens}`, next.state);
+        page.scroll = async () => {
+          throw new BrowserInvalidatedError('login changed');
+        };
+        return { page, close: () => next.connection.close() };
+      },
+    });
+    const old = await handle.page();
+    await expect(old.scroll?.({ direction: 'down' })).rejects.toThrow('login changed');
+    expect(first.state.closed).toBe(true);
+    await handle.page();
+    expect(opens).toBe(2);
+    await handle.dispose();
+  });
+
+  it('leaves out an action the driver does not have, so the tool can say so', async () => {
+    const handle = createTurnBrowser({
+      computer: fakeComputer(),
+      connect: async () => {
+        const connection = fakeConnection();
+        return {
+          page: fakePage('session-1', connection.state),
+          close: () => connection.connection.close(),
+        };
+      },
+    });
+    const page = await handle.page();
+    expect(page.scroll).toBeUndefined();
+    expect(page.tabs).toBeUndefined();
+    await handle.dispose();
+  });
+});
+
 describe('M5-BE-27 a switch during an open', () => {
   it('refuses a page whose opening outlived it, rather than memoizing the old profile', async () => {
     const interrupted = deferred<Opened>();

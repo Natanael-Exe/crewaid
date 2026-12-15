@@ -109,13 +109,34 @@ export function createTurnBrowser(deps: {
             throw error;
           }
         };
+        // Every action and every argument goes through, unchanged. Each
+        // `browser_*` tool reaches the driver only through this object, so a
+        // member left out here is a tool that tells the model "unsupported",
+        // and a dropped argument is an option the model asked for and did not
+        // get: a paged read that always returns page one, or a screenshot
+        // labelled JPEG that is really a PNG five to fifteen times larger.
+        const driver = opened.page;
+        const lift = <A extends unknown[], R>(
+          method: ((...args: A) => Promise<R>) | undefined,
+        ): ((...args: A) => Promise<R>) | undefined =>
+          method === undefined ? undefined : (...args: A) => run(() => method(...args));
+        const scroll = lift(driver.scroll?.bind(driver));
+        const pressKey = lift(driver.pressKey?.bind(driver));
+        const wait = lift(driver.wait?.bind(driver));
+        const select = lift(driver.select?.bind(driver));
+        const tabs = lift(driver.tabs?.bind(driver));
         page = {
-          navigate: (url, signal) => run(() => opened.page.navigate(url, signal)),
-          read: (signal) => run(() => opened.page.read(signal)),
-          click: (reference, signal) => run(() => opened.page.click(reference, signal)),
-          type: (reference, text, signal) => run(() => opened.page.type(reference, text, signal)),
-          screenshot: (signal) => run(() => opened.page.screenshot(signal)),
-          stopLoading: () => opened.page.stopLoading(),
+          navigate: (url, signal) => run(() => driver.navigate(url, signal)),
+          read: (signal, options) => run(() => driver.read(signal, options)),
+          click: (reference, signal) => run(() => driver.click(reference, signal)),
+          type: (reference, text, signal) => run(() => driver.type(reference, text, signal)),
+          screenshot: (signal, options) => run(() => driver.screenshot(signal, options)),
+          ...(scroll === undefined ? {} : { scroll }),
+          ...(pressKey === undefined ? {} : { pressKey }),
+          ...(wait === undefined ? {} : { wait }),
+          ...(select === undefined ? {} : { select }),
+          ...(tabs === undefined ? {} : { tabs }),
+          stopLoading: () => driver.stopLoading(),
         };
         return page;
       })();
