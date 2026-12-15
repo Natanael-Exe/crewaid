@@ -1,3 +1,4 @@
+import { toolResultFailed } from '@crewaid/shared';
 import { createHash } from 'node:crypto';
 import type { ModelMessage } from '@tanstack/ai';
 
@@ -70,13 +71,13 @@ function stableStringify(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-function canonicalArgs(raw: string | undefined): string {
-  if (raw === undefined) return '';
+function parseArguments(raw: string): { input: unknown; argsKey: string } {
   try {
-    return fingerprint(stableStringify(JSON.parse(raw)));
+    const input: unknown = JSON.parse(raw);
+    return { input, argsKey: fingerprint(stableStringify(input)) };
   } catch {
-    /* A call whose arguments never parsed is fingerprinted as sent. */
-    return fingerprint(raw);
+    // Unparseable or pathologically nested arguments are still comparable.
+    return { input: raw, argsKey: fingerprint(raw) };
   }
 }
 
@@ -92,6 +93,9 @@ function resultFingerprint(name: string, content: string): string {
   // Captures have a new evidence filename every time. Compare their pixels'
   // encoded bytes, not that filename, while retaining the full result for
   // other tools.
+  if (name === 'browser_read') {
+    return fingerprint(content.replace(/\[ref=r[0-9a-z]+_((?:f\d+)*e\d+)\]/g, '[ref=$1]'));
+  }
   if (name === 'capture_screen' || name === 'screenshot') {
     try {
       const value: unknown = JSON.parse(content);
@@ -109,44 +113,22 @@ function resultFingerprint(name: string, content: string): string {
   return fingerprint(content);
 }
 
-const FAILURE_PATTERN =
-  /^(?:TOOL_FAILED|TOOL_OUTPUT_UNAVAILABLE|POLICY_DENIED|APPROVAL_STALE|APPROVAL_REQUIRED|GRANT_REVOKED|SEAT_UNAVAILABLE|INVALID_ARGUMENTS|STALE_REFERENCE|ACTION_UNCERTAIN|TOOL_CANCELLED|OUTCOME_UNKNOWN|REFUSED)\b/i;
-
-function isZodIssueArray(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length === 0) return false;
-  return value.every((item: unknown) => {
-    if (item === null || typeof item !== 'object' || Array.isArray(item)) return false;
-    const obj = item as Record<string, unknown>;
-    return (
-      typeof obj['code'] === 'string' &&
-      Array.isArray(obj['path']) &&
-      typeof obj['message'] === 'string'
-    );
-  });
-}
-
-function looksLikeFailure(name: string, content: string): boolean {
-  let text = content;
+function looksLikeFailure(name: string, content: string, input: unknown): boolean {
+  if (toolResultFailed(name, content, input)) return true;
+  // Generic error envelopes count for loop detection only. Renderers may
+  // receive successful resources that happen to have an error property.
+  if (!content.trimStart().startsWith('{')) return false;
   try {
     const value: unknown = JSON.parse(content);
-    if (typeof value === 'string') text = value;
-    else if (isZodIssueArray(value)) return true;
-    else if (value !== null && typeof value === 'object')
-      return (
-        ('error' in value && typeof value.error === 'string') ||
-        ('isError' in value && value.isError === true)
-      );
+    return (
+      value !== null &&
+      typeof value === 'object' &&
+      (('error' in value && typeof value.error === 'string') ||
+        ('isError' in value && value.isError === true))
+    );
   } catch {
-    /* Plain tool text needs no JSON envelope. */
+    return false;
   }
-  // A successful test report may say "0 failed". Only the tool's explicit
-  // failure/refusal prefix or a server refusal code counts as a failure.
-  return (
-    FAILURE_PATTERN.test(text) ||
-    text.startsWith(`${name} failed`) ||
-    text.startsWith(`${name} refused`) ||
-    text.startsWith(`${name} could not be called:`)
-  );
 }
 
 export function scanForStall(
@@ -159,7 +141,10 @@ export function scanForStall(
     const message = messages[index];
     if (message !== undefined && message.role === 'user') lastUser = index;
   }
-  const calls = new Map<string, { readonly name: string; readonly argsKey: string }>();
+  const calls = new Map<
+    string,
+    { readonly name: string; readonly input: unknown; readonly argsKey: string }
+  >();
   const exchanges: Exchange[] = [];
   for (let index = lastUser + 1; index < messages.length; index++) {
     const message = messages[index];
@@ -167,7 +152,7 @@ export function scanForStall(
     for (const call of message.toolCalls ?? [])
       calls.set(call.id, {
         name: call.function.name,
-        argsKey: canonicalArgs(call.function.arguments),
+        ...parseArguments(call.function.arguments),
       });
     if (message.role !== 'tool' || typeof message.content !== 'string') continue;
     const call = message.toolCallId === undefined ? undefined : calls.get(message.toolCallId);
@@ -176,7 +161,7 @@ export function scanForStall(
       name: call.name,
       argsKey: call.argsKey,
       resultKey: resultFingerprint(call.name, message.content),
-      failed: looksLikeFailure(call.name, message.content),
+      failed: looksLikeFailure(call.name, message.content, call.input),
     });
   }
   const identical = new Map<string, { readonly signature: string; readonly repeats: number }>();

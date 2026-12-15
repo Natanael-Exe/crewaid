@@ -287,3 +287,47 @@ describe('stall copy', () => {
     );
   });
 });
+
+it('catches all 5 real production failure loops: browser_click, browser_read random refs, shell exit 1, fs_edit, and use_plugin_tool', () => {
+  const failureCases: Array<[string, object, string]> = [
+    ['browser_click', { ref: 'r1_e2' }, 'click failed: STALE_REFERENCE: element detached'],
+    ['shell', { command: 'npm test' }, 'exit 1\nstderr: Error: ENOENT'],
+    ['fs_edit', { path: '/app.ts' }, 'fs_edit "/app.ts" failed: old_string not found'],
+    [
+      'use_plugin_tool',
+      { tool: 'gmail__send', arguments: {} },
+      'gmail__send could not be called: offline',
+    ],
+  ];
+  for (const [name, args, output] of failureCases) {
+    const msgs: ModelMessage[] = [user('do task')];
+    for (let i = 1; i <= STALL_TOOL_FAILURE_BLOCK; i++) {
+      msgs.push(...exchange(i, name, { ...args, attempt: i }, output));
+    }
+    expect(scanForStall(msgs), name).toEqual({
+      worst: 'block',
+      tool: name,
+      repeats: STALL_TOOL_FAILURE_BLOCK,
+      why: 'same-tool-failures',
+    });
+  }
+
+  // Repeated identical browser_read pages with fresh random ref namespaces must block at STALL_REPEAT_BLOCK.
+  const readMsgs: ModelMessage[] = [user('check page')];
+  for (let i = 1; i <= STALL_REPEAT_BLOCK; i++) {
+    readMsgs.push(
+      ...exchange(
+        i,
+        'browser_read',
+        {},
+        `URL: https://jobs.ashbyhq.com/acme\n[ref=r${i}ab12_e1] Apply\n[ref=r${i}ab12_f1e2] Submit`,
+      ),
+    );
+  }
+  expect(scanForStall(readMsgs, undefined, new Set(['capture_screen', 'browser_read']))).toEqual({
+    worst: 'block',
+    tool: 'browser_read',
+    repeats: STALL_REPEAT_BLOCK,
+    why: 'same-result',
+  });
+});

@@ -256,6 +256,12 @@ export function toolResultFailed(name: string, output: unknown, input?: unknown)
   if (isZodIssueArray(value)) return true;
   if (typeof value !== 'string') return false;
   if (
+    /^(?:TOOL_FAILED|TOOL_OUTPUT_UNAVAILABLE|APPROVAL_STALE|APPROVAL_REQUIRED|GRANT_REVOKED|SEAT_UNAVAILABLE|STALE_REFERENCE|ACTION_UNCERTAIN|TOOL_CANCELLED|OUTCOME_UNKNOWN|REFUSED)\b/i.test(
+      value,
+    ) ||
+    value.startsWith(`${resolved} could not be called:`) ||
+    (value.startsWith(`${resolved} "`) &&
+      /^"[^\n]*" failed:/.test(value.slice(resolved.length + 1))) ||
     value.startsWith('INVALID_ARGUMENTS: ') ||
     value.startsWith('POLICY_DENIED: ') ||
     value.startsWith('POLICY_UNAVAILABLE: ') ||
