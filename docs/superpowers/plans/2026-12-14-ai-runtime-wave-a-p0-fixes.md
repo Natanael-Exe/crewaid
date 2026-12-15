@@ -1,5 +1,7 @@
 # Wave A — Reliable execution, usage and context
 
+The [local verification report](../../reviews/evidence/ai-runtime-wave-a.md) records the implementation, measurements, and remaining staging checks. The original plan follows.
+
 This plan targets `feat/ai-runtime-wave-a`, stacked on `plan/independent-workers-single-phase` at `2986224`. Implement directly, one tested change at a time. Finish with an independent pass over the entire diff from the worker baseline. The checkboxes describe future work. The code blocks are proposed regression fixtures, not results from a test run.
 
 The [worker rollout plan](2026-12-12-independent-workers-single-phase.md) documents the infrastructure phases. This plan targets the implemented skills and operations split. It does not depend on the later chat-worker cutover.
@@ -9,7 +11,7 @@ Start with usage attribution so subsequent changes can be measured. Then tune re
 ## Worker baseline and verification
 
 - The HTTP server runs as `combined`. Only `skills`, `work` and `artifacts` can be external at this revision. The server still admits turns, settles them and owns schedules. Keep chat, bot and HTTP imports out of the standalone worker. Preserve the model resolution and telemetry modules already reachable from `SkillsCoreModule`.
-- Use the branch's existing migrations through `20261214140250_wave1b_work_intents`. Prepare an isolated database and Redis prefix for integration tests. Install with `pnpm install --frozen-lockfile`, run `pnpm db:generate` and deploy migrations to that test database. Run `pnpm build` before the split-process tests, which launch compiled entry points. Set `DATABASE_URL`, `REDIS_URL` and `ARTIFACT_DIR` for the integration suites. Record skipped tests separately. A skipped integration suite cannot establish worker safety.
+- Use the branch's existing migrations through `20261214140250_wave1b_work_intents`. Prepare an isolated database and Redis prefix for integration tests. Install with `pnpm install --frozen-lockfile`, then run `pnpm db:generate`, `pnpm db:deploy` and `pnpm db:seed` against that test database for the development account used by the integration fixtures. Run `pnpm build` before the split-process tests, which launch compiled entry points. Set `DATABASE_URL`, `REDIS_URL` and `ARTIFACT_DIR` for the integration suites. Record skipped tests separately. A skipped integration suite cannot establish worker safety.
 - Run the following checks after Tasks 2 and 5 and again before handoff. In a cloud build also run `pnpm --filter @crewaid/orchestrator exec vitest run --no-file-parallelism test/ee/worker-boundary.test.ts test/ee/worker-billing.module.test.ts test/ee/wave1a-cloud-workers.integration.test.ts`. Capture abort, retry, ownership and duplicate-delivery failures separately from model quality.
 
 ```bash
