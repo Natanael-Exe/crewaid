@@ -471,7 +471,19 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     await page.route('**/api/v1/attachments/att_gate1_v2/download', (route) =>
       route.fulfill({
         contentType: 'text/markdown',
-        body: '# Gate 1 Launch Packet — Revision 2\n\n- **AG3**: "It Pauses, Not Bills"\n- **Platform Check**: macOS / Windows / Linux routing verified.',
+        body: [
+          '# Gate 1 Launch Packet — Revision 2',
+          '',
+          '- **AG3**: "It Pauses, Not Bills"',
+          '- **Platform Check**: macOS / Windows / Linux routing verified.',
+          '',
+          ...Array.from({ length: 32 }, (_, i) => `- Check ${i + 1} passed.`),
+          '',
+          '| Platform | Routing |',
+          '| --- | --- |',
+          '| macOS | Verified |',
+          '| Windows | Verified |',
+        ].join('\n'),
       }),
     );
     // Wildcard fallback registered FIRST so Gideon's specific handlers (registered later) take priority.
@@ -655,8 +667,32 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     await page.screenshot({ path: path.join(screenshotDir, 'agentic-ux-reader-dropdown.png') });
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menuitem', { name: 'Copy Markdown' })).toHaveCount(0);
-    await page.locator('.crewaid-reader').getByRole('button', { name: /Close/i }).click();
-    await expect(page.locator('.crewaid-reader')).toHaveCount(0);
+
+    // A fullscreen table must receive clicks above the sheet and leave the reader in place.
+    const reader = page.locator('.crewaid-reader');
+    const expandTable = reader.getByRole('button', { name: 'View fullscreen' });
+    const expandedTable = page.getByRole('dialog', { name: 'View fullscreen' });
+    await expandTable.scrollIntoViewIfNeeded();
+    const position = await expandTable.evaluate((button) => button.getBoundingClientRect().top);
+    await expandTable.click();
+    await expect(expandedTable.getByRole('cell', { name: 'Windows' })).toBeVisible();
+    expect(await expandedTable.boundingBox()).toEqual(
+      await page.evaluate(() => ({ x: 0, y: 0, width: innerWidth, height: innerHeight })),
+    );
+    await expandedTable.getByRole('button', { name: 'Exit fullscreen' }).click();
+    await expect(expandedTable).toHaveCount(0);
+    await expect(expandTable).toBeFocused();
+    await expandTable.press('Enter');
+    await expect(expandedTable.locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(expandedTable).toHaveCount(0);
+    await expect(expandTable).toBeFocused();
+    expect(await expandTable.evaluate((button) => button.getBoundingClientRect().top)).toBeCloseTo(
+      position,
+      0,
+    );
+    await reader.getByRole('button', { name: /Close/i }).click();
+    await expect(reader).toHaveCount(0);
 
     // Close deliverable pane via Escape and open the same artifact from Deliverables tab
     await page.keyboard.press('Escape');

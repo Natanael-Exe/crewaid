@@ -1,6 +1,6 @@
 import { Dropdown, ScrollShadow } from '@heroui/react';
 import { IconArrowsMinimize, IconCopy, IconDots, IconDownload } from '@tabler/icons-react';
-import type { ReactNode } from 'react';
+import { useCallback, useRef, type ReactNode } from 'react';
 import { useT } from '../../i18n/i18n';
 import { copyText } from '../copyText';
 import { StreamingMarkdown } from '../markdown/StreamingMarkdown';
@@ -41,10 +41,30 @@ export function DocumentReaderOverlay({
 }) {
   const t = useT();
   const source = doc.source;
+  const fullscreen = useRef<HTMLDialogElement>(null);
+  // Streamdown mounts its portal without an open-change callback. Mirror its
+  // lifetime so the browser traps focus and restores it to the original table.
+  const attachFullscreen = useCallback((dialog: HTMLDialogElement | null) => {
+    if (!dialog) return undefined;
+    fullscreen.current = dialog;
+    const observer = new MutationObserver(() => {
+      if (dialog.hasChildNodes()) dialog.showModal();
+      else dialog.close();
+    });
+    observer.observe(dialog, { childList: true });
+    return () => {
+      observer.disconnect();
+      fullscreen.current = null;
+    };
+  }, []);
   return (
     <Sheet
       isOpen={isOpen}
       onOpenChange={onOpenChange}
+      onEscape={() => {
+        // Streamdown also listens for Escape on document. Let it close the table first.
+        if (!fullscreen.current?.open) onOpenChange(false);
+      }}
       aria-label={t('reader.labelFor', { title: doc.title })}
       className="crewaid-reader"
     >
@@ -94,7 +114,10 @@ export function DocumentReaderOverlay({
           {status !== undefined && status !== null ? (
             status
           ) : source === null ? null : doc.format === 'markdown' ? (
-            <StreamingMarkdown source={withoutLeadingTitle(source)} />
+            <StreamingMarkdown
+              source={withoutLeadingTitle(source)}
+              portal={() => fullscreen.current}
+            />
           ) : (
             <pre className="whitespace-pre-wrap font-mono text-footnote leading-relaxed">
               {source}
@@ -105,6 +128,20 @@ export function DocumentReaderOverlay({
           )}
         </article>
       </ScrollShadow>
+      {/* Keep fullscreen tables inside the modal, outside the scrolling page's mask. */}
+      <dialog
+        ref={attachFullscreen}
+        className="text-foreground"
+        data-markdown-renderer="overlay"
+        onCancel={(event) => {
+          // The table toolbar stops keydown propagation. Dismiss through
+          // Streamdown's backdrop so its own fullscreen state is cleared.
+          event.preventDefault();
+          event.currentTarget
+            .querySelector<HTMLElement>('[data-streamdown="table-fullscreen"]')
+            ?.click();
+        }}
+      />
     </Sheet>
   );
 }
