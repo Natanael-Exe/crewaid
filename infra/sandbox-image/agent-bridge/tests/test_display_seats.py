@@ -333,6 +333,136 @@ class LazyBrowserTests(unittest.TestCase):
         self.assertEqual(body['detail'], 'full')
 
 
+class BrowserReclaimTests(unittest.TestCase):
+    """A full machine closes idle browsers on other seats instead of refusing."""
+
+    def registry(self, in_use=None):
+        registry = seats.SeatRegistry(in_use=in_use)
+        asking = _live_seat(seats, seat_id='a', bot_id='bot-a', port=5901)
+        asking._chrome = asking._relay = None
+        registry._seats['a'] = asking
+        others = {}
+        for seat_id, port, last_used in (('b', 5902, 20.0), ('c', 5903, 10.0)):
+            seat = _live_seat(seats, seat_id=seat_id, bot_id=f'bot-{seat_id}', port=port)
+            seat._chrome = mock.Mock(poll=mock.Mock(return_value=None))
+            seat._relay = mock.Mock(poll=mock.Mock(return_value=None))
+            seat.last_used = last_used
+            registry._seats[seat_id] = seat
+            others[seat_id] = seat
+        return registry, asking, others
+
+    def started(self, value):
+        value._chrome = mock.Mock(poll=mock.Mock(return_value=None))
+        value._relay = mock.Mock(poll=mock.Mock(return_value=None))
+
+    def test_full_machine_closes_the_least_recently_used_idle_browser(self):
+        registry, asking, others = self.registry()
+        c_chrome = others['c']._chrome
+        order = []
+        with mock.patch.object(seats, '_check_capacity',
+                               side_effect=[seats.SeatError('full'), None]), \
+             mock.patch.object(seats, '_connected_ports', return_value=set()), \
+             mock.patch.object(seats, '_flush_browser',
+                               side_effect=lambda seat: order.append(('flush', seat.seat_id))), \
+             mock.patch.object(seats, '_stop', side_effect=lambda process: order.append(('stop', process))), \
+             mock.patch.object(registry, '_start_browser', side_effect=self.started) as launch:
+            self.assertTrue(registry.ensure_browser('bot-a')['browserReady'])
+        launch.assert_called_once_with(asking)
+        # Only the oldest idle browser went, and only its browser: the bot's
+        # desktop is still there for whoever opens its screen next.
+        self.assertIsNone(others['c']._chrome)
+        self.assertTrue(others['c'].desktop_alive())
+        self.assertIsNotNone(others['b']._chrome)
+        # Flushed before it is signalled, as a closing seat is: a login saved
+        # just before the reclaim must survive it.
+        self.assertLess(order.index(('flush', 'c')), order.index(('stop', c_chrome)))
+        self.assertNotIn(('flush', 'b'), order)
+        self.assertGreater(asking.last_used, 20.0)
+
+    def test_keeps_closing_idle_browsers_until_this_one_fits(self):
+        registry, asking, others = self.registry()
+        with mock.patch.object(seats, 'RECLAIM_SETTLE_S', 0), \
+             mock.patch.object(seats, '_check_capacity', side_effect=[
+                 seats.SeatError('full'), seats.SeatError('full'), None]), \
+             mock.patch.object(seats, '_connected_ports', return_value=set()), \
+             mock.patch.object(seats, '_flush_browser'), \
+             mock.patch.object(seats, '_stop'), \
+             mock.patch.object(registry, '_start_browser', side_effect=self.started):
+            registry.ensure_browser('bot-a')
+        self.assertIsNone(others['b']._chrome)
+        self.assertIsNone(others['c']._chrome)
+
+    def test_never_closes_a_browser_someone_is_using(self):
+        # b: a turn's CDP client. c: a person holding its controls. d: just
+        # handed out, its caller not yet connected. e: a person watching it.
+        registry, asking, others = self.registry(in_use=lambda seat_id: seat_id == 'c')
+        for seat_id, port in (('d', 5904), ('e', 5905)):
+            seat = _live_seat(seats, seat_id=seat_id, bot_id=f'bot-{seat_id}', port=port)
+            registry._seats[seat_id] = seat
+            others[seat_id] = seat
+        others['d'].last_used = seats.time.monotonic()
+        others['e'].last_used = 5.0
+        connected = {others['b'].cdp_port, others['e'].rfb_port}
+        with mock.patch.object(seats, '_check_capacity', side_effect=seats.SeatError('full')), \
+             mock.patch.object(seats, '_connected_ports', return_value=connected), \
+             mock.patch.object(seats, '_flush_browser') as flush, \
+             mock.patch.object(seats, '_stop'), \
+             mock.patch.object(registry, '_start_browser') as launch:
+            with self.assertRaisesRegex(seats.SeatError, 'full'):
+                registry.ensure_browser('bot-a')
+        flush.assert_not_called()
+        launch.assert_not_called()
+        for seat in others.values():
+            self.assertIsNotNone(seat._chrome)
+        # Seen in use now, so it is the last to go once it is idle again.
+        self.assertGreater(others['b'].last_used, 20.0)
+
+    def test_closes_nothing_when_connections_cannot_be_read(self):
+        registry, asking, others = self.registry()
+        with mock.patch.object(seats, '_check_capacity', side_effect=seats.SeatError('full')), \
+             mock.patch.object(seats, '_connected_ports', return_value=None), \
+             mock.patch.object(seats, '_flush_browser') as flush, \
+             mock.patch.object(registry, '_start_browser') as launch:
+            with self.assertRaisesRegex(seats.SeatError, 'full'):
+                registry.ensure_browser('bot-a')
+        flush.assert_not_called()
+        launch.assert_not_called()
+
+    def test_a_new_desktop_can_reclaim_an_idle_browser_too(self):
+        registry, asking, others = self.registry()
+        with mock.patch.object(seats, '_check_capacity',
+                               side_effect=[seats.SeatError('full'), None]) as capacity, \
+             mock.patch.object(seats, '_connected_ports', return_value=set()), \
+             mock.patch.object(seats, '_flush_browser'), \
+             mock.patch.object(seats, '_stop'), \
+             mock.patch.object(seats, '_ensure_agent_dir'), \
+             mock.patch.object(seats.SeatRegistry, '_start') as start:
+            registry.create(bot_id='bot-new')
+        start.assert_called_once()
+        capacity.assert_called_with(pid_reserve=seats.SEAT_PID_RESERVE,
+                                    memory_reserve=seats.SEAT_MEMORY_RESERVE, what='seat')
+        self.assertIsNone(others['c']._chrome)
+        self.assertIsNotNone(others['b']._chrome)
+
+    def test_connected_ports_reads_established_sockets_only(self):
+        header = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+        with tempfile.TemporaryDirectory() as directory:
+            tcp = Path(directory) / 'tcp'
+            tcp6 = Path(directory) / 'tcp6'
+            tcp.write_text(header
+                + '   0: 0100007F:2475 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000 0 1\n'
+                + '   1: 00000000:2455 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 0 2\n'
+                + '   2: 0100007F:2456 0100007F:9C41 06 00000000:00000000 00:00000000 00000000  1000 0 3\n')
+            tcp6.write_text(header
+                + '   0: 0000000000000000FFFF00000200A8C0:170D 0000000000000000FFFF00000100A8C0:D431 01 '
+                  '00000000:00000000 00:00000000 00000000  1000 0 4\n')
+            ports = {9301, 9302, 9333, 5901}
+            # 0x2475 = 9333 established; 0x2455 = 9301 listening; 0x2456 = 9302
+            # in TIME_WAIT; 0x170D = 5901 established over IPv6.
+            self.assertEqual(seats._connected_ports(ports, (tcp, tcp6)), {9333, 5901})
+            self.assertIsNone(seats._connected_ports(ports, (Path(directory) / 'missing',)))
+
+
 class DockIconBrowserTests(unittest.TestCase):
     """The dock's Chrome icon is a browser start addressed by DISPLAY.
 

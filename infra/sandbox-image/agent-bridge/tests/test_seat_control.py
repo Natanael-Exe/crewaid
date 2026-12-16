@@ -18,6 +18,28 @@ class ReplayFenceTests(unittest.TestCase):
         self.control = ReplayControl()
         self.token = str(uuid.uuid4())
 
+    def test_in_use_covers_a_person_in_control_and_a_running_replay(self):
+        # The seat registry asks this before closing an idle browser to make
+        # room, so a seat someone is driving must answer yes.
+        self.assertFalse(self.control.in_use('seat'))
+        with self.control.replay('seat'):
+            self.assertTrue(self.control.in_use('seat'))
+        self.assertFalse(self.control.in_use('seat'))
+        self.control.control('seat', 'take', self.token, lease_ms=500, drain_ms=100)
+        self.assertTrue(self.control.in_use('seat'))
+        self.control.control('seat', 'release', self.token)
+        self.assertFalse(self.control.in_use('seat'))
+
+    def test_in_use_ignores_an_expired_lease_and_records_nothing(self):
+        self.control.control('seat', 'take', self.token, lease_ms=1, drain_ms=100)
+        time.sleep(0.01)
+        self.assertFalse(self.control.in_use('seat'))
+        self.assertFalse(self.control.in_use('other'))
+        self.assertNotIn('other', self.control._seats)
+
+    def test_the_bridge_wires_it_into_the_seat_registry(self):
+        self.assertEqual(bridge.SEATS._in_use, bridge.REPLAYS.in_use)
+
     def test_waits_for_a_preexisting_replay_before_granting(self):
         started = threading.Event()
         finished = threading.Event()
