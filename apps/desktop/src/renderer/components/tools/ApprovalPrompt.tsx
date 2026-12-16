@@ -106,6 +106,12 @@ function localTaskUnderReview(
   };
 }
 
+/** Arguments that are the command alone (and the bot's note on it) add nothing to it. */
+function onlyCommandArgs(args: unknown): boolean {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return false;
+  return Object.keys(args).every((key) => key === 'command' || key === 'effect');
+}
+
 export function ApprovalPrompt({
   approval,
   botName,
@@ -143,10 +149,19 @@ export function ApprovalPrompt({
   const full = approval.args === undefined ? '' : safeJson(approval.args, 2);
   const answered = approval.answered;
   const summary = summarizeInput(approval.args, 160);
-  // Worth opening whenever it says more than the face of the card already
-  // does — which for `shell` it usually does not, because the command is on
-  // the face.
-  const showFull = full !== '' && full !== `"${summary}"` && full !== '{}';
+  // A command or pattern is technical detail: it answers "what exactly runs",
+  // which the person deciding may never have read. The face says what it is
+  // for; the code waits under Technical details for anyone who wants to check.
+  const technical =
+    ask.detailIsCode && ask.detail !== null && resource === undefined ? ask.detail : null;
+  const reason = ask.effect ?? ask.why;
+  // The arguments in full are worth showing when they say more than the
+  // command already does.
+  const showFull =
+    full !== '' &&
+    full !== `"${summary}"` &&
+    full !== '{}' &&
+    !(technical !== null && onlyCommandArgs(approval.args));
 
   return (
     <div
@@ -181,23 +196,20 @@ export function ApprovalPrompt({
           <p className="mt-1 text-caption text-muted">
             {t('tools.approval.identity', { identity: approval.binding.seat?.identity ?? '' })}
           </p>
-        ) : approval.binding.effect === 'unknown' ? (
-          <p className="mt-1 text-caption text-muted">{t('tools.approval.unknownEffect')}</p>
         ) : null}
-        {ask.effect ? (
-          <p className="mt-1 break-words text-caption text-muted">{ask.effect}</p>
+        {reason ? (
+          <p data-approval-reason className="mt-1 break-words text-footnote">
+            {reason}
+          </p>
+        ) : null}
+        {approval.binding.scope !== 'identity-turn' && approval.binding.effect === 'unknown' ? (
+          <p className="mt-1 text-caption text-muted">{t('tools.approval.unknownEffect')}</p>
         ) : null}
         {resource !== undefined ||
         ask.detail === null ||
-        (presentation.kind === 'connection' && fields.length > 0) ? null : approval.toolName ===
-          'shell' ? (
-          <pre className="crewaid-code mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words text-footnote">
-            {ask.detail}
-          </pre>
-        ) : (
-          <div
-            className={`mt-1 flex flex-wrap items-center gap-1.5 break-words text-footnote opacity-70 ${ask.detailIsCode ? 'crewaid-code font-mono' : ''}`}
-          >
+        ask.detailIsCode ||
+        (presentation.kind === 'connection' && fields.length > 0) ? null : (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 break-words text-footnote opacity-70">
             <span>{truncateForDisplay(ask.detail, DETAIL_CHARS)}</span>
             {internalPath === undefined ? null : <InternalPathHint path={internalPath} />}
           </div>
@@ -303,18 +315,31 @@ export function ApprovalPrompt({
           </div>
         )}
 
-        {/* Everything technical lives here: which tool, and the arguments in
-          full. It is one click away for the times the act is not the whole
-          question, and out of the way the rest of the time. */}
+        {/* Everything technical lives here: the exact command, which tool, and
+          the arguments in full. It is one click away for anyone who wants to
+          check, and out of the way of everyone who does not. */}
         <Disclosure defaultExpanded={false} className="mt-1.5">
           <Disclosure.Heading>
             <Disclosure.Trigger className="inline-flex items-center gap-1 rounded-md py-0.5 text-caption text-muted hover:text-foreground">
-              {t('tools.details')}
+              {t('tools.approval.technicalDetails')}
               <Disclosure.Indicator className="size-3.5 text-muted" />
             </Disclosure.Trigger>
           </Disclosure.Heading>
           <Disclosure.Content>
             <Disclosure.Body>
+              {technical === null ? null : (
+                <div className="mt-1" data-approval-command>
+                  <div className="text-micro font-semibold text-muted">
+                    {t('tools.approval.whatRuns')}
+                  </div>
+                  <pre
+                    dir="ltr"
+                    className="crewaid-code mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-footnote"
+                  >
+                    {technical}
+                  </pre>
+                </div>
+              )}
               <div className="mt-1 text-caption text-muted">
                 <span className="font-mono">{approval.toolName}</span>
               </div>

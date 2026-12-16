@@ -1,4 +1,6 @@
 import { summarizeInput, truncateForDisplay } from './toolParts';
+import { explainCommand } from './commandPhrase';
+import { describeSchedule } from '../../routines/routinesState';
 import { t } from '../../i18n/i18n';
 
 /**
@@ -11,9 +13,11 @@ import { t } from '../../i18n/i18n';
  * which is a decision about the ACT, not about its implementation.
  *
  * So the prompt asks in the first person — the bot is the one asking — and the
- * tool name, the arguments and the JSON stay available one disclosure away,
- * for the times when the act is not the whole question (`shell` is always one
- * of those, which is why its command is on the face of the card).
+ * tool name, the arguments and the JSON stay available one disclosure away.
+ * Code is technical detail too: a command answers "what exactly runs", which
+ * the person deciding may never have read. The face says what it is FOR — in
+ * the bot's own words when it gave them (`effect`), else in a sentence read
+ * off the command's shape — and the command sits under Technical details.
  *
  * The map is over the built-ins §6/M5 ships. Anything else — an M6 MCP tool,
  * a compiled skill — falls through to a sentence built from its own name,
@@ -26,9 +30,15 @@ export interface ToolAsk {
   readonly question: string;
   /** The one value that decides the answer, or null when there is none. */
   readonly detail: string | null;
-  /** True when `detail` is a command or code, so it renders monospaced. */
+  /**
+   * True when `detail` is a command or code. It is then technical detail: it
+   * renders monospaced under Technical details, never on the face.
+   */
   readonly detailIsCode: boolean;
+  /** Why the bot wants this, in its own words, when it said. */
   readonly effect?: string | undefined;
+  /** What a code `detail` does, in plain words, when its shape is recognised. */
+  readonly why?: string | undefined;
 }
 
 function argOf(args: unknown, key: string): string | undefined {
@@ -50,6 +60,24 @@ function host(url: string): string {
   } catch {
     return url;
   }
+}
+
+/**
+ * What a command is for, or — when its shape is not one we can honestly name —
+ * a plain note that it is technical, so the face never leaves the person with
+ * a question and nothing to decide it on.
+ */
+function plainCommand(command: string | undefined): string | undefined {
+  if (command === undefined) return undefined;
+  return explainCommand(command) ?? t('tools.approval.technicalStep');
+}
+
+/** A time limit as a person says it: "30 minutes", never "30m" or 1800. */
+function duration(seconds: number): string {
+  if (seconds < 60) return t('tools.ask.duration.seconds', { count: Math.round(seconds) });
+  if (seconds % 3600 === 0) return t('tools.ask.duration.hours', { count: seconds / 3600 });
+  // Rounded up: the question promises it stops by then at the latest.
+  return t('tools.ask.duration.minutes', { count: Math.ceil(seconds / 60) });
 }
 
 /**
@@ -77,8 +105,7 @@ export function describeToolAsk(toolName: string, args: unknown): ToolAsk {
         question: t('tools.ask.shell'),
         detail: command ?? null,
         effect: argOf(args, 'effect'),
-        // The command is the decision. Everything else about `shell` is
-        // detail; this is not.
+        why: plainCommand(command),
         detailIsCode: true,
       };
     }
@@ -105,22 +132,27 @@ export function describeToolAsk(toolName: string, args: unknown): ToolAsk {
           ? (args as Record<string, unknown>)['maxDurationSec']
           : undefined;
       const secs = typeof rawSec === 'number' && Number.isFinite(rawSec) ? rawSec : 1800;
-      const limit =
-        secs < 60
-          ? `${Math.round(secs)}s`
-          : secs % 60 === 0
-            ? `${Math.round(secs / 60)}m`
-            : `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s`;
       return {
-        question: t('tools.ask.processStart', { limit }),
+        question: t('tools.ask.processStart', { limit: duration(secs) }),
         detail: command ?? null,
+        effect: argOf(args, 'effect'),
+        why: plainCommand(command),
         detailIsCode: true,
       };
     }
+    // A process id names nothing a person has seen; it is technical detail.
     case 'process_output':
-      return plain(t('tools.ask.processOutput'), argOf(args, 'processId') ?? null);
+      return {
+        question: t('tools.ask.processOutput'),
+        detail: argOf(args, 'processId') ?? null,
+        detailIsCode: true,
+      };
     case 'process_stop':
-      return plain(t('tools.ask.processStop'), argOf(args, 'processId') ?? null);
+      return {
+        question: t('tools.ask.processStop'),
+        detail: argOf(args, 'processId') ?? null,
+        detailIsCode: true,
+      };
     case 'fs_write': {
       const path = argOf(args, 'path');
       return plain(
@@ -222,7 +254,9 @@ export function describeToolAsk(toolName: string, args: unknown): ToolAsk {
       // The question a person should answer: this commits them to runs they
       // will not be watching. The prompt is the substance, so it is the detail.
       const name = argOf(args, 'name');
-      const cron = argOf(args, 'cron');
+      // "Daily at 09:00", not `0 9 * * *`; a shape it cannot read stays as written.
+      const rawCron = argOf(args, 'cron');
+      const cron = rawCron === undefined ? undefined : describeSchedule(rawCron);
       return plain(
         name === undefined
           ? cron === undefined
