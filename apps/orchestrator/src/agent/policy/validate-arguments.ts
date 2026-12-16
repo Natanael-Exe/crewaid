@@ -34,6 +34,20 @@ export function pluginArgumentValidator(schema: unknown): ArgumentValidator {
       removeAdditional: false,
     });
     addFormats(ajv);
+    // Composio annotates fields even inside optional attachment unions. Ajv
+    // compiles every branch before seeing the arguments, including for plain
+    // text mail. Accept only these typed annotations, with no file handling
+    // or changes to the cached schema used for approval and dispatch.
+    ajv.addKeyword({
+      keyword: ['human_parameter_name', 'human_parameter_description'],
+      schemaType: 'string',
+      valid: true,
+    });
+    ajv.addKeyword({
+      keyword: ['file_uploadable', 'file_downloadable'],
+      schemaType: 'boolean',
+      valid: true,
+    });
     const json = JsonSchema.parse(schema);
     if (
       typeof json !== 'boolean' &&

@@ -191,6 +191,12 @@ function toCatalogToolkit(item: {
   };
 }
 
+// The SDK forwards per-call options to its read-only client. Never replay
+// a write after a timeout, even if the caller has time left to retry.
+function requestOptions(signal: AbortSignal) {
+  return { signal, maxRetries: 0, timeout: 30_000 };
+}
+
 export class ComposioSdk implements ComposioPort {
   readonly client: Composio<CrewaidTanStackProvider>;
   private readonly authProvisioning = new Map<string, Promise<string>>();
@@ -206,9 +212,6 @@ export class ComposioSdk implements ComposioPort {
       dangerouslyAllowAutoUploadDownloadFiles: false,
       logLevel: 'silent',
     });
-    // Applies to link and execute as well: an uncertain POST must never be replayed.
-    this.client.getClient().maxRetries = 0;
-    this.client.getClient().timeout = 30_000;
   }
 
   async link(userId: string, authConfigId: string, signal: AbortSignal) {
@@ -216,7 +219,7 @@ export class ComposioSdk implements ComposioPort {
       userId,
       authConfigId,
       { allowMultiple: true },
-      { signal },
+      requestOptions(signal),
     );
     if (link.redirectUrl == null) throw new ComposioFailure('SERVICE');
     const url = new URL(link.redirectUrl);
@@ -245,7 +248,7 @@ export class ComposioSdk implements ComposioPort {
           limit: 100,
           ...(cursor && { cursor }),
         },
-        { signal },
+        requestOptions(signal),
       );
       const account = page.items.find((item) => item.id === accountId);
       if (account !== undefined)
@@ -284,15 +287,17 @@ export class ComposioSdk implements ComposioPort {
         manageConnections: false,
         sandbox: { enable: false, enableProxyExecution: false },
       },
-      { signal },
+      requestOptions(signal),
     );
     return session.sessionId;
   }
 
   async tools(sessionId: string, curation: ComposioCuration | undefined, signal: AbortSignal) {
-    const raw = await this.client.tools.getRawToolRouterSessionTools(sessionId, undefined, {
-      signal,
-    });
+    const raw = await this.client.tools.getRawToolRouterSessionTools(
+      sessionId,
+      undefined,
+      requestOptions(signal),
+    );
     const pinned = curation?.enabledTools;
     const selected = raw.filter(
       (item) =>
@@ -330,8 +335,8 @@ export class ComposioSdk implements ComposioPort {
     args: Record<string, unknown>,
     signal: AbortSignal,
   ) {
-    const session = await this.client.sessions.use(sessionId, undefined, { signal });
-    // 0.22.0's public Session interface omits requestOptions on execute; its
+    const session = await this.client.sessions.use(sessionId, undefined, requestOptions(signal));
+    // The public Session interface omits requestOptions on execute; its
     // exported concrete session supports it. Check the instance instead of casting.
     if (!(session instanceof ToolRouterSession)) throw new ComposioFailure('SERVICE');
     const accounts = Object.values(session.config.connected_accounts ?? {});
@@ -342,11 +347,10 @@ export class ComposioSdk implements ComposioPort {
       accounts[0][0] !== accountId
     )
       throw new ComposioFailure('SCOPE');
-    // A single-account session selects its exact connected_accounts pin. The
-    // per-call account option is reserved for projects with multi-account mode
-    // enabled and otherwise fails before execution, even with a valid pin.
-    const result = await session.execute(name, args, undefined, { signal });
-    if (result.error !== null)
+    // The session already pins exactly one account. Keep that verified binding.
+    const result = await session.execute(name, args, undefined, requestOptions(signal));
+    // A failed execution can carry a null error. Only completed calls succeeded.
+    if (result.resultType !== 'completed')
       return {
         failed: true,
         data: 'The app rejected the request. Check its permissions and arguments before retrying.',
@@ -355,21 +359,24 @@ export class ComposioSdk implements ComposioPort {
   }
 
   async deleteAccount(id: string, signal: AbortSignal): Promise<void> {
-    await this.client.connectedAccounts.delete(id, { signal });
+    await this.client.connectedAccounts.delete(id, requestOptions(signal));
   }
   async deleteSession(id: string, signal: AbortSignal): Promise<void> {
-    await this.client.sessions.delete(id, { signal });
+    await this.client.sessions.delete(id, requestOptions(signal));
   }
 
   async toolkits(signal: AbortSignal): Promise<CatalogToolkit[]> {
-    // get drops next_cursor in 0.22.0; the public SDK client preserves it.
+    // Read the raw page so the directory can follow next_cursor.
     const entries = new Map<string, CatalogToolkit>();
     const seen = new Set<string>();
     let cursor: string | undefined;
     for (let pageNumber = 0; pageNumber < 20; pageNumber++) {
       const page = await this.client
         .getClient()
-        .toolkits.list({ limit: 1000, sort_by: 'usage', ...(cursor && { cursor }) }, { signal });
+        .toolkits.list(
+          { limit: 1000, sort_by: 'usage', ...(cursor && { cursor }) },
+          requestOptions(signal),
+        );
       for (const item of page.items) {
         if (
           isManagedOAuthToolkit({
@@ -390,7 +397,7 @@ export class ComposioSdk implements ComposioPort {
 
   async toolkit(slug: string, signal: AbortSignal): Promise<CatalogToolkit | null> {
     try {
-      const item = await this.client.toolkits.get(slug, { signal });
+      const item = await this.client.toolkits.get(slug, requestOptions(signal));
       return isManagedOAuthToolkit(item) ? toCatalogToolkit(item) : null;
     } catch (error: unknown) {
       // An unknown slug is an ordinary "not in the catalog" answer; anything
@@ -426,7 +433,7 @@ export class ComposioSdk implements ComposioPort {
           limit: 100,
           ...(cursor && { cursor }),
         },
-        { signal },
+        requestOptions(signal),
       );
       const managed = existing.items.find(
         (item) =>
@@ -445,7 +452,7 @@ export class ComposioSdk implements ComposioPort {
     const created = await this.client.authConfigs.create(
       toolkit,
       { type: 'use_composio_managed_auth', name: `Crewaid ${toolkit}` },
-      { signal },
+      requestOptions(signal),
     );
     if (
       created.authScheme !== 'OAUTH2' ||
