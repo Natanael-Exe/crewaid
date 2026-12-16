@@ -381,7 +381,7 @@ function ToolCallLine({
           </p>
         )}
         {failure === undefined ? null : (
-          <p className="crewaid-tool-line-note mt-0.5 ps-[24px] text-micro leading-4 text-muted">
+          <p className="crewaid-tool-line-note mt-0.5 ps-[24px] text-micro leading-4 text-muted [overflow-wrap:anywhere]">
             {failure}
           </p>
         )}

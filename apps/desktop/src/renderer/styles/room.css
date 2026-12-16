@@ -408,6 +408,14 @@
 }
 [data-transcript-content] {
   container: transcript / inline-size;
+  /* The feed scrolls one way. Its scroller is vertical-only, but an
+     `overflow-y: auto` box scrolls BOTH axes, so one token wider than the
+     column — a URL, a path in a failed step, a wide card — let a trackpad
+     swipe slide every bubble sideways. `clip` (not `hidden`) also refuses
+     programmatic scrolling, so focus or scrollIntoView cannot leave the feed
+     stuck offset. The column's own gutter keeps shadows and focus rings
+     inside the clip edge; wide blocks (code, tables) scroll in their own box. */
+  overflow-x: clip;
 }
 .crewaid-bubble-wrap {
   /* Leave enough trailing room on standard desktop widths so the floating
