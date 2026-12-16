@@ -12,8 +12,12 @@ are deprecated.
 ## Optional independent workers
 
 Keep the landing page separate. In the existing orchestrator Compose project,
-choose the matching Compose path below. Each file uses Compose `include` to
-load the existing base and its worker overlay together. Keep the same project
+choose the matching Compose path below. Each file is the existing base and its
+worker overlay written out as one file. Dokploy reads the Compose path itself to
+attach the domain to `orchestrator` and does not follow Compose `include`, so a
+split file that only included the base would fail with "attached to service
+orchestrator which does not exist". `infra/compose/tests/test_worker_overlays.py`
+fails if a split file drifts from its base plus overlay. Keep the same project
 name, volumes, Redis password, release tag and domain routing. Only
 `orchestrator` receives HTTP and WebSocket traffic. The API and both headless
 pools use the same image tag, Redis service and Neon database.
@@ -25,8 +29,7 @@ pools use the same image tag, Redis service and Neon database.
 | `compose.runtime.yml` | `compose.runtime.split.yml` |
 
 Check the resolved services with `docker compose -f <split-path> config --services`
-before rollout. If the deployment tool does not resolve Compose `include`,
-pass both paths listed in that file to Compose with `-f`, in order.
+before rollout.
 
 Follow the [migration and skills cutover](../../docs/RUNBOOK.md#cutover-from-single-process-combined-to-split-worker-skills)
 before deploying the new image. The [ops pool](../../docs/RUNBOOK.md#enable-the-optional-worker-ops-pool)

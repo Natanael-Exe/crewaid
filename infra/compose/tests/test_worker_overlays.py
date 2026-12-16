@@ -54,6 +54,20 @@ def render(base, overlay, **settings):
 
 
 class WorkerOverlays(unittest.TestCase):
+    def test_dokploy_split_paths_declare_the_routed_service_themselves(self):
+        # Dokploy parses the Compose path with a plain YAML reader to attach the
+        # domain's Traefik labels before it runs Compose, and it never follows
+        # `include`. A split path that only includes the base fails every deploy
+        # with "attached to service orchestrator which does not exist".
+        for base, _ in STACKS:
+            if not base.startswith("dokploy/"):
+                continue
+            path = INFRA / (base + ".split.yml")
+            with self.subTest(path=path.name):
+                text = path.read_text()
+                self.assertIsNone(re.search(r"^include:", text, re.M))
+                self.assertRegex(text, r"(?ms)^services:\n.*?^  orchestrator:\n")
+
     def test_self_hosted_server_preserves_explicit_opt_outs_and_quota_limits(self):
         options = dict(
             ROUTINE_WORKER="false", BOT_MESSAGE_WORKER="false",

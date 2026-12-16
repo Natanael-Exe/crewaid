@@ -1,5 +1,148 @@
-# Single Compose path for Dokploy. Keep the same project and service names.
-include:
-  - path:
-      - compose.instabox.yml
-      - compose.instabox.workers.yml
+# Single Compose path for Dokploy: compose.instabox.yml plus compose.instabox.workers.yml,
+# written out in one file. Dokploy reads the Compose path itself to attach
+# the domain's Traefik labels to `orchestrator` and does not follow Compose
+# `include`, so the services must be declared here.
+# infra/compose/tests/test_worker_overlays.py fails if this file renders
+# differently from the two files above; change those first, then this.
+#
+# Dokploy Compose mode (not Stack), for a deployment whose computers run as
+# Instabox (instabox.sh) sandboxes. Add the HTTPS domain to the orchestrator
+# service on container port 3000 in Dokploy's Domains tab.
+#
+# Unlike compose.yml, nothing here reaches the host's Docker: no socket mount,
+# no crewaid-control network, and no host egress unit. Each computer runs inside
+# its own Instabox Firecracker VM with an in-VM INPUT + D-155 egress firewall
+# and reaches the orchestrator over one multiplexed SSH tunnel per running VM.
+
+# Both headless pools use the same image as the API. Allowlist their environment
+# explicitly so API-only credentials and migrations stay on the server.
+x-worker: &worker
+  image: crewaid/orchestrator:${CREWAID_RELEASE_TAG:-release}
+  restart: unless-stopped
+  environment: &worker-env
+    NODE_ENV: production
+    LOG_LEVEL: ${LOG_LEVEL:-info}
+    CREWAID_EDITION: cloud
+    CREWAID_PROCESS_ROLE: worker
+    DATABASE_URL: ${DATABASE_URL:?Set the Neon pooled connection URL}
+    DATABASE_POOL_MAX: '5'
+    REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD — openssl rand -hex 24}@redis:6379
+    CREWAID_BULL_PREFIX: ${CREWAID_BULL_PREFIX:-bull}
+    CREWAID_REDIS_BUS_PREFIX: ${CREWAID_REDIS_BUS_PREFIX:-crewaid}
+    CREWAID_CREDENTIAL_KEYRING: ${CREWAID_CREDENTIAL_KEYRING:?Set the provider keyring}
+    CREWAID_CREDENTIAL_KEY_ACTIVE: ${CREWAID_CREDENTIAL_KEY_ACTIVE:-}
+    ARTIFACT_R2_ACCOUNT_ID: ${ARTIFACT_R2_ACCOUNT_ID:?Set the Cloudflare account id that owns the artifact bucket}
+    ARTIFACT_R2_ACCESS_KEY_ID: ${ARTIFACT_R2_ACCESS_KEY_ID:?Set an R2 API token's access key id}
+    ARTIFACT_R2_SECRET_ACCESS_KEY: ${ARTIFACT_R2_SECRET_ACCESS_KEY:?Set an R2 API token's secret access key}
+    ARTIFACT_R2_BUCKET: ${ARTIFACT_R2_BUCKET:?Set the artifact bucket name}
+  command: ['infra/dokploy/orchestrator-entrypoint.sh']
+  healthcheck:
+    test: ['CMD', 'node', 'apps/orchestrator/dist/worker-health.js']
+    interval: 10s
+    timeout: 5s
+    start_period: 30s
+    retries: 3
+  depends_on:
+    redis:
+      condition: service_healthy
+    orchestrator:
+      condition: service_started
+
+services:
+  orchestrator:
+    build:
+      context: ../..
+      dockerfile: infra/dokploy/Dockerfile
+      args:
+        # Unset in production, which deploys on tag: the image then reports the
+        # release in apps/desktop/package.json. Staging sets `staging`.
+        CREWAID_VERSION: ${CREWAID_RELEASE_TAG:-auto}
+        # D-238: the hosted cloud is the one build that carries ee/.
+        CREWAID_BUILD_EE: '1'
+    image: crewaid/orchestrator:${CREWAID_RELEASE_TAG:-release}
+    restart: unless-stopped
+    stop_grace_period: 690s
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set the Neon pooled connection URL}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?Set the Neon direct connection URL}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:?Set the public HTTPS origin}
+      # Fixed rather than read from .env: a stray `selfhosted` would open
+      # password sign-up on a public server.
+      CREWAID_EDITION: cloud
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set a signing secret}
+      CREWAID_CREDENTIAL_KEYRING: ${CREWAID_CREDENTIAL_KEYRING:?Set the provider keyring}
+      # Fixed rather than read from .env: this file has no local Docker socket.
+      SANDBOX_PROVIDER: instabox
+      INSTABOX_API_KEY: ${INSTABOX_API_KEY:?Set an Instabox API key with machines:read, machines:write, machines:delete, images:read, images:write and images:delete}
+      SANDBOX_INSTABOX_IMAGE: ${SANDBOX_INSTABOX_IMAGE:-ghcr.io/natanael-exe/crewaid-sandbox:latest}
+      SANDBOX_INSTABOX_TEMPLATE: ${SANDBOX_INSTABOX_TEMPLATE:-agent-browser}
+      NODE_ENV: production
+      PORT: '3000'
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD — openssl rand -hex 24}@redis:6379
+      ARTIFACT_R2_ACCOUNT_ID: ${ARTIFACT_R2_ACCOUNT_ID:?Set the Cloudflare account id that owns the artifact bucket}
+      ARTIFACT_R2_ACCESS_KEY_ID: ${ARTIFACT_R2_ACCESS_KEY_ID:?Set an R2 API token's access key id}
+      ARTIFACT_R2_SECRET_ACCESS_KEY: ${ARTIFACT_R2_SECRET_ACCESS_KEY:?Set an R2 API token's secret access key}
+      ARTIFACT_R2_BUCKET: ${ARTIFACT_R2_BUCKET:?Set the artifact bucket name}
+      CREWAID_PROCESS_ROLE: combined
+      CREWAID_DISABLED_WORKER_GROUPS: ${CREWAID_DISABLED_WORKER_GROUPS-skills}
+      DATABASE_POOL_MAX: '10'
+      CREWAID_BULL_PREFIX: ${CREWAID_BULL_PREFIX:-bull}
+      CREWAID_REDIS_BUS_PREFIX: ${CREWAID_REDIS_BUS_PREFIX:-crewaid}
+      CREWAID_CREDENTIAL_KEY_ACTIVE: ${CREWAID_CREDENTIAL_KEY_ACTIVE:-}
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/health').then((r)=>r.json().then((h)=>process.exit(r.ok&&h.version&&h.version!=='dev'&&h.version===require('fs').readFileSync('/app/.crewaid-version','utf8').trim()&&h.edition==='cloud'?0:1))).catch(()=>process.exit(1))",
+        ]
+      interval: 60s
+      timeout: 20s
+      start_period: 90s
+      retries: 3
+    expose:
+      - '3000'
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker-skills:
+    <<: *worker
+    scale: ${SKILLS_WORKER_REPLICAS:-1}
+    stop_grace_period: 630s
+    environment:
+      <<: *worker-env
+      CREWAID_WORKER_GROUPS: skills
+      WORKER_SHUTDOWN_TIMEOUT_MS: '600000'
+      CREWAID_OPENROUTER_API_KEY: ${CREWAID_OPENROUTER_API_KEY:-}
+      CREWAID_INCLUDED_MODEL: ${CREWAID_INCLUDED_MODEL:-}
+      CREWAID_UTILITY_MODEL: ${CREWAID_UTILITY_MODEL:-}
+
+  # Enable together with the matching server exclusion. See docs/RUNBOOK.md.
+  worker-ops:
+    <<: *worker
+    scale: ${OPS_WORKER_REPLICAS:-0}
+    stop_grace_period: 135s
+    environment:
+      <<: *worker-env
+      CREWAID_WORKER_GROUPS: ${OPS_WORKER_GROUPS:-artifacts,work}
+      WORKER_SHUTDOWN_TIMEOUT_MS: '120000'
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD — openssl rand -hex 24}
+    command: ['sh', '-c', 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  redis-data:
