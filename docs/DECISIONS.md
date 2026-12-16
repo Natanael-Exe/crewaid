@@ -10683,6 +10683,8 @@ Makes approved skills something a bot can find, run for a value, and repair (PR 
 
 **Status:** accepted · **Builds on:** D-249
 
+> **Amended by D-260:** only files the text names are captured; unnamed shared and group files are no longer swept.
+
 Bots publish finished files with `attach_file` or `task_update.files`. The orchestrator also snapshots eligible files cited or produced during a task update, turn completion, or delegated handoff. A tracker follows the triggering message across resumed runs. Implicit capture deduplicates unchanged snapshots and avoids waking a sleeping sandbox for ordinary text-only turns. The Work tool definition budget rises from 800 to 860 tokens for the new filing inputs.
 
 The desktop projects folded tool attachments onto their owning transcript row and overlays live attachments while the run stream is active. Stored message links resolve to the visible row. `conversationBotId` routes files and activity to the conversation that holds the message, including when a delegated specialist is the publisher.
@@ -10776,3 +10778,13 @@ Opening a folded receipt calls `GET /bots/:id/chat/steps?threadId&triggerId` (`@
 - `WorkingIndicator` replaces its phase words with the live run's latest single-line step text (`line-clamp-1`) alongside elapsed time; the header `crewaid-working-pill` hides while `[data-working-indicator]` is in view via `IntersectionObserver`.
 - `ThreadStore` replaces `ThreadPreviewCache`: memory-only (no disk writes, cleared on disconnect, sign-out, account/server or credential change), bounded by 20 threads / 24 MB LRU with no TTL, never evicting on-screen, working, or draft-holding threads. It keeps shown wire messages, receipts, cursor, scroll offset, unsent composer draft and the per-thread projection cache; `ChatThread` seeds immediately and `ChatTranscript.load` merges by id so unchanged messages stay `===`. Cached content never enables approvals or queued sends until the live hydrate resolves.
 - `BotThread.lastReadAt` places a "New messages" divider above the first unread `'reply'`/`'ask'` and opens the chat there before falling back to the remembered scroll offset or bottom. `JumpToLatestButton` moves to `end-4 bottom-4` and shows how many replies arrived while scrolled up.
+
+## D-260 — A deliverable is something a bot meant to deliver (2026-12-16)
+
+**Status:** accepted · **Amends:** D-253
+
+D-253 filed three kinds of file automatically: files a turn's text named, files a turn wrote into the shared or group folders whether or not it named them, and (once a task moved to review or done after shell work) anything recent a `find` turned up in those folders. The last two filed files nobody chose to deliver. The shared and group folders are where bots hand work to each other, so teammates' inputs, raw exports and even other bots' files landed in the person's deliverables, and a routine filed a fresh pile every run.
+
+Publishing is now the bot's act. `attach_file` and `task_update.files` publish. Implicit capture is only the safety net for a reply that names a file without attaching it: a workspace path the text cites, or a file written this turn whose exact name appears. The unnamed sweep and the `find` discovery are gone, and so is the delegated turn's `includeWritten`. A file whose name marks it as working state (`log`, `tracker`, `dedupe`, `seen`, `cache`, `tmp`, `temp`, `scratch`, `debug`, `checkpoint` as a whole word of the name) is never filed implicitly, because bots mention their logs in passing every run; `attach_file` still publishes one when asked.
+
+The instructions now default to no file and tell a bot that a file it names is published. Recurring work rewrites and republishes one path, which supersedes the earlier snapshot, instead of starting a dated file per run. A delegated specialist names only finished files in its summary.

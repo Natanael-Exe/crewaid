@@ -6,7 +6,6 @@ import type { ToolSandboxSession } from '@crewaid/sandbox-core';
 import { AgentAttachmentService, MIME_BY_EXTENSION } from '../agent/agent-attachment.service.js';
 import type { ToolContext } from '../agent/tool-registry.js';
 import { IMPLICIT_FILE_LIMIT, type TurnFileTracker } from '../agent/turn-file-tracker.js';
-import { MACHINE_HOME } from '../agent/workspace-paths.js';
 import {
   quoteAttachmentPath,
   resolveAttachmentPath,
@@ -32,7 +31,21 @@ const WRITTEN_EXTENSIONS = new Set([
 ]);
 const SCRATCH_NAME =
   /^(?:board\.md|package(?:-lock)?\.json|[tj]sconfig\.json|composer\.json)$|\.(?:log|lock)$/i;
-const SHARED_FOLDER = /\b(?:shared folder|shared directory|in shared)\b|\/home\/bot\/shared\b/i;
+/**
+ * Words that name a working file rather than something made for a person:
+ * `applications_log.csv`, `seen-jobs.json`, `dedupe_cache.md`. Bots keep
+ * these every run and mention them in passing ("logged in applications_log.csv"),
+ * and filing each mention as a deliverable is how a routine buried the
+ * person's real files. Matched as whole words of the name, so `catalog.md` or
+ * `template.md` still count. A bot can still publish one with attach_file.
+ */
+const WORKING_WORD =
+  /^(?:log|logs|tracker|tracking|dedupe|dedup|seen|cache|tmp|temp|scratch|debug|checkpoint)$/i;
+
+function workingName(basename: string): boolean {
+  const stem = basename.replace(/\.[^.]*$/, '');
+  return stem.split(/[^a-z0-9]+/i).some((word) => WORKING_WORD.test(word));
+}
 
 export type CaptureCandidate = { path: string; mode: 'cited' | 'written' };
 
@@ -69,13 +82,9 @@ function implicitPath(path: string, mode: CaptureCandidate['mode']): boolean {
     MIME_BY_EXTENSION.has(ext) &&
     (mode === 'cited' || WRITTEN_EXTENSIONS.has(ext)) &&
     !SCRATCH_NAME.test(posix.basename(path)) &&
+    !workingName(posix.basename(path)) &&
     !path.split('/').some((segment) => segment.startsWith('.') || segment === 'node_modules')
   );
-}
-
-function isSharedOrGroupPath(path: string, groupId: string | null | undefined): boolean {
-  if (path.startsWith(`${MACHINE_HOME}/shared/`)) return true;
-  return Boolean(groupId) && path.startsWith(`${MACHINE_HOME}/groups/${groupId}/`);
 }
 
 function mentionsFilename(text: string, filename: string): boolean {
@@ -84,43 +93,27 @@ function mentionsFilename(text: string, filename: string): boolean {
   return new RegExp(`(?<![a-z0-9_.-])${escaped}(?![a-z0-9_-]|\\.[a-z0-9])`, 'i').test(text);
 }
 
-/** Turn text and write evidence in the priority order used by implicit capture. */
-export async function captureCandidates(
-  capture: WorkspaceFileCaptureService,
-  text: string,
-  tracker: TurnFileTracker,
-  scope: AttachmentWorkspace,
-  session: () => Promise<ToolSandboxSession>,
-  options: { readonly includeWritten?: boolean; readonly signal?: AbortSignal | undefined } = {},
-): Promise<CaptureCandidate[]> {
-  const { includeWritten = false, signal } = options;
+/**
+ * The files a finished turn's text presents to the person, in the order it names them.
+ *
+ * Only files the text names: a workspace path it cites, or a file written this
+ * turn whose exact name appears. Publishing is the bot's call — attach_file and
+ * task_update files are how it makes one — and this is the safety net for a
+ * reply that says "report.md is ready" without attaching it. It used to also
+ * sweep every unnamed file the turn left in the shared or group folders, and
+ * search those folders for anything recent once a task closed. Those are where
+ * bots hand work to each other, so the sweep filed teammates' inputs, raw
+ * exports and other bots' files as the person's deliverables.
+ */
+export function captureCandidates(text: string, tracker: TurnFileTracker): CaptureCandidate[] {
   const candidates: CaptureCandidate[] = extractWorkspacePaths(text).map((path) => ({
     path,
     mode: 'cited',
   }));
-  const outputReady = tracker.touchedTaskIds.size > 0 || SHARED_FOLDER.test(text);
-  const allowUnmentionedSweep = tracker.attachedPaths.size === 0 && (includeWritten || outputReady);
   for (const path of tracker.writtenPaths) {
-    if (
-      mentionsFilename(text, posix.basename(path)) ||
-      (allowUnmentionedSweep && isSharedOrGroupPath(path, scope.groupId))
-    ) {
+    if (mentionsFilename(text, posix.basename(path))) {
       candidates.push({ path, mode: 'written' });
     }
-  }
-  if (
-    outputReady &&
-    tracker.usedShell &&
-    tracker.attachedPaths.size === 0 &&
-    tracker.implicitCount < IMPLICIT_FILE_LIMIT
-  ) {
-    const discovered = await capture.discoverRecentSharedFiles(await session(), {
-      botId: scope.botId,
-      groupId: scope.groupId ?? null,
-      startedAtSec: tracker.startedAtSec,
-      signal,
-    });
-    candidates.push(...discovered.map((path) => ({ path, mode: 'written' as const })));
   }
   return candidates;
 }
@@ -229,39 +222,6 @@ export class WorkspaceFileCaptureService {
       }
     }
     return outcomes;
-  }
-
-  async discoverRecentSharedFiles(
-    session: ToolSandboxSession,
-    input: {
-      botId: string;
-      groupId: string | null;
-      startedAtSec: number;
-      signal?: AbortSignal | undefined;
-    },
-  ): Promise<string[]> {
-    const roots = [`${MACHINE_HOME}/shared`];
-    if (input.groupId !== null) {
-      const group = `${MACHINE_HOME}/groups/${input.groupId}`;
-      const verdict = resolveAttachmentPath(input, group);
-      if (verdict.ok && verdict.path === group) roots.push(group);
-    }
-    const extensions = [...WRITTEN_EXTENSIONS].map((ext) => `-iname '*${ext}'`).join(' -o ');
-    const result = await session.run({
-      command:
-        `timeout 5s find ${roots.map(quoteAttachmentPath).join(' ')} -maxdepth 3 ` +
-        `\\( -name '.*' -o -name node_modules \\) -prune -o ` +
-        `-type f ! -iname BOARD.md -newermt '@${Math.floor(input.startedAtSec)}' ` +
-        `\\( ${extensions} \\) -printf '%T@ %p\\0' 2>/dev/null | sort -zrn | head -z -n 16`,
-      ...(input.signal === undefined ? {} : { abortSignal: input.signal }),
-    });
-    return result.stdout
-      .split('\0')
-      .flatMap((line) => {
-        const path = /^\S+ (\/home\/bot\/[\s\S]+)$/.exec(line)?.[1];
-        return path === undefined ? [] : [path];
-      })
-      .slice(0, 16);
   }
 
   private async hasActiveFile(input: CaptureHost, filing: Filing, path: string): Promise<boolean> {

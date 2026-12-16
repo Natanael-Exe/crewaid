@@ -109,6 +109,27 @@ describe('workspace file capture', () => {
     });
   });
 
+  it('never files a working file, even when the bot names it', async () => {
+    const { service, request, storeFromBot } = setup();
+    const candidates = [
+      written(`${SHARED}/applications_log.csv`),
+      written(`${SHARED}/activity-log.md`),
+      written(`${SHARED}/job-tracker.csv`),
+      cited(`${SHARED}/dedupe_cache.md`),
+      cited(`${SHARED}/seen-jobs.csv`),
+      written(`${SHARED}/tmp_export.csv`),
+      // Whole words only: these are deliverables that merely contain the letters.
+      written(`${SHARED}/catalog.md`),
+      written(`${SHARED}/template.md`),
+    ];
+    const result = await service.captureImplicit({ ...request, candidates });
+    expect(result.map((item) => item.path)).toEqual([
+      `${SHARED}/catalog.md`,
+      `${SHARED}/template.md`,
+    ]);
+    expect(storeFromBot).toHaveBeenCalledTimes(2);
+  });
+
   it('only allows cited JSON and files in repositories', async () => {
     const { service, request, run } = setup();
     const candidates = [
@@ -289,58 +310,33 @@ it('counts group-folder files a task_update named as explicit when seeding', asy
 });
 
 describe('captureCandidates', () => {
-  it('keeps unmentioned private workspace files private even when tasks finish or delegation completes', async () => {
-    const { service, request } = setup();
+  it('keeps unmentioned private workspace files private even when tasks finish or delegation completes', () => {
     const tracker = createTurnFileTracker(START * 1000);
     tracker.recordWritten('/home/bot/agents/mine/applications_2026-12-10.csv');
     tracker.recordWritten('/home/bot/agents/mine/screened_summary_2026-12-10.csv');
     tracker.recordTouchedTask('task_1');
 
-    const candidates = await captureCandidates(
-      service,
-      'Applied to 5 roles directly in your browser.',
-      tracker,
-      { botId: 'mine', groupId: null },
-      request.session,
-      { includeWritten: true },
-    );
-    expect(candidates).toEqual([]);
+    expect(captureCandidates('Applied to 5 roles directly in your browser.', tracker)).toEqual([]);
   });
 
-  it('sweeps unmentioned shared and group files only when nothing was explicitly attached yet', async () => {
-    const { service, request } = setup();
+  it('never files unnamed shared or group files, which are how bots hand work to each other', () => {
     const sharedFile = `${SHARED}/launch-brief.md`;
     const groupFile = '/home/bot/groups/grp_1/notes.md';
     const tracker = createTurnFileTracker(START * 1000);
     tracker.recordWritten(sharedFile);
     tracker.recordWritten(groupFile);
     tracker.recordTouchedTask('task_1');
+    tracker.markShellUsed();
 
     expect(
-      await captureCandidates(
-        service,
-        'Task moved to review.',
-        tracker,
-        { botId: 'mine', groupId: 'grp_1' },
-        request.session,
-      ),
-    ).toEqual([written(sharedFile), written(groupFile)]);
-
-    tracker.recordAttached(sharedFile);
-    expect(
-      await captureCandidates(
-        service,
-        'Published the launch brief.',
-        tracker,
-        { botId: 'mine', groupId: 'grp_1' },
-        request.session,
-        { includeWritten: true },
-      ),
+      captureCandidates('Task moved to review. Notes are in the shared folder.', tracker),
     ).toEqual([]);
+    expect(captureCandidates('The launch brief is ready: launch-brief.md.', tracker)).toEqual([
+      written(sharedFile),
+    ]);
   });
 
-  it('captures written files on exact filename mention without matching partial names or compound extensions', async () => {
-    const { service, request } = setup();
+  it('captures written files on exact filename mention without matching partial names or compound extensions', () => {
     const report = '/home/bot/agents/mine/report.md';
     const summary = '/home/bot/agents/mine/summary.csv';
     const tracker = createTurnFileTracker(START * 1000);
@@ -348,23 +344,21 @@ describe('captureCandidates', () => {
     tracker.recordWritten(summary);
 
     expect(
-      await captureCandidates(
-        service,
-        'Checked screened_summary.csv and report.md.bak internally.',
-        tracker,
-        { botId: 'mine', groupId: null },
-        request.session,
-      ),
+      captureCandidates('Checked screened_summary.csv and report.md.bak internally.', tracker),
     ).toEqual([]);
 
-    expect(
-      await captureCandidates(
-        service,
-        'Updated report.md: ready to read.',
-        tracker,
-        { botId: 'mine', groupId: null },
-        request.session,
-      ),
-    ).toEqual([written(report)]);
+    expect(captureCandidates('Updated report.md: ready to read.', tracker)).toEqual([
+      written(report),
+    ]);
+  });
+
+  it('puts paths the text cites ahead of named writes', () => {
+    const tracker = createTurnFileTracker(START * 1000);
+    tracker.recordWritten('/home/bot/agents/mine/report.md');
+
+    expect(captureCandidates('Open /home/bot/shared/brief.md, then report.md.', tracker)).toEqual([
+      cited('/home/bot/shared/brief.md'),
+      written('/home/bot/agents/mine/report.md'),
+    ]);
   });
 });

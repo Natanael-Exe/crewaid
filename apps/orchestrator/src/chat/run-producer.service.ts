@@ -442,14 +442,7 @@ export class RunProducerService {
       await assembled.computer.ensure();
       return this.sessions.restrictedFor(bot.id);
     };
-    const candidates = await captureCandidates(
-      capture,
-      reply.content,
-      tracker,
-      workspace,
-      session,
-      { signal },
-    );
+    const candidates = captureCandidates(reply.content, tracker);
     if (candidates.length === 0) return;
 
     let taskId: string | undefined;
