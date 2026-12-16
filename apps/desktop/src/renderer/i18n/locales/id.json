@@ -745,6 +745,8 @@
   "experience.memoryView.correctThisMemory": "Koreksi memori ini",
   "experience.memoryView.cancel": "Batal",
   "experience.memoryView.saveCorrection": "Simpan koreksi",
+  "experience.memoryView.confirm": "Konfirmasi",
+  "experience.memoryView.updated": "Diperbarui",
   "experience.memoryView.edit": "Edit",
   "experience.memoryView.forget": "Lupakan",
   "experience.memoryView.aLittleContextMakesThe": "Sedikit konteks membuat bantuan lebih berguna. Anda yang menentukan apa yang tersimpan.",

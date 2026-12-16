@@ -745,6 +745,8 @@
   "experience.memoryView.correctThisMemory": "修正這則記憶",
   "experience.memoryView.cancel": "取消",
   "experience.memoryView.saveCorrection": "儲存修正",
+  "experience.memoryView.confirm": "確認",
+  "experience.memoryView.updated": "已更新",
   "experience.memoryView.edit": "編輯",
   "experience.memoryView.forget": "遺忘",
   "experience.memoryView.aLittleContextMakesThe": "多一點背景資訊，幫助會更有用。要保留什麼由你決定。",

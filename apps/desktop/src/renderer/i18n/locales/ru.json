@@ -757,6 +757,8 @@
   "experience.memoryView.correctThisMemory": "Исправить запись в памяти",
   "experience.memoryView.cancel": "Отмена",
   "experience.memoryView.saveCorrection": "Сохранить исправление",
+  "experience.memoryView.confirm": "Подтвердить",
+  "experience.memoryView.updated": "Обновлено",
   "experience.memoryView.edit": "Изменить",
   "experience.memoryView.forget": "Забыть",
   "experience.memoryView.aLittleContextMakesThe": "Немного контекста делает помощь полезнее. Что сохранить — решаете вы.",

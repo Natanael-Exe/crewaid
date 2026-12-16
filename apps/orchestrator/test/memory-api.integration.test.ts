@@ -263,5 +263,69 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       // discover which bot ids exist (bots.service.ts sets the precedent).
       await get(`/api/v1/memory?botId=${foreignBot}`).expect(404);
     });
+
+    it('confirms candidates once, keeps corrections in their group and excludes stale claims', async () => {
+      const group = await prisma.botGroup.create({
+        data: { userId: ACTOR, name: 'Weekly updates' },
+      });
+      const other = await prisma.botGroup.create({ data: { userId: ACTOR, name: 'Operations' } });
+      const promote = (id: string) =>
+        request(app.getHttpServer())
+          .post(`/api/v1/memory/${id}/promote`)
+          .set('Authorization', `Bearer ${TOKEN}`);
+      const claim = {
+        userId: ACTOR,
+        groupId: group.id,
+        text: 'Monday updates in French',
+        source: 'DISTILLED',
+        status: 'CANDIDATE',
+        kind: 'PREFERENCE',
+      } as const;
+      try {
+        await prisma.bot.update({ where: { id: botA }, data: { groupId: group.id } });
+        await prisma.bot.update({ where: { id: botB }, data: { groupId: other.id } });
+        const candidate = await prisma.memory.create({ data: claim });
+        const expired = await prisma.memory.create({
+          data: { ...claim, expiresAt: new Date(Date.now() - 1) },
+        });
+        const foreign = await prisma.memory.create({
+          data: { ...claim, userId: FOREIGN_USER, groupId: null },
+        });
+        expect((await rows('?botId=' + botB)).map((r) => r.id)).not.toContain(candidate.id);
+        expect(
+          (await rows('?botId=' + botA)).filter(
+            (r) => r.id === candidate.id || r.id === expired.id,
+          ),
+        ).toMatchObject([{ id: candidate.id, groupId: group.id }]);
+        await promote(foreign.id).expect(404);
+        await promote(expired.id).expect(409);
+        await Promise.all([promote(candidate.id).expect(204), promote(candidate.id).expect(204)]);
+        expect(await prisma.memory.findUnique({ where: { id: candidate.id } })).toMatchObject({
+          status: 'ACTIVE',
+          source: 'TOLD',
+          confirmations: 2,
+        });
+        const corrected = 'Monday updates in Spanish';
+        await request(app.getHttpServer())
+          .patch('/api/v1/memory/' + candidate.id)
+          .set('Authorization', `Bearer ${TOKEN}`)
+          .send({ text: corrected })
+          .expect(204);
+        await promote(candidate.id).expect(409);
+        const successor = (await rows('?botId=' + botA)).find((r) => r.text === corrected);
+        expect(successor).toMatchObject({ groupId: group.id, botId: null });
+        expect((await rows('?botId=' + botB)).some((r) => r.text === corrected)).toBe(false);
+        await request(app.getHttpServer())
+          .delete('/api/v1/memory/' + successor!.id)
+          .set('Authorization', `Bearer ${TOKEN}`)
+          .expect(204);
+        await promote(successor!.id).expect(409);
+        expect(
+          await prisma.memoryTombstone.count({ where: { userId: ACTOR, groupId: group.id } }),
+        ).toBe(2);
+      } finally {
+        await prisma.botGroup.deleteMany({ where: { id: { in: [group.id, other.id] } } });
+      }
+    });
   },
 );

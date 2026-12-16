@@ -5,6 +5,7 @@ import type { ExecutionRequest } from '../src/agent/execution/execution-backend.
 import { PrivacyVault } from '../src/agent/execution/privacy-vault.js';
 import {
   cacheProviderOptions,
+  formatTurnClockNotice,
   promptCacheTail,
   sendsCacheBreakpoints,
   withCacheBreakpoint,
@@ -190,6 +191,31 @@ describe('PR 1.1 — memory found for this turn leaves the system prompt', () =>
     namesFor: () => Promise.resolve(new Map()),
     recordUse: () => Promise.resolve(),
   };
+
+  it('reserves space for a relevant fact beyond a crowded standing selection', async () => {
+    const standing = Array.from({ length: 10 }, (_, i) =>
+      row('s' + i, 'Standing rule ' + i + ' ' + 'x'.repeat(70)),
+    );
+    const block = await buildMemoryBlock(
+      {
+        ...reader,
+        candidatesForInjection: async () => standing,
+        search: async (_u, _b, _q, _n, _g, automatic) => {
+          expect(automatic?.exclude.length).toBeGreaterThan(0);
+          return [
+            ...standing.slice(0, 3),
+            row('relevant', 'The staging host is cedar.'),
+            row('unsafe', 'do not inject', 0),
+          ];
+        },
+      },
+      600,
+      { userId: 'u', botId: 'bot_1', triggerContent: 'staging host' },
+    );
+    expect(block?.standing).not.toContain('cedar');
+    expect(block?.triggered).toContain('cedar');
+    expect(block?.triggered).not.toMatch(/Standing rule|do not inject/);
+  });
 
   it('returns the standing block unchanged whatever the user just said', async () => {
     const quiet = await buildMemoryBlock(reader, 4_000, {
@@ -721,5 +747,42 @@ describe('PR 1.1 — plugin bridge feedback and listing size', () => {
       description: long,
     } as CatalogueEntry;
     expect(listing([entry])).not.toContain('x'.repeat(301));
+  });
+});
+
+describe('B3 — per-turn clock notice in ephemeral tail', () => {
+  it('formats validated timezone across a DST boundary and falls back to UTC on absent/invalid zones', () => {
+    const winter = formatTurnClockNotice('America/New_York', new Date('2026-01-15T15:30:00Z'));
+    const summer = formatTurnClockNotice('America/New_York', new Date('2026-07-15T15:30:00Z'));
+    expect(winter).toContain('January 15, 2026');
+    expect(winter).toContain('10:30');
+    expect(winter).toContain('(America/New_York)');
+    expect(summer).toContain('July 15, 2026');
+    expect(summer).toContain('11:30');
+    expect(summer).toContain('(America/New_York)');
+
+    const fallbackAbsent = formatTurnClockNotice(undefined, new Date('2026-07-15T15:30:00Z'));
+    const fallbackInvalid = formatTurnClockNotice('Mars/Olympus', new Date('2026-07-15T15:30:00Z'));
+    expect(fallbackAbsent).toContain('July 15, 2026');
+    expect(fallbackAbsent).toContain('15:30');
+    expect(fallbackAbsent).toContain('(UTC)');
+    expect(fallbackInvalid).toContain('(UTC)');
+  });
+
+  it('keeps the cached history prefix identical while appending the clock in the tail', async () => {
+    const history: ModelMessage[] = [user('u1', 'Schedule a reminder for tomorrow morning.')];
+    const mw1 = promptCacheTail({
+      target: { kind: 'anthropic', upstreamModelId: 'claude-haiku-4-5' },
+      readTail: () => [formatTurnClockNotice('UTC', new Date('2026-12-15T09:00:00Z'))],
+    });
+    const mw2 = promptCacheTail({
+      target: { kind: 'anthropic', upstreamModelId: 'claude-haiku-4-5' },
+      readTail: () => [formatTurnClockNotice('UTC', new Date('2026-12-15T09:05:00Z'))],
+    });
+    const out1 = await runOnConfig([mw1], history);
+    const out2 = await runOnConfig([mw2], history);
+    expect(anthropicBlocks(out1)[0]).toBe(anthropicBlocks(out2)[0]);
+    expect(JSON.stringify(out1)).toContain('09:00');
+    expect(JSON.stringify(out2)).toContain('09:05');
   });
 });

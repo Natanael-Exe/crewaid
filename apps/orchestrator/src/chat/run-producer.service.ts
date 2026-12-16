@@ -25,7 +25,12 @@ import {
 } from '../work/workspace-file-capture.service.js';
 import { buildMemoryBlock, type TurnMemory } from '../agent/turn-memory.js';
 import { readReasoningEffort } from '../models/reasoning-policy.js';
-import { readMemoryBudgetChars } from '../agent/agent-loop.config.js';
+import {
+  readDeferredToolsEnabled,
+  readMemoryBudgetChars,
+  readTurnClockEnabled,
+} from '../agent/agent-loop.config.js';
+import { formatTurnClockNotice } from '../agent/execution/prompt-cache.js';
 import { REMOVED_BOT_NAME } from '../agent/trigger-content.js';
 import { TanStackExecutionBackend } from '../agent/execution/tanstack-execution-backend.js';
 import {
@@ -50,29 +55,9 @@ export type ProducerHooks = {
   readonly postSystemMessage: SystemMessagePoster;
 };
 
-const PROACTIVE_DELIVERY_BLOCKED_EXACT: ReadonlySet<string> = new Set([
-  'use_identity',
-  'shell',
-  'screenshot',
-  'capture_screen',
-  'run_skill',
-  'code_task',
-  'local_code_task',
-  'delegate_task',
-  'send_message',
-  'attach_file',
-  'send_email',
-  'use_plugin_tool',
-  'keyboard',
-]);
-
-const PROACTIVE_DELIVERY_BLOCKED_PREFIXES = [
-  'fs_',
-  'process_',
-  'browser_',
-  'record_screen_',
-  'mouse_',
-];
+// Delivery renders already prepared results. New integrations must never become
+// callable here merely because they were added to a bot's normal catalog.
+const DELIVERY_TOOLS = new Set(['present_visual', 'memory_read']);
 
 /**
  * Assembles memory, plugins, tools, and sandbox seats for a leased run, then
@@ -88,12 +73,7 @@ export class RunProducerService {
   static filterProactiveDeliveryTools(toolSet: ToolSet): ToolSet {
     const filtered: ToolSet = {};
     for (const [name, definition] of Object.entries(toolSet)) {
-      if (
-        PROACTIVE_DELIVERY_BLOCKED_EXACT.has(name) ||
-        PROACTIVE_DELIVERY_BLOCKED_PREFIXES.some((prefix) => name.startsWith(prefix))
-      ) {
-        continue;
-      }
+      if (!DELIVERY_TOOLS.has(name)) continue;
       filtered[name] = definition;
     }
     return filtered;
@@ -140,13 +120,25 @@ export class RunProducerService {
     logger: StructuredLogger,
     hooks: ProducerHooks,
   ): Promise<ExecutionOutcome> {
+    const assemblyStart = performance.now();
+    const deferTools =
+      readDeferredToolsEnabled(process.env['AGENT_DEFERRED_TOOLS']) &&
+      trigger.chainId === null &&
+      trigger.closing !== true &&
+      trigger.proactiveDelivery !== true;
     // Run memory selection and turn assembly concurrently so pre-flight DB lookups overlap (D-247).
     const [memory, assembled] = await Promise.all([
       buildMemoryBlock(this.memories, this.memoryBudgetChars, {
         userId: lease.userId,
         botId: bot.id,
         groupId: bot.group?.id ?? null,
-        triggerContent: trigger.triggerContent,
+        triggerContent:
+          trigger.chainId === null &&
+          !trigger.proactiveDelivery &&
+          !trigger.initiativeId &&
+          !trigger.closing
+            ? trigger.triggerContent
+            : '',
       }).catch((error: unknown): TurnMemory | undefined => {
         logger.warn('turn.memory.unavailable', {
           detail: error instanceof Error ? error.message : 'unknown',
@@ -190,11 +182,13 @@ export class RunProducerService {
             signal: controller.signal,
             lease,
             fileTracker,
+            deferTools,
             ...(resumeToolNames.size === 0 ? {} : { resumeToolNames }),
           },
         ),
       ),
     ]);
+    const assemblyMs = Math.max(0, Math.round(performance.now() - assemblyStart));
     await this.notePluginsUnavailable(
       bot.id,
       assembled.pluginTools.unavailable,
@@ -241,6 +235,13 @@ export class RunProducerService {
       language: assembled.language,
       bindDelegatedUsage: assembled.bindDelegatedUsage,
       readPlan: assembled.readPlan,
+      ...(deferTools && assembled.toolDiscovery !== null
+        ? { toolDiscovery: assembled.toolDiscovery }
+        : {}),
+      ...(readTurnClockEnabled(process.env['AGENT_TURN_CLOCK'])
+        ? { turnClock: formatTurnClockNotice(assembled.instructions.person?.timezone) }
+        : {}),
+      timings: { assemblyMs },
     };
     const ports: ExecutionPorts = {
       signal: controller.signal,

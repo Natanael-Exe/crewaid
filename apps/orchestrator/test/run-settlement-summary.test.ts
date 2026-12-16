@@ -7,6 +7,7 @@ import type { StructuredLogger } from '../src/logging/structured-logger.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import type { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import type { MessagesService } from '../src/messages/messages.service.js';
+import type { MemoryReflectService, ReflectCause } from '../src/memory/memory-reflect.service.js';
 import { noReplySummaryInstruction, type TurnLimitStop } from '../src/agent/turn-limits.js';
 
 /**
@@ -62,7 +63,22 @@ function harness(
     },
   } as unknown as MessagesService;
   const events = { emitCreated: () => undefined } as unknown as TurnEventBus;
-  const service = new RunSettlementService(prisma, events, messages);
+  const reflections: Array<{ runId: string; cause: ReflectCause }> = [];
+  const reflection = {
+    scheduleForRun: async (input: { runId: string; cause: ReflectCause }) => {
+      reflections.push({ runId: input.runId, cause: input.cause });
+      return 'job_1';
+    },
+  } as unknown as MemoryReflectService;
+  const service = new RunSettlementService(
+    prisma,
+    events,
+    messages,
+    undefined,
+    undefined,
+    undefined,
+    reflection,
+  );
   const runStored: StoredTriggerStarter = async (_userId, _bot, _thread, next) => {
     started.push(next);
     return (options.free ?? (() => true))(next) ? { settled: Promise.resolve() } : null;
@@ -109,6 +125,7 @@ function harness(
     retryFailed,
     started,
     notices,
+    reflections,
     restore: (from: ProducedTrigger) => service.restoreContinuation(lease, bot, from),
   };
 }
@@ -125,6 +142,8 @@ describe('a request that ends without a reply', () => {
       await expect(h.carryOn()).resolves.toBe(true);
       expect(h.started[0]?.isFinalContinuation).toBe(used + 1 === cap ? true : undefined);
       expect(h.started[0]?.closing).toBeUndefined();
+      // Work still carrying on has not failed; nothing to reflect on yet.
+      expect(h.reflections).toEqual([]);
     }
   });
 
@@ -166,6 +185,10 @@ describe('a request that ends without a reply', () => {
         continuation: noReplySummaryInstruction(),
         closing: true,
       }),
+    ]);
+    // Running out is worth one reflection on what the runs did.
+    expect(h.reflections).toEqual([
+      { runId: 'run_cut', cause: { kind: 'exhausted', limit: 'steps', continuations: 1 } },
     ]);
   });
 

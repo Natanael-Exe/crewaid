@@ -196,7 +196,7 @@ export class RoutineRunnerService {
     onMessage: (id: string) => Promise<void>,
   ): Promise<{ readonly status: RunStatus; readonly silent: boolean }> {
     const preCheck = routine.preCheckPrompt?.trim() ?? '';
-    if (preCheck !== '' && this.models !== undefined) {
+    if (routine.silentOnNoAction && preCheck !== '' && this.models !== undefined) {
       const verdict = await runUtilityPreCheck(this.models, {
         userId,
         routineName: routine.name,
@@ -204,7 +204,7 @@ export class RoutineRunnerService {
         preCheckPrompt: preCheck,
         timezone: routine.timezone,
       });
-      if (!verdict.actionNeeded && routine.silentOnNoAction) {
+      if (!verdict.actionNeeded) {
         this.logger.info('routine.run.silent_noop', {
           routineId: routine.id,
           botId,

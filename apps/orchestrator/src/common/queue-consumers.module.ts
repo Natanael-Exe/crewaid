@@ -12,6 +12,7 @@ import { AttachmentsModule } from '../attachments/attachments.module.js';
 import { BotMessageProcessor } from '../interbot/bot-message.processor.js';
 import { BOT_MESSAGE_JOB } from '../interbot/bot-message.queue.js';
 import { InterbotModule } from '../interbot/interbot.module.js';
+import { MemoryCoreModule } from '../memory/memory-core.module.js';
 import { ProactiveModule } from '../proactive/proactive.module.js';
 import {
   PROACTIVE_SWEEP_JOB,
@@ -50,6 +51,7 @@ export class QueueConsumersModule {
       module: QueueConsumersModule,
       imports: [
         SkillsCoreModule.forPolicy(policy),
+        MemoryCoreModule.forPolicy(policy),
         ...selected.map(([, name]) => BullModule.registerQueue({ name })),
       ],
       providers: [

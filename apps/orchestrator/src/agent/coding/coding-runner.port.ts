@@ -57,6 +57,8 @@ export interface CodingTask {
   readonly cwd: string;
   readonly context?: string;
   readonly verifyCommand?: string;
+  /** Bounded standing CONVENTION/FACT memories scoped strictly to the invoking bot. */
+  readonly codingConventions?: readonly string[];
 }
 
 export type CodingProgressEvent =

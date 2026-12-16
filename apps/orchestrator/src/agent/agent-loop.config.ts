@@ -231,6 +231,54 @@ export function readMemoryDistillMinMessages(raw: string | undefined): number {
 /** The most messages one pass will read. Bounds the prompt, not the backlog. */
 export const MEMORY_DISTILL_WINDOW = 20;
 
+/**
+ * How far a background learning job may go: `off`, `shadow` (record what it
+ * would propose, for measurement only) or `review` (also offer it to the
+ * owner to apply). Nothing here ever applies a change on its own.
+ */
+export type MemoryLearningMode = 'off' | 'shadow' | 'review';
+
+export function readMemoryLearningMode<M extends MemoryLearningMode>(
+  name: string,
+  raw: string | undefined,
+  allowed: readonly M[],
+): M | 'off' {
+  if (raw === undefined || raw.trim() === '') return 'off';
+  const value = raw.trim().toLowerCase();
+  if (value === 'off') return 'off';
+  const match = allowed.find((mode) => mode === value);
+  if (match !== undefined) return match;
+  throw new Error(`${name} must be off or ${allowed.join(' or ')}, got ${JSON.stringify(raw)}.`);
+}
+
+/** `AGENT_MEMORY_DREAM_MODE` — nightly consolidation of each changed memory scope. */
+export function readMemoryDreamMode(raw: string | undefined): MemoryLearningMode {
+  return readMemoryLearningMode('AGENT_MEMORY_DREAM_MODE', raw, ['shadow', 'review']);
+}
+
+/**
+ * `AGENT_MEMORY_REFLECT_MODE` — a lesson proposed after a run stalls or
+ * exhausts its continuations. Only `shadow` exists so far: lessons are
+ * recorded and counted as failures recur, and nothing reads them into a
+ * prompt until their quality has been measured.
+ */
+export function readMemoryReflectMode(raw: string | undefined): 'off' | 'shadow' {
+  return readMemoryLearningMode('AGENT_MEMORY_REFLECT_MODE', raw, ['shadow']);
+}
+
+/**
+ * `SKILL_AUTO_REPAIR` — queue a DRAFT repair after repeated failures of one
+ * approved skill version. Off unless `true`/`1`; a draft never runs until the
+ * owner approves it.
+ */
+export function readSkillAutoRepair(raw: string | undefined): boolean {
+  if (raw === undefined || raw.trim() === '') return false;
+  const value = raw.trim().toLowerCase();
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  throw new Error(`SKILL_AUTO_REPAIR must be true or false, got ${JSON.stringify(raw)}.`);
+}
+
 export const DEFAULT_HISTORY_CHARS = 24_000;
 
 /** `AGENT_HISTORY_CHARS` — 0 disables the size bound, leaving only the count. */
@@ -246,7 +294,7 @@ export function readHistoryChars(raw: string | undefined): number {
   return parsed;
 }
 
-export const DEFAULT_MEMORY_BUDGET_CHARS = 2_000;
+export const DEFAULT_MEMORY_BUDGET_CHARS = 2_600;
 
 /** `AGENT_MEMORY_BUDGET_CHARS` — 0 injects nothing, the pre-CC-32 behaviour. */
 export function readMemoryBudgetChars(raw: string | undefined): number {
@@ -332,6 +380,38 @@ export function readCodingMaxTokens(raw: string | undefined): number {
  * loop is exactly what this ceiling exists to end.
  */
 export const DEFAULT_MAX_RUN_RETRIES = MAX_RUN_RETRIES;
+
+/**
+ * Whether standard chat turns defer non-core built-in tools behind
+ * `discover_tools`. Off by default: a deferred tool is left out of the call's
+ * tool set, so a model that calls one by name — the instructions name several —
+ * is refused and spends a step on `discover_tools` before it can try again.
+ */
+export const DEFAULT_DEFERRED_TOOLS = false;
+
+/** `AGENT_DEFERRED_TOOLS` — `true` defers non-core built-in tools behind `discover_tools`. */
+export function readDeferredToolsEnabled(raw: string | undefined): boolean {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_DEFERRED_TOOLS;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  throw new Error(`AGENT_DEFERRED_TOOLS must be "true" or "false", got ${JSON.stringify(raw)}.`);
+}
+
+/**
+ * `AGENT_TURN_CLOCK` — `true` tells the model the person's local date and time
+ * on every call, as a row after the history so the cached prefix never moves.
+ * Off by default: that row then follows the person's message, and any tool
+ * results, as the last thing the model reads, which has not been measured
+ * against live models yet.
+ */
+export function readTurnClockEnabled(raw: string | undefined): boolean {
+  if (raw === undefined || raw.trim() === '') return false;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  throw new Error(`AGENT_TURN_CLOCK must be "true" or "false", got ${JSON.stringify(raw)}.`);
+}
 
 /** `AGENT_MAX_RUN_RETRIES` — 0 turns automatic retries off. */
 export function readMaxRunRetries(raw: string | undefined): number {

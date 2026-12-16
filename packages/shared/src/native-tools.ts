@@ -1,9 +1,23 @@
 import { z } from 'zod';
+import { TaskStatusSchema } from './work.js';
 import { TemplateInstallBodySchema } from './templates.js';
 import { JsonSchema, JsonSchemaObjectSchema } from './primitives.js';
 import { PresentVisualInputSchema } from './visuals.js';
 
 const id = z.string();
+// Keep the calendar regex out of the four repeated provider schemas.
+const calendar = z.iso.date();
+const workDate = z.string().refine((value) => calendar.safeParse(value).success, 'Use YYYY-MM-DD.');
+// Tool dispatch preserves the exact arguments that were reviewed. Accept
+// legacy lowercase callers but advertise the canonical spellings to the model.
+const taskStatus = z
+  .string()
+  .refine((value) => TaskStatusSchema.safeParse(value.trim().toUpperCase()).success)
+  .meta({ enum: [...TaskStatusSchema.options] });
+const listStatus = z
+  .string()
+  .refine((value) => ['open', 'any'].includes(value.trim()) || taskStatus.safeParse(value).success)
+  .meta({ enum: [...TaskStatusSchema.options, 'open', 'any'] });
 const KIND = z.enum(['preference', 'convention', 'fact', 'decision', 'task_state', 'resource']);
 const SCOPE = z.enum(['workspace', 'group', 'mine']);
 const MAX_CONTENT_CHARS = 8000;
@@ -60,12 +74,12 @@ export const NativeToolInputs = {
   present_visual: PresentVisualInputSchema,
   task_list: z.object({
     assignee: z.string().optional(),
-    status: z.string().optional(),
+    status: listStatus.optional(),
     projectId: id.optional(),
     goalId: id.optional(),
     seriesId: id.optional(),
-    occursFrom: z.string().optional(),
-    occursThrough: z.string().optional(),
+    occursFrom: workDate.optional(),
+    occursThrough: workDate.optional(),
   }),
   task_read: z.object({ taskId: id }),
   task_create: z.object({
@@ -75,19 +89,19 @@ export const NativeToolInputs = {
     goalId: id.optional(),
     parentId: id.optional(),
     assignee: z.string().optional(),
-    dueOn: z.string().optional(),
+    dueOn: workDate.optional(),
     after: id.optional(),
     repeat: z.string().optional(),
   }),
   task_update: z.object({
     taskId: id,
-    status: z.string().optional(),
+    status: taskStatus.optional(),
     note: z.string().optional(),
     files: z.array(z.string().min(1).max(512)).max(10).optional(),
     assignee: z.string().nullable().optional(),
     title: z.string().optional(),
     brief: z.string().optional(),
-    dueOn: z.string().nullable().optional(),
+    dueOn: workDate.nullable().optional(),
     projectId: id.nullable().optional(),
     goalId: id.nullable().optional(),
     repeat: z.string().nullable().optional(),
@@ -274,12 +288,31 @@ export const NativeToolInputs = {
         .string()
         .regex(/^[a-z][a-z0-9_]*$/, 'snake_case: lower-case words joined by underscores')
         .describe('The skill to repair, as list_skills names it'),
+      runId: z
+        .string()
+        .min(1)
+        .max(128)
+        .optional()
+        .describe(
+          'Settled SkillRun ID of the approved version being repaired. Required when repairing a SUCCEEDED run that returned a wrong result; optional when repairing the latest FAILED run.',
+        ),
+      failureCategory: z
+        .enum([
+          'selector_drift',
+          'wrong_result',
+          'timeout',
+          'auth_or_session',
+          'runtime_error',
+          'other',
+        ])
+        .optional()
+        .describe('Short category for why the run failed or produced an incorrect result.'),
       failureSummary: z
         .string()
         .min(1)
         .max(2000)
         .describe(
-          'What broke in the failed run and what the repair changes, in one or two sentences.',
+          'Concrete expected-vs-observed explanation of what broke and what the repair changes, in one or two sentences.',
         ),
       updatedScript: z.string().describe('The whole repaired TypeScript module source.'),
     })

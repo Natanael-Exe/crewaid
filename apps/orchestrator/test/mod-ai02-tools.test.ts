@@ -70,14 +70,19 @@ describe('D-175 neutral tool adapters', () => {
       detail: '',
     });
     await expect(parseToolInput(z.object({ n: z.coerce.number() }), { n: '3' })).rejects.toThrow(
-      'transformations',
+      'INVALID_ARGUMENTS: n must be given exactly in the form the tool schema accepts.',
     );
     await expect(
       parseToolInput(z.object({ name: z.string().trim() }), { name: ' Quill ' }),
-    ).rejects.toThrow('transformations');
+    ).rejects.toThrow('INVALID_ARGUMENTS: name must be given exactly');
     await expect(parseToolInput(NativeToolInputs.board_read, { approved: true })).rejects.toThrow(
-      'transformations',
+      'INVALID_ARGUMENTS: approved is not an argument of this tool; call it again without approved.',
     );
+    await expect(
+      parseToolInput(z.object({ steps: z.array(z.object({ id: z.string() })) }), {
+        steps: [{ id: 'a' }, { id: 'b', draft: false }],
+      }),
+    ).rejects.toThrow('INVALID_ARGUMENTS: steps.1.draft is not an argument of this tool');
   });
 
   it('formats Zod validation failures as INVALID_ARGUMENTS with field paths and preserves null visual inputs', async () => {

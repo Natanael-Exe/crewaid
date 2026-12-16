@@ -164,3 +164,87 @@ describe('save_skill', () => {
     expect(result).not.toContain('failed');
   });
 });
+
+describe('revise_skill (Wave B4)', () => {
+  it('documents ctx.page helpers and 262144-byte receipt cap, forwards runId/failureCategory, and respects sleeping vs awake seat', async () => {
+    const revisedCalls: unknown[] = [];
+    const wrote: Array<{ path: string; content: string }> = [];
+    const group = skillAuthoringTools({
+      skills: {
+        saveBotSkill: async () => ({ id: '1', name: 'x', version: 1, created: true }),
+        reviseBotSkill: async (input) => {
+          revisedCalls.push(input);
+          return {
+            id: 'skill-v2',
+            name: input.name,
+            version: 2,
+            revisedFromVersion: 1,
+            failedRunId: input.runId ?? 'run-1',
+            targetRunId: input.runId ?? 'run-1',
+            targetRunStatus: 'SUCCEEDED',
+          };
+        },
+      },
+    });
+    const reviseEntry = group[1]!;
+    expect(toolReach(reviseEntry.behavior)).toBe('sensitive');
+
+    // Sleeping seat: never calls context.session()
+    let sessionCalls = 0;
+    const asleepTool = reviseEntry.build({
+      userId: USER,
+      botId: BOT,
+      computerWasRequested: () => false,
+      session: async () => {
+        sessionCalls += 1;
+        return {
+          writeTextFile: async (o: { path: string; content: string }) => void wrote.push(o),
+        };
+      },
+    } as never) as Tool & { execute: (input: unknown, options: unknown) => Promise<string> };
+    expect(asleepTool.description).toContain('ctx.page');
+    expect(asleepTool.description).toContain('262144');
+
+    const resAsleep = await asleepTool.execute(
+      {
+        name: 'export_csv',
+        runId: 'run-ok-wrong',
+        failureCategory: 'wrong_result',
+        failureSummary: 'Expected 12 rows; observed 0 rows due to selector change.',
+        updatedScript: GOOD_SCRIPT,
+      },
+      {},
+    );
+    expect(resAsleep).toContain('repaired as version 2');
+    expect(resAsleep).toContain('after run run-ok-wrong');
+    expect(sessionCalls).toBe(0);
+    expect(revisedCalls[0]).toMatchObject({
+      runId: 'run-ok-wrong',
+      failureCategory: 'wrong_result',
+    });
+
+    // Awake seat: syncs workspace copy best-effort and survives sync errors without creating another version
+    const awakeTool = reviseEntry.build({
+      userId: USER,
+      botId: BOT,
+      computerWasRequested: () => true,
+      session: async () => ({
+        writeTextFile: async () => {
+          throw new Error('disk full');
+        },
+      }),
+    } as never) as Tool & { execute: (input: unknown, options: unknown) => Promise<string> };
+    const resAwakeErr = await awakeTool.execute(
+      {
+        name: 'export_csv',
+        runId: 'run-ok-wrong',
+        failureSummary: 'Expected 12 rows; observed 0 rows due to selector change.',
+        updatedScript: GOOD_SCRIPT,
+      },
+      {},
+    );
+    expect(resAwakeErr).toContain('repaired as version 2');
+    expect(resAwakeErr).toContain('could not be synced');
+    expect(revisedCalls).toHaveLength(2);
+  });
+});

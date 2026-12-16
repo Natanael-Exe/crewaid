@@ -749,6 +749,8 @@
   "experience.memoryView.correctThisMemory": "इस मेमोरी को सुधारें",
   "experience.memoryView.cancel": "रद्द करें",
   "experience.memoryView.saveCorrection": "सुधार सहेजें",
+  "experience.memoryView.confirm": "पुष्टि करें",
+  "experience.memoryView.updated": "अपडेट किया गया",
   "experience.memoryView.edit": "संपादित करें",
   "experience.memoryView.forget": "भुला दें",
   "experience.memoryView.aLittleContextMakesThe": "थोड़ा संदर्भ मदद को और उपयोगी बनाता है। क्या रखना है, यह आप तय करते हैं।",

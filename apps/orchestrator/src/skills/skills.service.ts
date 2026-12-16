@@ -13,8 +13,14 @@ import {
   type UpdateSkillBody,
 } from '@crewaid/shared';
 
+import { PrivacyVault } from '../agent/execution/privacy-vault.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { withVersionWriteRetry } from './skill-version-write.js';
+
+/** Minimum concrete expected-vs-observed explanation length when repairing a SUCCEEDED run. */
+const MIN_SEMANTIC_FAILURE_SUMMARY_CHARS = 12;
+const MAX_FAILURE_SUMMARY_CHARS = 2_000;
+const MAX_FAILURE_CATEGORY_CHARS = 64;
 
 /** Rows `listForBot` reads before keeping one per name; far above any real catalog. */
 const CATALOG_LIMIT = 500;
@@ -331,6 +337,8 @@ export class SkillsService {
     userId: string;
     botId: string;
     name: string;
+    runId?: string | undefined;
+    failureCategory?: string | undefined;
     failureSummary: string;
     script: string;
   }): Promise<{
@@ -339,7 +347,20 @@ export class SkillsService {
     version: number;
     revisedFromVersion: number;
     failedRunId: string;
+    targetRunId: string;
+    targetRunStatus: 'SUCCEEDED' | 'FAILED';
   }> {
+    const rawSummary = input.failureSummary.trim();
+    if (rawSummary === '') {
+      throw new BadRequestException('failureSummary is required to repair a skill');
+    }
+    const redactedSummary = new PrivacyVault()
+      .redactText(rawSummary)
+      .trim()
+      .slice(0, MAX_FAILURE_SUMMARY_CHARS);
+    const category =
+      input.failureCategory?.trim().slice(0, MAX_FAILURE_CATEGORY_CHARS) || undefined;
+
     return withVersionWriteRetry(this.prisma, async (tx) => {
       const current = await tx.skill.findFirst({
         where: {
@@ -351,21 +372,70 @@ export class SkillsService {
         orderBy: { version: 'desc' },
       });
       if (current === null) throw new NotFoundException('Skill not found');
-      const lastRun = await tx.skillRun.findFirst({
-        where: {
-          skillId: current.id,
-          skill: { bot: { userId: input.userId } },
-          status: { in: ['SUCCEEDED', 'FAILED'] },
-          endedAt: { not: null },
-        },
-        orderBy: [{ endedAt: 'desc' }, { id: 'desc' }],
-        select: { id: true, status: true },
-      });
-      if (lastRun?.status !== 'FAILED') {
-        throw new ConflictException(
-          `skill "${input.name}" has no failed run of its approved version to repair`,
-        );
+
+      let targetRun: { id: string; status: 'SUCCEEDED' | 'FAILED' };
+      if (input.runId !== undefined) {
+        const matched = await tx.skillRun.findFirst({
+          where: {
+            id: input.runId,
+            skillId: current.id,
+            skill: { bot: { id: input.botId, userId: input.userId } },
+            status: { in: ['SUCCEEDED', 'FAILED'] },
+            endedAt: { not: null },
+          },
+          select: { id: true, status: true },
+        });
+        if (matched === null || (matched.status !== 'SUCCEEDED' && matched.status !== 'FAILED')) {
+          throw new ConflictException(
+            `run "${input.runId}" is not a settled run of the approved version of skill "${input.name}"`,
+          );
+        }
+        if (
+          matched.status === 'SUCCEEDED' &&
+          redactedSummary.length < MIN_SEMANTIC_FAILURE_SUMMARY_CHARS
+        ) {
+          throw new ConflictException(
+            `repairing a succeeded run of "${input.name}" requires a concrete expected-vs-observed failureSummary`,
+          );
+        }
+        targetRun = { id: matched.id, status: matched.status };
+      } else {
+        const lastRun = await tx.skillRun.findFirst({
+          where: {
+            skillId: current.id,
+            skill: { bot: { userId: input.userId } },
+            status: { in: ['SUCCEEDED', 'FAILED'] },
+            endedAt: { not: null },
+          },
+          orderBy: [{ endedAt: 'desc' }, { id: 'desc' }],
+          select: { id: true, status: true },
+        });
+        if (lastRun?.status !== 'FAILED') {
+          throw new ConflictException(
+            `skill "${input.name}" has no failed run of its approved version to repair; pass the settled runId and a concrete failureSummary to repair a succeeded run with a wrong result`,
+          );
+        }
+        targetRun = { id: lastRun.id, status: 'FAILED' };
       }
+
+      // Persist the redacted discrepancy atomically against the exact run/version without
+      // rewriting transport status (`SUCCEEDED` stays `SUCCEEDED`, `FAILED` stays `FAILED`).
+      await tx.skillRun.updateMany({
+        where: {
+          id: targetRun.id,
+          skillId: current.id,
+          skill: { bot: { id: input.botId, userId: input.userId } },
+        },
+        data: {
+          failureSummary: redactedSummary,
+          ...(category !== undefined
+            ? { failureCategory: category }
+            : targetRun.status === 'SUCCEEDED'
+              ? { failureCategory: 'wrong_result' }
+              : {}),
+        },
+      });
+
       const latest = await tx.skill.findFirst({
         where: { botId: input.botId, name: input.name, bot: { userId: input.userId } },
         orderBy: { version: 'desc' },
@@ -389,7 +459,9 @@ export class SkillsService {
         name: created.name,
         version: created.version,
         revisedFromVersion: current.version,
-        failedRunId: lastRun.id,
+        failedRunId: targetRun.id,
+        targetRunId: targetRun.id,
+        targetRunStatus: targetRun.status,
       };
     });
   }

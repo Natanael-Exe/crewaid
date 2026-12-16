@@ -749,6 +749,8 @@
   "experience.memoryView.correctThisMemory": "Korjaa tämä muisti",
   "experience.memoryView.cancel": "Peruuta",
   "experience.memoryView.saveCorrection": "Tallenna korjaus",
+  "experience.memoryView.confirm": "Vahvista",
+  "experience.memoryView.updated": "Päivitetty",
   "experience.memoryView.edit": "Muokkaa",
   "experience.memoryView.forget": "Unohda",
   "experience.memoryView.aLittleContextMakesThe": "Pieni taustatieto tekee avusta hyödyllisempää. Sinä päätät, mitä säilytetään.",

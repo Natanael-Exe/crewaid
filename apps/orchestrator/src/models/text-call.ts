@@ -1,3 +1,4 @@
+import type { ReasoningEffort } from '@crewaid/shared';
 import { reasoningChatOptions, type TurnKind } from './reasoning-policy.js';
 import { randomUUID } from 'node:crypto';
 import { chat, type ChatMiddleware, type ContentPart, type SystemPrompt } from '@tanstack/ai';
@@ -49,6 +50,8 @@ export async function askModelText(
     readonly signal?: AbortSignal;
     readonly cache?: boolean;
     readonly onUsage?: (usage: NormalizedUsage | null) => void;
+    /** Overrides the turn kind's default effort, for a call that needs more or less thought. */
+    readonly reasoningEffort?: ReasoningEffort;
   },
 ): Promise<string> {
   const images = input.images ?? [];
@@ -115,6 +118,7 @@ export async function askModelText(
                 : { upstreamModelId: model.upstreamModelId }),
             },
             input.turnKind ?? 'utility',
+            input.reasoningEffort,
           )
         : {}),
       // The default library error logger prints unredacted provider transport objects.

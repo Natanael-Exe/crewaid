@@ -1,5 +1,6 @@
 import {
   API_ROUTES,
+  MemoryChangesResponseSchema,
   MemoryResponseSchema,
   OnboardingBootstrapSchema,
   OnboardingStateSchema,
@@ -23,7 +24,20 @@ export const installTemplate = (client: ApiClient, body: TemplateInstallBody) =>
   client.request(API_ROUTES.templates.install, { body, schema: TemplateInstallResponseSchema });
 export const listMemories = (client: ApiClient, botId: string) =>
   client.request(API_ROUTES.memory, { query: { botId }, schema: MemoryResponseSchema });
+export const confirmMemory = (client: ApiClient, id: string): Promise<void> =>
+  client.request(API_ROUTES.memoryPromote, { params: { id } });
 export const editMemory = (client: ApiClient, id: string, text: string): Promise<void> =>
   client.request(API_ROUTES.memoryUpdate, { params: { id }, body: { text } });
 export const forgetMemory = (client: ApiClient, id: string): Promise<void> =>
   client.request(API_ROUTES.memoryRemove, { params: { id } });
+export const listMemoryChanges = (client: ApiClient, botId: string) =>
+  client.request(API_ROUTES.memoryChanges, {
+    query: { botId },
+    schema: MemoryChangesResponseSchema,
+  });
+export const applyMemoryChange = (client: ApiClient, id: string): Promise<void> =>
+  client.request(API_ROUTES.memoryChangeApply, { params: { id } });
+export const rejectMemoryChange = (client: ApiClient, id: string): Promise<void> =>
+  client.request(API_ROUTES.memoryChangeReject, { params: { id } });
+export const undoMemoryChange = (client: ApiClient, id: string): Promise<void> =>
+  client.request(API_ROUTES.memoryChangeUndo, { params: { id } });

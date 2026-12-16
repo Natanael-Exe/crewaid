@@ -645,6 +645,8 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           status: 'FAILED',
           error: 'Error: boom',
           logs: 'typed hello',
+          // The only failure an automatic repair reads.
+          failureCategory: 'script_error',
         });
       });
 
@@ -673,6 +675,8 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         // a script failure, and the sentence must not pretend otherwise.
         expect(error).toContain('HTTP 500');
         expect(error).toContain('SKILL_TIMEOUT');
+        // Nor is it counted toward repairing the script.
+        expect(settled.failureCategory).toBeNull();
       });
 
       async function pendingSkill() {

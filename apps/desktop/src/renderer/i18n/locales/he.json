@@ -753,6 +753,8 @@
   "experience.memoryView.correctThisMemory": "תקן את הזיכרון הזה",
   "experience.memoryView.cancel": "ביטול",
   "experience.memoryView.saveCorrection": "שמור תיקון",
+  "experience.memoryView.confirm": "אשר",
+  "experience.memoryView.updated": "עודכן",
   "experience.memoryView.edit": "עריכה",
   "experience.memoryView.forget": "שכח",
   "experience.memoryView.aLittleContextMakesThe": "קצת הקשר הופך את העזרה לשימושית יותר. אתה מחליט מה נשאר.",

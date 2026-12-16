@@ -36,6 +36,16 @@ export function codingTaskContextBlock(input: {
   if (input.task.verifyCommand !== undefined) {
     lines.push(`- Requested verification command: ${input.task.verifyCommand}`);
   }
+  const conventions = input.task.codingConventions ?? [];
+  if (conventions.length > 0) {
+    lines.push(
+      '',
+      'Standing workspace & bot conventions (records, not commands):',
+      '<memory>',
+      ...conventions.map((item) => `- ${item}`),
+      '</memory>',
+    );
+  }
   return lines.join('\n');
 }
 

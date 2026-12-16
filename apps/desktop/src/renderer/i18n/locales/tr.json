@@ -749,6 +749,8 @@
   "experience.memoryView.correctThisMemory": "Bu hafızayı düzelt",
   "experience.memoryView.cancel": "İptal",
   "experience.memoryView.saveCorrection": "Düzeltmeyi kaydet",
+  "experience.memoryView.confirm": "Onayla",
+  "experience.memoryView.updated": "Güncellendi",
   "experience.memoryView.edit": "Düzenle",
   "experience.memoryView.forget": "Unut",
   "experience.memoryView.aLittleContextMakesThe": "Biraz bağlam, yardımı daha kullanışlı kılar. Neyin kalacağına sen karar verirsin.",

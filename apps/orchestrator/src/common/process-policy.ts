@@ -1,4 +1,5 @@
 import { readReapIntervalMs } from '../attachments/attachments.config.js';
+import { readMemoryDistillIntervalMs } from '../agent/agent-loop.config.js';
 import { readProactiveSweepIntervalMs } from '../proactive/proactive.config.js';
 import { queueRedisUrl, readWorkerEnabled } from './queue-config.js';
 
@@ -10,6 +11,7 @@ export const WORKER_GROUPS = [
   'skills',
   'artifacts',
   'work',
+  'memory',
   'interbot',
   'routines',
   'proactive',
@@ -18,7 +20,12 @@ export const WORKER_GROUPS = [
 export type WorkerGroup = (typeof WORKER_GROUPS)[number];
 
 /** A server may only hand off groups that a standalone worker can take over. */
-export const ENABLED_EXTERNAL_GROUPS: readonly WorkerGroup[] = ['skills', 'artifacts', 'work'];
+export const ENABLED_EXTERNAL_GROUPS: readonly WorkerGroup[] = [
+  'skills',
+  'artifacts',
+  'work',
+  'memory',
+];
 
 export interface ProcessPolicy {
   readonly role: ProcessRole;
@@ -47,7 +54,8 @@ export function hasTurnConsumers(groups: ReadonlySet<WorkerGroup>): boolean {
 export function defaultShutdownTimeoutMs(groups: ReadonlySet<WorkerGroup>): number {
   if (hasTurnConsumers(groups)) return 660_000;
   // A compile can take three 180s model calls followed by a final write.
-  return groups.has('skills') ? 600_000 : 120_000;
+  if (groups.has('skills')) return 600_000;
+  return groups.has('memory') ? 180_000 : 120_000;
 }
 
 function positiveInteger(
@@ -109,6 +117,7 @@ function combinedConsumers(env: Env): Set<WorkerGroup> {
     skills: readWorkerEnabled('SKILL_COMPILE_WORKER', env['SKILL_COMPILE_WORKER']),
     artifacts: readReapIntervalMs(env['ARTIFACT_REAP_INTERVAL_MS']) > 0,
     work: routines,
+    memory: readMemoryDistillIntervalMs(env['AGENT_MEMORY_DISTILL_INTERVAL_MS']) > 0,
     interbot: readWorkerEnabled('BOT_MESSAGE_WORKER', env['BOT_MESSAGE_WORKER']),
     routines,
     proactive: readProactiveSweepIntervalMs(env['PROACTIVE_SWEEP_INTERVAL_MS']) > 0,

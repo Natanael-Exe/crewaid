@@ -346,4 +346,31 @@ describe('D-113 calling through a door', () => {
       execute?.({ tool: 'github__list_issues' }, { toolCallId: 'c', messages: [] }),
     ).resolves.toContain('could not be called');
   });
+
+  it('exposes ranked bounded suggestions on unwrap denyReason while keeping behavior undefined (fail-closed)', () => {
+    const many = [
+      entry({ name: 'github__issue_comment', toolName: 'issue_comment' }),
+      entry({ name: 'github__issue_labels', toolName: 'issue_labels' }),
+      entry({ name: 'github__issue_search', toolName: 'issue_search' }),
+      entry({ name: 'github__issue_events', toolName: 'issue_events' }),
+      entry({ name: 'github__issue_assign', toolName: 'issue_assign' }),
+      entry({ name: 'github__list_issues', toolName: 'list_issues' }),
+      entry({
+        name: 'linear__list_issues',
+        serverName: 'Linear',
+        serverId: 'srv-linear',
+        toolName: 'list_issues',
+      }),
+    ];
+    const { find } = doors(many);
+    const unwrapped = find('use_plugin_tool').unwrap?.({ tool: 'list_issues' });
+    expect(unwrapped?.behavior).toBeUndefined();
+    expect(unwrapped?.denyReason).toContain('POLICY_DENIED:');
+    // Exact suffix matches rank ahead of partial matches and stay capped at 5
+    expect(unwrapped?.denyReason).toContain('github__list_issues');
+    expect(unwrapped?.denyReason).toContain('linear__list_issues');
+    const listed = unwrapped?.denyReason?.match(/[a-z]+__[a-z_]+/g) ?? [];
+    expect(listed.length).toBeLessThanOrEqual(5);
+    expect(listed.slice(0, 2)).toEqual(['github__list_issues', 'linear__list_issues']);
+  });
 });

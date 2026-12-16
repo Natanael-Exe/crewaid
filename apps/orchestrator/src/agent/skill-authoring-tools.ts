@@ -55,6 +55,16 @@ import { MACHINE_HOME } from './workspace-paths.js';
  * has: an authority tool whose approval card carries the whole script.
  */
 const SCRIPT_MAX_CHARS = 256_000;
+/** Matches `@crewaid/skill-runtime` `MAX_RESULT_BYTES` (256 KiB JSON return ceiling). */
+const SKILL_RESULT_MAX_BYTES = 256 * 1024;
+const SKILL_CTX_GUIDANCE =
+  'Write it as a TypeScript module: `export default async function (ctx, params) { ... }`. ' +
+  'Available API: ctx.page (`goto`, `url`, `click`, `clickAny`, `fill`, `press`, `hover`, ' +
+  '`selectOption`, `textContent`, `waitForSelector`, `waitForLoadState`, `scroll`, `tabs`, ' +
+  '`selectTab`, `frameLocator`), desktop helpers (`ctx.click`, `ctx.doubleClick`, `ctx.type`, ' +
+  '`ctx.key`, `ctx.screenshot`, `ctx.log`), and `ctx.waitFor(predicate, timeoutMs)` for every ' +
+  'wait — never sleep or setTimeout. Return a compact JSON receipt (counts, IDs, paths) well ' +
+  `under the ${SKILL_RESULT_MAX_BYTES}-byte result cap; write large payloads to workspace files.`;
 
 function failure(action: string, error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error);
@@ -89,11 +99,13 @@ export interface SkillAuthoringPort {
     script: string;
     paramsSchema: Record<string, unknown>;
   }): Promise<{ id: string; name: string; version: number; created: boolean }>;
-  /** The repaired next version of this bot's skill, only when its last run failed. */
+  /** The repaired next version of this bot's skill, after a failed run or a documented semantic discrepancy. */
   reviseBotSkill(input: {
     userId: string;
     botId: string;
     name: string;
+    runId?: string | undefined;
+    failureCategory?: string | undefined;
     failureSummary: string;
     script: string;
   }): Promise<{
@@ -102,6 +114,8 @@ export interface SkillAuthoringPort {
     version: number;
     revisedFromVersion: number;
     failedRunId: string;
+    targetRunId?: string;
+    targetRunStatus?: 'SUCCEEDED' | 'FAILED';
   }>;
 }
 
@@ -115,12 +129,10 @@ export function skillAuthoringTools(deps: { skills: SkillAuthoringPort }): Regis
           description:
             'Save a reusable skill — a small program for a procedure you want to be able to ' +
             'run again with run_skill instead of re-deriving it every time (the exact clicks ' +
-            'a stubborn page needs, the steps that survive a tricky flow). Write it as a ' +
-            'TypeScript module: `export default async function (ctx, params) { ... }` using ' +
-            'ctx.page (Playwright page), desktop helpers (ctx.click, ctx.type, ctx.key, ' +
-            'ctx.screenshot, ctx.log), and ctx.waitFor(predicate, timeoutMs) for every wait — ' +
-            'never sleep or setTimeout. Saving needs the user’s approval (they see the script), ' +
-            'and once approved you can run it by name.',
+            'a stubborn page needs, the steps that survive a tricky flow). ' +
+            `${SKILL_CTX_GUIDANCE} ` +
+            'Saving needs the user’s approval (they see the script), and once approved you can ' +
+            'run it by name.',
           inputSchema: NativeToolInputs.save_skill,
           execute: async (input: {
             name: string;
@@ -175,16 +187,18 @@ export function skillAuthoringTools(deps: { skills: SkillAuthoringPort }): Regis
       build: (context: ToolContext) =>
         tool({
           description:
-            'Repair one of your skills after a run of it failed: pass the whole corrected ' +
-            'script and one or two sentences on what broke and what you changed. Use the ' +
-            'error and logs run_skill returned, the current script from read_skill, and the ' +
-            'page as it is now (browser_read) to find what drifted — usually a selector; ' +
-            'prefer ctx.page.clickAny([...candidates], { fallbackCoords }) for a click whose ' +
-            'element moved. The user approves the repair (they see the script) and it ' +
-            'becomes the next version.',
+            'Repair one of your skills after a failed run OR a succeeded run that returned a ' +
+            'wrong result: pass the whole corrected script, a concrete expected-vs-observed ' +
+            'failureSummary, and (for a succeeded run) its settled runId. Use run_skill output, ' +
+            'read_skill, and browser_read to locate selector or logic drift — prefer ' +
+            'ctx.page.clickAny([...candidates], { fallbackCoords }) when selectors move. ' +
+            `${SKILL_CTX_GUIDANCE} ` +
+            'The user approves the repair (they see the script) and it becomes the next version.',
           inputSchema: NativeToolInputs.revise_skill,
           execute: async (input: {
             name: string;
+            runId?: string | undefined;
+            failureCategory?: string | undefined;
             failureSummary: string;
             updatedScript: string;
           }) => {
@@ -195,13 +209,36 @@ export function skillAuthoringTools(deps: { skills: SkillAuthoringPort }): Regis
                 userId: context.userId,
                 botId: context.botId,
                 name: input.name,
+                ...(input.runId === undefined ? {} : { runId: input.runId }),
+                ...(input.failureCategory === undefined
+                  ? {}
+                  : { failureCategory: input.failureCategory }),
                 failureSummary: input.failureSummary,
                 script: input.updatedScript,
               });
+              // Best-effort workspace mirror ONLY when the seat is already awake (never cold-boot
+              // a sleeping sandbox for a convenience copy; reconcile on next use).
+              let copyNote = '';
+              if (context.computerWasRequested?.() === true) {
+                try {
+                  const session = await context.session();
+                  const path = `${MACHINE_HOME}/agents/${context.botId}/skills/${revised.name}.ts`;
+                  await session.writeTextFile({ path, content: input.updatedScript });
+                  copyNote = ` Updated workspace copy at ${path}.`;
+                } catch {
+                  copyNote =
+                    ' (The workspace copy could not be synced right now; the repaired version is saved regardless.)';
+                }
+              }
+              const runLabel =
+                revised.targetRunStatus === 'SUCCEEDED'
+                  ? `after run ${revised.targetRunId ?? revised.failedRunId}`
+                  : `after failed run ${revised.failedRunId}`;
               return (
                 `Skill "${revised.name}" repaired as version ${revised.version} (from version ` +
-                `${revised.revisedFromVersion}, after failed run ${revised.failedRunId}) — ` +
-                'approved and runnable with run_skill.'
+                `${revised.revisedFromVersion}, ${runLabel}) — ` +
+                'approved and runnable with run_skill.' +
+                copyNote
               );
             } catch (error) {
               return failure(`revise_skill ${JSON.stringify(input.name)}`, error);

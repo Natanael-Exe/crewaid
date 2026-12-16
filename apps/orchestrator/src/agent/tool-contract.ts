@@ -111,38 +111,63 @@ export async function parseToolInput<S extends ToolInputSchema>(
 ): Promise<InputOf<S>> {
   let value: unknown;
   try {
-    value = schema instanceof z.ZodType ? await schema.parseAsync(input) : await schema.parse(input);
+    value =
+      schema instanceof z.ZodType ? await schema.parseAsync(input) : await schema.parse(input);
   } catch (error) {
     if (error instanceof z.ZodError) {
       throw new Error(`INVALID_ARGUMENTS: ${formatZodIssues(error)}`, { cause: error });
     }
     throw error;
   }
-  if (!preservesSuppliedValues(input, value)) {
-    throw new Error('INVALID_ARGUMENTS: schema transformations cannot change supplied arguments.');
+  const altered = firstAlteredArgument(input, value, []);
+  if (altered !== null) {
+    // Name the argument. The bare rule ("transformations cannot change
+    // supplied arguments") gave a model nothing to fix: in a live run one
+    // repeated `memory_read {"draft": false}` five times against it.
+    const path = altered.path.join('.');
+    throw new Error(
+      altered.dropped
+        ? `INVALID_ARGUMENTS: ${path} is not an argument of this tool; call it again without ${path}.`
+        : `INVALID_ARGUMENTS: ${path === '' ? 'the arguments' : path} must be given exactly in the form the tool schema accepts.`,
+    );
   }
   return value as InputOf<S>;
 }
 
 /** Defaults may fill absent fields; supplied values and keys must survive unchanged. */
 function preservesSuppliedValues(input: unknown, output: unknown): boolean {
-  if (Object.is(input, output)) return true;
+  return firstAlteredArgument(input, output, []) === null;
+}
+
+type AlteredArgument = { readonly path: readonly string[]; readonly dropped: boolean };
+
+function firstAlteredArgument(
+  input: unknown,
+  output: unknown,
+  path: readonly string[],
+): AlteredArgument | null {
+  if (Object.is(input, output)) return null;
   if (Array.isArray(input)) {
-    return (
-      Array.isArray(output) &&
-      input.length === output.length &&
-      input.every((value: unknown, index) => preservesSuppliedValues(value, output[index]))
-    );
+    if (!Array.isArray(output) || input.length !== output.length) return { path, dropped: false };
+    for (const [index, value] of input.entries()) {
+      const altered = firstAlteredArgument(value, output[index], [...path, String(index)]);
+      if (altered !== null) return altered;
+    }
+    return null;
   }
-  if (input !== null && typeof input === 'object' && !Array.isArray(input)) {
-    if (output === null || typeof output !== 'object' || Array.isArray(output)) return false;
-    const source: Record<string, unknown> = Object.fromEntries(Object.entries(input));
+  if (input !== null && typeof input === 'object') {
+    if (output === null || typeof output !== 'object' || Array.isArray(output)) {
+      return { path, dropped: false };
+    }
     const target: Record<string, unknown> = Object.fromEntries(Object.entries(output));
-    return Object.entries(source).every(
-      ([key, value]) => Object.hasOwn(target, key) && preservesSuppliedValues(value, target[key]),
-    );
+    for (const [key, value] of Object.entries(input)) {
+      if (!Object.hasOwn(target, key)) return { path: [...path, key], dropped: true };
+      const altered = firstAlteredArgument(value, target[key], [...path, key]);
+      if (altered !== null) return altered;
+    }
+    return null;
   }
-  return false;
+  return { path, dropped: false };
 }
 
 export function toolInputValidator(schema: ToolInputSchema): ArgumentValidator {

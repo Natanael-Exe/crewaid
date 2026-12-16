@@ -749,6 +749,8 @@
   "experience.memoryView.correctThisMemory": "Rett opp dette minnet",
   "experience.memoryView.cancel": "Avbryt",
   "experience.memoryView.saveCorrection": "Lagre rettelse",
+  "experience.memoryView.confirm": "Bekreft",
+  "experience.memoryView.updated": "Oppdatert",
   "experience.memoryView.edit": "Rediger",
   "experience.memoryView.forget": "Glem",
   "experience.memoryView.aLittleContextMakesThe": "Litt kontekst gjør hjelpen mer nyttig. Du bestemmer hva som blir lagret.",

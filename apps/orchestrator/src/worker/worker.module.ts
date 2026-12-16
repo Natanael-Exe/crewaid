@@ -8,6 +8,7 @@ import type { ProcessPolicy } from '../common/process-policy.js';
 import { QueueCoreModule } from '../common/queue-core.module.js';
 import { RedisBusModule } from '../common/redis-bus.module.js';
 import { LoggingModule } from '../logging/logging.module.js';
+import { MemoryCoreModule } from '../memory/memory-core.module.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { SkillsCoreModule } from '../skills/skills-core.module.js';
 import { TaskSeriesProcessor } from '../work/task-series.processor.js';
@@ -36,6 +37,7 @@ export class WorkerModule {
           : []),
         ...(work ? [WorkCoreModule, BullModule.registerQueue({ name: TASK_SERIES_JOB })] : []),
         ...(policy.consumerGroups.has('skills') ? [SkillsCoreModule.forPolicy(policy)] : []),
+        ...(policy.consumerGroups.has('memory') ? [MemoryCoreModule.forPolicy(policy)] : []),
       ],
       providers: [
         WorkerHealthService,

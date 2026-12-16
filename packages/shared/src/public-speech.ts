@@ -38,6 +38,10 @@ const START_TOOL_OPENERS = [
   '<|python_tag|>',
   '<｜tool▁calls▁begin｜>',
   '<|tool_calls_begin|>',
+  // DeepSeek's DSML, written into the reply when the provider did not turn it
+  // into a call; the ASCII bars are the same tag typed without the full-width ones.
+  '<｜DSML｜',
+  '<|DSML|',
   '[TOOL_CALLS]',
 ] as const;
 
@@ -64,6 +68,7 @@ const MID_TEXT_TOOL_MARKUP_RE = new RegExp(
     '<\\|python_tag\\|>[\\s\\S]*',
     '<｜tool▁calls▁begin｜>[\\s\\S]*',
     '<\\|tool_calls_begin\\|>[\\s\\S]*',
+    '<[｜|]DSML[｜|][\\s\\S]*',
     '\\[TOOL_CALLS\\]\\s*[\\{\\[][\\s\\S]*',
     // Native tool pseudo-XML invocations (self-closing, attributed, or paired)
     `<(?:${NATIVE_XML_TOOL_PATTERN})\\s+[^>]*\\/>`,

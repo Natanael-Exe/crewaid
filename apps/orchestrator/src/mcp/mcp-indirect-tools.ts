@@ -281,19 +281,21 @@ export function indirectPluginTools(
           name: requested.name,
           args: entry?.normalize ? entry.normalize(requested.args) : requested.args,
           behavior: entry?.behavior,
-          ...(entry !== undefined && {
-            validate: pluginArgumentValidator(entry.inputSchema),
-            ...(entry.commitAdapter ? { commitAdapter: entry.commitAdapter } : {}),
-            resource: {
-              toolName: entry.toolName,
-              revision: pluginRevision(entry.serverId, {
-                name: entry.toolName,
-                inputSchema: entry.inputSchema,
-                readOnly: entry.readOnly,
-                ...(entry.source ? { source: entry.source } : {}),
+          ...(entry === undefined
+            ? { denyReason: `POLICY_DENIED: ${unknownTool(requested.name, catalogue)}` }
+            : {
+                validate: pluginArgumentValidator(entry.inputSchema),
+                ...(entry.commitAdapter ? { commitAdapter: entry.commitAdapter } : {}),
+                resource: {
+                  toolName: entry.toolName,
+                  revision: pluginRevision(entry.serverId, {
+                    name: entry.toolName,
+                    inputSchema: entry.inputSchema,
+                    readOnly: entry.readOnly,
+                    ...(entry.source ? { source: entry.source } : {}),
+                  }),
+                },
               }),
-            },
-          }),
           repackArgs: (edited) => JsonSchema.parse({ tool: requested.name, arguments: edited }),
         };
       },
@@ -497,10 +499,33 @@ async function run(
  * the search again for something it may have spelled one character wrong.
  */
 function unknownTool(name: string, catalogue: readonly CatalogueEntry[]): string {
-  const near = catalogue
-    .filter((entry) => entry.name.includes(name) || name.includes(entry.name.split('__')[0] ?? ''))
-    .slice(0, 5)
-    .map((entry) => entry.name);
+  const lower = name.toLowerCase();
+  const [reqServer = '', reqAction = ''] = lower.includes('__')
+    ? lower.split('__', 2)
+    : ['', lower];
+  const scored: Array<{ readonly name: string; readonly score: number }> = [];
+  for (const entry of catalogue) {
+    const cand = entry.name.toLowerCase();
+    const [candServer = '', candAction = ''] = cand.includes('__')
+      ? cand.split('__', 2)
+      : ['', cand];
+    let score = 0;
+    if (cand === lower) score = 100;
+    else if (reqAction !== '' && candAction === reqAction) score = 80;
+    else if (
+      reqServer !== '' &&
+      candServer === reqServer &&
+      reqAction !== '' &&
+      candAction.includes(reqAction)
+    )
+      score = 65;
+    else if (cand.includes(lower) || lower.includes(cand)) score = 50;
+    else if (reqServer !== '' && candServer === reqServer) score = 35;
+    else if (candServer !== '' && lower.includes(candServer)) score = 20;
+    if (score > 0) scored.push({ name: entry.name, score });
+  }
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.name.localeCompare(b.name)));
+  const near = scored.slice(0, 5).map((item) => item.name);
   const hint =
     near.length === 0
       ? `Call ${FIND_PLUGIN_TOOLS} to see what is available.`

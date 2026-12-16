@@ -191,6 +191,18 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
 });
 
 describe('teamInstructions', () => {
+  it('routes immediate answers separately from queued requests and respects withheld tools', () => {
+    const team = [{ id: 'bot_atlas', name: 'Atlas', role: 'Revenue analyst' }];
+    const render = (...names: string[]) => agentInstructions({ team, mainAssistant: true, availableTools: new Set(names) });
+    const full = render('delegate_task', 'send_message', 'task_list');
+    expect(full).toContain('this turn, use delegate_task');
+    expect(full).toContain('expectReply: false');
+    expect(full).toContain('status "open" and assignee "any"');
+    expect(render('send_message')).not.toContain('delegate_task');
+    expect(render('delegate_task')).not.toContain('send_message');
+    expect(render()).not.toMatch(/delegate_task|send_message|task_list/);
+  });
+
   it('names the teammates and says a teammate is someone you message', () => {
     // Measured in the wild: "introduce yourself to Nathan" produced a
     // self-introduction posted to the OPERATOR, because nothing in the prompt
@@ -511,5 +523,19 @@ describe('D-131 a bot is told its group, and what the group shares', () => {
   it('leaves the prompt untouched for a bot in no group', () => {
     const identity = { name: 'Quill', role: 'Outbound Writer' };
     expect(agentInstructions({ identity })).not.toContain('Your group');
+  });
+
+  it('emits discover_tools, board and skills reflexes only when those tools are authorized', () => {
+    const withAll = agentInstructions({
+      availableTools: new Set(['discover_tools', 'board_read', 'list_skills']),
+    });
+    expect(withAll).toContain('discover_tools');
+    expect(withAll).toContain('board_read / board_write');
+    expect(withAll).toContain('list_skills / run_skill');
+
+    const withNone = agentInstructions({ availableTools: new Set(['task_list']) });
+    expect(withNone).not.toContain('indexed in discover_tools');
+    expect(withNone).not.toContain('board_read / board_write');
+    expect(withNone).not.toContain('list_skills / run_skill');
   });
 });

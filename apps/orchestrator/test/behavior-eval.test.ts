@@ -211,7 +211,7 @@ describe('CC-18 behaviour eval — a regression is caught and named', () => {
       'goal_update',
     ]);
     const create = tools.find((entry) => entry.name === 'task_create');
-    expect(create?.description).toContain('Only when asked');
+    expect(create?.description).toContain('Create only on request');
     expect(create?.inputSchema).toBeDefined();
   });
 

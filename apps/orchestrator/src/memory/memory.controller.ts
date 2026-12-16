@@ -7,11 +7,15 @@ import {
   Inject,
   Param,
   Patch,
+  Post,
   Query,
 } from '@nestjs/common';
 import {
+  MemoryChangesQuerySchema,
   MemoryQuerySchema,
   UpdateMemoryBodySchema,
+  type MemoryChangesQuery,
+  type MemoryChangesResponse,
   type MemoryQuery,
   type UpdateMemoryBody,
   type MemoryResponse,
@@ -19,6 +23,7 @@ import {
 } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
+import { MemoryDreamService } from './memory-dream.service.js';
 import { MemoryService } from './memory.service.js';
 
 /**
@@ -44,7 +49,44 @@ import { MemoryService } from './memory.service.js';
  */
 @Controller('memory')
 export class MemoryController {
-  constructor(@Inject(MemoryService) private readonly memories: MemoryService) {}
+  constructor(
+    @Inject(MemoryService) private readonly memories: MemoryService,
+    @Inject(MemoryDreamService) private readonly dreams: MemoryDreamService,
+  ) {}
+
+  // Consolidation review. Like the memory routes below, each resolves the
+  // change by id AND principal.userId inside its own transaction.
+  @Get('changes')
+  async changes(
+    @Query({ schema: MemoryChangesQuerySchema }) query: MemoryChangesQuery,
+    @CurrentUser() principal: Principal,
+  ): Promise<MemoryChangesResponse> {
+    return { rows: await this.dreams.listChanges(principal.userId, query.botId) };
+  }
+
+  @Post('changes/:id/apply')
+  @HttpCode(204)
+  async applyChange(@CurrentUser() principal: Principal, @Param('id') id: string): Promise<void> {
+    await this.dreams.applyChange(principal.userId, id);
+  }
+
+  @Post('changes/:id/reject')
+  @HttpCode(204)
+  async rejectChange(@CurrentUser() principal: Principal, @Param('id') id: string): Promise<void> {
+    await this.dreams.rejectChange(principal.userId, id);
+  }
+
+  @Post('changes/:id/undo')
+  @HttpCode(204)
+  async undoChange(@CurrentUser() principal: Principal, @Param('id') id: string): Promise<void> {
+    await this.dreams.undoChange(principal.userId, id);
+  }
+
+  @Post(':id/promote')
+  @HttpCode(204)
+  async promote(@CurrentUser() principal: Principal, @Param('id') id: string): Promise<void> {
+    await this.memories.promote(principal.userId, id);
+  }
 
   @Patch(':id')
   @HttpCode(204)

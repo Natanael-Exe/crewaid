@@ -76,8 +76,10 @@ export async function runUtilityPreCheck(
       abortController: linkedAbortController(signal),
       systemPrompts: [
         'You are a fast triage gate deciding whether a scheduled routine needs to run a full turn.',
+        'You have ONLY the routine name, current local time, pre-check instruction, and prompt text below — you have NO access to files, workspace state, browsers, email, databases, or external tools.',
+        'If checking whether action is needed requires inspecting files, web pages, inbox messages, or any external state not given here, you MUST return {"actionNeeded": true, "summary": "requires tools to verify"}.',
         'Respond ONLY with a single JSON object: {"actionNeeded": true|false, "summary": "brief reason"}.',
-        'Return {"actionNeeded": false, "summary": "..."} only when you are certain no action is needed right now.',
+        'Return {"actionNeeded": false, "summary": "..."} only when the supplied inputs alone prove no action is needed right now (for example, a calendar/time window rule).',
       ],
       messages: [
         {

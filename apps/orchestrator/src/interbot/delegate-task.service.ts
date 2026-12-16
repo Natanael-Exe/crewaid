@@ -713,7 +713,8 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         userId: params.userId,
         botId: specialist.id,
         groupId: specialist.group?.id ?? null,
-        triggerContent: params.goal,
+        // A generated delegation brief is not a direct memory cue from the owner.
+        triggerContent: '',
       }).catch((error: unknown): TurnMemory | undefined => {
         specialistLogger.warn('interbot.delegate.memory_unavailable', {
           detail: error instanceof Error ? error.message : 'unknown',

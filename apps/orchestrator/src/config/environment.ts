@@ -9,6 +9,8 @@ import {
   readCodingMaxSteps,
   readCodingMaxTokens,
   readContextTrimTokens,
+  readDeferredToolsEnabled,
+  readTurnClockEnabled,
   readMaxContinuations,
   readMaxRunRetries,
   readMaxSteps,
@@ -17,6 +19,9 @@ import {
   readMemoryBudgetChars,
   readMemoryDistillIntervalMs,
   readMemoryDistillMinMessages,
+  readMemoryDreamMode,
+  readMemoryReflectMode,
+  readSkillAutoRepair,
 } from '../agent/agent-loop.config.js';
 import { readArtifactStorage } from '../attachments/artifact-store.config.js';
 import {
@@ -115,6 +120,8 @@ export const ENVIRONMENT_VARIABLES = [
   'ARTIFACT_R2_BUCKET',
   // The agent loop
   'AGENT_MAX_STEPS',
+  'AGENT_DEFERRED_TOOLS',
+  'AGENT_TURN_CLOCK',
   'AGENT_MAX_TURN_TOKENS',
   'AGENT_MAX_TURN_MS',
   'AGENT_MAX_CONTINUATIONS',
@@ -123,6 +130,9 @@ export const ENVIRONMENT_VARIABLES = [
   'AGENT_MEMORY_BUDGET_CHARS',
   'AGENT_MEMORY_DISTILL_INTERVAL_MS',
   'AGENT_MEMORY_DISTILL_MIN_MESSAGES',
+  'AGENT_MEMORY_DREAM_MODE',
+  'AGENT_MEMORY_REFLECT_MODE',
+  'SKILL_AUTO_REPAIR',
   'AGENT_CODING_MAX_STEPS',
   'AGENT_CODING_MAX_MS',
   'AGENT_CODING_MAX_TOKENS',
@@ -298,6 +308,8 @@ const CHECKS: Checks = [
   ['AGENT_MAX_TURN_MS', (env) => readMaxTurnMs(env['AGENT_MAX_TURN_MS'])],
   ['AGENT_MAX_CONTINUATIONS', (env) => readMaxContinuations(env['AGENT_MAX_CONTINUATIONS'])],
   ['AGENT_MAX_RUN_RETRIES', (env) => readMaxRunRetries(env['AGENT_MAX_RUN_RETRIES'])],
+  ['AGENT_DEFERRED_TOOLS', (env) => readDeferredToolsEnabled(env['AGENT_DEFERRED_TOOLS'])],
+  ['AGENT_TURN_CLOCK', (env) => readTurnClockEnabled(env['AGENT_TURN_CLOCK'])],
   ['AGENT_CONTEXT_TRIM_TOKENS', (env) => readContextTrimTokens(env['AGENT_CONTEXT_TRIM_TOKENS'])],
   ['AGENT_MEMORY_BUDGET_CHARS', (env) => readMemoryBudgetChars(env['AGENT_MEMORY_BUDGET_CHARS'])],
   [
@@ -308,6 +320,9 @@ const CHECKS: Checks = [
     'AGENT_MEMORY_DISTILL_MIN_MESSAGES',
     (env) => readMemoryDistillMinMessages(env['AGENT_MEMORY_DISTILL_MIN_MESSAGES']),
   ],
+  ['AGENT_MEMORY_DREAM_MODE', (env) => readMemoryDreamMode(env['AGENT_MEMORY_DREAM_MODE'])],
+  ['AGENT_MEMORY_REFLECT_MODE', (env) => readMemoryReflectMode(env['AGENT_MEMORY_REFLECT_MODE'])],
+  ['SKILL_AUTO_REPAIR', (env) => readSkillAutoRepair(env['SKILL_AUTO_REPAIR'])],
   ['AGENT_CODING_MAX_STEPS', (env) => readCodingMaxSteps(env['AGENT_CODING_MAX_STEPS'])],
   ['AGENT_CODING_MAX_MS', (env) => readCodingMaxMs(env['AGENT_CODING_MAX_MS'])],
   ['AGENT_CODING_MAX_TOKENS', (env) => readCodingMaxTokens(env['AGENT_CODING_MAX_TOKENS'])],

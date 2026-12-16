@@ -22,7 +22,7 @@ describe('combined process policy', () => {
 
   it('consumes all configured queues when Redis is present', () => {
     expect(resolveProcessPolicy({ REDIS_URL }).consumerGroups).toEqual(
-      new Set(['skills', 'artifacts', 'work', 'interbot', 'routines', 'proactive']),
+      new Set(['skills', 'artifacts', 'work', 'memory', 'interbot', 'routines', 'proactive']),
     );
   });
 
@@ -32,6 +32,7 @@ describe('combined process policy', () => {
       ROUTINE_WORKER: 'false',
       ARTIFACT_REAP_INTERVAL_MS: '0',
       PROACTIVE_SWEEP_INTERVAL_MS: '0',
+      AGENT_MEMORY_DISTILL_INTERVAL_MS: '0',
     });
     expect(policy.consumerGroups).toEqual(new Set(['skills', 'interbot']));
     expect(policy.disabledGroups.size).toBe(0);
@@ -46,7 +47,7 @@ describe('combined process policy', () => {
       CREDENTIAL_KEY: '1'.repeat(64),
     };
     expect(resolveProcessPolicy(env).consumerGroups).toEqual(
-      new Set(['artifacts', 'work', 'routines', 'proactive', 'telegram']),
+      new Set(['artifacts', 'work', 'memory', 'routines', 'proactive', 'telegram']),
     );
     expect(
       resolveProcessPolicy({ ...env, TELEGRAM_WORKER: 'false' }).consumerGroups.has('telegram'),
@@ -69,7 +70,7 @@ describe('combined process policy', () => {
     const policy = resolveProcessPolicy({ ...split, REDIS_URL });
     expect(policy.disabledGroups).toEqual(new Set(['skills']));
     expect(policy.consumerGroups).toEqual(
-      new Set(['artifacts', 'work', 'interbot', 'routines', 'proactive']),
+      new Set(['artifacts', 'work', 'memory', 'interbot', 'routines', 'proactive']),
     );
     expect(policy.ownsSchedules).toBe(true);
     expect(policy.ownsMaintenance).toBe(true);
@@ -107,8 +108,9 @@ describe('worker process policy', () => {
     });
   });
 
-  it('gives operations workers two minutes and extends the drain when compiling', () => {
+  it('gives operations workers two minutes, memory workers three minutes, and extends the drain when compiling', () => {
     expect(defaultShutdownTimeoutMs(new Set(['work', 'artifacts']))).toBe(120_000);
+    expect(defaultShutdownTimeoutMs(new Set(['memory']))).toBe(180_000);
     expect(defaultShutdownTimeoutMs(new Set(['skills', 'work']))).toBe(600_000);
   });
 

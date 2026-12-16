@@ -100,12 +100,35 @@ describe('projectPublicSpeech', () => {
     expect(detectCorruptPublicOutput(leakedEdit)).toMatchObject({ kind: 'leaked-tool-markup' });
     expect(projectPublicSpeech(leakedEdit)).toBe('Applying fix');
 
-    expect(
-      detectCorruptPublicOutput('Models write <tool_call> when they mean a call.'),
-    ).toBeNull();
+    expect(detectCorruptPublicOutput('Models write <tool_call> when they mean a call.')).toBeNull();
     expect(projectPublicSpeech('Models write <tool_call> when they mean a call.')).toBe(
       'Models write <tool_call> when they mean a call.',
     );
+  });
+
+  it("hides DeepSeek's DSML calls written into a reply", () => {
+    // Observed live: the call never ran and the person saw this.
+    const midReply =
+      "I'll mark it done and check the task record first.\n\n" +
+      '<｜DSML｜ invoke name="task_update">\n' +
+      '<｜DSML｜ parameter name="taskId" string="true">cmx123</｜DSML｜ parameter>\n' +
+      '<｜DSML｜ parameter name="status" string="true">DONE</｜DSML｜ parameter>\n' +
+      '</｜DSML｜ invoke>';
+    expect(detectCorruptPublicOutput(midReply)).toMatchObject({ kind: 'leaked-tool-markup' });
+    expect(projectPublicSpeech(midReply)).toBe(
+      "I'll mark it done and check the task record first.",
+    );
+
+    const wholeReply =
+      '<｜DSML｜ calls> <｜DSML｜ invoke name="remember"> <｜DSML｜ parameter name="fact" string="true">x</｜DSML｜ parameter> </｜DSML｜ invoke> </｜DSML｜ calls>';
+    expect(detectCorruptPublicOutput(wholeReply)).toMatchObject({ detail: 'start-tool-opener' });
+    expect(projectPublicSpeech(wholeReply)).toBe('');
+    expect(projectPublicSpeech('<|DSML| invoke name="shell"></|DSML| invoke>')).toBe('');
+
+    // Inside code it is an example, not a call.
+    const example = 'DeepSeek writes `<｜DSML｜ invoke name="x">` for a call.';
+    expect(detectCorruptPublicOutput(example)).toBeNull();
+    expect(projectPublicSpeech(example)).toBe(example);
   });
 
   it('preserves legitimate long markdown replies, tables, and fenced code blocks', () => {
@@ -132,21 +155,27 @@ describe('createPublicOutputGuard (streaming)', () => {
     expect(emitted.trim()).toBe('Summary ready.');
   });
 
-  it.each([5, 19])(
-    'trips before the Gideon meltdown leaks into chat at chunk size %i',
-    (size) => {
-      const { emitted, corrupt } = streamInChunks(GIDEON_MELTDOWN, size);
-      expect(corrupt).toMatchObject({ kind: 'runaway-repetition' });
-      // Must trip far earlier than emitting hundreds of loop tokens.
-      expect((emitted.match(/Emit\./g) ?? []).length).toBeLessThan(8);
-    },
-  );
+  it.each([5, 19])('trips before the Gideon meltdown leaks into chat at chunk size %i', (size) => {
+    const { emitted, corrupt } = streamInChunks(GIDEON_MELTDOWN, size);
+    expect(corrupt).toMatchObject({ kind: 'runaway-repetition' });
+    // Must trip far earlier than emitting hundreds of loop tokens.
+    expect((emitted.match(/Emit\./g) ?? []).length).toBeLessThan(8);
+  });
 
   it('trips on mid-text leaked tool markup outside code across chunk boundaries', () => {
     const raw = 'Updating status now.\n<fs_write path="/home/bot/a.md">body</fs_write>';
     const { emitted, corrupt } = streamInChunks(raw, 4);
     expect(corrupt).toMatchObject({ kind: 'leaked-tool-markup' });
     expect(emitted).not.toContain('<fs_write');
+  });
+
+  it.each([1, 2, 5, 13])('trips on DSML markup split at chunk size %i', (size) => {
+    const raw =
+      'Setting it up now. <｜DSML｜ invoke name="schedule_routine">\n<｜DSML｜ parameter name="cron" string="true">0 16 * * 5</｜DSML｜ parameter>\n</｜DSML｜ invoke>';
+    const { emitted, corrupt } = streamInChunks(raw, size);
+    expect(corrupt).toMatchObject({ kind: 'leaked-tool-markup' });
+    expect(emitted).not.toContain('DSML');
+    expect(emitted).not.toContain('<｜');
   });
 
   it.each([3, 17, 64])(

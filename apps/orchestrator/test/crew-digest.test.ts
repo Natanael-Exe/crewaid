@@ -106,6 +106,7 @@ describe('CrewDigestService (Review Focus #4)', () => {
             feedbackNote: 'Never pitch SMS',
             createdAt: new Date('2026-12-01T10:00:00Z'),
             resolvedAt: new Date('2026-12-01T12:00:00Z'),
+            unmutedAt: null,
           },
           {
             topicKey: 'podcast-tour',
@@ -116,6 +117,7 @@ describe('CrewDigestService (Review Focus #4)', () => {
             feedbackNote: null,
             createdAt: new Date('2026-12-05T10:00:00Z'),
             resolvedAt: new Date('2026-12-05T12:00:00Z'),
+            unmutedAt: null,
           },
           {
             topicKey: 'old-ignored-topic',
@@ -126,6 +128,7 @@ describe('CrewDigestService (Review Focus #4)', () => {
             feedbackNote: null,
             createdAt: new Date('2026-11-01T10:00:00Z'),
             resolvedAt: new Date('2026-11-02T10:00:00Z'),
+            unmutedAt: null,
           },
         ]),
       },
@@ -208,6 +211,7 @@ describe('CrewDigestService (Review Focus #4)', () => {
       feedbackNote: null,
       createdAt: new Date(now.getTime() - idx * 3_600_000),
       resolvedAt: new Date(now.getTime() - idx * 3_600_000),
+      unmutedAt: null,
     }));
     const legacyDismissed = {
       topicKey: 'legacy-banned-angle',
@@ -218,6 +222,7 @@ describe('CrewDigestService (Review Focus #4)', () => {
       feedbackNote: 'Never ask again',
       createdAt: new Date('2026-10-01T10:00:00Z'),
       resolvedAt: new Date('2026-10-01T12:00:00Z'),
+      unmutedAt: null,
     };
 
     const noisyGrowthMsgs = Array.from({ length: 150 }, (_, idx) => ({
@@ -233,12 +238,14 @@ describe('CrewDigestService (Review Focus #4)', () => {
       createdAt: new Date(now.getTime() - 60_000),
     };
 
-    const messageFindMany = vi.fn(async (args: { where?: { conversationId?: unknown }; take?: number }) => {
-      const convFilter = args.where?.conversationId;
-      if (convFilter === 'conv-main') return [mainMsg].slice(0, args.take ?? 140);
-      if (convFilter === 'conv-growth') return noisyGrowthMsgs.slice(0, args.take ?? 140);
-      return [...noisyGrowthMsgs.slice(0, 140)];
-    });
+    const messageFindMany = vi.fn(
+      async (args: { where?: { conversationId?: unknown }; take?: number }) => {
+        const convFilter = args.where?.conversationId;
+        if (convFilter === 'conv-main') return [mainMsg].slice(0, args.take ?? 140);
+        if (convFilter === 'conv-growth') return noisyGrowthMsgs.slice(0, args.take ?? 140);
+        return [...noisyGrowthMsgs.slice(0, 140)];
+      },
+    );
 
     const prisma = {
       project: { findMany: vi.fn(async () => []) },
@@ -283,7 +290,9 @@ describe('CrewDigestService (Review Focus #4)', () => {
           if (args.where?.status === 'DISMISSED_ANGLE') {
             return [legacyDismissed];
           }
-          return args.take !== undefined ? thirtyRecent.slice(0, args.take) : [...thirtyRecent, legacyDismissed];
+          return args.take !== undefined
+            ? thirtyRecent.slice(0, args.take)
+            : [...thirtyRecent, legacyDismissed];
         }),
       },
       message: {
@@ -302,7 +311,9 @@ describe('CrewDigestService (Review Focus #4)', () => {
     expect(digest.blockedTopicKeys).toContain('legacy-banned-angle');
 
     // Per-conversation message queries keep MAIN thread context despite 150 noisy specialist messages
-    expect(digest.digestText).toContain('Main conversation priority context must survive noisy peer');
+    expect(digest.digestText).toContain(
+      'Main conversation priority context must survive noisy peer',
+    );
     expect(messageFindMany.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });

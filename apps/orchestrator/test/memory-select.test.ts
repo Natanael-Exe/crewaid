@@ -4,6 +4,7 @@ import { LAYER_1, type EvalMemory, type EvalScenario } from './memory-eval-corpu
 import { explain, reportSelection } from './memory-eval-metrics.js';
 import {
   compareForInjection,
+  containsVaultPlaceholder,
   renderBlock,
   renderEntry,
   selectForInjection,
@@ -342,5 +343,20 @@ describe('D-251 use decay', () => {
     const after = selectForInjection([a, usedB], { botId: THIS_BOT, budgetChars: 1_000, now: NOW });
     expect(after.selected.map((m) => m.id)).toEqual(before.selected.map((m) => m.id));
     expect(renderBlock(after.selected)).toBe(renderBlock(before.selected));
+  });
+
+  it('buckets decay by UTC day so standing utility is invariant across hours of the same day', () => {
+    const sample = row('same-day', 'Stable fact.', {
+      lastUsedAt: new Date('2026-09-10T03:15:00.000Z'),
+    });
+    const morning = memoryUtility(sample, new Date('2026-09-16T01:00:00.000Z'));
+    const evening = memoryUtility(sample, new Date('2026-09-16T23:59:59.000Z'));
+    expect(morning).toBe(evening);
+  });
+
+  it('detects PrivacyVault placeholders so remember/edit/distill never store them', () => {
+    expect(containsVaultPlaceholder('Email [[EMAIL_1]] for billing')).toBe(true);
+    expect(containsVaultPlaceholder('API token [[SECRET_T2:sk-...]]')).toBe(true);
+    expect(containsVaultPlaceholder('Normal [bracketed] text')).toBe(false);
   });
 });

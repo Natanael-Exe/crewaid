@@ -43,6 +43,7 @@ import type { MessagesService } from '../src/messages/messages.service.js';
 import type { TanStackTurns } from '../src/agent/tanstack-turns.js';
 import type { ChainBudgetService } from '../src/interbot/chain-budget.service.js';
 import type { MemoryService } from '../src/memory/memory.service.js';
+import type { MemoryReflectService } from '../src/memory/memory-reflect.service.js';
 import type { VoiceEngine } from '../src/models/voice/voice-engine.js';
 import { elevenLabsVoiceProvider } from '../src/models/voice/elevenlabs-voice.js';
 
@@ -925,6 +926,7 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
 
     // 4. RunSettlementService triggers replyAloud even on stall closing replies with folded trigger IDs.
     const replyAloudCalls: Array<{ triggerMessageIds?: readonly string[] }> = [];
+    const reflect = vi.fn().mockResolvedValue('job_1');
     const settlement = new RunSettlementService(
       {
         $queryRaw: vi.fn().mockResolvedValue([]),
@@ -951,6 +953,9 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
           replyAloudCalls.push(run);
         }),
       } as unknown as SpokenReplyService,
+      undefined,
+      undefined,
+      { scheduleForRun: reflect } as unknown as MemoryReflectService,
     );
 
     await settlement.settle(
@@ -974,5 +979,12 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
 
     expect(replyAloudCalls).toHaveLength(1);
     expect(replyAloudCalls[0]?.triggerMessageIds).toEqual(['msg_2', 'msg_folded_voice']);
+    // A stalled run is queued for one reflection, detached from settling it.
+    expect(reflect).toHaveBeenCalledWith({
+      userId: 'usr_1',
+      botId: 'bot_1',
+      runId: 'run_stall',
+      cause: { kind: 'stall', repeats: 3, why: 'same-result', tool: 'browser_read' },
+    });
   });
 });

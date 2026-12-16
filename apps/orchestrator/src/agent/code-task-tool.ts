@@ -12,6 +12,41 @@ import { tool } from './tool-contract.js';
 import { CONTAINED_BUILTIN } from './tool-registry.js';
 import type { RegisteredTool, ToolContext } from './tool-registry.js';
 import { MACHINE_HOME, resolveWorkspacePath } from './workspace-paths.js';
+import type { MemoryService } from '../memory/memory.service.js';
+
+const CODING_MEMORY_MAX_ITEMS = 10;
+const CODING_MEMORY_MAX_CHARS = 1_200;
+
+async function loadCodingConventions(
+  memories: Pick<MemoryService, 'listFor'> | undefined,
+  context: Pick<ToolContext, 'userId' | 'botId' | 'groupId'>,
+): Promise<readonly string[]> {
+  if (memories === undefined) return [];
+  try {
+    const rows = await memories.listFor(context.userId, {
+      includeInactive: false,
+      botId: context.botId,
+    });
+    const out: string[] = [];
+    let chars = 0;
+    for (const row of rows) {
+      if (row.status !== 'ACTIVE') continue;
+      if (row.kind !== 'CONVENTION' && row.kind !== 'FACT') continue;
+      // Never inject another bot's private memories into this bot's coding worker.
+      if (row.botId !== null && row.botId !== context.botId) continue;
+      const line = row.text.replace(/\s+/g, ' ').trim();
+      if (line === '') continue;
+      if (out.length >= CODING_MEMORY_MAX_ITEMS || chars + line.length > CODING_MEMORY_MAX_CHARS) {
+        break;
+      }
+      out.push(line);
+      chars += line.length;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
 /** AG-UI custom event name emitted during a running `code_task` for live progress UI. */
 export const CODING_PROGRESS_EVENT = 'crewaid.code_task.progress' as const;
@@ -152,6 +187,7 @@ function formatCodingResult(cwd: string, result: CodingResult): string {
 export interface CodeTaskToolDeps {
   readonly runner: CodingRunner;
   readonly runs?: CodingRunStore | undefined;
+  readonly memories?: Pick<MemoryService, 'listFor'> | undefined;
   readonly maxSteps?: (() => number) | undefined;
   readonly maxDurationMs?: (() => number) | undefined;
   readonly maxTokens?: (() => number) | undefined;
@@ -228,6 +264,8 @@ export function codeTaskTool(deps: CodeTaskToolDeps): RegisteredTool {
             }
           }
 
+          const codingConventions = await loadCodingConventions(deps.memories, context);
+
           let result: CodingResult | undefined;
           try {
             result = await deps.runner.run(
@@ -236,6 +274,7 @@ export function codeTaskTool(deps: CodeTaskToolDeps): RegisteredTool {
                 cwd: verdict.path,
                 ...(extraContext === undefined ? {} : { context: extraContext }),
                 ...(verifyCommand === undefined ? {} : { verifyCommand }),
+                ...(codingConventions.length > 0 ? { codingConventions } : {}),
               },
               {
                 sessionId,

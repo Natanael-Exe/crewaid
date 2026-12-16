@@ -97,6 +97,23 @@ describe('the environment schema checks with the readers', () => {
     expect(environmentProblems(minimal)).toEqual([]);
   });
 
+  it('accepts every background learning mode, in any case', () => {
+    for (const mode of ['off', 'Shadow', 'REVIEW', '']) {
+      expect(
+        environmentProblems({
+          ...minimal,
+          AGENT_MEMORY_DREAM_MODE: mode,
+          AGENT_MEMORY_REFLECT_MODE: mode === 'REVIEW' ? 'shadow' : mode,
+          SKILL_AUTO_REPAIR: mode === '' ? '' : 'true',
+        }),
+      ).toEqual([]);
+    }
+    // Reflected lessons are never offered for review, so the mode does not exist.
+    expect(
+      environmentProblems({ ...minimal, AGENT_MEMORY_REFLECT_MODE: 'review' }).join('\n'),
+    ).toContain('AGENT_MEMORY_REFLECT_MODE');
+  });
+
   it('keeps legacy opt-outs independent from split storage and keyring requirements', () => {
     expect(
       environmentProblems({
@@ -200,6 +217,10 @@ describe('the environment schema checks with the readers', () => {
       RATE_LIMIT_PER_MINUTE: '-1',
       SANDBOX_MAX_RUNNING: 'lots',
       CREWAID_SPEECH_PROVIDER: 'parrot',
+      AGENT_MEMORY_DREAM_MODE: 'apply',
+      AGENT_MEMORY_REFLECT_MODE: 'yes',
+      SKILL_AUTO_REPAIR: 'sometimes',
+      AGENT_TURN_CLOCK: 'maybe',
     });
     for (const variable of [
       'CREWAID_EDITION',
@@ -209,6 +230,10 @@ describe('the environment schema checks with the readers', () => {
       'RATE_LIMIT_PER_MINUTE',
       'SANDBOX_MAX_RUNNING',
       'CREWAID_SPEECH_PROVIDER',
+      'AGENT_MEMORY_DREAM_MODE',
+      'AGENT_MEMORY_REFLECT_MODE',
+      'SKILL_AUTO_REPAIR',
+      'AGENT_TURN_CLOCK',
     ]) {
       expect(problems.join('\n')).toContain(variable);
     }

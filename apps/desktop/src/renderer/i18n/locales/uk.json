@@ -757,6 +757,8 @@
   "experience.memoryView.correctThisMemory": "Виправ цю пам'ять",
   "experience.memoryView.cancel": "Скасувати",
   "experience.memoryView.saveCorrection": "Зберегти виправлення",
+  "experience.memoryView.confirm": "Підтвердити",
+  "experience.memoryView.updated": "Оновлено",
   "experience.memoryView.edit": "Редагувати",
   "experience.memoryView.forget": "Забути",
   "experience.memoryView.aLittleContextMakesThe": "Трохи контексту — і допомога стане кориснішою. Що залишити, вирішуєш ти.",

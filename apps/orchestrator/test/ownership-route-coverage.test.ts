@@ -62,6 +62,26 @@ const EXEMPT: readonly Exemption[] = [
       'D-229: a first-party catalog definition, identical for every authenticated account; no user-owned resource is addressed.',
   },
   {
+    route: 'POST /memory/changes/:id/apply',
+    reason:
+      'MemoryDreamService.applyChange resolves the change by id AND principal.userId under the owner lock, and every memory it touches by id AND userId.',
+  },
+  {
+    route: 'POST /memory/changes/:id/reject',
+    reason:
+      'MemoryDreamService.rejectChange resolves the change by id AND principal.userId under the owner lock.',
+  },
+  {
+    route: 'POST /memory/changes/:id/undo',
+    reason:
+      'MemoryDreamService.undoChange resolves the change by id AND principal.userId under the owner lock, and every memory it restores by id AND userId.',
+  },
+  {
+    route: 'POST /memory/:id/promote',
+    reason:
+      'MemoryService.promoteLocked checks id and principal.userId under the owner lock before activation.',
+  },
+  {
     route: 'PATCH /memory/:id',
     reason:
       'D-229: MemoryService.editOwned resolves the memory by id AND principal.userId inside the correction transaction.',

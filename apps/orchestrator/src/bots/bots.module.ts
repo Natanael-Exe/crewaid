@@ -146,7 +146,7 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
         for (const entry of codingTools()) registry.register(entry);
         for (const entry of processTools({ machines: browsers, processes }))
           registry.register(entry);
-        registry.register(codeTaskTool({ runner: codingRunner, runs: codingRuns }));
+        registry.register(codeTaskTool({ runner: codingRunner, runs: codingRuns, memories }));
         for (const entry of machineTools({ machines: browsers, attachments }))
           registry.register(entry);
         for (const entry of botTools({ bots })) registry.register(entry);

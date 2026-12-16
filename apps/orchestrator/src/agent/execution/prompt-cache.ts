@@ -25,6 +25,41 @@ export type CacheTarget = {
   readonly upstreamModelId: string;
 };
 
+/**
+ * Local date, time and validated timezone for the uncached turn tail.
+ *
+ * Kept out of the system prompt so the cached prefix never moves with the
+ * clock, and evaluated once per turn so multi-step runs stay consistent.
+ */
+export function formatTurnClockNotice(
+  timezone: string | undefined,
+  now: Date = new Date(),
+): string {
+  const trimmed = timezone?.trim();
+  const formatIn = (zone: string): string => {
+    const formatted = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+      timeZoneName: 'short',
+    }).format(now);
+    return `Current local time: ${formatted} (${zone}).`;
+  };
+  if (trimmed !== undefined && trimmed !== '') {
+    try {
+      return formatIn(trimmed);
+    } catch {
+      /* Invalid IANA zone falls back to UTC rather than failing the turn. */
+    }
+  }
+  return formatIn('UTC');
+}
+
 /** Where the marker points: cache this request's bytes up to here. */
 export const EPHEMERAL_CACHE = { type: 'ephemeral' } as const;
 
