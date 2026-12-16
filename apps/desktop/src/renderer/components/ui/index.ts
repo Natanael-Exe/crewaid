@@ -19,6 +19,7 @@ export { TextShimmer } from './TextShimmer';
 export { Timeline } from './Timeline';
 export { TrendChip, type TrendDirection } from './TrendChip';
 export {
+  axisUnit,
   BarChart,
   CHART_COLORS,
   DonutChart,
@@ -27,6 +28,7 @@ export {
   formatChartNumber,
   formatChartValue,
   seriesColor,
+  trailingTotalIndex,
   type BarChartProps,
   type BarChartSeries,
   type DonutChartProps,

@@ -3,6 +3,7 @@ import { IconCheck, IconCopy } from '@tabler/icons-react';
 import type { VisualChartBlock, VisualTableBlock } from '@crewaid/shared';
 import { useT } from '../../i18n/i18n';
 import {
+  axisUnit,
   BarChart,
   DonutChart,
   formatChartValue,
@@ -10,6 +11,7 @@ import {
   LineAreaChart,
   Segment,
   seriesColor,
+  trailingTotalIndex,
 } from '../ui';
 import { TableBlock } from './TableBlock';
 import { chartToCsv, copyToClipboard } from './visualExport';
@@ -46,15 +48,29 @@ export function ChartBlock({ block }: { readonly block: VisualChartBlock }) {
     };
   }, [block.series, block.unit, block.x, t]);
 
+  // What the chart draws: the categories without a trailing "Total" row,
+  // which as one more bar or slice would dwarf the parts it sums. The table
+  // view and the CSV copy keep every row.
+  const plotted = useMemo(() => {
+    const total = trailingTotalIndex(block.x);
+    if (total === -1) return { x: block.x, series: block.series };
+    return {
+      x: block.x.slice(0, total),
+      series: block.series.map((s) => ({ ...s, y: s.y.slice(0, total) })),
+    };
+  }, [block.series, block.x]);
+
   const donutSlices = useMemo(() => {
     if (block.chartType !== 'donut') return [];
-    const primary = block.series[0];
+    const primary = plotted.series[0];
     if (primary === undefined) return [];
-    return block.x.map((label, idx) => ({
+    return plotted.x.map((label, idx) => ({
       label,
       value: Math.max(0, primary.y[idx] ?? 0),
     }));
-  }, [block.chartType, block.series, block.x]);
+  }, [block.chartType, plotted]);
+
+  const unitCaption = block.chartType === 'donut' ? undefined : axisUnit(block.unit);
 
   const handleCopyCsv = async () => {
     const csv = chartToCsv(block, t('visuals.category'));
@@ -132,12 +148,18 @@ export function ChartBlock({ block }: { readonly block: VisualChartBlock }) {
         </div>
       ) : null}
 
+      {view === 'chart' && unitCaption !== undefined ? (
+        <div data-chart-unit className="-mb-1 text-micro text-muted">
+          {unitCaption}
+        </div>
+      ) : null}
+
       {view === 'table' ? (
         <TableBlock block={tableProjection} compact />
       ) : block.chartType === 'bar' || block.chartType === 'hbar' ? (
         <BarChart
-          categories={block.x}
-          series={block.series}
+          categories={plotted.x}
+          series={plotted.series}
           orientation={block.chartType === 'hbar' ? 'horizontal' : 'vertical'}
           stacked={stacked}
           {...(block.unit !== undefined ? { unit: block.unit } : {})}
@@ -146,8 +168,8 @@ export function ChartBlock({ block }: { readonly block: VisualChartBlock }) {
       ) : block.chartType === 'line' || block.chartType === 'area' ? (
         <LineAreaChart
           variant={block.chartType}
-          categories={block.x}
-          series={block.series}
+          categories={plotted.x}
+          series={plotted.series}
           stacked={stacked}
           {...(block.unit !== undefined ? { unit: block.unit } : {})}
           ariaLabel={ariaLabel}

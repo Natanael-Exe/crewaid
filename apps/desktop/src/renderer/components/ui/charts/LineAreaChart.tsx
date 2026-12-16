@@ -2,6 +2,8 @@ import { useId, useMemo, useState } from 'react';
 import { ChartTooltip } from '../ChartTooltip';
 import { cx } from '../compose';
 import {
+  axisLabelMargin,
+  formatAxisTick,
   formatChartValue,
   monotoneAreaPath,
   monotoneBandPath,
@@ -82,7 +84,10 @@ export function LineAreaChart({
     };
   }, [categories.length, isArea, series, stackOn]);
 
-  const pad = { top: 14, right: 16, bottom: 32, left: 50 };
+  // The left margin fits the widest tick label: a fixed one let a long label
+  // run past the card's edge.
+  const tickLabels = scale.ticks.map((tick) => formatAxisTick(tick, unit));
+  const pad = { top: 14, right: 16, bottom: 32, left: axisLabelMargin(tickLabels) };
   const plotW = VB_W - pad.left - pad.right;
   const plotH = VB_H - pad.top - pad.bottom;
   const span = scale.max - scale.min || 1;
@@ -192,7 +197,7 @@ export function LineAreaChart({
                 fontSize={10}
                 style={{ fontVariantNumeric: 'tabular-nums' }}
               >
-                {formatChartValue(tick, unit, true)}
+                {formatAxisTick(tick, unit)}
               </text>
             </g>
           );

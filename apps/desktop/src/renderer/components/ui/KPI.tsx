@@ -7,15 +7,38 @@ import { TrendChip, type TrendChipRootProps } from './TrendChip';
  * surfaces without nested shadows so tiles sit cleanly inside cards.
  */
 
-export function KPIGroupRoot({ className, ...props }: ComponentPropsWithRef<'div'>) {
+/**
+ * Column counts that keep rows full, by how many tiles there are. A plain
+ * auto-fit grid put four tiles in a row of three and left the fourth alone on
+ * the next; these read 2×2 or 4 across instead. The breakpoints are where 2, 3
+ * and 4 tiles of at least 144px fit with their gaps. Static strings, so
+ * Tailwind can see every class. Needs an `@container` ancestor.
+ */
+const BALANCED_COLUMNS: Readonly<Record<number, string>> = {
+  1: 'grid-cols-1',
+  2: 'grid-cols-1 @min-[298px]:grid-cols-2',
+  3: 'grid-cols-1 @min-[452px]:grid-cols-3',
+  4: 'grid-cols-1 @min-[298px]:grid-cols-2 @min-[606px]:grid-cols-4',
+  5: 'grid-cols-1 @min-[298px]:grid-cols-2 @min-[452px]:grid-cols-3',
+  6: 'grid-cols-1 @min-[298px]:grid-cols-2 @min-[452px]:grid-cols-3',
+};
+
+export function KPIGroupRoot({
+  className,
+  count,
+  ...props
+}: ComponentPropsWithRef<'div'> & {
+  /** How many tiles the group holds, to choose columns that leave no orphan. */
+  readonly count?: number | undefined;
+}) {
+  const columns =
+    (count === undefined ? undefined : BALANCED_COLUMNS[count]) ??
+    'grid-cols-[repeat(auto-fit,minmax(min(100%,144px),1fr))]';
   return (
     <div
       data-slot="kpi-group"
       role="group"
-      className={cx(
-        'grid grid-cols-[repeat(auto-fit,minmax(min(100%,144px),1fr))] gap-2.5',
-        className,
-      )}
+      className={cx('grid gap-2.5', columns, className)}
       {...props}
     />
   );
@@ -30,7 +53,10 @@ export function KPIRoot({ className, ...props }: ComponentPropsWithRef<'dl'>) {
     <dl
       data-slot="kpi"
       className={cx(
-        'm-0 flex min-w-0 flex-col justify-between gap-1.5 rounded-[12px] bg-surface-secondary px-3.5 py-3',
+        // Top-aligned, not spread: a row stretches its tiles to one height,
+        // and spreading moved a short tile's value and note down out of line
+        // with its neighbours'.
+        'm-0 flex min-w-0 flex-col justify-start gap-1.5 rounded-[12px] bg-surface-secondary px-3.5 py-3',
         className,
       )}
       {...props}

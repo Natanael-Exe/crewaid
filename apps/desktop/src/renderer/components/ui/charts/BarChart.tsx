@@ -1,7 +1,14 @@
 import { useMemo, useState } from 'react';
 import { ChartTooltip } from '../ChartTooltip';
 import { cx } from '../compose';
-import { formatChartValue, niceScale, seriesColor, truncateTick } from './chartMath';
+import {
+  axisLabelMargin,
+  formatAxisTick,
+  formatChartValue,
+  niceScale,
+  seriesColor,
+  truncateTick,
+} from './chartMath';
 
 export interface BarChartSeries {
   readonly name: string;
@@ -114,7 +121,7 @@ export function BarChart({
                   fontSize={10}
                   style={{ fontVariantNumeric: 'tabular-nums' }}
                 >
-                  {formatChartValue(tick, unit, true)}
+                  {formatAxisTick(tick, unit)}
                 </text>
               </g>
             );
@@ -206,7 +213,7 @@ export function BarChart({
                           fontWeight={500}
                           style={{ fontVariantNumeric: 'tabular-nums' }}
                         >
-                          {formatChartValue(raw, unit, true)}
+                          {formatAxisTick(raw, unit)}
                         </text>
                       ) : null}
                     </g>
@@ -229,8 +236,10 @@ export function BarChart({
     );
   }
 
-  // Vertical bar chart
-  const pad = { top: 12, right: 12, bottom: 32, left: 50 };
+  // Vertical bar chart. The left margin fits the widest tick label: a fixed
+  // one let a long label run past the card's edge.
+  const tickLabels = scale.ticks.map((tick) => formatAxisTick(tick, unit));
+  const pad = { top: 12, right: 12, bottom: 32, left: axisLabelMargin(tickLabels) };
   const plotW = VB_W - pad.left - pad.right;
   const plotH = VERT_H - pad.top - pad.bottom;
   const yPos = (value: number) => pad.top + plotH - ((value - scale.min) / span) * plotH;
@@ -273,7 +282,7 @@ export function BarChart({
                 fontSize={10}
                 style={{ fontVariantNumeric: 'tabular-nums' }}
               >
-                {formatChartValue(tick, unit, true)}
+                {formatAxisTick(tick, unit)}
               </text>
             </g>
           );
