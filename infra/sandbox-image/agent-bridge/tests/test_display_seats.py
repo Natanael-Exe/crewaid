@@ -337,16 +337,20 @@ class BrowserReclaimTests(unittest.TestCase):
     """A full machine closes idle browsers on other seats instead of refusing."""
 
     def registry(self, in_use=None):
+        # Times are relative to the clock, never absolute: monotonic time counts
+        # from boot, and a fresh CI runner can be younger than RECLAIM_GRACE_S,
+        # which would make every fixed timestamp look just handed out.
+        self.base = seats.time.monotonic() - 10 * seats.RECLAIM_GRACE_S
         registry = seats.SeatRegistry(in_use=in_use)
         asking = _live_seat(seats, seat_id='a', bot_id='bot-a', port=5901)
         asking._chrome = asking._relay = None
         registry._seats['a'] = asking
         others = {}
-        for seat_id, port, last_used in (('b', 5902, 20.0), ('c', 5903, 10.0)):
+        for seat_id, port, age in (('b', 5902, 100.0), ('c', 5903, 200.0)):
             seat = _live_seat(seats, seat_id=seat_id, bot_id=f'bot-{seat_id}', port=port)
             seat._chrome = mock.Mock(poll=mock.Mock(return_value=None))
             seat._relay = mock.Mock(poll=mock.Mock(return_value=None))
-            seat.last_used = last_used
+            seat.last_used = self.base - age
             registry._seats[seat_id] = seat
             others[seat_id] = seat
         return registry, asking, others
@@ -377,7 +381,7 @@ class BrowserReclaimTests(unittest.TestCase):
         # just before the reclaim must survive it.
         self.assertLess(order.index(('flush', 'c')), order.index(('stop', c_chrome)))
         self.assertNotIn(('flush', 'b'), order)
-        self.assertGreater(asking.last_used, 20.0)
+        self.assertGreater(asking.last_used, self.base)
 
     def test_keeps_closing_idle_browsers_until_this_one_fits(self):
         registry, asking, others = self.registry()
@@ -401,7 +405,7 @@ class BrowserReclaimTests(unittest.TestCase):
             registry._seats[seat_id] = seat
             others[seat_id] = seat
         others['d'].last_used = seats.time.monotonic()
-        others['e'].last_used = 5.0
+        others['e'].last_used = self.base - 300.0
         connected = {others['b'].cdp_port, others['e'].rfb_port}
         with mock.patch.object(seats, '_check_capacity', side_effect=seats.SeatError('full')), \
              mock.patch.object(seats, '_connected_ports', return_value=connected), \
@@ -415,7 +419,7 @@ class BrowserReclaimTests(unittest.TestCase):
         for seat in others.values():
             self.assertIsNotNone(seat._chrome)
         # Seen in use now, so it is the last to go once it is idle again.
-        self.assertGreater(others['b'].last_used, 20.0)
+        self.assertGreater(others['b'].last_used, self.base)
 
     def test_closes_nothing_when_connections_cannot_be_read(self):
         registry, asking, others = self.registry()
