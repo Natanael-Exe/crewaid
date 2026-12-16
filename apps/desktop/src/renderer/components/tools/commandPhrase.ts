@@ -76,7 +76,18 @@ const PRIORITY: readonly Kind[] = [
 /** Words in front of the program that change how it runs, not what it does. */
 const PREFIXES = new Set(['sudo', 'nohup', 'exec', 'time', 'env', 'command', 'nice', 'timeout']);
 /** Steps that only set up the real one. */
-const SETUP = new Set(['cd', 'export', 'source', '.', 'set', 'true', 'sleep', 'unset', 'pushd', 'popd']);
+const SETUP = new Set([
+  'cd',
+  'export',
+  'source',
+  '.',
+  'set',
+  'true',
+  'sleep',
+  'unset',
+  'pushd',
+  'popd',
+]);
 const READERS = new Set([
   'ls',
   'cat',
@@ -101,7 +112,18 @@ const READERS = new Set([
 const INSTALLERS = new Set(['pip', 'pip3', 'apt', 'apt-get', 'brew', 'gem', 'poetry']);
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const WEB_SERVERS = new Set(['serve', 'http-server', 'live-server']);
-const INTERPRETERS = new Set(['python', 'python3', 'node', 'ruby', 'bash', 'sh', 'zsh', 'deno', 'tsx', 'perl']);
+const INTERPRETERS = new Set([
+  'python',
+  'python3',
+  'node',
+  'ruby',
+  'bash',
+  'sh',
+  'zsh',
+  'deno',
+  'tsx',
+  'perl',
+]);
 const TEST_RUNNERS = new Set(['pytest', 'jest', 'vitest', 'mocha', 'playwright']);
 
 function basename(path: string): string {
@@ -217,7 +239,8 @@ function classify(step: string): { kind: Kind; name?: string } | undefined {
   }
   if (program === 'ssh' || program === 'scp' || program === 'sftp') return { kind: 'remote' };
   if (program === 'docker' || program === 'podman') return { kind: 'containers' };
-  if (program === 'ffmpeg' || program === 'convert' || program === 'magick') return { kind: 'media' };
+  if (program === 'ffmpeg' || program === 'convert' || program === 'magick')
+    return { kind: 'media' };
   if (['zip', 'unzip', 'tar', 'gzip', 'gunzip'].includes(program)) return { kind: 'archive' };
   if (program === 'mv') return { kind: 'move' };
   if (program === 'cp' || program === 'rsync') return { kind: 'copy' };

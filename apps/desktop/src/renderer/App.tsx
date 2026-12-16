@@ -32,10 +32,7 @@ import { useChatEndpoint } from './chat/useChatEndpoint';
 import { AppModals } from './components/AppModals';
 import { BotSidebar } from './components/BotSidebar';
 import { CallBar, CallBridge } from './components/call/CallControls';
-import {
-  consumeComposerSeed,
-  type ComposerSeed,
-} from './components/composer/composerState';
+import { consumeComposerSeed, type ComposerSeed } from './components/composer/composerState';
 import type { ComposerVoice } from './components/composer/useVoiceCapture';
 import { deleteFailureMessage } from './components/DeleteMessagesDialog';
 import { SIDEBAR_BOUNDS, TRANSCRIPT_MIN_WIDTH } from './components/layout/paneLayout';

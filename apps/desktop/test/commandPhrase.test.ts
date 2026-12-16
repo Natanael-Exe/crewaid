@@ -12,7 +12,10 @@ describe('explainCommand', () => {
       'cd /home/bot/agents/cmxoufmc601sf01oyscmmslkw && python3 -m http.server 8765 --bind 127.0.0.1',
       'It starts a small web server so I can preview the pages I’m building.',
     ],
-    ['npx serve -l 3000 dist', 'It starts a small web server so I can preview the pages I’m building.'],
+    [
+      'npx serve -l 3000 dist',
+      'It starts a small web server so I can preview the pages I’m building.',
+    ],
     ['pnpm dev', 'It starts the app I’m working on so I can try it out.'],
     ['npm run start', 'It starts the app I’m working on so I can try it out.'],
     ['pip install requests pandas', 'It installs software I need for this work.'],
@@ -22,7 +25,10 @@ describe('explainCommand', () => {
     ['npm run build', 'It builds the project to check that it works.'],
     ['git push origin main', 'It publishes my changes to a shared code project.'],
     ['git clone https://github.com/a/b.git', 'It downloads a copy of a code project to work on.'],
-    ['curl -sSL https://example.com/data.csv -o data.csv', 'It downloads something from the internet.'],
+    [
+      'curl -sSL https://example.com/data.csv -o data.csv',
+      'It downloads something from the internet.',
+    ],
     ['curl -X POST -d @body.json https://api.example.com/x', 'It sends information to a website.'],
     ['mkdir -p reports', 'It creates a folder.'],
     ['mv draft.md final.md', 'It moves or renames files.'],
