@@ -15,14 +15,8 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import type { ToolContext } from '../src/agent/tool-registry.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
-const OWNER = 'usr_crewaid_singleton_v1';
-/**
- * Distinguishes this run's rows from anything a concurrent or previous suite
- * left in the shared database. `afterEach` clears OWNER's memories, but a
- * unique marker is what makes an assertion about "the row I wrote" true even
- * when that cleanup has not run yet.
- */
-const RUN_ID = randomUUID().slice(0, 8);
+const RUN_ID = randomUUID();
+const OWNER = `usr_memory_tools_${RUN_ID}`;
 
 /**
  * CC-31 / D-073 — the three memory tools, over Postgres.
@@ -83,6 +77,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-31 memory
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+    // Migrations leave the user table empty. Scope all writes and cleanup to this run.
+    await prisma.user.create({
+      data: { id: OWNER, email: `${OWNER}@test.local`, name: 'Memory tools' },
+    });
     memories = new MemoryService(prisma);
     const make = async (name: string): Promise<string> =>
       (
@@ -114,7 +112,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-31 memory
   });
 
   afterAll(async () => {
-    await prisma.bot.deleteMany({ where: { id: { in: [botId, siblingId] } } });
+    await prisma.user.deleteMany({ where: { id: OWNER } });
     await prisma.$disconnect();
   });
 
