@@ -33,7 +33,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
  * All versions verified live on npm.
  */
 const LOAD_BEARING = {
-  '@composio/core': '0.22.0',
+  '@composio/core': '0.35.0',
   '@ai-sdk/harness': '1.0.98',
   '@heroui/react': '3.2.8',
   '@novnc/novnc': '1.7.0',

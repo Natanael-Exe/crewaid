@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { TaskStatusSchema } from './work.js';
-import { TemplateInstallBodySchema } from './templates.js';
+import { MEMORY_FACT_MAX_CHARS, TemplateInstallBodySchema } from './templates.js';
 import { JsonSchema, JsonSchemaObjectSchema } from './primitives.js';
 import { PresentVisualInputSchema } from './visuals.js';
 
@@ -408,12 +408,21 @@ export const NativeToolInputs = {
   }),
   memory_read: z.object({}).describe('No arguments.'),
   remember: z.object({
-    // `fact`, not `text`. The column is `text`; the PARAMETER is part
-    // of the model-facing surface and renaming it buys nothing a
-    // model can use.
+    // Advertise the bound before generation. The tool checks the trimmed
+    // claim and can give a specific retry instruction without altering input.
     fact: z
       .string()
-      .describe('One self-contained fact, e.g. `The staging site is crewaid-staging.example.com`'),
+      .meta({ maxLength: MEMORY_FACT_MAX_CHARS })
+      .describe(
+        `One self-contained fact, at most ${MEMORY_FACT_MAX_CHARS} characters. Split separate claims into separate calls.`,
+      ),
+    replaces: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'For corrections only, the old fact in this same scope, without the bullet or [from NAME] prefix. It stays in place if saving fails.',
+      ),
     kind: KIND.describe(
       'What sort of claim this is. `task_state` is where work stands and is replaced as ' +
         'it moves on; `resource` points at where something was read rather than copying it.',
@@ -435,9 +444,7 @@ export const NativeToolInputs = {
   }),
   forget: z.object({
     fact: z.string().describe('The exact text to remove, copied from memory_read'),
-    scope: SCOPE.describe(
-      'Optional scope disambiguator (`mine` or `workspace`) when the same claim exists in both.',
-    ).optional(),
+    scope: SCOPE.describe('Choose the scope when a fact appears in more than one.').optional(),
     id: z
       .string()
       .min(1)

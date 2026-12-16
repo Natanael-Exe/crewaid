@@ -21,6 +21,7 @@ import { useLocale, useT } from '../../i18n/i18n';
 export type StreamingMarkdownProps = {
   source: string;
   className?: string;
+  portal?: StreamdownProps['portal'];
   mentionBots?: readonly MentionBot[];
   onBotMention?: (botId: string) => void;
   /** The text is still arriving: repair half-typed Markdown as it streams. */
@@ -196,6 +197,7 @@ function MentionButton({
 export function StreamingMarkdown({
   source,
   className,
+  portal = null,
   mentionBots,
   onBotMention,
   streaming = false,
@@ -315,6 +317,7 @@ export function StreamingMarkdown({
         <span data-markdown-empty aria-hidden="true" />
       ) : (
         <Streamdown
+          portal={portal}
           mode={streaming ? 'streaming' : 'static'}
           parseIncompleteMarkdown={streaming}
           remarkPlugins={remarkPlugins}

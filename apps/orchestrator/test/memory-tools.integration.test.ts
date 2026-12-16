@@ -3,20 +3,20 @@ import type { ToolDefinition as Tool } from '../src/agent/tool-contract.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { memoryTools } from '../src/agent/memory-tools.js';
-import { MemoryService, claimHashOf } from '../src/memory/memory.service.js';
+import {
+  MemoryService,
+  claimHashOf,
+  SUPERSEDE_PROPOSAL_PREFIX,
+  MEMORY_TOTAL_MAX_CHARS,
+  MEMORY_FACT_MAX_CHARS,
+} from '../src/memory/memory.service.js';
 import { selectForInjection } from '../src/memory/memory-select.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import type { ToolContext } from '../src/agent/tool-registry.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
-const OWNER = 'usr_crewaid_singleton_v1';
-/**
- * Distinguishes this run's rows from anything a concurrent or previous suite
- * left in the shared database. `afterEach` clears OWNER's memories, but a
- * unique marker is what makes an assertion about "the row I wrote" true even
- * when that cleanup has not run yet.
- */
-const RUN_ID = randomUUID().slice(0, 8);
+const RUN_ID = randomUUID();
+const OWNER = `usr_memory_tools_${RUN_ID}`;
 
 /**
  * CC-31 / D-073 — the three memory tools, over Postgres.
@@ -77,6 +77,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-31 memory
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+    // Migrations leave the user table empty. Scope all writes and cleanup to this run.
+    await prisma.user.create({
+      data: { id: OWNER, email: `${OWNER}@test.local`, name: 'Memory tools' },
+    });
     memories = new MemoryService(prisma);
     const make = async (name: string): Promise<string> =>
       (
@@ -108,7 +112,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-31 memory
   });
 
   afterAll(async () => {
-    await prisma.bot.deleteMany({ where: { id: { in: [botId, siblingId] } } });
+    await prisma.user.deleteMany({ where: { id: OWNER } });
     await prisma.$disconnect();
   });
 
@@ -239,6 +243,120 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-31 memory
       const read = await run('memory_read', ctx, {});
       expect(read).toContain('Shared with your other bots:');
       expect(read).toContain('Yours alone:');
+    });
+  });
+
+  describe('corrections', () => {
+    const original = { fact: 'Ship on Friday.', kind: 'convention', scope: 'workspace' };
+    const correction = { ...original, replaces: original.fact, fact: 'Ship on Tuesday.' };
+
+    it('keeps the original through a 309-character refusal and replaces it on retry', async () => {
+      const ctx = contextFor(botId);
+      await run('remember', ctx, original);
+      const refused = await run('remember', ctx, { ...correction, fact: 'x'.repeat(309) });
+      expect(refused).toContain('309 characters, over the 300 limit');
+      expect(refused).toContain('retry');
+      expect(await run('memory_read', ctx, {})).toContain(original.fact);
+      expect(await prisma.memoryTombstone.count({ where: { userId: OWNER } })).toBe(0);
+
+      const fact = 'x'.repeat(300);
+      expect(await run('remember', ctx, { ...correction, fact })).toContain('Remembered');
+      const live = await memories.liveFor(OWNER, botId);
+      expect(live.map((row) => row.text)).toEqual([fact]);
+      expect(
+        await prisma.memory.findFirst({ where: { userId: OWNER, text: original.fact } }),
+      ).toMatchObject({ status: 'SUPERSEDED', supersededById: live[0]?.id });
+      expect(await memories.isTombstoned(OWNER, null, claimHashOf(original.fact))).toBe(true);
+    });
+
+    it('selects the exact scope and reuses an existing replacement', async () => {
+      const ctx = contextFor(botId);
+      await run('remember', ctx, { ...original, scope: 'mine' });
+      expect(await run('remember', ctx, correction)).toContain('remember refused');
+      await run('remember', ctx, original);
+      await run('remember', ctx, { ...original, fact: correction.fact });
+      await run('remember', ctx, correction);
+      const live = await memories.liveFor(OWNER, botId);
+      expect(live).toHaveLength(2);
+      expect(live).toContainEqual(expect.objectContaining({ text: original.fact, botId }));
+      expect(live).toContainEqual(expect.objectContaining({ text: correction.fact, botId: null }));
+      expect(
+        await prisma.memoryTombstone.findMany({
+          where: { userId: OWNER },
+          select: { botId: true, groupId: true, claimHash: true },
+        }),
+      ).toEqual([{ botId: null, groupId: null, claimHash: claimHashOf(original.fact) }]);
+    });
+
+    it('promotes a proposed correction only for the fact it names', async () => {
+      const ctx = contextFor(botId);
+      await run('remember', ctx, original);
+      const [old] = await memories.liveFor(OWNER, botId);
+      const other = 'Send invoices on Monday.';
+      await run('remember', ctx, { ...original, fact: other });
+      const candidate = await prisma.memory.create({
+        data: {
+          userId: OWNER,
+          kind: 'CONVENTION',
+          source: 'DISTILLED',
+          status: 'CANDIDATE',
+          detail: SUPERSEDE_PROPOSAL_PREFIX + old!.id,
+          text: correction.fact,
+        },
+      });
+      expect(await run('remember', ctx, { ...correction, replaces: other })).toContain(
+        'remember refused',
+      );
+      expect(await run('remember', ctx, correction)).toContain('Remembered');
+      const live = await memories.liveFor(OWNER, botId);
+      expect(live).toHaveLength(2);
+      expect(live).toContainEqual(expect.objectContaining({ id: candidate.id, detail: null }));
+      expect(live).toContainEqual(expect.objectContaining({ text: other }));
+    });
+
+    it('does not apply a second, stale correction over a newer one', async () => {
+      const ctx = contextFor(botId);
+      await run('remember', ctx, original);
+      const results = await Promise.all([
+        run('remember', ctx, correction),
+        run('remember', ctx, { ...correction, fact: 'Ship on Thursday.' }),
+      ]);
+      expect(results.filter((result) => result.startsWith('Remembered:'))).toHaveLength(1);
+      expect(results.filter((result) => result.startsWith('remember refused:'))).toHaveLength(1);
+      expect(await memories.liveFor(OWNER, botId)).toHaveLength(1);
+    });
+
+    it('rolls back task state retirement when the replacement insert fails', async () => {
+      const ctx = contextFor(botId);
+      await run('remember', ctx, { ...original, kind: 'task_state' });
+      const broken = { ...ctx, attachmentHost: async () => 'missing-message-id' };
+      await expect(
+        run('remember', broken, { ...correction, kind: 'task_state' }),
+      ).rejects.toMatchObject({ code: 'P2003' });
+      expect((await memories.liveFor(OWNER, botId)).map((row) => row.text)).toEqual([
+        original.fact,
+      ]);
+      expect(await memories.isTombstoned(OWNER, null, claimHashOf(original.fact))).toBe(false);
+    });
+
+    it('counts only net growth when correcting a fact at capacity', async () => {
+      const ctx = contextFor(botId);
+      await run('remember', ctx, original);
+      // Fill the rest of the 16,000-character budget including each "- " and newline.
+      const remaining = MEMORY_TOTAL_MAX_CHARS - original.fact.length - 3;
+      const cost = MEMORY_FACT_MAX_CHARS + 3;
+      await prisma.memory.createMany({
+        data: Array.from({ length: Math.ceil(remaining / cost) }, (_, i) => ({
+          userId: OWNER,
+          kind: 'FACT' as const,
+          source: 'TOLD' as const,
+          text: String(i).padEnd(Math.min(cost, remaining - i * cost) - 3, 'x'),
+        })),
+      });
+      expect(await run('remember', ctx, correction)).toContain('memory is full');
+      expect(await run('remember', ctx, { ...correction, fact: 'Ship Monday.' })).toContain(
+        'Remembered',
+      );
     });
   });
 

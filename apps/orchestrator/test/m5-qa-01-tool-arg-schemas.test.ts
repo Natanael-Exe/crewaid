@@ -145,6 +145,24 @@ describe('M5-QA-01 the board tools', () => {
 });
 
 describe('M5-QA-01 the memory tools', () => {
+  it('shows the model the fact limit and how to correct a fact in one call', () => {
+    const schema = schemaOf('remember');
+    expect(z.toJSONSchema(schema, { io: 'input' })).toMatchObject({
+      properties: {
+        fact: { maxLength: 300, description: expect.stringContaining('300') },
+        replaces: { type: 'string' },
+      },
+    });
+    const input = {
+      fact: 'Use French.',
+      replaces: 'Use English.',
+      kind: 'preference',
+      scope: 'mine',
+    };
+    expect(schema.parse(input)).toMatchObject(input);
+    expect(accepts('remember', { ...input, replaces: '' })).toBe(false);
+  });
+
   it('requires the fact, and refuses the wrong types', () => {
     expect(accepts('memory_read', {})).toBe(true);
 

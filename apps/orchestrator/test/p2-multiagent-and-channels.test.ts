@@ -405,12 +405,11 @@ describe('PR 2.3 — BoardStoreService locking/scope, Group Memory & Durable Wor
         })),
       ),
       namesFor: vi.fn(async () => new Map([['bot_a', 'Alpha']])),
-      findEquivalent: vi.fn(async () => null),
-      totalCharsFor: vi.fn(async () => 0),
       conflictsWith: vi.fn(async () => []),
-      write: vi.fn(
+      remember: vi.fn(
         async (input: { botId: string | null; groupId?: string | null; text: string }) => {
           written.push(input);
+          return { status: 'created', text: input.text };
         },
       ),
       matching: vi.fn(async () =>

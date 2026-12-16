@@ -50,10 +50,21 @@ export function tanstackPolicy(deps: {
       // never put to the operator.
       const sent = ctx.toolNames === undefined ? undefined : new Set(ctx.toolNames);
       const interrupts = [];
-      for (const call of assistant?.toolCalls ?? []) {
+      const calls = assistant?.toolCalls ?? [];
+      // Calls in one model step can execute independently. A legacy
+      // forget + remember pair must never erase the original on a failed save.
+      const savingMemory = calls.some((call) => call.function.name === 'remember');
+      for (const call of calls) {
         if (completed.has(call.id) || prepared.has(call.id)) continue;
         if (sent !== undefined && !sent.has(call.function.name)) {
           prepared.set(call.id, { reason: 'POLICY_DENIED: this tool is not offered.' });
+          continue;
+        }
+        if (savingMemory && call.function.name === 'forget') {
+          prepared.set(call.id, {
+            reason:
+              'forget refused: no removal was made alongside remember. For corrections use remember with replaces. For an independent removal, call forget separately.',
+          });
           continue;
         }
         try {

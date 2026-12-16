@@ -6,6 +6,32 @@ import type {
   ComposioPort,
 } from '../src/integrations/composio/sdk.js';
 
+// The Gmail write schema carries file markers even for plain text messages.
+// Keep both attachment variants and the labels preserved by SDK 0.35.
+const gmailAttachment = {
+  type: 'object',
+  file_uploadable: true,
+  properties: {
+    name: { type: 'string' },
+    mimetype: { type: 'string' },
+    s3key: { type: 'string' },
+  },
+  required: ['name', 'mimetype', 's3key'],
+};
+export const gmailMessageSchema = {
+  type: 'object',
+  properties: {
+    body: {
+      type: 'string',
+      human_parameter_name: 'Body',
+      human_parameter_description: 'Text or HTML',
+    },
+    subject: { type: 'string' },
+    recipient_email: { type: 'string' },
+    attachment: { anyOf: [gmailAttachment, { type: 'array', items: gmailAttachment }] },
+    is_html: { type: 'boolean', default: false },
+  },
+};
 /** External writes are recorded locally; no application credentials are used. */
 export class FakeComposio implements ComposioPort {
   accounts = new Map<string, AccountStatus & { owner: string }>();

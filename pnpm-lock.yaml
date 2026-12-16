@@ -10,7 +10,7 @@ overrides:
   body-parser@>=2.0.0 <2.4.0: 2.4.0
   '@grpc/grpc-js@>=1.14.0 <1.14.5': 1.14.5
   source-map-js@>=1.0.0 <1.2.2: 1.2.2
-  undici@>=7.0.0 <7.30.1: 7.30.1
+  undici@>=7.0.0 <7.30.5: 7.30.5
   fast-uri@>=3.0.0 <3.1.7: 3.1.8
   mysql2@<3.23.1: 3.24.5
 
@@ -205,8 +205,8 @@ importers:
         specifier: 0.5.1
         version: 0.5.1
       '@composio/core':
-        specifier: 0.22.0
-        version: 0.22.0(ws@8.23.0)(zod@4.6.6)
+        specifier: 0.35.0
+        version: 0.35.0(effect@3.20.0)(ws@8.23.0)(zod@4.6.6)
       '@crewaid/acp-core':
         specifier: workspace:*
         version: link:../../packages/acp-core
@@ -284,7 +284,7 @@ importers:
         version: 1.3.5(@opentelemetry/api@1.10.0)(zod@4.6.6)
       '@tanstack/ai-openai':
         specifier: 1.3.0
-        version: 1.3.0(@tanstack/ai@1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6))(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
+        version: 1.3.0(@tanstack/ai@1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6))(undici@7.30.5)(ws@8.23.0)(zod@4.6.6)
       '@tanstack/ai-openrouter':
         specifier: 1.2.0
         version: 1.2.0(@tanstack/ai@1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6))
@@ -934,18 +934,26 @@ packages:
   '@cfworker/json-schema@4.1.1':
     resolution: {integrity: sha512-gAmrUZSGtKc3AiBL71iNWxDsyUC5uMaKKGdvzYsBoTW/xi42JQHl7eKV2OYzCUqvc+D2RCcf7EXY2iCyFIk6og==}
 
-  '@composio/client@2.0.0-rc.8':
-    resolution: {integrity: sha512-0C0Flmblx0Y3i6iGUY/MvST4aNXn3xEmPEA4wqZd3acm9x6u61/0i1LXCgBzFTTZEveK8YBFRu8Lpo/SMZwAFQ==}
-    engines: {node: '>=22'}
+  '@cfworker/json-schema@4.1.8':
+    resolution: {integrity: sha512-VwbbNDbsYFimYnp9xSdm37HwWj8EAomlWWdPB37wzxUF6CREMB5jXvJB2+/EwLiOVmbyotefzWekLWCwVhMM8Q==}
 
-  '@composio/core@0.22.0':
-    resolution: {integrity: sha512-Inc7/yqhRQTfvU3km/VwSpewwJ9O/5mnC2FjSPDp56MfEdUfx61rwoi6+pancTUhHsHic5qe0lB4C2rHd7iioA==}
+  '@composio/client@2.6.1':
+    resolution: {integrity: sha512-Sy1qNY180bwoar0oq8ZENupM+lsBtJvIWt4of5zBl2vHWIEhEQKhlr1CLkW9D5+evlZl8i9maqX+VecsUGjzRg==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      effect: '*'
+    peerDependenciesMeta:
+      effect:
+        optional: true
+
+  '@composio/core@0.35.0':
+    resolution: {integrity: sha512-4cN4JQLU7SkVIpAppysssvIliDO2FcQ7bzJIoCOzkcOdeFscPxnyJ8gwR5tlq26YQwlPuwfUCFQl+sztw3kLDA==}
     engines: {node: '>=22.22.3'}
     peerDependencies:
       zod: 4.6.6
 
-  '@composio/json-schema-to-zod@0.3.3':
-    resolution: {integrity: sha512-QmgYo4IeK5/34Iqo1jSx6fSnLEyL++07FlW5Y6SfGFOhyb5htnY+vZPjs/tL8puJYhiEU7FV7kXdu5EAQoGrSA==}
+  '@composio/json-schema-to-zod@0.5.0':
+    resolution: {integrity: sha512-X/4zFCPWV+MyDe72DNY/5F7nQ7vBrxb6l56ouaxXMgzR32em2vHJegRi5RYlGUBmsAZcKI88aJ1SvIKvCEdXJg==}
     engines: {node: '>=22.22.3'}
     peerDependencies:
       zod: 4.6.6
@@ -4312,6 +4320,10 @@ packages:
     resolution: {integrity: sha512-eTIzlVOSUR+JxdDFepEYcBMtZ9Qqdef+rnzWdRZuMbOywu5tO2w2N7rqjoANZ5k9vywhL6Br1VRjUIgTQx4E8w==}
     engines: {node: '>=6'}
 
+  knotkit@0.1.0:
+    resolution: {integrity: sha512-JU4EkpSHiKF0LTrkrZ/QIy1zlg0HRbmUoNeaK0TkcacI2IyDB6/v3o0RVg/HLN+7T1Vb/3ng/nqGApwtE6cyKg==}
+    engines: {node: '>=22.12.0'}
+
   kysely@0.29.6:
     resolution: {integrity: sha512-hHaB8C/rfzDDtr/t8YZwxAuPJTT0zHyaPoVzcXwDYhYNAgH/4sIfVhi/XLLIY+bL/FqaIJnjATDbi8ObSELmxg==}
     engines: {node: '>=22.0.0'}
@@ -4956,7 +4968,7 @@ packages:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
-      undici: 7.30.1
+      undici: 7.30.5
       ws: ^8.21.0
       zod: 4.6.6
     peerDependenciesMeta:
@@ -4965,6 +4977,33 @@ packages:
       '@smithy/hash-node':
         optional: true
       '@smithy/signature-v4':
+        optional: true
+      undici:
+        optional: true
+      ws:
+        optional: true
+      zod:
+        optional: true
+
+  openai@7.76.0:
+    resolution: {integrity: sha512-eZdNlBzrTE0z0Hc98HmSSxd2a+Tlwgwul+IRBgxK6EOXAGwe6FuIPaWyHWo5CVvD3n11Djdl2EOXbrxofqVyqA==}
+    engines: {node: '>=22.0.0'}
+    peerDependencies:
+      '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
+      '@smithy/hash-node': '>=4.3.0 <5'
+      '@smithy/signature-v4': '>=5.4.0 <6'
+      google-auth-library: '>=9.15.1 <12'
+      undici: 7.30.5
+      ws: ^8.21.0
+      zod: 4.6.6
+    peerDependenciesMeta:
+      '@aws-sdk/credential-provider-node':
+        optional: true
+      '@smithy/hash-node':
+        optional: true
+      '@smithy/signature-v4':
+        optional: true
+      google-auth-library:
         optional: true
       undici:
         optional: true
@@ -5290,6 +5329,10 @@ packages:
   rc9@3.0.1:
     resolution: {integrity: sha512-gMDyleLWVE+i6Sgtc0QbbY6pEKqYs97NGi6isHQPqYlLemPoO8dxQ3uGi0f4NiP98c+jMW6cG1Kx9dDwfvqARQ==}
 
+  re2js@2.11.0:
+    resolution: {integrity: sha512-AUEYOZh80ndDTsO4lge/I158J/3DPdBMyl1Al7v01bRbLfbrmTAYY+QzJaNNhNosEyyl0JsPw6aXL/TOCrru0Q==}
+    engines: {node: '>=20.0.0'}
+
   react-aria-components@1.21.0:
     resolution: {integrity: sha512-jbUPSvy3S3XhToxl+Ta5TGVnLTqr5lnWafN8JWqvmVps8KQOdUareZ8IzjU0XQtdIncSv6oxGkn6nQBG26CSCw==}
     peerDependencies:
@@ -5543,6 +5586,11 @@ packages:
 
   semver@7.8.5:
     resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
+    engines: {node: '>=10'}
+    hasBin: true
+
+  semver@7.8.6:
+    resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
     hasBin: true
 
@@ -5986,8 +6034,8 @@ packages:
     resolution: {integrity: sha512-zWpdTVD54H48CIybL0rWQ3ukpb9d23wM7eH5RtfdmeP70cWHNjtfo7P4vZX+5CoDcO53J4Pu5uXp7lNfjc6DRA==}
     engines: {node: '>=18.17'}
 
-  undici@7.30.1:
-    resolution: {integrity: sha512-03KrMbjIFDWQR5RNPrSw3bd1r12JpyFQl9/yxjUbJtqkjmllqC5lFjZh6ujeuJCKr8EOQvRW872Oy/az+nLYxg==}
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
     engines: {node: '>=20.18.1'}
 
   undici@8.10.1:
@@ -6301,11 +6349,6 @@ packages:
     resolution: {integrity: sha512-zK7YHHz4ZXpW89AHXUPbQVGKI7uvkd3hzusTdotCg1UxyaVtg0zFJSTfW/Dq5f7OBBVnq6cZIaC8Ti4hb6dtCA==}
     engines: {node: '>= 14'}
 
-  zod-to-json-schema@3.25.2:
-    resolution: {integrity: sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA==}
-    peerDependencies:
-      zod: 4.6.6
-
   zod@3.25.76:
     resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
 
@@ -6405,7 +6448,7 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       '@workflow/serde': 4.1.0
       eventsource-parser: 3.1.1
-      undici: 7.30.1
+      undici: 7.30.5
       zod: 4.6.6
 
   '@ai-sdk/provider@4.0.10':
@@ -6561,31 +6604,38 @@ snapshots:
 
   '@cfworker/json-schema@4.1.1': {}
 
-  '@composio/client@2.0.0-rc.8': {}
+  '@cfworker/json-schema@4.1.8': {}
 
-  '@composio/core@0.22.0(ws@8.23.0)(zod@4.6.6)':
+  '@composio/client@2.6.1(effect@3.20.0)':
+    optionalDependencies:
+      effect: 3.20.0
+
+  '@composio/core@0.35.0(effect@3.20.0)(ws@8.23.0)(zod@4.6.6)':
     dependencies:
-      '@composio/client': 2.0.0-rc.8
-      '@composio/json-schema-to-zod': 0.3.3(zod@4.6.6)
+      '@composio/client': 2.6.1(effect@3.20.0)
+      '@composio/json-schema-to-zod': 0.5.0(zod@4.6.6)
       '@types/json-schema': 7.0.15
       is-fs-case-sensitive: 2.0.0
-      openai: 7.32.0(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
+      knotkit: 0.1.0
+      openai: 7.76.0(undici@7.30.5)(ws@8.23.0)(zod@4.6.6)
       picocolors: 1.1.1
       pusher-js: 8.6.0
-      semver: 7.8.5
-      undici: 7.30.1
+      semver: 7.8.6
+      undici: 7.30.5
       zod: 4.6.6
-      zod-to-json-schema: 3.25.2(zod@4.6.6)
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
       - '@smithy/hash-node'
       - '@smithy/signature-v4'
+      - effect
+      - google-auth-library
       - ws
 
-  '@composio/json-schema-to-zod@0.3.3(zod@4.6.6)':
+  '@composio/json-schema-to-zod@0.5.0(zod@4.6.6)':
     dependencies:
-      '@cfworker/json-schema': 4.1.1
+      '@cfworker/json-schema': 4.1.8
       dequal: 2.0.3
+      re2js: 2.11.0
       zod: 4.6.6
 
   '@electric-sql/pglite-socket@0.1.3(@electric-sql/pglite@0.4.3)':
@@ -6635,7 +6685,7 @@ snapshots:
       semver: 7.8.5
       sumchecker: 3.0.1
     optionalDependencies:
-      undici: 7.30.1
+      undici: 7.30.5
     transitivePeerDependencies:
       - supports-color
 
@@ -7927,12 +7977,12 @@ snapshots:
       - '@opentelemetry/api'
       - zod
 
-  '@tanstack/ai-openai@1.3.0(@tanstack/ai@1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6))(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)':
+  '@tanstack/ai-openai@1.3.0(@tanstack/ai@1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6))(undici@7.30.5)(ws@8.23.0)(zod@4.6.6)':
     dependencies:
       '@tanstack/ai': 1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6)
       '@tanstack/ai-utils': 1.1.0
-      '@tanstack/openai-base': 1.2.0(@tanstack/ai@1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6))(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
-      openai: 7.32.0(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
+      '@tanstack/openai-base': 1.2.0(@tanstack/ai@1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6))(undici@7.30.5)(ws@8.23.0)(zod@4.6.6)
+      openai: 7.32.0(undici@7.30.5)(ws@8.23.0)(zod@4.6.6)
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
       - '@smithy/hash-node'
@@ -7972,11 +8022,11 @@ snapshots:
 
   '@tanstack/devtools-event-client@0.4.4': {}
 
-  '@tanstack/openai-base@1.2.0(@tanstack/ai@1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6))(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)':
+  '@tanstack/openai-base@1.2.0(@tanstack/ai@1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6))(undici@7.30.5)(ws@8.23.0)(zod@4.6.6)':
     dependencies:
       '@tanstack/ai': 1.12.0(@opentelemetry/api@1.10.0)(zod@4.6.6)
       '@tanstack/ai-utils': 1.1.0
-      openai: 7.32.0(undici@7.30.1)(ws@8.23.0)(zod@4.6.6)
+      openai: 7.32.0(undici@7.30.5)(ws@8.23.0)(zod@4.6.6)
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
       - '@smithy/hash-node'
@@ -10088,6 +10138,8 @@ snapshots:
 
   kleur@3.0.3: {}
 
+  knotkit@0.1.0: {}
+
   kysely@0.29.6: {}
 
   lazy-val@1.0.5: {}
@@ -10850,9 +10902,15 @@ snapshots:
     dependencies:
       wrappy: 1.0.2
 
-  openai@7.32.0(undici@7.30.1)(ws@8.23.0)(zod@4.6.6):
+  openai@7.32.0(undici@7.30.5)(ws@8.23.0)(zod@4.6.6):
     optionalDependencies:
-      undici: 7.30.1
+      undici: 7.30.5
+      ws: 8.23.0
+      zod: 4.6.6
+
+  openai@7.76.0(undici@7.30.5)(ws@8.23.0)(zod@4.6.6):
+    optionalDependencies:
+      undici: 7.30.5
       ws: 8.23.0
       zod: 4.6.6
 
@@ -11185,6 +11243,8 @@ snapshots:
     dependencies:
       defu: 6.1.7
       destr: 2.0.5
+
+  re2js@2.11.0: {}
 
   react-aria-components@1.21.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8):
     dependencies:
@@ -11539,6 +11599,8 @@ snapshots:
 
   semver@7.8.5: {}
 
+  semver@7.8.6: {}
+
   send@1.2.1:
     dependencies:
       debug: 4.4.3
@@ -11577,7 +11639,7 @@ snapshots:
     dependencies:
       '@img/colour': 1.1.0
       detect-libc: 2.1.2
-      semver: 7.8.5
+      semver: 7.8.6
     optionalDependencies:
       '@img/sharp-darwin-arm64': 0.35.5
       '@img/sharp-darwin-x64': 0.35.5
@@ -12109,7 +12171,7 @@ snapshots:
 
   undici@6.28.1: {}
 
-  undici@7.30.1: {}
+  undici@7.30.5: {}
 
   undici@8.10.1: {}
 
@@ -12291,7 +12353,7 @@ snapshots:
 
   withruntime@0.12.0(@ai-sdk/harness@1.0.98(ws@8.23.0)(zod@4.6.6))(ai@7.0.89(zod@4.6.6))(zod@4.6.6):
     dependencies:
-      undici: 7.30.1
+      undici: 7.30.5
     optionalDependencies:
       '@ai-sdk/harness': 1.0.98(ws@8.23.0)(zod@4.6.6)
       ai: 7.0.89(zod@4.6.6)
@@ -12353,10 +12415,6 @@ snapshots:
       archiver-utils: 5.0.2
       compress-commons: 6.0.2
       readable-stream: 4.7.0
-
-  zod-to-json-schema@3.25.2(zod@4.6.6):
-    dependencies:
-      zod: 4.6.6
 
   zod@3.25.76: {}
 

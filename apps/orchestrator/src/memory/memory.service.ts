@@ -29,15 +29,7 @@ import type { SelectableMemory } from './memory-select.js';
  * concatenation.
  */
 
-/**
- * The most a single remembered fact may be.
- *
- * A claim that does not fit in 300 characters is a paragraph, and a paragraph
- * is the shape memory rots into: unsearchable, un-correctable, and too long to
- * inject. The refusal tells the model to split it rather than truncating,
- * because half a fact asserts something nobody said.
- */
-export const MEMORY_FACT_MAX_CHARS = 300;
+export { MEMORY_FACT_MAX_CHARS } from '@crewaid/shared';
 
 /**
  * The most the whole memory may be, carried over unchanged — the
@@ -157,6 +149,24 @@ const RRF_K = 60;
 
 /** What two memories must share (`similarity`, 0–1) before `remember` points at the older one. */
 export const MEMORY_CONFLICT_FLOOR = 0.5;
+
+interface MemoryWrite {
+  userId: string;
+  botId: string | null;
+  /** Optional group scope (D-250); mutually exclusive with botId. */
+  groupId?: string | null;
+  /** The bot establishing the claim. Recorded so shared facts render with a name. */
+  authorBotId?: string | null;
+  kind: MemoryKind;
+  text: string;
+  detail?: string | undefined;
+  messageId?: string | undefined;
+}
+
+type RememberResult =
+  | { status: 'stale' }
+  | { status: 'full'; used: number }
+  | { status: 'created' | 'confirmed' | 'promoted'; text: string };
 
 @Injectable()
 export class MemoryService {
@@ -640,61 +650,94 @@ export class MemoryService {
     return new Map(rows.map((row) => [row.id, row.name]));
   }
 
-  /** Rendered size of the live memory, for the capacity check. */
-  async totalCharsFor(userId: string, botId: string, groupId?: string | null): Promise<number> {
-    const now = new Date();
-    const rows = await this.prisma.memory.findMany({
-      where: {
-        userId,
-        status: 'ACTIVE',
-        AND: [
-          { OR: this.scopeClauses(userId, botId, groupId) },
-          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
-        ],
-      },
-      select: { text: true },
-    });
-    return rows.reduce((sum, r) => sum + r.text.length + 3, 0);
-  }
-
   /**
-   * An exact restatement of something already held in this exact scope.
-   *
-   * Matched on the normalised claim rather than the raw text, so "Deploys run
-   * from the repo root" and "deploys run from the repo root." are one fact and
-   * not two. The scope is matched exactly, `groupId` included: the same claim
-   * held privately and for the group are two memories with two audiences.
-   *
-   * ACTIVE only by DEFAULT, and the default is for `remember`: a user saying
-   * "remember X" when X exists only as an unconfirmed CANDIDATE should be able
-   * to establish it, not be told it is already known.
-   *
-   * The sweep passes CANDIDATE explicitly, and must — writing candidates
-   * while deduplicating against actives only means it cannot see its own prior
-   * output, so every re-read of a window duplicates everything in it. Found by
-   * the idempotency case, which is the one that simulates a crash.
+   * A correction names the fact the bot actually saw. Resolve it under the
+   * same owner lock as edits and erasures, so a stale retry cannot overwrite
+   * a newer correction. A failed save leaves neither a gap nor a tombstone.
    */
-  async findEquivalent(
-    userId: string,
-    botId: string | null,
-    text: string,
-    statuses: readonly MemoryStatus[] = ['ACTIVE'],
-    groupId: string | null = null,
-  ): Promise<{ id: string; text: string; confirmations: number } | null> {
-    const target = normalizeClaim(text);
-    const hash = claimHashOf(text);
-    const rows = await this.prisma.memory.findMany({
-      where: {
-        userId,
-        botId,
-        groupId,
-        status: { in: [...statuses] },
-        AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }],
-        OR: [{ claimHash: hash }, { claimHash: null }],
-      },
-      select: { id: true, text: true, confirmations: true },
+  async remember(
+    input: MemoryWrite & {
+      authorBotId: string;
+      currentGroupId: string | null;
+      replaces?: string | undefined;
+    },
+  ): Promise<RememberResult> {
+    const { userId, botId, authorBotId, currentGroupId, replaces, text } = input;
+    const groupId = input.groupId ?? null;
+    return this.prisma.$transaction(async (tx) => {
+      await lockMemoryDistillation(tx, userId);
+      const now = new Date();
+      const hashes = [claimHashOf(text)];
+      if (replaces !== undefined) hashes.push(claimHashOf(replaces));
+      const rows = await tx.memory.findMany({
+        where: {
+          userId,
+          botId,
+          groupId,
+          status: { in: ['ACTIVE', 'CANDIDATE'] },
+          AND: [
+            { OR: this.scopeClauses(userId, authorBotId, currentGroupId) },
+            { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+            { OR: [{ claimHash: { in: hashes } }, { claimHash: null }] },
+          ],
+        },
+        select: { id: true, text: true, status: true, botId: true, groupId: true, detail: true },
+      });
+      const matching = (claim: string) => {
+        const key = normalizeClaim(claim);
+        return rows.filter((row) => normalizeClaim(row.text) === key);
+      };
+      const targets = replaces === undefined ? [] : matching(replaces);
+      if (replaces !== undefined && targets.length !== 1) return { status: 'stale' };
+      const old = targets[0];
+      const matches = matching(text);
+      const active = matches.find((row) => row.status === 'ACTIVE');
+      if (active) {
+        await tx.memory.update({
+          where: { userId, id: active.id, status: 'ACTIVE' },
+          data: { confirmations: { increment: 1 }, lastUsedAt: now },
+        });
+        if (old && old.id !== active.id) await this.supersedeLocked(tx, userId, old, active.id);
+        return { status: 'confirmed', text: active.text };
+      }
+
+      // Promotion preserves the candidate's evidence and may already retire
+      // the named fact. Never let a correction retire a second, unrelated one.
+      const candidate = matches.find((row) => row.status === 'CANDIDATE');
+      const proposed = candidate ? supersedeTargetOf(candidate.detail) : null;
+      if (old && proposed && proposed !== old.id) return { status: 'stale' };
+
+      const live = await tx.memory.findMany({
+        where: {
+          userId,
+          status: 'ACTIVE',
+          AND: [
+            { OR: this.scopeClauses(userId, authorBotId, currentGroupId) },
+            { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+          ],
+        },
+        select: { id: true, text: true, kind: true, botId: true, groupId: true },
+      });
+      // Only charge for net growth. A shorter correction can still free
+      // space when shared facts have pushed this bot over its budget.
+      let used = 0;
+      let growth = (candidate?.text ?? text).length + 3;
+      for (const row of live) {
+        const cost = row.text.length + 3;
+        used += cost;
+        if (row.botId !== botId || row.groupId !== groupId) continue;
+        const priorState = !candidate && input.kind === 'TASK_STATE' && row.kind === 'TASK_STATE';
+        if (row.id === old?.id || row.id === proposed || priorState) growth -= cost;
+      }
+      if (growth > 0 && used + growth > MEMORY_TOTAL_MAX_CHARS) return { status: 'full', used };
+
+      if (candidate) await this.promoteLocked(tx, userId, candidate.id);
+      const saved = candidate ?? (await this.writeLocked(tx, input));
+      if (old && old.id !== saved.id && old.id !== proposed) {
+        await this.supersedeLocked(tx, userId, old, saved.id);
+      }
+      return { status: candidate ? 'promoted' : 'created', text: saved.text };
     });
-    return rows.find((r) => normalizeClaim(r.text) === target) ?? null;
   }
 
   /**
@@ -798,9 +841,18 @@ export class MemoryService {
       select: { id: true, botId: true, groupId: true, text: true },
     });
     if (old === null) return;
+    await this.supersedeLocked(tx, userId, old, id);
+  }
+
+  private async supersedeLocked(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    old: { id: string; botId: string | null; groupId: string | null; text: string },
+    replacementId: string,
+  ): Promise<void> {
     await tx.memory.update({
       where: { id: old.id, userId },
-      data: { status: 'SUPERSEDED', supersededAt: now, supersededById: id },
+      data: { status: 'SUPERSEDED', supersededAt: new Date(), supersededById: replacementId },
     });
     await tx.memoryTombstone.createMany({
       data: [{ userId, botId: old.botId, groupId: old.groupId, claimHash: claimHashOf(old.text) }],
@@ -808,32 +860,14 @@ export class MemoryService {
     });
   }
 
-  async confirm(userId: string, id: string): Promise<void> {
-    const now = new Date();
-    const result = await this.prisma.memory.updateMany({
-      where: {
-        id,
-        userId,
-        status: 'ACTIVE',
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-      },
-      data: { confirmations: { increment: 1 }, lastUsedAt: now },
+  async write(input: MemoryWrite): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await lockMemoryDistillation(tx, input.userId);
+      await this.writeLocked(tx, input);
     });
-    if (result.count !== 1) throw new ConflictException('Memory is no longer active.');
   }
 
-  async write(input: {
-    userId: string;
-    botId: string | null;
-    /** Optional group scope (D-250); mutually exclusive with botId. */
-    groupId?: string | null;
-    /** The bot establishing the claim. Recorded so shared facts render with a name. */
-    authorBotId?: string | null;
-    kind: MemoryKind;
-    text: string;
-    detail?: string | undefined;
-    messageId?: string | undefined;
-  }): Promise<void> {
+  private async writeLocked(tx: Prisma.TransactionClient, input: MemoryWrite) {
     const groupId = input.groupId ?? null;
     if (groupId !== null && input.botId !== null)
       throw new BadRequestException('Ambiguous memory scope.');
@@ -844,7 +878,7 @@ export class MemoryService {
     // true when written and neither says which is now. So the previous one is
     // superseded here rather than left to expire on its own clock.
     if (input.kind === 'TASK_STATE') {
-      await this.prisma.memory.updateMany({
+      await tx.memory.updateMany({
         where: {
           userId: input.userId,
           botId: input.botId,
@@ -856,7 +890,8 @@ export class MemoryService {
       });
     }
 
-    await this.prisma.memory.create({
+    return tx.memory.create({
+      select: { id: true, text: true },
       data: {
         userId: input.userId,
         botId: input.botId,
@@ -932,16 +967,7 @@ export class MemoryService {
           expiresAt: old.expiresAt,
         },
       });
-      await tx.memory.update({
-        where: { id, userId },
-        data: { status: 'SUPERSEDED', supersededAt: new Date(), supersededById: replacement.id },
-      });
-      await tx.memoryTombstone.createMany({
-        data: [
-          { userId, botId: old.botId, groupId: old.groupId, claimHash: claimHashOf(old.text) },
-        ],
-        skipDuplicates: true,
-      });
+      await this.supersedeLocked(tx, userId, old, replacement.id);
     });
   }
 

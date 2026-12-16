@@ -1,5 +1,5 @@
 import { ComposioService } from '../src/integrations/composio/composio.service.js';
-import { FakeComposio } from './composio-fixture.js';
+import { FakeComposio, gmailMessageSchema } from './composio-fixture.js';
 /**
  * D-244: plugin tools on a TanStack run, through the bridge — searched, run by
  * `use_plugin_tool`, approved on a resume, refused when unknown or revoked,
@@ -350,8 +350,14 @@ describe.skipIf(!DATABASE_URL)(
 
     it('routes a Composio write through ASK approval before SDK dispatch', async () => {
       const f = await botWithComposio();
-      const write = 'gmail__GMAIL_SEND_EMAIL';
-      adapter.plan = [use(write, { id: 'draft-1' })];
+      // Verify the stored schema through indirect dispatch, the approval
+      // check and the resumed call, including existing connections.
+      await prisma.mcpTool.update({
+        where: { serverId_name: { serverId: f.serverId, name: 'GMAIL_SEND_EMAIL' } },
+        data: { inputSchema: gmailMessageSchema },
+      });
+      const message = { recipient_email: 'person@example.com', subject: 'Hello', body: 'test' };
+      adapter.plan = [use('gmail__GMAIL_SEND_EMAIL', message)];
       const parent = await say(f.botId, f.threadId, 'send this message');
       expect(composio.execute).not.toHaveBeenCalled();
       expect((await prisma.agentTurn.findUniqueOrThrow({ where: { id: parent } })).status).toBe(
@@ -360,7 +366,7 @@ describe.skipIf(!DATABASE_URL)(
       const { response } = await approveComposio(f, parent);
       expect(response.status).toBe(200);
       expect(composio.execute).toHaveBeenCalledTimes(1);
-      expect(composio.execute.mock.calls[0]?.[3]).toEqual({ id: 'draft-1' });
+      expect(composio.execute.mock.calls[0]?.[3]).toEqual(message);
     });
 
     it('invalidates a pending approval after an ALL-mode exclusion is added', async () => {

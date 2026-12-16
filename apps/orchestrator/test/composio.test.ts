@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ComposioToolkitNotFoundError, ToolRouterSession, type Tool } from '@composio/core';
+import { gmailMessageSchema } from './composio-fixture.js';
 import { McpServerSummarySchema } from '@crewaid/shared';
 import { parseToolInput, toolInputJsonSchema } from '../src/agent/tool-contract.js';
 import { CrewaidTanStackProvider } from '../src/integrations/composio/tanstack-provider.js';
@@ -60,6 +61,33 @@ describe('Composio provider and project boundary', () => {
       );
   });
 
+  it('accepts plain Gmail drafts and sends while enforcing attachment metadata', async () => {
+    const provider = new CrewaidTanStackProvider();
+    const { inputSchema } = provider.wrapTool({
+      slug: 'GMAIL_SEND_EMAIL',
+      name: 'Send',
+      inputParameters: gmailMessageSchema,
+    } as Tool);
+    const message = { body: 'test', recipient_email: 'person@example.com' };
+    const attachment = { name: 'resume.pdf', mimetype: 'application/pdf', s3key: 'example/key' };
+    for (const args of [
+      { body: 'test' },
+      message,
+      { ...message, attachment },
+      { ...message, attachment: [attachment] },
+    ]) {
+      await expect(parseToolInput(inputSchema, args)).resolves.toEqual(args);
+    }
+    for (const args of [
+      { body: 3 },
+      { ...message, attachment: { name: 'resume.pdf' } },
+      { ...message, attachment: ['/local/file'] },
+    ]) {
+      await expect(parseToolInput(inputSchema, args)).rejects.toThrow('Arguments do not match');
+    }
+    expect(toolInputJsonSchema(inputSchema)).toEqual(gmailMessageSchema);
+  });
+
   it('reads only the deployment API key, trimmed and explicit', () => {
     expect(composioConfiguration({}).apiKey).toBe('');
     expect(composioConfiguration({ COMPOSIO_API_KEY: '  project ' }).apiKey).toBe('project');
@@ -95,9 +123,8 @@ describe('Composio provider and project boundary', () => {
         search: { enable: false },
         execute: { enable_multi_execute: false },
       }),
-      { signal },
+      { signal, maxRetries: 0, timeout: 30_000 },
     );
-    expect(client.maxRetries).toBe(0);
     const session = new ToolRouterSession(client, undefined, 's1', {
       type: 'http',
       url: 'https://backend.composio.dev/mcp',
@@ -106,6 +133,7 @@ describe('Composio provider and project boundary', () => {
     session.config = { ...session.config, connected_accounts: { gmail: ['ca1'] } };
     vi.spyOn(sdk.client.sessions, 'use').mockResolvedValue(session);
     const execute = vi.spyOn(client.toolRouter.session, 'execute').mockResolvedValue({
+      result_type: 'completed',
       data: { message: 'ok', access_token: 'secret' },
       error: null,
       log_id: 'log-1',
@@ -117,15 +145,24 @@ describe('Composio provider and project boundary', () => {
     expect(execute).toHaveBeenCalledWith(
       's1',
       { tool_slug: 'GMAIL_SEND_EMAIL', arguments: { id: '1' } },
-      { signal },
+      { signal, maxRetries: 0, timeout: 30_000 },
     );
+    execute.mockResolvedValueOnce({
+      result_type: 'failed',
+      data: { message: 'vendor detail' },
+      error: null,
+      log_id: 'log-2',
+    } as never);
+    const failed = await sdk.execute('s1', 'ca1', 'GMAIL_SEND_EMAIL', { id: '2' }, signal);
+    expect(failed.failed).toBe(true);
+    expect(failed.data).not.toContain('vendor detail');
     for (const pinned of [{ gmail: ['ca-other'] }, { gmail: ['ca1', 'ca-other'] }, {}]) {
       session.config = { ...session.config, connected_accounts: pinned };
       await expect(
         sdk.execute('s1', 'ca1', 'GMAIL_SEND_EMAIL', { id: '1' }, signal),
       ).rejects.toMatchObject({ kind: 'SCOPE' });
     }
-    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 
   it('enables an uncurated toolkit as a whole, vendor-side', async () => {
@@ -219,7 +256,10 @@ describe('Composio provider and project boundary', () => {
         logo: 'https://logos.composio.dev/api/gmail',
       },
     ]);
-    expect(get).toHaveBeenCalledWith({ limit: 1000, sort_by: 'usage' }, { signal });
+    expect(get).toHaveBeenCalledWith(
+      { limit: 1000, sort_by: 'usage' },
+      { signal, maxRetries: 0, timeout: 30_000 },
+    );
 
     const list = vi
       .spyOn(sdk.client.authConfigs, 'list')
@@ -234,7 +274,7 @@ describe('Composio provider and project boundary', () => {
     expect(create).toHaveBeenCalledWith(
       'googlesheets',
       { type: 'use_composio_managed_auth', name: 'Crewaid googlesheets' },
-      { signal },
+      { signal, maxRetries: 0, timeout: 30_000 },
     );
     list.mockResolvedValue({
       items: [
