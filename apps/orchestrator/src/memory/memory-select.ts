@@ -223,7 +223,7 @@ export function memoryUtility(memory: SelectableMemory, now: Date): number {
  *   4. recency — last used, then created.
  *
  * Explicit correction does not appear because it is not a tiebreak: a
- * `forget` + `remember` pair moves the old row to SUPERSEDED, so it has
+ * successful replacement moves the old row to SUPERSEDED, so it has
  * already been removed by `eligibleForInjection` before any comparison.
  */
 export function compareForInjection(a: SelectableMemory, b: SelectableMemory): number {

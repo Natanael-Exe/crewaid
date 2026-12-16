@@ -163,8 +163,11 @@ export const OnboardingBootstrapSchema = z.object({
 });
 export type OnboardingBootstrap = z.infer<typeof OnboardingBootstrapSchema>;
 
+/** Keep a claim short enough to inject whole. Never truncate a correction. */
+export const MEMORY_FACT_MAX_CHARS = 300;
+
 /** `PATCH /memory/:id` — a person's correction, recorded as told by them. */
 export const UpdateMemoryBodySchema = z
-  .object({ text: z.string().trim().min(1).max(300) })
+  .object({ text: z.string().trim().min(1).max(MEMORY_FACT_MAX_CHARS) })
   .strict();
 export type UpdateMemoryBody = z.infer<typeof UpdateMemoryBodySchema>;

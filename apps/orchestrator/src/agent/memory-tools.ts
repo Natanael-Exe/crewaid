@@ -157,35 +157,21 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
       build: (context: ToolContext) =>
         tool({
           description:
-            'Write one durable fact to your memory. Use it for what stays true — a convention, ' +
-            'a preference, where something lives, what a name refers to. Not for what merely ' +
-            'happened in this conversation: the transcript has that. One fact per call, stated ' +
-            'so a bot with no other context could act on it.',
+            `Save one durable fact (at most ${MEMORY_FACT_MAX_CHARS} characters). For a correction, ` +
+            'set replaces to the old text and fact to the new text. Never forget the original first. ' +
+            'State the fact so a bot with no other context could act on it. Leave passing events in the transcript.',
           inputSchema: NativeToolInputs.remember,
-          execute: async (
-            {
-              fact,
-              kind,
-              scope,
-              detail,
-            }: {
-              fact: string;
-              kind: RememberInput['kind'];
-              scope: RememberInput['scope'];
-              detail: string;
-            },
-            options,
-          ) => {
+          execute: async ({ fact, kind, scope, detail, replaces }, options) => {
             const claim = fact.trim();
             if (claim === '') return 'remember refused: a fact is required';
-            if (containsVaultPlaceholder(claim)) {
+            if (containsVaultPlaceholder(claim) || containsVaultPlaceholder(detail)) {
               return 'remember refused: cannot store redacted privacy placeholders or sensitive credentials.';
             }
             if (claim.length > MEMORY_FACT_MAX_CHARS) {
               return (
                 `remember refused: ${claim.length} characters, over the ` +
-                `${MEMORY_FACT_MAX_CHARS} limit. That is a paragraph rather than a fact — split ` +
-                'it into separate claims and remember each one.'
+                `${MEMORY_FACT_MAX_CHARS} limit. Shorten the fact and retry, or split it into separate claims. ` +
+                'For a correction, keep replaces on the corrected fact. Do not forget the original.'
               );
             }
 
@@ -193,84 +179,35 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
               scope === 'group' &&
               (context.groupId === undefined || context.groupId === null || context.groupId === '')
             ) {
-              return 'remember refused: you are not in a group; choose scope "mine" or "workspace".';
+              return 'remember refused: you are not in a group. Check the intended scope before trying again.';
             }
 
             const botId = scope === 'mine' ? context.botId : null;
             const groupId = scope === 'group' ? (context.groupId ?? null) : null;
 
-            // An unconfirmed guess the user then states out loud
-            // becomes a fact, rather than a second row beside it.
-            //
-            // Before this, `remember` looked at ACTIVE rows only, so saying
-            // "remember X" when X existed as a CANDIDATE created a DUPLICATE:
-            // the guess stayed unconfirmed and invisible to injection, and the
-            // new row carried none of its provenance. The user's confirmation
-            // is exactly the evidence the candidate was waiting for.
-            const candidate = await memories.findEquivalent(
-              context.userId,
-              botId,
-              claim,
-              ['CANDIDATE'],
-              groupId,
-            );
-            if (candidate !== null) {
-              await memories.promote(context.userId, candidate.id);
-              return `Remembered: ${candidate.text}`;
-            }
-
-            const existing = await memories.findEquivalent(
-              context.userId,
-              botId,
-              claim,
-              ['ACTIVE'],
-              groupId,
-            );
-            if (existing !== null) {
-              // Answered as a success, because it IS one — the fact is
-              // remembered — and a refusal would make the model try to write
-              // it another way. The confirmation count is the ranking signal
-              // this produces, where it is a TIEBREAK and never the
-              // first thing compared.
-              await memories.confirm(context.userId, existing.id);
-              return `Already remembered: ${existing.text}`;
-            }
-
-            const used = await memories.totalCharsFor(
-              context.userId,
-              context.botId,
-              context.groupId ?? null,
-            );
-            if (used + claim.length + 3 > MEMORY_TOTAL_MAX_CHARS) {
-              // Consolidate rather than refuse or silently drop. A memory at
-              // capacity usually holds several near-duplicates that one
-              // sentence would replace, and the model is the thing that can
-              // tell which.
-              return (
-                `remember refused: the memory is full (${used} of ${MEMORY_TOTAL_MAX_CHARS} ` +
-                'characters). Read it with memory_read, forget the entries that have stopped ' +
-                'being true or that several newer facts already cover, and try again.'
-              );
-            }
-
-            // A tombstone deliberately does NOT block this. The user erasing
-            // a fact stops it being re-derived automatically; it does not
-            // forbid them from establishing it again on purpose.
-            await memories.write({
+            const result = await memories.remember({
               userId: context.userId,
               botId,
               groupId,
-              // The establishing bot, for every scope: a private row's author
-              // is already its `botId`, but writing it unconditionally keeps
-              // the author a property of the WRITE rather than of the scope.
               authorBotId: context.botId,
+              currentGroupId: context.groupId ?? null,
               kind: kindOf(kind),
               text: claim,
-              detail: detail.trim() === '' ? undefined : detail.trim(),
-              // What established this fact: the reply being composed,
-              // or the result row of this remember call.
+              replaces,
+              detail: detail.trim() || undefined,
               messageId: await context.attachmentHost(options.toolCallId),
             });
+            if (result.status === 'stale') {
+              return 'remember refused: replaces must match one current fact in this scope. Call memory_read and check the old text and scope before retrying.';
+            }
+            if (result.status === 'full') {
+              return (
+                `remember refused: the memory is full (${result.used} of ${MEMORY_TOTAL_MAX_CHARS} ` +
+                'characters). Read it with memory_read and consolidate outdated facts using replaces.'
+              );
+            }
+            if (result.status === 'confirmed') return `Already remembered: ${result.text}`;
+            if (result.status === 'promoted') return `Remembered: ${result.text}`;
             // A new fact often contradicts an old one rather than adding to
             // it ("deploys run on Tuesdays" beside "...on Fridays"). Shown,
             // never decided: similar text is just as often two true facts.
@@ -397,9 +334,8 @@ export function memoryTools(memories: MemoryService): RegisteredTool[] {
       build: (context: ToolContext) =>
         tool({
           description:
-            'Remove one fact from your memory, for when it has stopped being true. Pass the ' +
-            'text exactly as memory_read returned it. To correct a fact, forget the old one and ' +
-            'remember the new one.',
+            'Remove a fact in a separate step from remember. For corrections, use remember with replaces. ' +
+            'Pass only the old fact text from memory_read, without its bullet or author prefix.',
           inputSchema: NativeToolInputs.forget,
           execute: async ({
             fact,

@@ -129,6 +129,29 @@ describe('P0 Commit 2: memory trust boundaries and PrivacyVault hardening', () =
     });
   });
 
+  it('keeps a same-step forget from running ahead of a refused remember', async () => {
+    const liveFor = vi.fn(async () => []);
+    const tools = memoryTools({ liveFor } as unknown as MemoryService);
+    const forget = { id: 'old', name: 'forget', args: { fact: 'Use French.' } };
+    const paired = toolFixture(tools, [
+      forget,
+      {
+        id: 'new',
+        name: 'remember',
+        args: { fact: 'x'.repeat(309), kind: 'preference', scope: 'mine' },
+      },
+    ]);
+    await paired.start();
+    const results = paired.adapter.observed.at(-1)?.filter((message) => message.role === 'tool');
+    expect(results?.find((message) => message.toolCallId === 'old')?.content).toContain('replaces');
+    expect(results?.find((message) => message.toolCallId === 'new')?.content).toContain('300');
+    expect(liveFor).not.toHaveBeenCalled();
+
+    const standalone = toolFixture(tools, [forget]);
+    await standalone.start();
+    expect(liveFor).toHaveBeenCalledOnce();
+  });
+
   describe('forget dual-scope disambiguation', () => {
     it('accepts optional scope and id in NativeToolInputs.forget and disambiguates duplicate claims', async () => {
       expect(

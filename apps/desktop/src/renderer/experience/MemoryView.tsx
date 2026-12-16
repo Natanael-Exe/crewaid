@@ -1,7 +1,7 @@
 import { Alert, Button, Input, Spinner } from '@heroui/react';
 import { IconLock, IconUsersGroup } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { MemoryChangeRow, MemoryRow } from '@crewaid/shared';
+import { MEMORY_FACT_MAX_CHARS, type MemoryChangeRow, type MemoryRow } from '@crewaid/shared';
 import { useApiClient } from '../api';
 import { isApiRequestError } from '../api/apiError';
 import {
@@ -84,7 +84,7 @@ export function MemorySections({
                 <Input
                   variant="secondary"
                   aria-label={t('experience.memoryView.correctThisMemory')}
-                  maxLength={300}
+                  maxLength={MEMORY_FACT_MAX_CHARS}
                   value={text}
                   onChange={(event) => onTextChange(event.target.value)}
                   className="w-full"
