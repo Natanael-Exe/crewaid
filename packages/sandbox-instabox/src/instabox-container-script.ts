@@ -149,6 +149,11 @@ const INSTALL_HOST_SETUP_CMD = [
   // Reload only; restarting docker.service here would kill a live container.
   'sudo systemctl daemon-reload',
   'sudo systemctl enable --now crewaid-firewall.service',
+  // A VM created without Vault or Secrets boots with Docker enabled but not
+  // running, so the first `docker` call below fails to reach its socket.
+  // `start` leaves a running unit alone, and it comes after the firewall
+  // because the drop-in above makes Docker require it.
+  'sudo systemctl start docker.socket docker.service',
   `docker network inspect ${CONTAINER_NETWORK} >/dev/null 2>&1 || docker network create --driver bridge --subnet ${CONTAINER_SUBNET} -o com.docker.network.bridge.name=${CONTAINER_BRIDGE} ${CONTAINER_NETWORK}`,
   `sudo install -d -m 0755 -o 1000 -g 1000 ${CONTAINER_HOME_DIR}`,
 ].join('\n');
