@@ -32,6 +32,10 @@ import { useChatEndpoint } from './chat/useChatEndpoint';
 import { AppModals } from './components/AppModals';
 import { BotSidebar } from './components/BotSidebar';
 import { CallBar, CallBridge } from './components/call/CallControls';
+import {
+  consumeComposerSeed,
+  type ComposerSeed,
+} from './components/composer/composerState';
 import type { ComposerVoice } from './components/composer/useVoiceCapture';
 import { deleteFailureMessage } from './components/DeleteMessagesDialog';
 import { SIDEBAR_BOUNDS, TRANSCRIPT_MIN_WIDTH } from './components/layout/paneLayout';
@@ -130,11 +134,10 @@ function AppShell({ session }: { session: LaunchSession }) {
   const chatController = useChat(nav.selectedId);
   const { state: chat, connection, rows, onBotFrames } = chatController;
 
-  const [composerSeed, setComposerSeed] = useState<{
-    text: string;
-    nonce: number;
-    mode?: 'replace' | 'append';
-  } | null>(null);
+  const [composerSeed, setComposerSeed] = useState<ComposerSeed | null>(null);
+  const onComposerSeedApplied = useCallback((nonce: number) => {
+    setComposerSeed((current) => consumeComposerSeed(current, nonce));
+  }, []);
   const [threadHandoff, setThreadHandoff] = useState<{
     botId: string | null;
     summary: LatestHandoffSummary | null;
@@ -497,9 +500,18 @@ function AppShell({ session }: { session: LaunchSession }) {
     [client, handleOpenDeliverableById, nav, setBotActionFailure, t],
   );
 
-  const handleReviewDecision = useCallback((replyText: string) => {
-    setComposerSeed({ text: replyText, nonce: Date.now(), mode: 'append' });
-  }, []);
+  const handleReviewDecision = useCallback(
+    (replyText: string) => {
+      if (nav.selectedId === null) return;
+      setComposerSeed({
+        botId: nav.selectedId,
+        text: replyText,
+        nonce: Date.now(),
+        mode: 'append',
+      });
+    },
+    [nav.selectedId],
+  );
 
   const handoffActions = useMemo<HandoffActions>(
     () => ({
@@ -544,7 +556,7 @@ function AppShell({ session }: { session: LaunchSession }) {
       }
       await experience.progress({ reply });
       remountThread();
-      if (reply === 'TASK') setComposerSeed({ text: '', nonce: Date.now() });
+      if (reply === 'TASK') setComposerSeed({ botId, text: '', nonce: Date.now() });
     },
     [experience, remountThread, sendAs],
   );
@@ -911,11 +923,14 @@ function AppShell({ session }: { session: LaunchSession }) {
                         />
                       ) : offer?.kind === 'starting-points' ? (
                         <StartingPoints
-                          onCompose={(text) => setComposerSeed({ text, nonce: Date.now() })}
+                          onCompose={(text) =>
+                            setComposerSeed({ botId: selected.id, text, nonce: Date.now() })
+                          }
                         />
                       ) : undefined
                     }
                     composerSeed={composerSeed}
+                    onComposerSeedApplied={onComposerSeedApplied}
                     handoffActions={handoffActions}
                     onLatestHandoffChange={onLatestHandoffChange}
                     composerPlaceholder={

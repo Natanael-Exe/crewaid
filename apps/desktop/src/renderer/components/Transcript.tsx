@@ -24,6 +24,7 @@ import type { PendingAttachment } from './attachments/attachmentState';
 import { PendingVoiceNoteRow } from './attachments/PendingVoiceNoteRow';
 import { BotAvatar } from './BotAvatar';
 import { Composer } from './composer/Composer';
+import type { ComposerSeed } from './composer/composerState';
 import type { ComposerVoice } from './composer/useVoiceCapture';
 import type { PartRenderContext } from './PartRenderer';
 import type { CodingTaskProgress } from '../chat/codingProgress';
@@ -73,10 +74,8 @@ export interface TranscriptProps {
   emptyState?: React.ReactNode;
   threadStart?: React.ReactNode;
   afterMessages?: React.ReactNode;
-  composerSeed?:
-    | { readonly text: string; readonly nonce: number; readonly mode?: 'replace' | 'append' }
-    | null
-    | undefined;
+  composerSeed?: ComposerSeed | null | undefined;
+  onComposerSeedApplied?: ((nonce: number) => void) | undefined;
   handoffActions?: HandoffActions | undefined;
   onLatestHandoffChange?: ((handoff: LatestHandoffSummary | null) => void) | undefined;
   composerPlaceholder?: string | undefined;
@@ -222,6 +221,7 @@ export function Transcript({
   threadStart,
   afterMessages,
   composerSeed,
+  onComposerSeedApplied,
   handoffActions,
   onLatestHandoffChange,
   composerPlaceholder,
@@ -631,6 +631,7 @@ export function Transcript({
         <div className="px-(--transcript-gutter)">
           <Composer
             seed={composerSeed}
+            onSeedApplied={onComposerSeedApplied}
             placeholder={composerPlaceholder}
             initialDraft={initialDraft}
             onDraftChange={onDraftChange}
