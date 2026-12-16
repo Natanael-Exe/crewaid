@@ -16,9 +16,11 @@ import { useComposerLayout } from './composerLayout';
 import {
   applyComposerSeed,
   botSwitched,
+  type ComposerSeed,
   type ComposerState,
   canSend,
   draftChanged,
+  seedToApply,
   send,
   stop,
 } from './composerState';
@@ -110,6 +112,7 @@ export function Composer({
   catalogVersion,
   voice,
   seed,
+  onSeedApplied,
   placeholder,
   initialDraft,
   onDraftChange,
@@ -172,12 +175,12 @@ export function Composer({
   /**
    * Text placed in the box for the person to edit and send, such as a welcome
    * example or a `Review then send` decision chip. `mode: 'append'` preserves
-   * any existing draft text; it is never sent automatically.
+   * any existing draft text; it is never sent automatically. Applied only by
+   * the composer of the bot it names.
    */
-  seed?:
-    | { readonly text: string; readonly nonce: number; readonly mode?: 'replace' | 'append' }
-    | null
-    | undefined;
+  seed?: ComposerSeed | null | undefined;
+  /** The seed with this nonce is in the box; the shell must not hand it to the next mount. */
+  onSeedApplied?: ((nonce: number) => void) | undefined;
   /** Replaces "Message {bot}" where the moment calls for a warmer prompt. */
   placeholder?: string | undefined;
   /** Unsent text restored from the in-memory thread store on bot switch (D-259). */
@@ -199,12 +202,18 @@ export function Composer({
 
   const [taRef] = useAutoGrow(state.draft);
 
+  // The ref outlives React's development double-run of mount effects, which
+  // would otherwise append an `append` seed twice.
+  const appliedSeed = useRef<number | null>(null);
   useEffect(() => {
-    if (!seed) return;
-    setState((current) => applyComposerSeed(current, seed));
+    const next = seedToApply(seed, botId, appliedSeed.current);
+    if (next === null) return;
+    appliedSeed.current = next.nonce;
+    setState((current) => applyComposerSeed(current, next));
     taRef.current?.focus();
-    // Keyed on the nonce alone: the same example chosen twice is two requests.
-  }, [seed?.nonce]);
+    onSeedApplied?.(next.nonce);
+    // Keyed on the nonce: the same example chosen twice is two requests.
+  }, [seed?.nonce, botId]);
 
   // Dictated words land at the caret, like typing them would.
   const insertDictation = useCallback(

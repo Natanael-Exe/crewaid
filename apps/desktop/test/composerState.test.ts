@@ -4,12 +4,16 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { shouldSubmitOnEnter } from '../src/renderer/components/composer/autoGrow';
 import { Composer } from '../src/renderer/components/composer/Composer';
 import {
+  applyComposerSeed,
   botSwitched,
   canSend,
   completed,
+  consumeComposerSeed,
   draftChanged,
+  seedToApply,
   send,
   stop,
+  type ComposerSeed,
   type ComposerState,
 } from '../src/renderer/components/composer/composerState';
 
@@ -121,5 +125,57 @@ describe('composer state machine', () => {
       }),
     );
     expect(html).toContain('Keep working on the summary');
+  });
+});
+
+describe('composer seeds apply once, to their own bot', () => {
+  const seed: ComposerSeed = {
+    botId: 'bot-vera',
+    text: 'I need to check the account first',
+    nonce: 1,
+    mode: 'append',
+  };
+
+  it('lands in the composer of the bot it was made for', () => {
+    expect(seedToApply(seed, 'bot-vera', null)).toBe(seed);
+  });
+
+  it("never lands in another bot's composer", () => {
+    expect(seedToApply(seed, 'bot-atlas', null)).toBeNull();
+  });
+
+  it('is not applied twice by the same composer', () => {
+    expect(seedToApply(seed, 'bot-vera', seed.nonce)).toBeNull();
+    expect(seedToApply({ ...seed, nonce: 2 }, 'bot-vera', seed.nonce)).not.toBeNull();
+  });
+
+  it('is dropped by the shell once applied, so a remounted composer cannot re-apply it', () => {
+    expect(consumeComposerSeed(seed, seed.nonce)).toBeNull();
+    // A newer request that arrived meanwhile survives an older report.
+    const newer = { ...seed, nonce: 2 };
+    expect(consumeComposerSeed(newer, seed.nonce)).toBe(newer);
+  });
+
+  it('switching away and back after clearing the box leaves it clear', () => {
+    // Regression: the shell kept the seed, every remount re-applied it, and an
+    // append seed stacked one more copy on each bot switch.
+    let shell: ComposerSeed | null = seed;
+    let applied: number | null = null;
+    let draft: ComposerState = { mode: 'idle', draft: '' };
+    const mount = (botId: string, restored: string) => {
+      applied = null;
+      draft = { mode: 'idle', draft: restored };
+      const next = seedToApply(shell, botId, applied);
+      if (next !== null) {
+        draft = applyComposerSeed(draft, next);
+        applied = next.nonce;
+        shell = consumeComposerSeed(shell, next.nonce);
+      }
+      return draft.draft;
+    };
+    expect(mount('bot-vera', '')).toBe('I need to check the account first');
+    draft = draftChanged(draft, '');
+    expect(mount('bot-atlas', '')).toBe('');
+    expect(mount('bot-vera', '')).toBe('');
   });
 });

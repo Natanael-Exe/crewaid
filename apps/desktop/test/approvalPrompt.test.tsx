@@ -115,15 +115,62 @@ describe('ApprovalPrompt', () => {
     // `Warden wants to run shell` names a function and leaves the reader to
     // work out what agreeing to it means. The bot is the one asking, and the
     // decision is about the act.
-    expect(html).toContain('Can I run this on my computer?');
+    expect(html).toContain('Can I run something on my computer?');
     expect(html).not.toContain('wants to run');
-    // The command, not an elision of it: this is the one screen where someone
-    // is deciding whether to let something run, and for `shell` the command IS
-    // the question.
-    expect(html).toContain('rm -rf /home/bot/work');
+    // The person approving is not assumed to read shell: the face says what
+    // the command does in words, and the command itself waits one disclosure
+    // away for whoever does want to check it.
+    expect(html).toContain('data-approval-reason');
+    expect(html).toContain('It deletes files.');
+    expect(html).toContain('Technical details');
+    const disclosure = html.indexOf('data-approval-command');
+    expect(disclosure).toBeGreaterThan(-1);
+    expect(html.indexOf('rm -rf /home/bot/work')).toBeGreaterThan(disclosure);
+    expect(html.indexOf('It deletes files.')).toBeLessThan(disclosure);
     // Still reachable — one disclosure away, not gone.
     expect(html).toContain('shell');
-    expect(html).toContain('Details');
+  });
+
+  it('leads with the reason the bot gave, over the guess from the command', () => {
+    const html = render(
+      <ApprovalPrompt
+        approval={{
+          ...shell,
+          toolName: 'process_start',
+          args: {
+            command: 'cd /home/bot/agents/a && python3 -m http.server 8765 --bind 127.0.0.1',
+            maxDurationSec: 1800,
+            effect: 'Start a preview of the landing page so I can check it.',
+          },
+        }}
+        botName="Marlow"
+        onRespond={() => undefined}
+      />,
+    );
+
+    expect(html).toContain(
+      'Can I keep something running in the background? I’ll stop it after 30 minutes at the latest.',
+    );
+    expect(html).toContain('Start a preview of the landing page so I can check it.');
+    expect(html).not.toContain('(auto-stops after 30m)');
+    const disclosure = html.indexOf('data-approval-command');
+    expect(html.indexOf('python3 -m http.server')).toBeGreaterThan(disclosure);
+  });
+
+  it('explains a command in words when the bot gave no reason', () => {
+    const html = render(
+      <ApprovalPrompt
+        approval={{
+          ...shell,
+          toolName: 'process_start',
+          args: { command: 'cd /home/bot/site && python3 -m http.server 8765' },
+        }}
+        botName="Marlow"
+        onRespond={() => undefined}
+      />,
+    );
+
+    expect(html).toContain('It starts a small web server so I can preview the pages I’m building.');
   });
 
   it('names the act for the tools a person would not recognise by name', () => {

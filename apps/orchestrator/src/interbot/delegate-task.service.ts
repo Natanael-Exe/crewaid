@@ -154,9 +154,10 @@ type SpecialistClaim =
 const DELEGATED_SPECIALIST_NOTE =
   'You are executing an isolated delegated task for a coordinator teammate. ' +
   'Complete the objective using your own expertise and allowed tools, and reply with a concise, ' +
-  'factual handoff summary containing concrete results, created file paths (when relevant), and any blocked actions. ' +
+  'factual handoff summary containing concrete results and any blocked actions. ' +
   'Publish a file with attach_file only when the objective asks for a file or produces a standalone user-facing artifact ' +
   '(prefer .md for readable reports/summaries and .csv only for tabular datasets; skip files for action-only tasks or short results that fit in the summary, and keep working logs/scratch notes in the workspace). ' +
+  'Files you neither publish nor name stay private, and every file your summary names is published, so name only the finished files the coordinator should open, never working files. ' +
   'Include the resulting deliverableIds in your handoff for any published files. Address the coordinator and report only verified results.';
 
 export type DelegatedTurnExecutor = (input: DelegatedTurnInput) => Promise<DelegatedTurnResult>;
@@ -998,14 +999,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
       if (outcome.status === 'completed' && computer.wasRequested() && capture !== undefined) {
         try {
           const workspace = { botId: specialist.id, groupId: specialist.group?.id ?? null };
-          const candidates = await captureCandidates(
-            capture,
-            outcome.summary,
-            fileTracker,
-            workspace,
-            session,
-            { includeWritten: true, signal: params.signal },
-          );
+          const candidates = captureCandidates(outcome.summary, fileTracker);
           const captured = await capture.captureImplicit({
             ...workspace,
             userId: params.userId,

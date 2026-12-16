@@ -35,6 +35,19 @@ class ReplayControl:
             self._changed.notify_all()
         return seat
 
+    def in_use(self, seat_id: str) -> bool:
+        """Whether a person holds this seat's controls or a replay runs on it.
+
+        Read-only, so asking never creates an entry, and it never calls the
+        seat registry: the registry asks while holding its own lock.
+        """
+        with self._changed:
+            seat = self._seats.get(seat_id)
+            if seat is None:
+                return False
+            held = seat.token is not None and seat.expires > time.monotonic()
+            return held or seat.active > 0 or seat.closing
+
     @contextmanager
     def replay(self, seat_id: str):
         with self._changed:

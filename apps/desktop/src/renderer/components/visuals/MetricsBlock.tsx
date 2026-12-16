@@ -9,11 +9,11 @@ function sparklineColor(trend: 'up' | 'down' | 'neutral' | undefined): string {
 
 export function MetricsBlock({ block }: { readonly block: VisualMetricsBlock }) {
   return (
-    <section data-visual-block="metrics" className="flex flex-col gap-2.5">
+    <section data-visual-block="metrics" className="@container flex flex-col gap-2.5">
       {block.title !== undefined ? (
         <h4 className="m-0 text-footnote font-medium text-muted">{block.title}</h4>
       ) : null}
-      <KPIGroup>
+      <KPIGroup count={block.items.length}>
         {block.items.map((item, idx) => {
           const displayValue =
             typeof item.value === 'number' ? formatChartNumber(item.value) : item.value;

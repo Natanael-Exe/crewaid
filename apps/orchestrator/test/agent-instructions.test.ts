@@ -147,6 +147,13 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
       workspace: { home: '/home/bot/agents/bot_exe' },
     });
     expect(text).toContain('not every task needs a deliverable file');
+    expect(text).toContain('default to no file');
+    // A routine that starts a new dated file every run fills the person's
+    // deliverables with near-copies; republishing one path supersedes.
+    expect(text).toContain('One file per deliverable');
+    expect(text).toContain('a file you name in a reply is published with it');
+    // A TOTAL bar dwarfs the categories it sums.
+    expect(text).toContain("Keep totals out of a chart's categories");
     expect(text).toContain('Markdown (.md) for readable summaries');
     expect(text).toContain('CSV (.csv) only for structured tabular datasets');
     expect(text).toContain('stay private on the computer');

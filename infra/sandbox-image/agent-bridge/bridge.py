@@ -70,8 +70,10 @@ MAX_SKILL_ERROR_CHARS = 1_000
 # D-046 / M5-BE-18: the machine's seats. One registry per container, because a
 # seat is a window on this container's one display and nothing outside it can
 # hold the lock that makes seat creation attributable.
-SEATS = SeatRegistry()
 REPLAYS = ReplayControl()
+# A full machine closes idle browsers to make room (seats.py `_admit`); one a
+# person is driving or a skill is replaying on is not idle.
+SEATS = SeatRegistry(in_use=REPLAYS.in_use)
 PROCESSES = ProcessRegistry()
 
 

@@ -5,6 +5,21 @@ import { JsonSchema, JsonSchemaObjectSchema } from './primitives.js';
 import { PresentVisualInputSchema } from './visuals.js';
 
 const id = z.string();
+
+/**
+ * The bot's own words on an approval card. The person answering may never
+ * have read a command, so this is the line they decide on; the command itself
+ * sits behind a "Technical details" disclosure.
+ */
+const APPROVAL_REASON = z
+  .string()
+  .max(400)
+  .optional()
+  .describe(
+    'One plain sentence, written for a non-technical teammate who may need to approve this: ' +
+      'what it does and why, plus any files it will change or delete. ' +
+      'No commands, paths, ports or jargon — e.g. "Start a preview of the landing page so I can check it."',
+  );
 // Keep the calendar regex out of the four repeated provider schemas.
 const calendar = z.iso.date();
 const workDate = z.string().refine((value) => calendar.safeParse(value).success, 'Use YYYY-MM-DD.');
@@ -451,11 +466,7 @@ export const NativeToolInputs = {
     command: z
       .string()
       .describe('A single shell command line, e.g. `ls -la ~/shared` or `git status`'),
-    effect: z
-      .string()
-      .max(400)
-      .optional()
-      .describe('Briefly describe the command’s purpose and any files it will change or delete.'),
+    effect: APPROVAL_REASON,
   }),
   fs_read: z.object({
     path: z.string().describe('An absolute path, or one relative to your own area'),
@@ -543,6 +554,7 @@ export const NativeToolInputs = {
       .describe(
         'When true, automatically wake you with the exit code and last 40 lines of output when the process exits.',
       ),
+    effect: APPROVAL_REASON,
   }),
   process_output: z.object({
     processId: z

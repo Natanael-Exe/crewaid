@@ -19,7 +19,7 @@ describe('describeToolAsk for the routine tools', () => {
         prompt: 'Check whether the invoice was paid.',
       }),
     ).toEqual({
-      question: 'Can I schedule "Invoice check" to run on my own (0 9 * * *)?',
+      question: 'Can I schedule "Invoice check" to run on my own (Daily at 09:00)?',
       detail: 'Check whether the invoice was paid.',
       detailIsCode: false,
     });

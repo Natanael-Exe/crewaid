@@ -99,6 +99,50 @@ export function formatChartValue(value: number | null, unit?: string, compact = 
   return `${num} ${unit}`;
 }
 
+/** A unit short enough to repeat on every tick: a currency sign or `%`. */
+function symbolUnit(unit: string | undefined): boolean {
+  return unit === '%' || (unit !== undefined && /^[$€£¥]/.test(unit));
+}
+
+/**
+ * A word unit ("applications", "hours") said once beside the axis instead of
+ * on every tick. Repeated, it made each tick wider than the margin the chart
+ * keeps for it, and the labels spilled out of the card.
+ */
+export function axisUnit(unit: string | undefined): string | undefined {
+  return unit === undefined || unit === '' || symbolUnit(unit) ? undefined : unit;
+}
+
+/** A value axis tick: compact, with only a symbol unit attached. */
+export function formatAxisTick(value: number, unit: string | undefined): string {
+  return symbolUnit(unit) ? formatChartValue(value, unit, true) : formatChartNumber(value, true);
+}
+
+/**
+ * The left margin, in viewBox units, that the widest tick label needs at
+ * font-size 10 (about 6 units a character, plus the gap to the plot).
+ */
+export function axisLabelMargin(labels: readonly string[]): number {
+  const widest = labels.reduce((max, label) => Math.max(max, label.length), 0);
+  return Math.max(28, widest * 6 + 12);
+}
+
+const TOTAL_LABEL = /^(?:grand\s+)?totals?$|^sum$|^overall$/i;
+
+/**
+ * Index of a trailing "Total" category, or -1.
+ *
+ * Bots summarising a table often keep its total row, and plotted as one more
+ * bar it dwarfs every real category and squeezes them against the axis. Only
+ * the last category, only when it is labelled as a total, and only when at
+ * least two real categories remain. The table view keeps it.
+ */
+export function trailingTotalIndex(categories: readonly string[]): number {
+  const last = categories.length - 1;
+  if (last < 2) return -1;
+  return TOTAL_LABEL.test((categories[last] ?? '').trim()) ? last : -1;
+}
+
 export function truncateTick(label: string, maxChars: number): string {
   if (label.length <= maxChars) return label;
   return `${label.slice(0, Math.max(1, maxChars - 1))}…`;

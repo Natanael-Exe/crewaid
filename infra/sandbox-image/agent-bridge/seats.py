@@ -66,6 +66,7 @@ import time
 import http.client
 import urllib.request
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -158,6 +159,17 @@ BROWSER_PID_RESERVE = 190
 SEAT_MEMORY_RESERVE = 256 * 1024**2
 BROWSER_MEMORY_RESERVE = 384 * 1024**2
 
+# A browser handed out this recently is not reclaimed, even with no client on
+# it yet: `ensure_browser` answers before the caller dials CDP, and closing the
+# browser in that gap would fail the very call it was started for.
+RECLAIM_GRACE_S = 30.0
+# Closed processes can stay counted in `pids.current` until init reaps them, so
+# admission is retried briefly after each reclaim rather than once.
+RECLAIM_SETTLE_S = 0.5
+
+_TCP_TABLES = (Path("/proc/net/tcp"), Path("/proc/net/tcp6"))
+_TCP_ESTABLISHED = "01"
+
 
 class SeatError(RuntimeError):
     """A seat operation failed without taking the bridge down with it."""
@@ -201,6 +213,41 @@ def _check_capacity(
             continue
 
 
+def _connected_ports(
+    ports: set[int], tables: tuple[Path, ...] = _TCP_TABLES
+) -> set[int] | None:
+    """Which of these local ports have a live TCP connection right now.
+
+    Asked of the kernel's socket tables because nothing else records it: a
+    turn holds its CDP connection from its first browser tool to its end, a
+    recording holds one for as long as it runs, and a person watching a seat
+    holds its RFB port. The container has its own network namespace, so these
+    tables hold this machine's sockets and nobody else's.
+
+    `None` when no table could be read: "nobody is connected" would then be a
+    guess, and the caller must not close a browser on one.
+    """
+    found: set[int] = set()
+    readable = False
+    for table in tables:
+        try:
+            lines = table.read_text().splitlines()[1:]
+        except OSError:
+            continue
+        readable = True
+        for line in lines:
+            columns = line.split()
+            if len(columns) < 4 or columns[3] != _TCP_ESTABLISHED:
+                continue
+            try:
+                port = int(columns[1].rsplit(":", 1)[1], 16)
+            except (IndexError, ValueError):
+                continue
+            if port in ports:
+                found.add(port)
+    return found if readable else None
+
+
 @dataclass
 class Seat:
     """One bot's desktop, and every process that makes it one."""
@@ -230,6 +277,9 @@ class Seat:
     # Zero before the lazy browser launch; bridge-issued on every real launch.
     browser_generation: int = 0
     identity_revision: int = 0
+    # Monotonic time this seat's browser was last handed out or seen in use.
+    # Orders which idle browser is reclaimed first when the machine is full.
+    last_used: float = field(default=0.0, repr=False)
     # Started in this order, stopped in reverse. Held so `close` stops what it
     # actually started rather than pattern-matching a process table.
     _xvfb: subprocess.Popen | None = field(default=None, repr=False)
@@ -495,6 +545,23 @@ def _stop(process: subprocess.Popen | None) -> None:
         raise SeatError("process exit could not be confirmed; its seat remains reserved") from exc
 
 
+def _flush_browser(seat: Seat) -> None:
+    """Ask a seat's Chrome to close itself before anything signals it.
+
+    Browser.close flushes pending cookie writes; SIGTERM can lose a login
+    acknowledged immediately before the browser is closed.
+    """
+    if seat._chrome is not None and seat._chrome.poll() is None:
+        try:
+            subprocess.run(
+                ["python3", "/opt/crewaid/close-browser.py", str(seat.cdp_port + SEAT_COUNT)],
+                capture_output=True, timeout=5, check=False,
+            )
+            seat._chrome.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 def _clear_singleton(directory: Path) -> None:
     """Clear only a demonstrably dead or old-container Chrome singleton."""
     lock = directory / "SingletonLock"
@@ -581,13 +648,18 @@ def resolve_profile(bot_id: str | None, profile: str | None) -> str:
 class SeatRegistry:
     """The machine's seats, and the lock that makes creation attributable."""
 
-    def __init__(self) -> None:
+    def __init__(self, in_use: Callable[[str], bool] | None = None) -> None:
         self._seats: dict[str, Seat] = {}
         self._browser_generation = 0
         self._selection_revisions: dict[str, int] = {}
         # Serialize admission, slot allocation and startup: each pending seat
         # consumes resources before it becomes one.
         self._lock = threading.Lock()
+        # Whether something outside this registry is using a seat by id: a
+        # person holding its controls, or a skill replaying on it. The bridge
+        # owns that state and passes it in; it must never call back into this
+        # registry, because it is asked while the creation lock is held.
+        self._in_use: Callable[[str], bool] = in_use or (lambda _seat_id: False)
 
     def list(self) -> list[dict[str, object]]:
         with self._lock:
@@ -686,7 +758,12 @@ class SeatRegistry:
                         holder_bot_id=seat.bot_id,
                     )
 
-            _check_capacity()
+            self._admit(
+                None,
+                pid_reserve=SEAT_PID_RESERVE,
+                memory_reserve=SEAT_MEMORY_RESERVE,
+                what="seat",
+            )
             offset = self._free_slot()
             seat = Seat(
                 seat_id=uuid.uuid4().hex[:12],
@@ -891,12 +968,14 @@ class SeatRegistry:
         # that shutdown window is not a browser a new turn can connect to.
         if (seat.browser_running() and _cdp_ready(seat.cdp_port + SEAT_COUNT)
                 and _cdp_ready(seat.cdp_port)):
+            seat.last_used = time.monotonic()
             return seat.as_json()
         _stop(seat._relay)
         _stop(seat._chrome)
         seat._relay = None
         seat._chrome = None
-        _check_capacity(
+        self._admit(
+            seat,
             pid_reserve=BROWSER_PID_RESERVE,
             memory_reserve=BROWSER_MEMORY_RESERVE,
             what="browser",
@@ -912,7 +991,97 @@ class SeatRegistry:
             seat._relay = None
             seat._chrome = None
             raise
+        seat.last_used = time.monotonic()
         return seat.as_json()
+
+    def _admit(
+        self,
+        keep: Seat | None,
+        *,
+        pid_reserve: int,
+        memory_reserve: int,
+        what: str,
+    ) -> None:
+        """Admit one more desktop or browser, closing idle browsers to fit it.
+
+        A browser is most of what a seat costs (~136 of ~188 tasks), and once
+        started it used to run until its seat closed. A machine whose bots had
+        each browsed once therefore stayed full: the next bot to need a browser
+        was refused until someone restarted the computer, even with every other
+        bot sitting idle. An idle browser is only a cache — its profile is on
+        disk, and the next browser tool call starts it again — so when the
+        machine is full, the browsers nobody is using are closed, least
+        recently used first, until this one fits. Their desktops stay up.
+        """
+        def fits() -> SeatError | None:
+            try:
+                _check_capacity(
+                    pid_reserve=pid_reserve, memory_reserve=memory_reserve, what=what
+                )
+                return None
+            except SeatError as refusal:
+                return refusal
+
+        refusal = fits()
+        if refusal is None:
+            return
+        for idle in self._idle_browsers(keep):
+            try:
+                self._release_browser(idle)
+            except SeatError:
+                # Its exit could not be confirmed, so it still holds what it
+                # held; try the next one rather than fail on this one.
+                continue
+            deadline = time.monotonic() + RECLAIM_SETTLE_S
+            while True:
+                refusal = fits()
+                if refusal is None or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+            if refusal is None:
+                return
+        raise refusal
+
+    def _idle_browsers(self, keep: Seat | None) -> list[Seat]:
+        """Other seats' browsers nothing is using, least recently used first.
+
+        In use means any of: a CDP client connected (a turn or a recording), a
+        viewer on the seat's screen (a person watching it), a person holding
+        its controls or a skill replaying on it, or handed out within
+        `RECLAIM_GRACE_S`. Anything the check cannot read counts as in use.
+        """
+        candidates = [
+            seat for seat in self._seats.values()
+            if seat is not keep and (seat._chrome is not None or seat._relay is not None)
+        ]
+        if not candidates:
+            return []
+
+        def ports(seat: Seat) -> set[int]:
+            return {seat.cdp_port, seat.cdp_port + SEAT_COUNT, seat.rfb_port}
+
+        connected = _connected_ports(set().union(*(ports(seat) for seat in candidates)))
+        if connected is None:
+            return []
+        now = time.monotonic()
+        idle: list[Seat] = []
+        for seat in candidates:
+            if ports(seat) & connected or self._in_use(seat.seat_id):
+                seat.last_used = now
+                continue
+            if now - seat.last_used < RECLAIM_GRACE_S:
+                continue
+            idle.append(seat)
+        idle.sort(key=lambda seat: seat.last_used)
+        return idle
+
+    def _release_browser(self, seat: Seat) -> None:
+        """Close one seat's browser and relay; its desktop stays up."""
+        _flush_browser(seat)
+        _stop(seat._relay)
+        seat._relay = None
+        _stop(seat._chrome)
+        seat._chrome = None
 
     def _reserve_browser_generation(self, seat: Seat, directory: Path) -> None:
         """Reserve before spawning, so a crash cannot reuse a generation.
@@ -1023,17 +1192,7 @@ class SeatRegistry:
         Reverse matters: stopping Xvfb first leaves its clients writing to a
         display that is gone, and not all of them exit when that happens.
         """
-        # Browser.close flushes pending cookie writes; SIGTERM can lose a
-        # login acknowledged immediately before the seat is closed.
-        if seat._chrome is not None and seat._chrome.poll() is None:
-            try:
-                subprocess.run(
-                    ["python3", "/opt/crewaid/close-browser.py", str(seat.cdp_port + SEAT_COUNT)],
-                    capture_output=True, timeout=5, check=False,
-                )
-                seat._chrome.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+        _flush_browser(seat)
         for _, process in reversed(seat.parts()):
             _stop(process)
 

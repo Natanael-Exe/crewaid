@@ -59,7 +59,7 @@ function log() {
 }
 
 describe('capture at run completion', () => {
-  function setup(wasRequested: boolean, shouldFail = false) {
+  function setup(wasRequested: boolean, shouldFail = false, reply = 'Ready to read: report.md.') {
     const tracker = createTurnFileTracker();
     const order: string[] = [];
     const captureImplicit = vi.fn(
@@ -74,7 +74,7 @@ describe('capture at run completion', () => {
       message: {
         findFirst: vi
           .fn()
-          .mockResolvedValueOnce({ id: 'assistant_reply', content: 'Ready in the shared folder.' })
+          .mockResolvedValueOnce({ id: 'assistant_reply', content: reply })
           .mockResolvedValueOnce({ taskId: null }),
       },
     } as unknown as PrismaService;
@@ -149,6 +149,16 @@ describe('capture at run completion', () => {
     },
   );
 
+  it('files nothing the reply does not name, even after closing a task', async () => {
+    const fixture = setup(true, false, 'Done — everything is in the shared folder.');
+    fixture.tracker.recordWritten(path);
+    fixture.tracker.recordTouchedTask('task');
+    fixture.tracker.markShellUsed();
+    await expect(fixture.execute()).resolves.toEqual(completed);
+    expect(fixture.captureImplicit).not.toHaveBeenCalled();
+    expect(fixture.ensure).not.toHaveBeenCalled();
+  });
+
   it('logs capture failure and preserves the completed turn', async () => {
     const fixture = setup(true, true);
     fixture.tracker.recordWritten(path);
@@ -160,7 +170,7 @@ describe('capture at run completion', () => {
   });
 });
 
-it('claims the outer delegate result for specialist attachments and captures uncited writes before disposal', async () => {
+it('claims the outer delegate result for the files a specialist names, before disposal', async () => {
   const order: string[] = [];
   let delegated: ToolContext | undefined;
   const specialist = { ...bot, id: 'specialist', name: 'Specialist' };
@@ -174,7 +184,7 @@ it('claims the outer delegate result for specialist attachments and captures unc
     });
     await delegated.session();
     delegated.fileTracker?.recordWritten(path);
-    return { status: 'completed', summary: 'Finished the report.', steps: 1, usage };
+    return { status: 'completed', summary: 'Finished the report: report.md.', steps: 1, usage };
   };
   const captureImplicit = vi.fn(
     async (input: Parameters<WorkspaceFileCaptureService['captureImplicit']>[0]) => {
