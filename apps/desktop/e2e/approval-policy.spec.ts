@@ -233,7 +233,7 @@ for (const reloadBeforeApproval of [false, true]) {
         await expect(prompt(first)).toHaveCount(1);
       }
 
-      await prompt(first).getByRole('button', { name: 'Details', exact: true }).click();
+      await prompt(first).getByRole('button', { name: 'Technical details', exact: true }).click();
       // The input is react-aria's visually hidden one; a person clicks the label.
       await prompt(first).getByText('Edit arguments before approving').click();
       await expect(
