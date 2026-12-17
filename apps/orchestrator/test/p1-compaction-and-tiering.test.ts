@@ -466,7 +466,9 @@ describe('PR 1.2 — the session summary call', () => {
       })),
     ];
     const transcript = renderTranscript(head);
-    expect(transcript.length).toBeLessThan(100_000);
+    // ~160k-character transcript budget (about 40k tokens), plus the opening.
+    expect(transcript.length).toBeLessThan(170_000);
+    expect(transcript).not.toContain('long0_0');
     expect(transcript).toContain('Goal: the opening request.');
     expect(transcript).toContain('long79_0');
   });

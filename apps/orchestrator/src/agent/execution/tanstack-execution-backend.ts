@@ -463,6 +463,8 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             providerCompaction({
               maxTokens: budget.maxTokens,
               targetTokens: budget.targetTokens,
+              // The request this run answers stays verbatim, never paraphrased.
+              pinMessageId: request.triggerMessageId,
               ...(resolveUtility === undefined
                 ? {}
                 : {

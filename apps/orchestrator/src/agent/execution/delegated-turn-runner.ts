@@ -298,6 +298,8 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
         lifecycle,
         providerCompaction({
           ...budget,
+          // The task this teammate was handed is its only brief.
+          pinFirstMessage: true,
           ...(input.resolveUtility
             ? {
                 summarize: createSessionSummarizer({
