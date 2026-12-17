@@ -2,7 +2,7 @@
 
 **Goal:** A preference, correction or fact the user states once is eligible for later prompts in its scope without the user having to confirm it or say it again.
 
-**Architecture:** Background distillation (`MemoryDistillService`) already decides whether a proposed memory is backed by a user-authored message. Today every distilled row is written `CANDIDATE`, and candidates are never injected (`eligibleForInjection` in `memory/memory-select.ts`). This plan writes user-backed rows `ACTIVE` in both distill writers, applies user-backed corrections immediately, raises the per-prompt memory budget, and tells bots to call `remember` in the same turn when the user states a standing preference.
+**Architecture:** Background distillation (`MemoryDistillService`) already decides whether a proposed memory is backed by a user-authored message. Before this change both writers saved all distilled claims as candidates. Candidates are excluded from prompts (`eligibleForInjection` in `memory/memory-select.ts`). This plan writes user-backed rows `ACTIVE` in both distill writers, applies user-backed corrections immediately, raises the per-prompt memory budget, and tells bots to call `remember` in the same turn when the user states a standing preference.
 
 **Tech Stack:** NestJS 12, Prisma 7 (adapter-pg) on Postgres 16, BullMQ/Redis, Vitest, TypeScript strict.
 
@@ -19,8 +19,8 @@
 ## Review and revisions
 
 - Activation means eligibility. Scope, expiry, ranking and budget determine which memories reach each prompt. The same-turn instruction preserves tool approval controls.
-- The extractor reads a snapshot. Recheck targeted rows under the owner's lock so concurrent corrections and erasures win. Resolve proposals with `supersedeTargetOf` and an owner- and scope-constrained lookup even outside the 40 rows supplied to the model. Never retire a newer row or one in another scope.
-- The existing deduplication shortcut loses corrections when the replacement already exists. Reuse matching live rows in the same scope, promote eligible candidates, attach evidence once and avoid self-supersession. Check tombstones on promotion too. Retire an old claim only when its replacement is usable.
+- The extractor reads a snapshot. Recheck targeted rows under the owner's lock so concurrent corrections and erasures win. Resolve proposals with `supersedeTargetOf` and an owner- and scope-constrained lookup even outside the 40 rows supplied to the model. If the target has changed, is newer than the window or belongs to another scope, leave the proposal tentative. Discard the extraction if the bot has left its group.
+- The existing deduplication shortcut loses corrections when the replacement already exists. Reuse matching live rows in the same scope, promote eligible candidates, attach evidence once and avoid self-supersession. Check tombstones on promotion too. Retire an old claim only when its replacement is usable. A bot-only confirmation in the same window must not block a later correction from the user.
 - The sweep has one source per claim and no correction operations. Preserve the last visible message fallback for omitted sources. Reject explicit out-of-window IDs. Capture can cite several messages. Validate them before checking for any user author.
 - Standing memory is stable within a turn. Triggered memories travel in the turn tail. Cache hits depend on the provider. The 16,000-character limit covers records including attribution with the existing 7/13 standing split.
 - Run `pnpm install --frozen-lockfile`, `pnpm db:generate`, `pnpm db:deploy` and `pnpm db:seed` against isolated services. The sweep fixtures require the seeded owner.
@@ -41,22 +41,22 @@
 
 ### 1. Capture and sweep
 
-- [ ] Add failing PostgreSQL tests for user, mixed, bot-only, task-state and invalid evidence. Cover confirmation counts and provenance, immediate corrections, confirmed proposals, stale windows, scope isolation, tombstones, duplicate replacements and a target changed during extraction. Age the window to avoid deferral.
-- [ ] In `memory-distill.service.ts`, apply one activation rule to both writers. Preserve the lease, watermark, vault, TTL and transaction boundaries. Keep bot-only corrections as proposals. Clear the marker on promotion, preserve unrelated detail, and atomically link and tombstone a retired claim.
-- [ ] Update worker expectations and Prisma allowlist. Verify capture, worker, sweep, Prisma allowlist, memory v2 and dream review suites serially.
-- [ ] Update distillation comments, compose example and decision D-261 amending D-251.
+- [x] Add failing PostgreSQL tests for user, mixed, bot-only, task-state and invalid evidence. Cover confirmation counts and provenance, immediate corrections, confirmed proposals, stale windows, scope isolation, tombstones, duplicate replacements and a target changed during extraction. Age the window to avoid deferral.
+- [x] In `memory-distill.service.ts`, apply one activation rule to both writers. Preserve the lease, watermark, vault, TTL and transaction boundaries. Keep bot-only corrections as proposals. Clear the marker on promotion, preserve unrelated detail, and atomically link and tombstone a retired claim.
+- [x] Update worker expectations and Prisma allowlist. Verify capture, worker, sweep, Prisma allowlist, memory v2 and dream review suites serially.
+- [x] Update distillation comments, compose example and decision D-261 amending D-251.
 
 ### 2. Prompt budget and same-turn saving
 
-- [ ] Add failing tests for the 16,000 default, 2,600 override, zero opt-out and ordering of the new instruction.
-- [ ] Update `DEFAULT_MEMORY_BUDGET_CHARS` and the example configuration. Preserve the 7/13 split and existing ranking and cache boundaries.
-- [ ] Insert the following bullet before the one-fact rule in `MEMORY_INSTRUCTIONS`.
+- [x] Add failing tests for the 16,000 default, 2,600 override, zero opt-out and ordering of the new instruction.
+- [x] Update `DEFAULT_MEMORY_BUDGET_CHARS` and the example configuration. Preserve the 7/13 split and existing ranking and cache boundaries.
+- [x] Insert the following bullet before the one-fact rule in `MEMORY_INSTRUCTIONS`.
 
-- When the person tells you how they want something done, corrects how you did it, or states a preference, rule or fact that will matter again, call remember in the same turn — do not wait to be asked, and do not make them say it twice. Then carry on with the task.
+  > When the person tells you how they want something done, corrects how you did it, or states a preference, rule or fact that will matter again, call remember in the same turn — do not wait to be asked, and do not make them say it twice. Then carry on with the task.
 
-- [ ] Run the memory defaults, memory eval, privacy, instructions, latency and both prompt-cache suites.
+- [x] Run the memory defaults, memory eval, privacy, instructions, latency and both prompt-cache suites.
 
 ### 3. Verification
 
-- [ ] Review implementation against the rules and check the full diff.
-- [ ] Run `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `node tools/guard-probes/run-probes.mjs` and `node scripts/check-pins.mjs`. Record any remaining failures.
+- [x] Review implementation against the rules and check the full diff.
+- [x] Run `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `node tools/guard-probes/run-probes.mjs` and `node scripts/check-pins.mjs`. Record any remaining failures.
