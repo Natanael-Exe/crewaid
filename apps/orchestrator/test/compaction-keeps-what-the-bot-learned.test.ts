@@ -8,7 +8,9 @@
 import type { ModelMessage } from '@tanstack/ai';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  estimateTokens,
   providerCompaction,
+  SESSION_STATE_ID,
   type SessionSummarizer,
 } from '../src/agent/execution/context-compaction.js';
 import { renderTranscript, SESSION_STATE_PROMPT } from '../src/agent/execution/session-summary.js';
@@ -114,11 +116,63 @@ function textOf(messages: readonly ModelMessage[]): string {
 }
 
 describe('compaction keeps what the bot learned', () => {
+  it('preserves the handoff on the next run even if its summary call fails', async () => {
+    const prior = await compact(researchTurn(), {
+      pinMessageId: 'msg_trigger',
+      summarize: async () => 'Findings: Vendor01 costs €20.',
+    });
+    const next = await compact(
+      [
+        ...prior,
+        ...proseHeavyTurn().slice(3),
+        {
+          role: 'user',
+          id: 'next',
+          content: 'Update the price table.',
+        },
+      ],
+      {
+        pinMessageId: 'next',
+        summarize: async () => {
+          throw new Error('timeout');
+        },
+      },
+    );
+    expect(next[0]?.id).toBe(SESSION_STATE_ID);
+    expect(textOf(next)).toContain('Vendor01 costs €20.');
+    expect(next.at(-1)?.id).toBe('next');
+  });
+
+  it.each(['summary', 'eviction'])(
+    'can drop a huge previous reply before a new request via %s',
+    async (mode) => {
+      const request: ModelMessage = { role: 'user', id: 'now', content: 'Continue.' };
+      const sent = await compact(
+        [
+          { role: 'user', content: 'Earlier question.' },
+          { role: 'assistant', content: 'a'.repeat(BUDGET.maxTokens * 4) },
+          request,
+        ],
+        {
+          pinMessageId: 'now',
+          summarize: async () => (mode === 'summary' ? 'Earlier answer.' : ''),
+        },
+      );
+      expect(sent.at(-1)).toEqual(request);
+      expect(sent.reduce((sum, message) => sum + estimateTokens(message), 0)).toBeLessThanOrEqual(
+        BUDGET.targetTokens,
+      );
+      if (mode === 'summary') expect(textOf(sent)).toContain('Earlier answer.');
+    },
+  );
+
   it('folds facts read from tools into the handoff instead of clearing them unrecorded', async () => {
     // A summarizer that writes down every price it is shown, the way the
     // utility model is asked to keep findings.
-    const summarize: SessionSummarizer = vi.fn(async (head) =>
-      [...textOf(head).matchAll(/PRICING: (.+)/g)].map((m) => `- ${m[1] ?? ''}`).join('\n'),
+    const summarize: SessionSummarizer = vi.fn(async (head, _signal, request) =>
+      [...renderTranscript(head, request).matchAll(/PRICING: (.+)/g)]
+        .map((m) => `- ${m[1] ?? ''}`)
+        .join('\n'),
     );
     const sent = await compact(researchTurn(), { summarize, pinMessageId: 'msg_trigger' });
     const visible = textOf(sent);

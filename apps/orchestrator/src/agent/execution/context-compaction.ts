@@ -26,7 +26,9 @@ export const MAX_SCREENSHOTS_BEFORE_COMPACT = 6;
  * history one call carries, never whether a run may continue.
  *
  * Compact when the message budget or the screenshot limit is exceeded.
- * Retain the latest screen and clear earlier captures before summarizing.
+ * Retain the latest screen and clear earlier captures. If still over target,
+ * summarize the oldest messages into a handoff with the goal, findings and
+ * open work. For a failed summary or an oversized tail, shrink in this order:
  * 1. Deduplicate superseded `fs_read` outputs (re-read over the same/wider
  *    line range or modified later by a successful `fs_edit`/`fs_write`).
  * 2. Semantically clear bulky tool results older than the last 12, keeping
@@ -35,10 +37,7 @@ export const MAX_SCREENSHOTS_BEFORE_COMPACT = 6;
  * 3. Escalate by clearing remaining tool results down to the last 4 (first
  *    with semantic stubs, then collapsing retained failure tails and old
  *    receipts to one-line stubs).
- * 4. Summarize the oldest messages into a `<session_state>` handoff note on
- *    the utility model, when one is wired — the goal, the active task, what
- *    was decided and changed, what is blocked.
- * 5. Fall back to `evictOldest` at a message boundary so no tool result is
+ * 4. Fall back to `evictOldest` at a message boundary so no tool result is
  *    ever separated from its call.
  *
  * Superseded `browser_read` page snapshots are cleared alongside Pass 1: a
@@ -730,6 +729,8 @@ function dedupeBrowserSnapshots(): CompactionStrategy {
 export type SessionSummarizer = (
   head: readonly ModelMessage[],
   signal?: AbortSignal,
+  /** Still visible to the agent, provided only to scope the findings. */
+  request?: ModelMessage,
 ) => Promise<string>;
 
 /**
@@ -780,8 +781,8 @@ const clearToolOutput = composeStrategies(
  * A pinned message (`pinMessageId`, or the first message with
  * `pinFirstMessage`) is never summarized, cleared or evicted: it is the
  * request the run is working on, and a paraphrase of it is how a bot ends up
- * asked the same thing twice. When it falls in the compacted head it goes
- * first; when it is already in the kept tail it stays where it was.
+ * asked the same thing twice. Keep its position in the surviving tail or
+ * put it ahead of that tail, after any persistent handoff.
  */
 export function providerCompaction(input: {
   readonly maxTokens: number;
@@ -823,25 +824,35 @@ export function providerCompaction(input: {
           : input.pinFirstMessage
             ? 0
             : -1;
-      const pinned = pinIndex === -1 ? undefined : trimmed[pinIndex];
+      const request = trimmed[pinIndex];
+      // Both summary and eviction always retain the last message. Leave a
+      // final request in place so the previous reply can be dropped in full.
+      const pinned = pinIndex === trimmed.length - 1 ? undefined : request;
       const rest =
         pinned === undefined
           ? trimmed
           : [...trimmed.slice(0, pinIndex), ...trimmed.slice(pinIndex + 1)];
+      const summarize = input.summarize;
       const result = await compactTo(
         rest,
         pinned ? Math.max(1, target - estimateTokens(pinned)) : target,
-        input.summarize,
+        request && summarize ? (head, signal) => summarize(head, signal, request) : summarize,
         ctx.signal,
         ctx.threadId,
       );
       const messages = [...result.messages];
       if (pinned !== undefined) {
-        // `retained` messages at the end are `rest`'s own tail; the pinned
-        // message goes back among them if it sat there, else first.
+        // The next run looks for persisted state at index zero. Only the
+        // single-run coding and delegated loops need the task itself first
+        // so pinFirstMessage still finds it on the next compaction.
         const tailStart = rest.length - result.retained;
+        const first = messages[0];
+        const afterState =
+          input.pinMessageId !== undefined && first && isSessionState(first) ? 1 : 0;
         const at =
-          pinIndex >= tailStart ? messages.length - result.retained + (pinIndex - tailStart) : 0;
+          pinIndex >= tailStart
+            ? messages.length - result.retained + (pinIndex - tailStart)
+            : afterState;
         messages.splice(at, 0, pinned);
       }
       checkpoint = {
@@ -902,6 +913,11 @@ async function compactTo(
   signal: AbortSignal | undefined,
   threadId: string,
 ): Promise<Compacted> {
+  // Replacing old screenshots alone may have brought the history under
+  // target. Keep all the remaining text and avoid a utility call in that case.
+  if (totalTokens(messages, estimateTokens) <= target) {
+    return { messages: [...messages], summarized: false, retained: messages.length };
+  }
   const ctx: CompactionContext = {
     maxTokens: target,
     estimate: estimateTokens,

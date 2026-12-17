@@ -444,6 +444,30 @@ describe('PR 1.2 — the session summary call', () => {
     expect(sent?.modelOptions).toEqual({ reasoning: { effort: 'none' } });
   });
 
+  it.each(['first', 'latest', 'delegated'])(
+    'shows the utility model the %s pinned task so it can select relevant findings',
+    async (position) => {
+      const adapter = new Recorder('Findings: the warranty lasts two years.');
+      const summarize = createSessionSummarizer({
+        threadId: 'thread-1',
+        resolve: async () => utility(adapter),
+      });
+      const request: ModelMessage = {
+        role: 'user',
+        id: 'task',
+        content: 'Compare the warranties.',
+      };
+      const pin = position === 'delegated' ? { pinFirstMessage: true } : { pinMessageId: 'task' };
+      const sent = await step(
+        providerCompaction({ maxTokens: 1_000, targetTokens: 580, summarize, ...pin }),
+        position === 'latest' ? [...historyOf(6), request] : [request, ...historyOf(6)],
+      );
+      expect(JSON.stringify(adapter.sent[0]?.messages)).toContain(request.content);
+      expect(sent.filter((message) => message.id === 'task')).toEqual([request]);
+      if (position === 'delegated') expect(sent[0]).toEqual(request);
+    },
+  );
+
   it('fails loudly so compaction can fall back, and says why in the log', async () => {
     const warn = vi.fn();
     const summarize = createSessionSummarizer({
