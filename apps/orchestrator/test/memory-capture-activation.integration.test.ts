@@ -192,6 +192,18 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       expect((await read(old.id)).status).toBe('ACTIVE');
     });
 
+    it('lets a user correction override an earlier bot confirmation in the same window', async () => {
+      const old = await seed(original);
+      await capture(async () => [
+        { op: 'CONFIRM', memoryId: old.id, sourceIds: [botLine] },
+        { op: 'SUPERSEDE', memoryId: old.id, text: replacement, sourceIds: [userLine] },
+      ]);
+      expect((await read(old.id)).status).toBe('SUPERSEDED');
+      expect(
+        await prisma.memory.count({ where: { userId, text: replacement, status: 'ACTIVE' } }),
+      ).toBe(1);
+    });
+
     it('applies a proposal confirmed later in the same capture', async () => {
       const old = await seed(original);
       const held = await seed(replacement, { status: 'CANDIDATE' });

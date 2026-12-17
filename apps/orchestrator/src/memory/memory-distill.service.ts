@@ -680,9 +680,10 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           }
         } else {
           const seen = existingById.get(op.memoryId);
-          // A second CONFIRM may cite the first user evidence. Unique
-          // evidence links keep repeated citations from adding weight twice.
-          if (!seen || (op.op === 'SUPERSEDE' && touchedMemoryIds.has(seen.id))) continue;
+          // A bot's earlier guess cannot veto a user correction. The locked
+          // read below rejects targets already retired in this batch.
+          if (!seen || (op.op === 'SUPERSEDE' && !userStated && touchedMemoryIds.has(seen.id)))
+            continue;
           // An edit or erasure during the model call wins over its stale answer.
           const target = await liveClaim(tx, input.userId, seen, seen.id, txNow);
           if (
