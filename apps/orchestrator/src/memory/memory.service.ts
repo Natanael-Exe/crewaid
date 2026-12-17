@@ -92,6 +92,28 @@ export async function lockMemoryDistillation(tx: Prisma.TransactionClient, userI
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(5390041::int, hashtext(${userId}))`;
 }
 
+/** Retire a live row and suppress its re-extraction under the owner's lock. */
+export async function supersedeLocked(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  old: { id: string; botId: string | null; groupId: string | null; text: string },
+  replacementId: string,
+): Promise<void> {
+  await tx.memory.update({
+    where: {
+      id: old.id,
+      userId,
+      botId: old.botId,
+      groupId: old.groupId,
+    },
+    data: { status: 'SUPERSEDED', supersededAt: new Date(), supersededById: replacementId },
+  });
+  await tx.memoryTombstone.createMany({
+    data: [{ userId, botId: old.botId, groupId: old.groupId, claimHash: claimHashOf(old.text) }],
+    skipDuplicates: true,
+  });
+}
+
 /** One excerpt from a past conversation, with the matched words marked. */
 export interface TranscriptHit {
   readonly id: string;
@@ -697,7 +719,7 @@ export class MemoryService {
           where: { userId, id: active.id, status: 'ACTIVE' },
           data: { confirmations: { increment: 1 }, lastUsedAt: now },
         });
-        if (old && old.id !== active.id) await this.supersedeLocked(tx, userId, old, active.id);
+        if (old && old.id !== active.id) await supersedeLocked(tx, userId, old, active.id);
         return { status: 'confirmed', text: active.text };
       }
 
@@ -734,7 +756,7 @@ export class MemoryService {
       if (candidate) await this.promoteLocked(tx, userId, candidate.id);
       const saved = candidate ?? (await this.writeLocked(tx, input));
       if (old && old.id !== saved.id && old.id !== proposed) {
-        await this.supersedeLocked(tx, userId, old, saved.id);
+        await supersedeLocked(tx, userId, old, saved.id);
       }
       return { status: candidate ? 'promoted' : 'created', text: saved.text };
     });
@@ -841,23 +863,7 @@ export class MemoryService {
       select: { id: true, botId: true, groupId: true, text: true },
     });
     if (old === null) return;
-    await this.supersedeLocked(tx, userId, old, id);
-  }
-
-  private async supersedeLocked(
-    tx: Prisma.TransactionClient,
-    userId: string,
-    old: { id: string; botId: string | null; groupId: string | null; text: string },
-    replacementId: string,
-  ): Promise<void> {
-    await tx.memory.update({
-      where: { id: old.id, userId },
-      data: { status: 'SUPERSEDED', supersededAt: new Date(), supersededById: replacementId },
-    });
-    await tx.memoryTombstone.createMany({
-      data: [{ userId, botId: old.botId, groupId: old.groupId, claimHash: claimHashOf(old.text) }],
-      skipDuplicates: true,
-    });
+    await supersedeLocked(tx, userId, old, id);
   }
 
   async write(input: MemoryWrite): Promise<void> {
@@ -967,7 +973,7 @@ export class MemoryService {
           expiresAt: old.expiresAt,
         },
       });
-      await this.supersedeLocked(tx, userId, old, replacement.id);
+      await supersedeLocked(tx, userId, old, replacement.id);
     });
   }
 
