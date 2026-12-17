@@ -12,6 +12,7 @@ import {
   statWorkspaceAttachment,
   type AttachmentWorkspace,
 } from '../agent/workspace-attachment-file.js';
+import { uploadsDirFor } from '../agent/workspace-paths.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { resolveFiling, type Filing } from './deliverable-filing.js';
 import type { DeliverableFiling } from './file-deliverable.js';
@@ -47,7 +48,17 @@ function workingName(basename: string): boolean {
   return stem.split(/[^a-z0-9]+/i).some((word) => WORKING_WORD.test(word));
 }
 
-export type CaptureCandidate = { path: string; mode: 'cited' | 'written' };
+/**
+ * Why a file is a candidate for publishing.
+ *
+ * - `replied`: a finished reply or delegation summary cites its path. Published
+ *   only if the file changed during this request and is not a copy of a
+ *   conversation file.
+ * - `cited`: a task note cites its path. Closing a task is how a file made in
+ *   an earlier turn is handed over, so its age does not matter.
+ * - `written`: written this request with fs_write/fs_edit and named in the text.
+ */
+export type CaptureCandidate = { path: string; mode: 'replied' | 'cited' | 'written' };
 
 type CaptureHost = AttachmentWorkspace & {
   userId: string;
@@ -80,11 +91,15 @@ function implicitPath(path: string, mode: CaptureCandidate['mode']): boolean {
   const ext = extension(path);
   return (
     MIME_BY_EXTENSION.has(ext) &&
-    (mode === 'cited' || WRITTEN_EXTENSIONS.has(ext)) &&
+    (mode !== 'written' || WRITTEN_EXTENSIONS.has(ext)) &&
     !SCRATCH_NAME.test(posix.basename(path)) &&
     !workingName(posix.basename(path)) &&
     !path.split('/').some((segment) => segment.startsWith('.') || segment === 'node_modules')
   );
+}
+
+function insideUploads(path: string, botId: string): boolean {
+  return path.startsWith(`${uploadsDirFor(botId)}/`);
 }
 
 function mentionsFilename(text: string, filename: string): boolean {
@@ -104,11 +119,17 @@ function mentionsFilename(text: string, filename: string): boolean {
  * search those folders for anything recent once a task closed. Those are where
  * bots hand work to each other, so the sweep filed teammates' inputs, raw
  * exports and other bots' files as the person's deliverables.
+ *
+ * A cited path is a `replied` candidate, which publishes only a file changed
+ * during this request: a reply that named an older deck it found on disk
+ * published that deck as if it were new work. The file's own modification time
+ * is the test, so a file the bot made with `shell` still counts, and the
+ * tracker's `startedAtSec` marks the request's first run across continuations.
  */
 export function captureCandidates(text: string, tracker: TurnFileTracker): CaptureCandidate[] {
   const candidates: CaptureCandidate[] = extractWorkspacePaths(text).map((path) => ({
     path,
-    mode: 'cited',
+    mode: 'replied',
   }));
   for (const path of tracker.writtenPaths) {
     if (mentionsFilename(text, posix.basename(path))) {
@@ -177,6 +198,8 @@ export class WorkspaceFileCaptureService {
       const verdict = resolveAttachmentPath(input, candidate.path);
       if (!verdict.ok || !implicitPath(verdict.path, candidate.mode)) continue;
       const { path } = verdict;
+      // A copy of the person's own file is never handed back to them as work.
+      if (candidate.mode === 'replied' && insideUploads(path, input.botId)) continue;
       if (seen.has(path) || tracker.attachedPaths.has(path) || tracker.pendingPaths.has(path))
         continue;
       seen.add(path);
@@ -192,7 +215,9 @@ export class WorkspaceFileCaptureService {
           file.size <= 0 ||
           file.size > ATTACHMENT_MAX_BYTES ||
           !implicitPath(file.path, candidate.mode) ||
-          (alreadyFiled && file.mtime < tracker.startedAtSec)
+          (alreadyFiled && file.mtime < tracker.startedAtSec) ||
+          (candidate.mode === 'replied' &&
+            (file.mtime < tracker.startedAtSec || insideUploads(file.path, input.botId)))
         )
           continue;
         if (candidate.mode === 'written') {
