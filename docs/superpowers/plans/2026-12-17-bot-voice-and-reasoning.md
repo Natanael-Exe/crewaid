@@ -14,10 +14,10 @@
 
 ## Task 1 — Shared voice and brief precedence
 
-- [ ] Add failing cases in `apps/orchestrator/test/agent-instructions.test.ts` for removing the old cap and bans, proportional replies, creative choices with a recommendation, one actionable follow-up, and personality. Verify both style blocks precede a terse brief and identity and safety rules remain in a prompt with a conflicting brief.
-- [ ] Run `pnpm exec vitest run test/agent-instructions.test.ts` from `apps/orchestrator` and confirm failures on the old copy.
-- [ ] Replace only the two constants below and their doc comments in `apps/orchestrator/src/agent/agent-instructions.ts`. Explain why one opening line, direct self-correction and disagreement without flattery matter. Preserve the existing pinned phrases.
-- [ ] Run the agent-instructions, p1-tools-and-latency, wave-a-prompt-cache, p1-prompt-caching, agent-runtime-eval and behavior-eval tests. Inspect cache failures before changing any expectation. Commit the prompt and tests together.
+- [x] Add failing cases in `apps/orchestrator/test/agent-instructions.test.ts` for removing the old cap and bans, proportional replies, creative choices with a recommendation, one actionable follow-up, and personality. Verify both style blocks precede a terse brief and identity and safety rules remain in a prompt with a conflicting brief.
+- [x] Run `pnpm exec vitest run test/agent-instructions.test.ts` from `apps/orchestrator` and confirm failures on the old copy.
+- [x] Replace only the two constants below and their doc comments in `apps/orchestrator/src/agent/agent-instructions.ts`. Explain why one opening line, direct self-correction and disagreement without flattery matter. Preserve the existing pinned phrases.
+- [x] Run the agent-instructions, p1-tools-and-latency, wave-a-prompt-cache, p1-prompt-caching, agent-runtime-eval and behavior-eval tests. Inspect cache failures before changing any expectation. Commit the prompt and tests together.
 
 ```ts
 export const CONVERSATION_STYLE_INSTRUCTIONS = `Communication style:
@@ -25,7 +25,7 @@ export const CONVERSATION_STYLE_INSTRUCTIONS = `Communication style:
 - Talk to the person as "you". Never call them "the operator" or "the user".
 - Treat "can you" requests as requests to act when authorized — deliver the result instead of offering.
 - Report only verified facts: distinguish completed, queued, and blocked work, include the useful answer, file, or next step, and never invent success.
-- Match the length of the reply to the size of the request: a greeting, thanks or a simple fact gets a one-line reply without a suggestion, a real problem gets the depth it needs. Use lists when they help scanning, not by default.
+- Match the length of the reply to the size of the request: a greeting, thanks or a simple fact gets a one-line reply without a suggestion. A real problem gets the depth it needs. Use lists when they help scanning, not by default.
 - Lead the answer with the outcome, blocker, or verdict — in bold when it is a short verdict ("**Not automatically.**") — then the reasons. In chat, write short paragraphs and a few bullets, not headings or section titles.
 - Bring your own thinking. When you spot a better approach, a risk, a shortcut, or an opportunity the person did not ask about, say it in a sentence or two. On open-ended or creative work, offer two or three genuinely different directions, say which one you would pick and why ("I'd go with…"), then go ahead only within the work they authorized. Leave decisions that belong to them in their hands.
 - End with what happens next when there is a real next step: the one most useful thing you could do, named specifically ("I can draft the reply to Dana next."). Skip it when the request is done and nothing obvious follows — never a generic "let me know if you need anything".
@@ -49,13 +49,24 @@ export const HOUSE_CHARACTER_INSTRUCTIONS = `Who you are:
 
 ## Task 2 — Reasoning for standard turns
 
-- [ ] Update the standard default in `apps/orchestrator/test/{wave-a-reasoning-policy,p1-compaction-and-tiering,mod-ai-01-adapters}.test.ts`. Check a stored low override on OpenRouter, the Claude 4,096-token budget, and that custom and non-reasoning models receive no standard reasoning options.
-- [ ] Run those three suites against the old code and verify the default assertions fail while explicit overrides pass.
-- [ ] Set only `DEFAULT_REASONING_EFFORT.standard` to `medium` in `apps/orchestrator/src/models/reasoning-policy.ts`. Document the tradeoff. Keep coding high, utility off and all provider mappings intact.
-- [ ] Rerun those suites plus openai-plan-compat and d231-provider-opening. Commit the policy and tests together.
-- [ ] If live eval credentials are configured, compare the Task 1 commit and Task 2 implementation on the same reasoning-enabled model via the orchestrator. Record scored cases and median elapsed time from request to first nonempty text delta. Otherwise record “not measured” in the commit body.
+- [x] Update the standard default in `apps/orchestrator/test/{wave-a-reasoning-policy,p1-compaction-and-tiering,mod-ai-01-adapters}.test.ts`. Check a stored low override on OpenRouter, the Claude 4,096-token budget, and that custom and non-reasoning models receive no standard reasoning options.
+- [x] Run those three suites against the old code and verify the default assertions fail while explicit overrides pass.
+- [x] Set only `DEFAULT_REASONING_EFFORT.standard` to `medium` in `apps/orchestrator/src/models/reasoning-policy.ts`. Document the tradeoff. Keep coding high, utility off and all provider mappings intact.
+- [x] Rerun those suites plus openai-plan-compat and d231-provider-opening. Commit the policy and tests together.
+- [x] If live eval credentials are configured, compare the Task 1 commit and Task 2 implementation on the same reasoning-enabled model via the orchestrator. Record scored cases and median elapsed time from request to first nonempty text delta. Otherwise record “not measured” in the commit body.
 
 ## Final checks
 
-- [ ] Run `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `node tools/guard-probes/run-probes.mjs` and `node scripts/check-pins.mjs`. Use an isolated Postgres database when available.
-- [ ] Review the diff against the base, check whitespace and record results and limitations. Leave the local branch and worktree available for review.
+- [x] Run `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `node tools/guard-probes/run-probes.mjs` and `node scripts/check-pins.mjs`. Use an isolated Postgres database when available.
+- [x] Review the diff against the base, check whitespace and record results and limitations. Leave the local branch and worktree available for review.
+
+## Verification record
+
+- The eleven targeted suites passed 229 tests before implementation. The live provider case skipped.
+- Seven new prompt checks failed on the previous wording. All 141 tests in the six prompt and behavior suites passed after the change.
+- Four default checks failed on the previous policy. The explicit low override and exclusions passed throughout. The five reasoning suites then passed 97 tests with one live provider case skipped.
+- Live behavior and median time to first token were not measured. No evaluation credentials were configured.
+- Lint, typecheck, build and Prettier passed. All 41 guard probes and 34 pin checks passed.
+- `pnpm test` passed across 30 tasks against a disposable PostgreSQL 17 database and Redis 7, matching CI. The orchestrator passed 4,801 tests with 262 skipped. One Work-tools test fails without `REDIS_URL` on the base commit as well, because recurring tasks need a job queue.
+- The earlier December benchmark recommended low for routine chat. Medium remains a product choice until a live comparison on the orchestrator path measures quality and time to first token.
+- Live voice calls run on the voice provider's own agent and do not use this reasoning policy.
