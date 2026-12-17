@@ -11,6 +11,8 @@ import {
 import type { ArtifactStore } from '../src/attachments/artifact-store.js';
 import { AttachmentsService } from '../src/attachments/attachments.service.js';
 import {
+  assemblePdfMarkdown,
+  extractPdfPages,
   extractPdfText,
   MAX_ATTACHMENT_TEXT_CHARS,
 } from '../src/attachments/model-attachment-text.js';
@@ -266,6 +268,54 @@ describe('claimed attachments used as model input', () => {
 });
 
 describe('extractPdfText worker extraction', () => {
+  it('returns text pages and textless page numbers separately', async () => {
+    const pdf = makePdf([pdfLines(['Page one']), '', pdfLines(['Page three'])]);
+    expect(await extractPdfPages(pdf)).toEqual({
+      pages: [
+        { page: 1, text: 'Page one' },
+        { page: 3, text: 'Page three' },
+      ],
+      textless: [2],
+      truncated: false,
+    });
+  });
+
+  it('interleaves read pages in page order under their headings', () => {
+    const pages = { pages: [{ page: 1, text: 'Cover' }], textless: [2, 3], truncated: false };
+    expect(
+      assemblePdfMarkdown(
+        pages,
+        new Map([
+          [3, '# Pricing'],
+          [2, '# Team'],
+        ]),
+      ),
+    ).toEqual({
+      text: '## Page 1\n\nCover\n\n## Page 2\n\n# Team\n\n## Page 3\n\n# Pricing',
+      truncated: false,
+      pagesWithoutText: 2,
+    });
+  });
+
+  it('cuts assembled Markdown at MAX_ATTACHMENT_TEXT_CHARS without a dangling heading', () => {
+    const pages = {
+      pages: [{ page: 1, text: 'a'.repeat(MAX_ATTACHMENT_TEXT_CHARS - 20) }],
+      textless: [2, 3],
+      truncated: false,
+    };
+    const out = assemblePdfMarkdown(
+      pages,
+      new Map([
+        [2, 'b'.repeat(500)],
+        [3, 'c'.repeat(500)],
+      ]),
+    );
+    expect(out.text.length).toBeLessThanOrEqual(MAX_ATTACHMENT_TEXT_CHARS);
+    expect(out.truncated).toBe(true);
+    expect(out.text).not.toMatch(/## Page \d+\s*$/);
+    expect(out.text).not.toContain('## Page 3');
+  });
+
   it('formats multi-page PDFs as Markdown and counts scanned pages without text', async () => {
     const pdf = makePdf([pdfLines(['Page one']), '', pdfLines(['Page three'])]);
     const result = await extractPdfText(pdf);

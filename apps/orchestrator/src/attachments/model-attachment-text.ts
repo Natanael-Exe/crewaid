@@ -14,6 +14,27 @@ export interface AttachmentText {
   readonly text: string;
   readonly truncated: boolean;
   readonly pagesWithoutText?: number;
+  /** Pages without a text layer that a vision model transcribed from an image. */
+  readonly pagesRead?: readonly number[];
+  /** Pages without a text layer past the per-file limit on image reading. */
+  readonly pagesOverLimit?: readonly number[];
+  /** Pages without a text layer whose image could not be read this time. */
+  readonly pagesFailed?: readonly number[];
+  /** Pages without a text layer left unread because no model available can see images. */
+  readonly pagesNoVision?: readonly number[];
+}
+
+/** One PDF page's extracted text. */
+export interface PdfPageText {
+  readonly page: number;
+  readonly text: string;
+}
+
+/** A PDF's text pages, the pages with no text layer, and whether reading stopped early. */
+export interface PdfPages {
+  readonly pages: readonly PdfPageText[];
+  readonly textless: readonly number[];
+  readonly truncated: boolean;
 }
 
 export function isTextAttachment(mimeType: string): boolean {
@@ -38,6 +59,43 @@ function limitText(text: string): AttachmentText {
 }
 
 export async function extractPdfText(data: Uint8Array): Promise<AttachmentText> {
+  return assemblePdfMarkdown(await extractPdfPages(data));
+}
+
+/**
+ * The pages as one Markdown document: every text page and every page in
+ * `read`, in page order, each under `## Page N`.
+ *
+ * Cut at MAX_ATTACHMENT_TEXT_CHARS by whole sections; the first section that
+ * does not fit keeps as much of its body as fits, and is dropped entirely when
+ * not even its heading and one character would, so the text never ends on a
+ * heading with nothing under it.
+ */
+export function assemblePdfMarkdown(
+  pages: PdfPages,
+  read: ReadonlyMap<number, string> = new Map(),
+): AttachmentText {
+  const bodies = new Map<number, string>(read);
+  for (const { page, text } of pages.pages) bodies.set(page, text);
+  const order = [...bodies.keys()].sort((a, b) => a - b);
+  let text = '';
+  let truncated = pages.truncated;
+  for (const page of order) {
+    const heading = `${text === '' ? '' : '\n\n'}## Page ${page}\n\n`;
+    const body = bodies.get(page) ?? '';
+    const room = MAX_ATTACHMENT_TEXT_CHARS - text.length - heading.length;
+    if (body.length <= room) {
+      text += heading + body;
+      continue;
+    }
+    if (room > 0) text += heading + body.slice(0, room).replace(/[\uD800-\uDBFF]$/u, '');
+    truncated = true;
+    break;
+  }
+  return { text, truncated, pagesWithoutText: pages.textless.length };
+}
+
+export async function extractPdfPages(data: Uint8Array): Promise<PdfPages> {
   // End parsing on timeout without blocking the orchestrator's event loop.
   const bytes = Uint8Array.from(data);
   const worker = new Worker(PDF_WORKER_URL, {
@@ -48,7 +106,7 @@ export async function extractPdfText(data: Uint8Array): Promise<AttachmentText> 
   });
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await new Promise<AttachmentText>((resolve, reject) => {
+    return await new Promise<PdfPages>((resolve, reject) => {
       timeout = setTimeout(
         () => reject(new Error('PDF text extraction timed out')),
         PDF_EXTRACTION_TIMEOUT_MS,
