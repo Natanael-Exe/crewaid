@@ -118,7 +118,7 @@ export async function loadOwnedSteps(
     const read = fromTranscriptRowForOperator(row, scope.botId, attachments, display);
     // A row this reader cannot read is left out of a view, never a failed one.
     if (!read.ok) continue;
-    const message = read.value;
+    const message = withoutImageBytes(read.value);
     if (
       message.role === 'tool' &&
       typeof message.content === 'string' &&
@@ -139,6 +139,29 @@ export async function loadOwnedSteps(
     }),
   ).filter((message) => message.role !== 'reasoning');
   return ChatStepsResponseSchema.parse({ messages: wire, cut });
+}
+
+/**
+ * A screen capture's result is stored as JSON carrying the whole image as
+ * `base64`, so the model can be shown it again. A receipt shows the step, not
+ * the picture: left in, every capture ran past `STEP_PREVIEW_CHARS` and got a
+ * "Show all" that opened a wall of base64. What remains (path, size,
+ * dimensions) still reads as the capture's result.
+ */
+function withoutImageBytes(message: ModelMessage): ModelMessage {
+  if (message.role !== 'tool' || typeof message.content !== 'string') return message;
+  if (!message.content.startsWith('{')) return message;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(message.content);
+  } catch {
+    return message;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return message;
+  const fields: Record<string, unknown> = { ...parsed };
+  if (typeof fields['base64'] !== 'string') return message;
+  delete fields['base64'];
+  return { ...message, content: JSON.stringify(fields) };
 }
 
 /** Slices without splitting a UTF-16 surrogate pair at the preview boundary. */
