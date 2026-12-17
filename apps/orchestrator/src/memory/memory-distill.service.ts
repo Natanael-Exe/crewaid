@@ -690,8 +690,10 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
             target.text !== seen.text ||
             target.kind !== seen.kind ||
             target.source !== seen.source ||
-            target.status !== seen.status ||
-            target.detail !== seen.detail
+            // Earlier evidence in this batch can already have activated the
+            // same claim. Only a candidate's proposal can retire another row.
+            (target.status !== seen.status && op.op !== 'CONFIRM') ||
+            (target.detail !== seen.detail && target.status === 'CANDIDATE')
           )
             continue;
 
@@ -764,10 +766,14 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           ) {
             // Keep the proposal for a later confirmation, without retargeting
             // an existing proposal or overwriting a decision's rationale.
+            const detail = `${SUPERSEDE_PROPOSAL_PREFIX}${replaces.id}`;
             await tx.memory.update({
               where: { id: dup.id, userId: input.userId, status: 'CANDIDATE', detail: null },
-              data: { detail: `${SUPERSEDE_PROPOSAL_PREFIX}${replaces.id}` },
+              data: { detail },
             });
+            // A later CONFIRM can refer to this candidate only if the model saw it.
+            const seen = existingById.get(dup.id);
+            if (seen) seen.detail = detail;
           }
           continue;
         }
@@ -943,29 +949,29 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         const hash = claimHashOf(text);
         if (await isErased(tx, bot.userId, { botId: scopeBotId, groupId: null }, hash)) continue;
 
-        // Active claims already cover both readable scopes. A guess in
-        // another scope cannot absorb or suppress the user's own words.
+        // A private claim cannot cover the rest of the workspace. Keep
+        // the wider deduplication check for assistant-only suggestions.
         const target = normalizeClaim(text);
         const held = await tx.memory.findMany({
           where: {
             userId: bot.userId,
             groupId: null,
-            OR: [{ botId: null }, { botId: bot.botId }],
+            ...(userStated
+              ? { botId: scopeBotId }
+              : { OR: [{ botId: null }, { botId: bot.botId }] }),
             status: { in: ['ACTIVE', 'CANDIDATE'] },
             AND: [
               { OR: [{ claimHash: hash }, { claimHash: null }] },
               { OR: [{ expiresAt: null }, { expiresAt: { gt: txNow } }] },
             ],
           },
+          orderBy: { status: 'desc' },
           select: claimFields,
         });
-        const matches = held.filter((row) => normalizeClaim(row.text) === target);
-        if (matches.some((row) => row.status === 'ACTIVE') || (!userStated && matches.length > 0))
-          continue;
-        const dup = matches.find((row) => row.botId === scopeBotId);
+        const dup = held.find((row) => normalizeClaim(row.text) === target);
         let memoryId: string;
         if (dup) {
-          if (!canActivate(dup.kind, userStated)) continue;
+          if (dup.status === 'ACTIVE' || !canActivate(dup.kind, userStated)) continue;
           await activateClaim(tx, bot.userId, dup, through.createdAt, txNow);
           memoryId = dup.id;
         } else {

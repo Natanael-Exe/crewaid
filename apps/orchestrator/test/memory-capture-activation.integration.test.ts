@@ -192,6 +192,17 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       expect((await read(old.id)).status).toBe('ACTIVE');
     });
 
+    it('applies a proposal confirmed later in the same capture', async () => {
+      const old = await seed(original);
+      const held = await seed(replacement, { status: 'CANDIDATE' });
+      await capture(async () => [
+        { op: 'SUPERSEDE', memoryId: old.id, text: replacement, sourceIds: [botLine] },
+        { op: 'CONFIRM', memoryId: held.id, sourceIds: [userLine] },
+      ]);
+      expect(await read(held.id)).toMatchObject({ status: 'ACTIVE', detail: null });
+      expect(await read(old.id)).toMatchObject({ status: 'SUPERSEDED', supersededById: held.id });
+    });
+
     it('discards an extraction if the bot has left the group that supplied its context', async () => {
       const group = await prisma.botGroup.create({
         data: { userId, name: 'Team', instructions: '' },
@@ -318,14 +329,19 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       expect((await read(task.id)).status).toBe('CANDIDATE');
     });
 
-    it('counts distinct evidence when a bot confirmation precedes a user confirmation', async () => {
-      const held = await seed(replacement, { status: 'CANDIDATE' });
-      await capture(async () => [
-        { op: 'CONFIRM', memoryId: held.id, sourceIds: [botLine] },
-        { op: 'CONFIRM', memoryId: held.id, sourceIds: [userLine, botLine] },
-      ]);
-      expect(await read(held.id)).toMatchObject({ status: 'ACTIVE', confirmations: 3 });
-    });
+    it.each(['bot', 'user'])(
+      'counts distinct evidence with the %s confirmation first',
+      async (first) => {
+        const one = first === 'bot' ? botLine : userLine;
+        const two = first === 'bot' ? userLine : botLine;
+        const held = await seed(replacement, { status: 'CANDIDATE' });
+        await capture(async () => [
+          { op: 'CONFIRM', memoryId: held.id, sourceIds: [one] },
+          { op: 'CONFIRM', memoryId: held.id, sourceIds: [two, one] },
+        ]);
+        expect(await read(held.id)).toMatchObject({ status: 'ACTIVE', confirmations: 3 });
+      },
+    );
 
     it('leaves a proposal tentative when the user edited its target during extraction', async () => {
       const old = await seed(original);

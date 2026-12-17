@@ -255,34 +255,37 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       });
     });
 
-    it('does not let a private candidate suppress a user-stated workspace claim', async () => {
-      const text = `Use French for reports ${RUN_ID}`;
-      await prisma.memory.create({
-        data: {
-          userId: OWNER,
-          botId,
-          kind: 'PREFERENCE',
-          source: 'DISTILLED',
-          status: 'CANDIDATE',
-          text,
-        },
-      });
-      await say(10);
-      const { id: messageId } = await latestUserLine();
-      await service.sweep(
-        everyOwner(extractor([{ text, kind: 'PREFERENCE', scope: 'workspace', messageId }])),
-      );
-      const rows = await prisma.memory.findMany({
-        where: { userId: OWNER, text },
-        select: { botId: true, status: true },
-      });
-      expect(rows).toEqual(
-        expect.arrayContaining([
-          { botId, status: 'CANDIDATE' },
-          { botId: null, status: 'ACTIVE' },
-        ]),
-      );
-    });
+    it.each(['CANDIDATE', 'ACTIVE'] as const)(
+      'does not let a private %s suppress a user-stated workspace claim',
+      async (status) => {
+        const text = `Use French for reports ${RUN_ID}`;
+        await prisma.memory.create({
+          data: {
+            userId: OWNER,
+            botId,
+            kind: 'PREFERENCE',
+            source: 'DISTILLED',
+            status,
+            text,
+          },
+        });
+        await say(10);
+        const { id: messageId } = await latestUserLine();
+        await service.sweep(
+          everyOwner(extractor([{ text, kind: 'PREFERENCE', scope: 'workspace', messageId }])),
+        );
+        const rows = await prisma.memory.findMany({
+          where: { userId: OWNER, text },
+          select: { botId: true, status: true },
+        });
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            { botId, status },
+            { botId: null, status: 'ACTIVE' },
+          ]),
+        );
+      },
+    );
 
     it('does not duplicate a fact that is already held', async () => {
       const text = `Tests run with pnpm ${RUN_ID}`;
