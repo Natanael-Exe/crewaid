@@ -27,11 +27,12 @@ import { ARTIFACT_STORE, type ArtifactStore } from './artifact-store.js';
 import { UNCLAIMED_TTL_MS } from './attachments.config.js';
 import { DiskArtifactStore } from './disk-artifact-store.js';
 import {
-  extractPdfText,
   isTextAttachment,
   readAttachmentText,
   type AttachmentText,
 } from './model-attachment-text.js';
+import type { PdfReaderSource } from './pdf-page-reader.js';
+import { parseStoredReading, pdfReadingKey, readPdf, serializeReading } from './pdf-reading.js';
 import { AttachmentReaperService } from './reaper.service.js';
 
 /** TTL fence; expired uploads are reaped, and M8 may move the scheduler. */
@@ -73,6 +74,12 @@ export class AttachmentsService {
 
   private readonly logger = new Logger(AttachmentsService.name);
   private readonly pdfTextCache = new Map<string, AttachmentText>();
+  /**
+   * One conversion per PDF at a time. Two turns loading the same new PDF
+   * together (two bots, a fast follow-up) share it, so each page is read by a
+   * model once rather than once per turn.
+   */
+  private readonly pdfReadings = new Map<string, Promise<AttachmentText | null>>();
 
   // Explicit token: vitest/esbuild does not emit design:paramtypes, so
   // type-based DI resolution silently fails in the integration suite.
@@ -307,7 +314,12 @@ export class AttachmentsService {
     userId: string,
     botId: string,
     messageIds: readonly string[],
-    options: { readonly includeImages: boolean; readonly maxImages?: number },
+    options: {
+      readonly includeImages: boolean;
+      readonly maxImages?: number;
+      /** Reads PDF pages that have no text layer; without it they are named as unread. */
+      readonly pdfReader?: PdfReaderSource;
+    },
   ): Promise<ReadonlyMap<string, readonly ModelAttachment[]>> {
     const out = new Map<string, ModelAttachment[]>(messageIds.map((id) => [id, []]));
     if (messageIds.length === 0) return out;
@@ -358,7 +370,7 @@ export class AttachmentsService {
         const messageId = row.messageId ?? '';
         if (isTextAttachment(row.mimeType)) {
           const item = textIds.has(row.id)
-            ? await this.loadTextForModel(row)
+            ? await this.loadTextForModel(row, options.pdfReader)
             : { filename: row.filename, mimeType: row.mimeType, kind: row.kind, omitted: true };
           return { messageId, item };
         }
@@ -405,6 +417,7 @@ export class AttachmentsService {
 
   private async loadTextForModel(
     row: Pick<Attachment, 'id' | 'filename' | 'mimeType' | 'kind' | 'storageKey'>,
+    pdfReader?: PdfReaderSource,
   ): Promise<ModelAttachment> {
     const item: ModelAttachment = {
       filename: row.filename,
@@ -415,11 +428,8 @@ export class AttachmentsService {
       if (row.mimeType === 'application/pdf') {
         const cached = this.readCachedPdfText(row.storageKey);
         if (cached !== undefined) return { ...item, text: cached };
-        const data = await this.artifacts.get(row.storageKey);
-        if (data === null) return { ...item, unavailable: true };
-        const text = await extractPdfText(data);
-        this.cachePdfText(row.storageKey, text);
-        return { ...item, text };
+        const text = await this.readPdfOnce(row.storageKey, pdfReader);
+        return text === null ? { ...item, unavailable: true } : { ...item, text };
       }
       const stream = await this.artifacts.open(row.storageKey);
       return stream === null
@@ -430,6 +440,56 @@ export class AttachmentsService {
       this.logger.warn(`Could not extract text from attachment ${row.id}: ${detail}`);
       return { ...item, textExtractionFailed: true };
     }
+  }
+
+  private readPdfOnce(
+    storageKey: string,
+    pdfReader: PdfReaderSource | undefined,
+  ): Promise<AttachmentText | null> {
+    const inFlight = this.pdfReadings.get(storageKey);
+    if (inFlight !== undefined) return inFlight;
+    const reading = this.convertPdf(storageKey, pdfReader).finally(() => {
+      this.pdfReadings.delete(storageKey);
+    });
+    this.pdfReadings.set(storageKey, reading);
+    return reading;
+  }
+
+  /**
+   * The PDF's kept reading when there is a current one; otherwise converts it
+   * and keeps the result when it is complete. A reading that failed a page is
+   * still returned for this turn, but neither kept nor cached, so the next turn
+   * retries the pages it missed.
+   */
+  private async convertPdf(
+    storageKey: string,
+    pdfReader: PdfReaderSource | undefined,
+  ): Promise<AttachmentText | null> {
+    const kept = await this.artifacts.get(pdfReadingKey(storageKey)).catch((error: unknown) => {
+      this.logger.warn(`could not read the saved reading for ${storageKey}: ${errorReason(error)}`);
+      return null;
+    });
+    const stored = kept === null ? null : parseStoredReading(kept);
+    if (stored !== null) {
+      this.cachePdfText(storageKey, stored);
+      return stored;
+    }
+    const data = await this.artifacts.get(storageKey);
+    if (data === null) return null;
+    const { text, complete } = await readPdf(data, pdfReader);
+    if (complete) {
+      this.cachePdfText(storageKey, text);
+      try {
+        await this.artifacts.put(
+          pdfReadingKey(storageKey),
+          serializeReading(text),
+          'application/json',
+        );
+      } catch (error: unknown) {
+        this.logger.warn(`could not save the reading for ${storageKey}: ${errorReason(error)}`);
+      }
+    }
+    return text;
   }
 
   private readCachedPdfText(storageKey: string): AttachmentText | undefined {
@@ -533,6 +593,7 @@ export class AttachmentsService {
     for (const key of storageKeys) {
       try {
         await this.artifacts.delete(key);
+        await this.artifacts.delete(pdfReadingKey(key));
         this.pdfTextCache.delete(key);
         await this.prisma.artifactDeletion.deleteMany({ where: { storageKey: key } });
         removed += 1;

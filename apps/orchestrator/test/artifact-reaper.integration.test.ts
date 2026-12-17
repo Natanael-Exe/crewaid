@@ -140,6 +140,8 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           attachments: { connect: { id: linked.id } },
         },
       });
+      // A PDF's saved reading lives beside it and must go with it.
+      store.objects.set(`${linked.storageKey}.reading.json`, Buffer.from('{}'));
       await prisma.bot.delete({ where: { id: bot.id } });
       expect(
         await prisma.artifactDeletion.findUnique({ where: { storageKey: linked.storageKey } }),
@@ -149,6 +151,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         expect(await prisma.artifactDeletion.findUnique({ where: { storageKey } })).toBeNull();
         expect(store.objects.has(storageKey)).toBe(false);
       }
+      expect(store.objects.has(`${linked.storageKey}.reading.json`)).toBe(false);
     });
 
     afterAll(async () => {

@@ -16,6 +16,7 @@ import {
   extractPdfText,
   MAX_ATTACHMENT_TEXT_CHARS,
 } from '../src/attachments/model-attachment-text.js';
+import type { PdfReaderSource } from '../src/attachments/pdf-page-reader.js';
 import { makePdf, pdfLines } from './pdf-fixtures.js';
 
 describe('claimed attachments used as model input', () => {
@@ -165,7 +166,7 @@ describe('claimed attachments used as model input', () => {
   });
 
   it('caches extracted PDF text by storageKey across turns and logs corrupt PDF failures', async () => {
-    const goodPdf = makePdf([pdfLines(['Quarterly summary']), '']);
+    const goodPdf = makePdf([pdfLines(['Quarterly summary'])]);
     const badPdf = Buffer.from('not a real pdf');
     const get = vi.fn(async (key: string) => (key === 'good.pdf' ? goodPdf : badPdf));
     const service = new AttachmentsService(
@@ -207,7 +208,7 @@ describe('claimed attachments used as model input', () => {
     expect(first.get('m1')?.[0]?.text).toEqual({
       text: '## Page 1\n\nQuarterly summary',
       truncated: false,
-      pagesWithoutText: 1,
+      pagesWithoutText: 0,
     });
     expect(first.get('m1')?.[1]).toEqual({
       filename: 'corrupt.pdf',
@@ -220,6 +221,168 @@ describe('claimed attachments used as model input', () => {
     expect(get.mock.calls.filter(([key]) => key === 'good.pdf')).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/pdf-2:.+/));
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('[object Object]'));
+  });
+});
+
+describe('PDF pages read from images', () => {
+  const PAINTED = '0 0 1 rg 72 600 200 100 re f';
+  const deckPdf = makePdf([pdfLines(['Cover']), PAINTED]);
+
+  /** A reader source that answers with `fn(page)` and records every page it was asked for. */
+  function readerOf(fn: (page: number) => string): PdfReaderSource & { readonly calls: number[] } {
+    const calls: number[] = [];
+    const source: PdfReaderSource = async () => ({
+      read: async ({ page }) => {
+        calls.push(page);
+        return fn(page);
+      },
+    });
+    return Object.assign(source, { calls });
+  }
+
+  function serviceWith(
+    files: Record<string, Buffer>,
+    overrides: Partial<Pick<ArtifactStore, 'get' | 'put' | 'delete'>> = {},
+  ) {
+    const store: ArtifactStore = {
+      kind: 'r2',
+      get: vi.fn(async (key: string) => files[key] ?? null),
+      put: vi.fn(async () => undefined),
+      open: vi.fn(),
+      delete: vi.fn(async () => undefined),
+      ...overrides,
+    };
+    const rows = Object.keys(files)
+      .filter((key) => key.endsWith('.pdf'))
+      .map((key, index) => ({
+        id: `pdf-${index}`,
+        messageId: 'm1',
+        storageKey: key,
+        filename: key,
+        mimeType: 'application/pdf',
+        kind: 'FILE',
+      }));
+    const service = new AttachmentsService(
+      {
+        attachment: { findMany: vi.fn(async () => rows) },
+        artifactDeletion: { deleteMany: vi.fn(async () => ({ count: 0 })) },
+      } as never,
+      {} as never,
+      store,
+    );
+    return { service, store };
+  }
+
+  const load = (service: AttachmentsService, pdfReader?: PdfReaderSource) =>
+    service
+      .forModelBatch('owner-1', 'bot-1', ['m1'], {
+        includeImages: false,
+        ...(pdfReader === undefined ? {} : { pdfReader }),
+      })
+      .then((out) => out.get('m1')?.[0]?.text);
+
+  it('reads a textless page with the reader and saves the reading beside the file', async () => {
+    const put = vi.fn(async () => undefined);
+    const { service } = serviceWith({ 'deck.pdf': deckPdf }, { put });
+    expect(await load(service, readerOf((page) => `# Slide ${page}`))).toMatchObject({
+      text: '## Page 1\n\nCover\n\n## Page 2\n\n# Slide 2',
+      pagesRead: [2],
+    });
+    expect(put).toHaveBeenCalledWith(
+      'deck.pdf.reading.json',
+      expect.any(Buffer),
+      'application/json',
+    );
+  });
+
+  it('reuses a saved reading in a fresh service without calling the reader', async () => {
+    const saved = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        text: '## Page 1\n\nCover\n\n## Page 2\n\n# Slide 2',
+        truncated: false,
+        pagesWithoutText: 1,
+        pagesRead: [2],
+      }),
+    );
+    const { service, store } = serviceWith({ 'deck.pdf': deckPdf, 'deck.pdf.reading.json': saved });
+    const reader = readerOf(() => 'unused');
+    expect(await load(service, reader)).toEqual({
+      text: '## Page 1\n\nCover\n\n## Page 2\n\n# Slide 2',
+      truncated: false,
+      pagesWithoutText: 1,
+      pagesRead: [2],
+    });
+    expect(reader.calls).toEqual([]);
+    expect(store.get).not.toHaveBeenCalledWith('deck.pdf');
+  });
+
+  it('does not save when a page fails, and retries it next turn', async () => {
+    const put = vi.fn(async () => undefined);
+    const { service } = serviceWith({ 'deck.pdf': deckPdf }, { put });
+    const reader = readerOf(() => {
+      throw new Error('model error');
+    });
+    expect(await load(service, reader)).toMatchObject({ pagesFailed: [2] });
+    expect(put).not.toHaveBeenCalled();
+    await load(service, reader);
+    expect(reader.calls).toEqual([2, 2]);
+  });
+
+  it('names textless pages as unreadable without a reader and saves nothing', async () => {
+    const put = vi.fn(async () => undefined);
+    const { service } = serviceWith({ 'deck.pdf': deckPdf }, { put });
+    expect(await load(service)).toEqual({
+      text: '## Page 1\n\nCover',
+      truncated: false,
+      pagesWithoutText: 1,
+      pagesNoVision: [2],
+    });
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('reads 30 textless pages and lists the rest as over the limit', async () => {
+    const pages = Array.from({ length: 31 }, () => PAINTED);
+    const { service } = serviceWith({ 'deck.pdf': makePdf(pages) });
+    const reader = readerOf((page) => `p${page}`);
+    const text = await load(service, reader);
+    expect(text?.pagesRead).toEqual(Array.from({ length: 30 }, (_, index) => index + 1));
+    expect(text?.pagesOverLimit).toEqual([31]);
+    expect(reader.calls).toHaveLength(30);
+  }, 20_000);
+
+  it('transcribes each page once when two turns load the same PDF together', async () => {
+    const { service } = serviceWith({ 'deck.pdf': deckPdf });
+    const reader = readerOf((page) => `# Slide ${page}`);
+    const [first, second] = await Promise.all([load(service, reader), load(service, reader)]);
+    expect(first).toEqual(second);
+    expect(reader.calls).toEqual([2]);
+  });
+
+  it('rebuilds a corrupt or older-version saved reading', async () => {
+    for (const saved of [
+      Buffer.from('not json'),
+      Buffer.from(
+        JSON.stringify({ version: 0, text: 'old', truncated: false, pagesWithoutText: 1 }),
+      ),
+    ]) {
+      const put = vi.fn(async () => undefined);
+      const { service } = serviceWith(
+        { 'deck.pdf': deckPdf, 'deck.pdf.reading.json': saved },
+        { put },
+      );
+      const reader = readerOf((page) => `# Slide ${page}`);
+      expect(await load(service, reader)).toMatchObject({ pagesRead: [2] });
+      expect(reader.calls).toEqual([2]);
+      expect(put).toHaveBeenCalledWith('deck.pdf.reading.json', expect.any(Buffer), 'application/json');
+    }
+  });
+
+  it('deletes the saved reading with the file', async () => {
+    const { service, store } = serviceWith({ 'deck.pdf': deckPdf });
+    await service.removeStoredFiles(['deck.pdf']);
+    expect(store.delete).toHaveBeenCalledWith('deck.pdf');
+    expect(store.delete).toHaveBeenCalledWith('deck.pdf.reading.json');
   });
 });
 
