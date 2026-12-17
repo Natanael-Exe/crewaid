@@ -1,0 +1,73 @@
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { parentPort, workerData } from 'node:worker_threads';
+import { createCanvas } from '@napi-rs/canvas';
+import { getDocument, VerbosityLevel } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { RenderedPdfPage } from './model-attachment-text.js';
+
+interface RenderJob {
+  readonly bytes: Uint8Array;
+  readonly pages: readonly number[];
+  readonly widthPx: number;
+  readonly maxHeightPx: number;
+  readonly quality: number;
+}
+
+/**
+ * Pictures of the listed pages, for a model that can see but cannot take a PDF.
+ *
+ * Each page is scaled to the target width unless that would make it taller
+ * than the height cap, in which case the whole page is scaled down to the cap:
+ * a long receipt or infographic must not allocate a canvas tens of thousands of
+ * pixels high.
+ */
+async function render(job: RenderJob): Promise<RenderedPdfPage[]> {
+  const pdfjs = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
+  const task = getDocument({
+    data: job.bytes,
+    cMapUrl: join(pdfjs, 'cmaps/'),
+    cMapPacked: true,
+    standardFontDataUrl: join(pdfjs, 'standard_fonts/'),
+    useWasm: false,
+    verbosity: VerbosityLevel.ERRORS,
+  });
+  try {
+    const doc = await task.promise;
+    const wanted = [...new Set(job.pages)]
+      .filter((page) => Number.isInteger(page) && page >= 1 && page <= doc.numPages)
+      .sort((a, b) => a - b);
+    const out: RenderedPdfPage[] = [];
+    for (const number of wanted) {
+      const page = await doc.getPage(number);
+      const natural = page.getViewport({ scale: 1 });
+      const scale = Math.min(job.widthPx / natural.width, job.maxHeightPx / natural.height);
+      const viewport = page.getViewport({ scale });
+      const canvas = createCanvas(Math.round(viewport.width), Math.round(viewport.height));
+      const context = canvas.getContext('2d');
+      // JPEG has no alpha: paint the page white so transparent areas are not black.
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({
+        canvas: null,
+        // The napi canvas implements the 2D context pdf.js draws with. The
+        // orchestrator compiles without the DOM library, so pdf.js's DOM
+        // context type does not constrain this argument.
+        canvasContext: context,
+        viewport,
+      }).promise;
+      const jpeg = await canvas.encode('jpeg', job.quality);
+      page.cleanup();
+      // A copy the worker owns outright, so its buffer can be transferred.
+      out.push({ page: number, jpeg: Uint8Array.from(jpeg) });
+    }
+    return out;
+  } finally {
+    await task.destroy();
+  }
+}
+
+const rendered = await render(workerData as RenderJob);
+parentPort?.postMessage(
+  rendered,
+  rendered.map((page) => page.jpeg.buffer as ArrayBuffer),
+);
