@@ -52,19 +52,18 @@ function receiptPart(over: Partial<WorkReceiptPart> = {}): WorkReceiptPart {
 }
 
 describe('D-259 — WorkReceipt', () => {
-  it('folded receipt shows duration and failures', () => {
+  it('receipt label shows duration and failures', () => {
     const html = renderToStaticMarkup(
-      <WorkReceipt part={receiptPart()} context={{ showWork: false }} />,
+      <WorkReceipt part={receiptPart()} context={{ showWork: true }} />,
     );
     expect(html).toContain('Worked for 2h 4m · 2 failed');
-    expect(html).toContain('aria-expanded="false"');
   });
 
   it('no failure suffix when none failed', () => {
     const html = renderToStaticMarkup(
       <WorkReceipt
-        part={receiptPart({ workingMs: 95_000, failed: 0 })}
-        context={{ showWork: false }}
+        part={receiptPart({ workingMs: 95_000, failed: 0, stepMessageIds: [], stepRows: [] })}
+        context={{ showWork: true }}
       />,
     );
     expect(html).toContain('Worked for 1m 35s');
@@ -92,8 +91,11 @@ describe('D-259 — WorkReceipt', () => {
     expect(html).toContain('Opening the dropdown…');
   });
 
-  it('hides a live receipt when showWork is off because WorkingIndicator is the single live bubble', () => {
-    const part = receiptPart({ live: true });
+  it.each([
+    ['live', true],
+    ['finished', false],
+  ])('hides a %s receipt when showWork is off, so no step or action can be opened', (_, live) => {
+    const part = receiptPart({ live });
     expect(renderToStaticMarkup(<WorkReceipt part={part} context={{ showWork: false }} />)).toBe(
       '',
     );
@@ -105,7 +107,7 @@ describe('D-259 — WorkReceipt', () => {
 
   it('registers work-receipt in PartRenderer and never offers copy or actions on the receipt row', () => {
     const part = receiptPart({ failed: 0, workingMs: 12_000 });
-    expect(renderToStaticMarkup(<>{renderPart(part, { showWork: false })}</>)).toContain(
+    expect(renderToStaticMarkup(<>{renderPart(part, { showWork: true })}</>)).toContain(
       'Worked for 12s',
     );
     const msg: TranscriptMessage = {
@@ -116,22 +118,28 @@ describe('D-259 — WorkReceipt', () => {
       createdAt: 1_700_000_000_000,
       stopReason: 'interrupted',
     };
-    const html = renderToStaticMarkup(
-      <MessageGroup
-        msg={msg}
-        showWork={false}
-        work={{
-          onOpenTask: () => undefined,
-          filedTask: () => undefined,
-          onMessageAction: () => undefined,
-        }}
-      />,
-    );
+    const group = (showWork: boolean) =>
+      renderToStaticMarkup(
+        <MessageGroup
+          msg={msg}
+          showWork={showWork}
+          work={{
+            onOpenTask: () => undefined,
+            filedTask: () => undefined,
+            onMessageAction: () => undefined,
+          }}
+        />,
+      );
+    const html = group(true);
     expect(html).toContain('Worked for 12s');
     expect(html).toContain('Interrupted');
     expect(html).not.toContain('data-copy-message');
     expect(html).not.toContain('data-message-menu');
     expect(html).not.toContain('data-message-bubble');
+    // Off, the receipt goes but how the run ended stays: failures are never hidden.
+    const hidden = group(false);
+    expect(hidden).not.toContain('Worked for');
+    expect(hidden).toContain('Interrupted');
   });
 
   it('toReceiptSteps folds tool results into steps and skips the reply row', () => {

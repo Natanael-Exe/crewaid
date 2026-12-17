@@ -64,10 +64,11 @@ export function hasBubble(rows: readonly TranscriptRow[]): boolean {
 }
 
 export function isRowVisible(row: TranscriptRow, showWork: boolean): boolean {
-  // While a run is live and "Show thinking and actions" is off, WorkingIndicator
-  // is the single live bubble; the receipt waits until the run ends.
-  if (!showWork && row.part.type === 'work-receipt' && partField(row.part, 'live') === true)
-    return false;
+  // A receipt is the request's thinking and actions, so "Show thinking and
+  // actions" off hides it outright — a folded receipt still opened onto every
+  // step. WorkingIndicator covers a live run, and a stopped run's note sits on
+  // the message, not in the receipt, so neither depends on this row.
+  if (!showWork && row.part.type === 'work-receipt') return false;
   return (
     showWork || row.kind === 'bubble' || !isBotWorkPart(row.part.type) || isPartOutput(row.part)
   );

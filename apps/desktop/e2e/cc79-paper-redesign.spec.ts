@@ -259,10 +259,10 @@ test('Paper room follows bot colors, persists Night and preserves keyboard/chat/
     releaseOlder();
     await expect(transcript.locator('[data-history-loading]')).toBeHidden();
     await expect(transcript).toHaveAttribute('aria-busy', 'false');
-    await expect(transcript.locator('[data-motion-message]')).toHaveCount(3);
-    await expect(
-      transcript.locator('[data-work-receipt="user-0"] [data-receipt-step]'),
-    ).toHaveCount(0);
+    // "Show thinking and actions" starts off: the request and its reply, with
+    // no receipt that could open onto the fifty steps between them.
+    await expect(transcript.locator('[data-motion-message]')).toHaveCount(2);
+    await expect(transcript.locator('[data-work-receipt="user-0"]')).toHaveCount(0);
     // A bot with no computer opens with the rail tucked away; expanding it is
     // remembered, so the rest of this walk-through sees it out.
     await expect(page.locator('[data-pane-rail-state="collapsed"]')).toBeVisible();
@@ -471,10 +471,8 @@ test('Paper room follows bot colors, persists Night and preserves keyboard/chat/
     await showWork.focus();
     await page.keyboard.press('Space');
     await expect(showWork).not.toBeChecked();
-    await expect(transcript.locator('[data-motion-message]')).toHaveCount(3);
-    await expect(
-      transcript.locator('[data-work-receipt="user-0"] [data-receipt-step]'),
-    ).toHaveCount(0);
+    await expect(transcript.locator('[data-motion-message]')).toHaveCount(2);
+    await expect(transcript.locator('[data-work-receipt="user-0"]')).toHaveCount(0);
     await screenshot('settings-general-light');
     await settings.getByRole('button', { name: 'Back to settings' }).click();
     await settings.getByRole('button', { name: 'Models', exact: true }).click();
