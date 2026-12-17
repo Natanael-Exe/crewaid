@@ -331,14 +331,19 @@ describe('PR 1.2 — reasoning effort by turn', () => {
   const thinking = { tools: true, vision: false, reasoning: true };
   const plain = { tools: true, vision: false, reasoning: false };
 
-  it('asks nothing of a model that does not reason, or of an unknown endpoint', () => {
-    expect(reasoningChatOptions({ kind: 'openai', capabilities: plain }, 'coding')).toEqual({});
-    expect(reasoningChatOptions({ kind: 'custom', capabilities: thinking }, 'coding')).toEqual({});
-  });
+  it.each(['standard', 'coding'] as const)(
+    'omits reasoning on %s turns for non-reasoning models and custom endpoints',
+    (turnKind) => {
+      expect(reasoningChatOptions({ kind: 'openai', capabilities: plain }, turnKind)).toEqual({});
+      expect(reasoningChatOptions({ kind: 'custom', capabilities: thinking }, turnKind)).toEqual(
+        {},
+      );
+    },
+  );
 
   it('maps standard, coding and utility turns per provider', () => {
     expect(reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'standard')).toEqual({
-      modelOptions: { reasoning: { effort: 'low' } },
+      modelOptions: { reasoning: { effort: 'medium' } },
     });
     expect(reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'coding')).toEqual({
       modelOptions: { reasoning: { effort: 'high' } },

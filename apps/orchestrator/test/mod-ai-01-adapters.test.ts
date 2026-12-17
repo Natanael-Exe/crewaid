@@ -481,6 +481,10 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
 
   it('sends Claude a thinking budget for budget models, adaptive thinking for effort models, and nothing when off', async () => {
     const claude = byKind('anthropic');
+    expect((await requestBody(claude, 'standard'))['thinking']).toMatchObject({
+      type: 'enabled',
+      budget_tokens: 4_096,
+    });
     expect((await requestBody(claude, 'coding'))['thinking']).toMatchObject({
       type: 'enabled',
       budget_tokens: 16_384,
@@ -505,7 +509,7 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
 
   it('sends OpenRouter an effort, and switches it off explicitly', async () => {
     const openrouter = byKind('openrouter');
-    expect((await requestBody(openrouter, 'standard'))['reasoning']).toEqual({ effort: 'low' });
+    expect((await requestBody(openrouter, 'standard'))['reasoning']).toEqual({ effort: 'medium' });
     expect(
       (await requestBody({ ...openrouter, model: 'deepseek/deepseek-v4.1-flash-1214' }, 'utility'))[
         'reasoning'
@@ -519,6 +523,11 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
     expect((await requestBody(openrouter, 'standard', 'off'))['reasoning']).toEqual({
       effort: 'none',
     });
+  });
+
+  it('respects a bot’s low override on standard OpenRouter turns', async () => {
+    const body = await requestBody(byKind('openrouter'), 'standard', 'low');
+    expect(body['reasoning']).toEqual({ effort: 'low' });
   });
 
   it('sends a custom endpoint no reasoning field', async () => {
