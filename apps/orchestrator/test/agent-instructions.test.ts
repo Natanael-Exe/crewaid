@@ -136,6 +136,11 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
     expect(text).toContain('mouse_click');
     expect(text).toContain('record_screen_start');
     expect(text).toContain('Reach for these FIRST');
+    // An upload is already in the conversation; on the computer it is a copy,
+    // never an older file found on disk.
+    expect(text).toContain(
+      'call copy_file_to_computer with its name; never search the disk for an older copy',
+    );
     // And it sits ABOVE the memory block, so the byte-identical prefix D-076
     // prices at cache rates still covers it.
     expect(text.indexOf('Your machine')).toBeLessThan(text.indexOf('Durable memory'));

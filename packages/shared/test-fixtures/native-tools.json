@@ -133,6 +133,7 @@
     "invalid": { "name": "read_inbox", "approved": true }
   },
   "attach_file": { "valid": { "path": "/home/bot/report.pdf", "taskId": "task-1" }, "invalid": {} },
+  "copy_file_to_computer": { "valid": { "filename": "deck.pdf" }, "invalid": { "filename": "" } },
   "screenshot": { "valid": {}, "invalid": null },
   "shell": { "valid": { "command": "ls -la" }, "invalid": { "command": 1 } },
   "fs_read": { "valid": { "path": "notes.md", "startLine": 1, "endLine": 50 }, "invalid": {} },

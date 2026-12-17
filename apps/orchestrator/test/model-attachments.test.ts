@@ -477,6 +477,102 @@ describe('what the model is told about pages read from images', () => {
   });
 });
 
+describe('a conversation file read for its bot', () => {
+  function storeWith(get: ArtifactStore['get']): ArtifactStore {
+    return { kind: 'r2', get, put: vi.fn(), open: vi.fn(), delete: vi.fn() };
+  }
+  const scope = { message: { conversation: { botId: 'bot-1', bot: { userId: 'owner-1' } } } };
+
+  it('finds the newest same-named file only in this owner’s conversation with this bot', async () => {
+    const findFirst = vi.fn(async () => ({
+      id: 'att-2',
+      filename: 'deck.pdf',
+      mimeType: 'application/pdf',
+      storageKey: 'k2',
+    }));
+    const get = vi.fn(async (key: string) => (key === 'k2' ? Buffer.from('%PDF') : null));
+    const service = new AttachmentsService(
+      { attachment: { findFirst, findMany: vi.fn() } } as never,
+      {} as never,
+      storeWith(get),
+    );
+    expect(await service.readForBot('owner-1', 'bot-1', 'deck.pdf')).toEqual({
+      kind: 'found',
+      id: 'att-2',
+      filename: 'deck.pdf',
+      mimeType: 'application/pdf',
+      data: Buffer.from('%PDF'),
+    });
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { filename: 'deck.pdf', kind: { not: 'VOICE_NOTE' }, ...scope },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
+    );
+  });
+
+  it('lists up to ten distinct names when no file has that name', async () => {
+    const names = ['a', 'b', 'a', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'].map((n) => ({
+      filename: `${n}.pdf`,
+    }));
+    const findMany = vi.fn(async () => names);
+    const get = vi.fn(async () => null);
+    const service = new AttachmentsService(
+      { attachment: { findFirst: vi.fn(async () => null), findMany } } as never,
+      {} as never,
+      storeWith(get),
+    );
+    expect(await service.readForBot('owner-1', 'bot-1', 'deck.pdf')).toEqual({
+      kind: 'missing',
+      available: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].map((n) => `${n}.pdf`),
+    });
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { kind: { not: 'VOICE_NOTE' }, ...scope },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 50,
+      }),
+    );
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('reports a file whose bytes are gone', async () => {
+    const findFirst = vi.fn(async () => ({
+      id: 'att-2',
+      filename: 'deck.pdf',
+      mimeType: 'application/pdf',
+      storageKey: 'k2',
+    }));
+    const service = new AttachmentsService(
+      { attachment: { findFirst, findMany: vi.fn() } } as never,
+      {} as never,
+      storeWith(vi.fn(async () => null)),
+    );
+    expect(await service.readForBot('owner-1', 'bot-1', 'deck.pdf')).toEqual({
+      kind: 'gone',
+      filename: 'deck.pdf',
+    });
+  });
+
+  it('names an image attachment so the bot can copy it to its computer', async () => {
+    const bytes = Buffer.from([137, 80, 78, 71]);
+    const load: ClaimedAttachmentLoader = async () =>
+      new Map([['m1', [{ filename: 'photo.png', mimeType: 'image/png', kind: 'FILE', data: bytes }]]]);
+    const request = { model: { userId: 'owner-1' }, botId: 'bot-1', tools: {} } as ExecutionRequest;
+    const middleware = providerContext(request, { kind: 'anthropic', vision: true }, load);
+    const messages = [{ id: 'm1', role: 'user', content: 'Look' }];
+    const result = await middleware.onConfig!({ phase: 'step' } as never, { messages } as never);
+    expect(result?.providerMessages?.[0]?.content).toEqual([
+      { type: 'text', content: 'Look' },
+      { type: 'text', content: 'Image attachment "photo.png".' },
+      {
+        type: 'image',
+        source: { type: 'data', mimeType: 'image/png', value: bytes.toString('base64') },
+      },
+    ]);
+  });
+});
+
 describe('extractPdfText worker extraction', () => {
   it('returns text pages and textless page numbers separately', async () => {
     const pdf = makePdf([pdfLines(['Page one']), '', pdfLines(['Page three'])]);

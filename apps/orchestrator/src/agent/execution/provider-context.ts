@@ -95,12 +95,12 @@ function userContent(
   if (spoken) {
     const said = `${text}\n\n${SPOKEN_NOTE}`;
     if (files.length === 0) return said;
-    return [{ type: 'text', content: said }, ...files.map(fileContent)];
+    return [{ type: 'text', content: said }, ...files.flatMap(fileContent)];
   }
   if (attachments.length === 0) return triggerToUserContent(text);
   return [
     { type: 'text', content: text.trim() === '' ? 'The user attached files.' : text },
-    ...attachments.map(fileContent),
+    ...attachments.flatMap(fileContent),
   ];
 }
 
@@ -164,7 +164,16 @@ function imagePageNotes(text: AttachmentText): string[] {
   return notes;
 }
 
-function fileContent(attachment: ModelAttachment): ContentPart {
+function fileContent(attachment: ModelAttachment): ContentPart[] {
+  const part = filePart(attachment);
+  // An image reaches a vision model as pixels alone; without its name the bot
+  // cannot ask copy_file_to_computer for it.
+  return part.type === 'image'
+    ? [{ type: 'text', content: `Image attachment ${JSON.stringify(attachment.filename)}.` }, part]
+    : [part];
+}
+
+function filePart(attachment: ModelAttachment): ContentPart {
   const name = JSON.stringify(attachment.filename);
   if (attachment.unavailable === true) {
     return {

@@ -53,6 +53,21 @@ export type ModelAttachment = {
   omitted?: boolean;
 };
 
+/** A conversation file looked up by name for the bot in that conversation. */
+export type BotFileRead =
+  | {
+      readonly kind: 'found';
+      readonly id: string;
+      readonly filename: string;
+      readonly mimeType: string;
+      readonly data: Uint8Array;
+    }
+  | { readonly kind: 'missing'; readonly available: readonly string[] }
+  | { readonly kind: 'gone'; readonly filename: string };
+
+/** How many other names a miss offers back, so the bot can retry with the right one. */
+const MAX_LISTED_FILENAMES = 10;
+
 /** Maximum user-attached image blobs hydrated per model call (newest kept verbatim). */
 export const MAX_HYDRATED_MODEL_IMAGES = 2;
 const MAX_HYDRATED_MODEL_TEXT_FILES = 3;
@@ -261,6 +276,46 @@ export class AttachmentsService {
       `attachment ${attachment.id} has no stored object at ${attachment.storageKey}`,
     );
     return new InternalServerErrorException();
+  }
+
+  /**
+   * The newest file with this name in this owner's conversation with this bot,
+   * with its bytes, for `copy_file_to_computer`.
+   *
+   * Scoped exactly as the model's own attachment reads are: claimed rows in a
+   * conversation of this bot, owned by this user. An unclaimed upload never
+   * matches (it belongs to no conversation yet), and neither does a voice note,
+   * whose words are the message rather than a file.
+   */
+  async readForBot(userId: string, botId: string, filename: string): Promise<BotFileRead> {
+    const row = await this.prisma.attachment.findFirst({
+      where: {
+        filename,
+        kind: { not: 'VOICE_NOTE' },
+        message: { conversation: { botId, bot: { userId } } },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, filename: true, mimeType: true, storageKey: true },
+    });
+    if (row === null) {
+      const rows = await this.prisma.attachment.findMany({
+        where: {
+          kind: { not: 'VOICE_NOTE' },
+          message: { conversation: { botId, bot: { userId } } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 50,
+        select: { filename: true },
+      });
+      const available = [...new Set(rows.map((other) => other.filename))];
+      return { kind: 'missing', available: available.slice(0, MAX_LISTED_FILENAMES) };
+    }
+    const data = await this.artifacts.get(row.storageKey);
+    if (data === null) {
+      this.logger.warn(`attachment ${row.id} missing at ${row.storageKey}; cannot copy it`);
+      return { kind: 'gone', filename: row.filename };
+    }
+    return { kind: 'found', id: row.id, filename: row.filename, mimeType: row.mimeType, data };
   }
 
   /** Read only files claimed by this message in this owner's bot conversation. */

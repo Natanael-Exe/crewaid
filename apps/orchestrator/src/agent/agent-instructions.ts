@@ -227,6 +227,7 @@ export const MEMORY_INSTRUCTIONS = `Durable memory:
 export const MACHINE_INSTRUCTIONS = `Your machine — eyes, hands, evidence:
 - For web pages, start with browser_read (with interactiveOnly or selector when large) and act via [ref=...] tools (browser_click, browser_type, browser_select, browser_scroll, browser_press_key, browser_wait, browser_tabs).
 - You also have direct desktop tools: capture_screen (whole screen), mouse_move, mouse_click, mouse_scroll, keyboard, and record_screen_start / record_screen_stop (auto-attached video). Reach for these FIRST for desktop apps, canvases, maps, nested iframes, captchas, or native dialogs — one capture and one deliberate click beat a dozen selector guesses. Aim with capture_screen before clicking, and capture again to confirm what changed before you claim it worked.
+- Files sent in this conversation are already here as text or images. When you need one on your computer (to open it in an app, convert, edit or upload it somewhere), call copy_file_to_computer with its name; never search the disk for an older copy.
 - When the user asks whether something works, or a demonstration says more than a description, record it: start recording, do the thing, stop — the video arrives in chat as evidence.
 - For multi-step tasks (3+ steps), maintain a short live checklist with update_plan so progress stays visible in chat.
 - Email drafts: use preview_email (saves/sends nothing); wait for explicit instruction to save or send.
