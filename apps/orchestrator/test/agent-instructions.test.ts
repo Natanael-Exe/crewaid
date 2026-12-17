@@ -71,6 +71,13 @@ describe('shared conversation style', () => {
     expect(instructions).toContain('earns its place in a reply');
   });
 
+  it('tells the bot when to remember before explaining how to save each fact', () => {
+    const text = agentInstructions({ botPrompt: 'P' });
+    const when = text.indexOf('call remember in the same turn');
+    expect(when).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('Use remember() for one durable fact')).toBeGreaterThan(when);
+  });
+
   it("sends the composed policy to the model as the run's system prompt", () => {
     const [system] = executionSystemPrompts(
       { instructions: { botPrompt: 'You are a research assistant.' } } as ExecutionRequest,
