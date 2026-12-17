@@ -10788,3 +10788,15 @@ D-253 filed three kinds of file automatically: files a turn's text named, files 
 Publishing is now the bot's act. `attach_file` and `task_update.files` publish. Implicit capture is only the safety net for a reply that names a file without attaching it: a workspace path the text cites, or a file written this turn whose exact name appears. The unnamed sweep and the `find` discovery are gone, and so is the delegated turn's `includeWritten`. A file whose name marks it as working state (`log`, `tracker`, `dedupe`, `seen`, `cache`, `tmp`, `temp`, `scratch`, `debug`, `checkpoint` as a whole word of the name) is never filed implicitly, because bots mention their logs in passing every run; `attach_file` still publishes one when asked.
 
 The instructions now default to no file and tell a bot that a file it names is published. Recurring work rewrites and republishes one path, which supersedes the earlier snapshot, instead of starting a dated file per run. A delegated specialist names only finished files in its summary.
+
+## D-261 — Memories from the user's own words are active (2026-12-17)
+
+**Status:** accepted · **Amends:** D-251
+
+A person should only need to state a durable preference, convention, fact, decision or resource once. Both capture and the interval sweep activate a claim when at least one cited message in the visible extraction window came from the user. The extractor chooses the citations, so a mistaken attribution is possible. These memories retain their `DISTILLED` source and a null `confirmedAt`. The user can edit or forget them in settings.
+
+Bot or tool evidence alone leaves a claim as a searchable candidate. Automatically captured `TASK_STATE` stays tentative and expires. `OBSERVED` material remains excluded from prompts.
+
+When the user's words confirm a candidate, capture promotes it. A correction activates its replacement and retires the old claim in the same transaction, including when the user confirms an earlier proposal. The retired row links to its replacement, and a tombstone prevents the old transcript from restoring it. Corrections stay within the original owner and scope. An older window cannot retire a newer memory.
+
+Bots are instructed to call `remember` in the same turn for durable preferences and corrections. Prompt selection still respects scope and ranking. The default budget is 16,000 characters of memory records across standing context and retrieval. Setting `AGENT_MEMORY_BUDGET_CHARS=0` disables both reads.

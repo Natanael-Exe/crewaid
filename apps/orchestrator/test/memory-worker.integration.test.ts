@@ -287,25 +287,36 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
     expect(capturedExistingIds).toContain(existingCandidate.id);
     expect(capturedToolNotes.some((n) => n.includes('INVALID_ARGUMENTS'))).toBe(true);
 
-    // CONFIRM incremented confirmations + attached UTC-day evidence, but NEVER auto-promoted!
+    // Evidence from the user promotes the candidate without changing its provenance.
     const refreshedCandidate = await prisma.memory.findUniqueOrThrow({
       where: { id: existingCandidate.id },
       include: { evidence: true },
     });
-    expect(refreshedCandidate.status).toBe('CANDIDATE');
+    expect(refreshedCandidate).toMatchObject({
+      status: 'ACTIVE',
+      source: 'DISTILLED',
+      confirmedAt: null,
+    });
     expect(refreshedCandidate.confirmations).toBe(2);
     expect(refreshedCandidate.evidence).toHaveLength(1);
     expect(refreshedCandidate.evidence[0]?.utcDay).toBe('2026-12-14');
 
-    // SUPERSEDE preserved ACTIVE record and created a CANDIDATE replacement linked by detail
-    const stillActive = await prisma.memory.findUniqueOrThrow({ where: { id: existingActive.id } });
-    expect(stillActive.status).toBe('ACTIVE');
-    const replacement = await prisma.memory.findFirst({
-      where: { userId, detail: `proposed_supersedes:${existingActive.id}` },
+    const retired = await prisma.memory.findUniqueOrThrow({ where: { id: existingActive.id } });
+    const replacement = await prisma.memory.findFirstOrThrow({
+      where: { userId, text: 'Daily limit is 100 emails per day.' },
     });
-    expect(replacement).not.toBeNull();
-    expect(replacement?.status).toBe('CANDIDATE');
-    expect(replacement?.text).toContain('100 emails per day');
+    expect(replacement).toMatchObject({
+      status: 'ACTIVE',
+      source: 'DISTILLED',
+      confirmedAt: null,
+      detail: null,
+    });
+    expect(retired).toMatchObject({ status: 'SUPERSEDED', supersededById: replacement.id });
+    expect(
+      await prisma.memoryTombstone.count({
+        where: { userId, botId: null, groupId: null, claimHash: claimHashOf(retired.text) },
+      }),
+    ).toBe(1);
 
     // ADD TASK_STATE capped expiry <= 7 days, tombstoned claim suppressed
     const taskState = await prisma.memory.findFirst({
@@ -530,11 +541,11 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
     const shared = await prisma.memory.findFirstOrThrow({
       where: { userId, text: 'The team ships on Thursdays.' },
     });
-    expect([shared.botId, shared.groupId]).toEqual([null, null]);
+    expect(shared).toMatchObject({ botId: null, groupId: null, status: 'ACTIVE' });
     const kept = await prisma.memory.findFirstOrThrow({
       where: { userId, text: 'Everyone prefers dark mode.' },
     });
-    expect([kept.botId, kept.groupId]).toEqual([fresh.botId, null]);
+    expect(kept).toMatchObject({ botId: fresh.botId, groupId: null, status: 'CANDIDATE' });
   });
 
   it('C5: a window cannot propose replacing a memory saved after it', async () => {
@@ -610,13 +621,16 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
     expect(marked).toMatchObject({ [before.id]: false, [after.id]: true });
     const captured = await prisma.memory.findMany({
       where: { userId, botId: fresh.botId, source: 'DISTILLED' },
-      select: { text: true, detail: true },
+      select: { text: true, detail: true, status: true },
     });
-    // Only the older row may be proposed for replacement.
+    expect(await prisma.memory.findUniqueOrThrow({ where: { id: after.id } })).toMatchObject({
+      status: 'ACTIVE',
+    });
     expect(captured).toEqual([
       {
         text: 'The weekly report is written in French, not Spanish.',
-        detail: `proposed_supersedes:${before.id}`,
+        detail: null,
+        status: 'ACTIVE',
       },
     ]);
   });

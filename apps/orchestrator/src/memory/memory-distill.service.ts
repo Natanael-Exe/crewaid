@@ -7,6 +7,7 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
+import type { Memory, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { isHiddenOperatorMessage, projectPublicSpeech } from '@crewaid/shared';
 
@@ -35,6 +36,9 @@ import {
   MEMORY_FACT_MAX_CHARS,
   normalizeClaim,
   SUPERSEDE_PROPOSAL_PREFIX,
+  supersedeLocked,
+  supersedeTargetOf,
+  TASK_STATE_TTL_MS,
 } from './memory.service.js';
 import {
   MEMORY_DISTILL_WINDOW,
@@ -44,7 +48,6 @@ import {
 
 const EXISTING_CONTEXT_LIMIT = 40;
 const TOOL_NOTE_MAX_CHARS = 200;
-const TASK_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 const LESSON_SIGNATURE_MAX_CHARS = 200;
 
 function utcDayOf(date: Date): string {
@@ -94,35 +97,107 @@ export const MEMORY_DISTILL_DEADLINE_MS = 60_000;
  */
 const SENSITIVE_TOKEN = /\[\[(?:SECRET|OTP|CARD|SSN)_T?\d+(?::[^\]\s]{1,80})?\]\]/;
 
+const claimFields = {
+  id: true,
+  botId: true,
+  groupId: true,
+  kind: true,
+  status: true,
+  source: true,
+  text: true,
+  detail: true,
+  createdAt: true,
+} as const;
+type Claim = Pick<Memory, keyof typeof claimFields>;
+type Scope = Pick<Claim, 'botId' | 'groupId'>;
+
+function canActivate(kind: Memory['kind'], userStated: boolean): boolean {
+  return userStated && kind !== 'TASK_STATE';
+}
+
+async function isErased(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  { botId, groupId }: Scope,
+  hash: string,
+): Promise<boolean> {
+  const tombstone = await tx.memoryTombstone.findFirst({
+    where: {
+      userId,
+      claimHash: hash,
+      OR: [
+        { botId: null, groupId: null },
+        ...(botId !== null ? [{ botId, groupId: null }] : []),
+        ...(groupId !== null ? [{ botId: null, groupId }, { legacyShared: true }] : []),
+      ],
+    },
+    select: { id: true },
+  });
+  return tombstone !== null;
+}
+
+/** A model may only act on a claim that is still live in the scope it saw. */
+async function liveClaim(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  { botId, groupId }: Scope,
+  id: string,
+  now: Date,
+): Promise<Claim | null> {
+  return tx.memory.findFirst({
+    where: {
+      id,
+      userId,
+      botId,
+      groupId,
+      status: { in: ['ACTIVE', 'CANDIDATE'] },
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    },
+    select: claimFields,
+  });
+}
+
 /**
- * What gets remembered without being told.
- *
- * Explicit `remember` cannot capture "resources consulted": a model rarely
- * volunteers it, which is exactly the under-saving failure the memory exists
- * to avoid. This reads recent conversations and proposes facts.
- *
- * On by default since D-251, and why that was a decision rather than a default
- *
- * D-064 put `remember` and `forget` on the `ask` fallthrough, so the operator
- * was promised that memory writes are approved, and a background worker
- * writing memories silently revokes that promise. This shipped disabled for
- * that reason: turning it on belonged to whoever made the promise. They did,
- * in D-251, on these terms. What it writes is a CANDIDATE, which no prompt
- * states as fact until someone confirms it. It runs on the utility model,
- * not the bot's. And what it reads passes through the privacy vault first,
- * so no email, key or card number reaches the extraction model.
- * `AGENT_MEMORY_DISTILL_INTERVAL_MS=0` still turns it off.
- *
- * Three things that make it survivable when it is on
- *
- * 1. Every write is a CANDIDATE — searchable, never injected. A wrong
- * inference is a search result rather than a standing truth in a trim-proof
- * prompt.
- * 2. Off the turn path entirely. A second model call per turn, on the latency
- * path, for a benefit that turn never sees, is the wrong shape.
- * 3. Tombstone-checked. Without that this re-derives a fact the user erased
- * from the very transcript that established it, and the correction silently
- * undoes itself on the next pass — the defect the tombstones exist for.
+ * User evidence can activate a distilled candidate without granting the
+ * authority of explicit confirmation. The caller has checked its tombstone
+ * and read it under the owner lock. A proposal may name a row outside the
+ * prompt's top forty, so check the actual row against this window too.
+ */
+async function activateClaim(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  claim: Claim,
+  through: Date,
+  now: Date,
+  replaces?: Claim,
+): Promise<void> {
+  if (claim.kind === 'TASK_STATE' || claim.source === 'OBSERVED') return;
+  let old: Claim | null = replaces ?? null;
+  if (claim.status === 'CANDIDATE') {
+    if (claim.source !== 'DISTILLED') return;
+    const proposal = supersedeTargetOf(claim.detail);
+    if (proposal !== null) {
+      // A correction can never retire a second, unrelated claim.
+      if (old && old.id !== proposal) return;
+      old ??= await liveClaim(tx, userId, claim, proposal, now);
+      if (!old || old.createdAt > through) return;
+    }
+    await tx.memory.update({
+      where: { userId, id: claim.id, status: 'CANDIDATE' },
+      data: { status: 'ACTIVE', ...(proposal === null ? {} : { detail: null }) },
+    });
+  }
+  if (old && old.id !== claim.id && old.createdAt <= through) {
+    await supersedeLocked(tx, userId, old, claim.id);
+  }
+}
+
+/**
+ * Both writers run off the turn path on the owner's utility model, with
+ * vault-redacted input. Only durable claims citing a visible user message
+ * enter standing memory. Assistant-only evidence and passing task state
+ * stay searchable candidates. Erasures survive repeated extraction.
+ * `AGENT_MEMORY_DISTILL_INTERVAL_MS=0` disables the interval sweep.
  */
 @Injectable()
 export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -435,15 +510,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
             },
             orderBy: [{ status: 'asc' }, { confirmations: 'desc' }, { updatedAt: 'desc' }],
             take: EXISTING_CONTEXT_LIMIT,
-            select: {
-              id: true,
-              kind: true,
-              status: true,
-              botId: true,
-              groupId: true,
-              text: true,
-              createdAt: true,
-            },
+            select: claimFields,
           });
 
     // Capture runs minutes behind the conversation and a window stops at 40
@@ -505,7 +572,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         const remaining = await tx.message.count({
           where: {
             conversationId,
-            conversation: { bot: { id: bot.id, userId: input.userId } },
+            conversation: { bot: { id: bot.id, userId: input.userId, groupId: bot.groupId } },
             id: { in: [...sourceIds] },
           },
         });
@@ -554,26 +621,6 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         if (validSources.length === 0) continue;
         const primaryMessageId = validSources[0]!;
 
-        if (op.op === 'CONFIRM') {
-          if (touchedMemoryIds.has(op.memoryId)) continue;
-          const target = existingById.get(op.memoryId);
-          if (target === undefined) continue;
-          const addedCount = await attachEvidence(target.id, validSources);
-          if (addedCount > 0) {
-            await tx.memory.updateMany({
-              where: {
-                id: target.id,
-                userId: input.userId,
-                status: { in: ['ACTIVE', 'CANDIDATE'] },
-              },
-              data: { confirmations: { increment: addedCount } },
-            });
-            touchedMemoryIds.add(target.id);
-            confirmed += 1;
-          }
-          continue;
-        }
-
         if (op.op === 'ADD_LESSON') {
           const cleanAlt = vault.resolveText(op.suggestedAlternative.trim()).trim();
           const cleanTrigger = vault.resolveText(op.triggerPattern.trim()).trim();
@@ -616,6 +663,66 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           continue;
         }
 
+        const userStated = validSources.some((id) => messageMetaById.get(id)?.author === 'user');
+
+        let replaces: Claim | undefined;
+        let scope: Scope;
+        let kind: Claim['kind'];
+        if (op.op === 'ADD') {
+          // Sharing a new claim beyond the bot requires the user's own words.
+          kind = op.kind;
+          if (userStated && op.scope === 'workspace') {
+            scope = { botId: null, groupId: null };
+          } else if (userStated && op.scope === 'group' && bot.groupId !== null) {
+            scope = { botId: null, groupId: bot.groupId };
+          } else {
+            scope = { botId: bot.id, groupId: null };
+          }
+        } else {
+          const seen = existingById.get(op.memoryId);
+          // A bot's earlier guess cannot veto a user correction. The locked
+          // read below rejects targets already retired in this batch.
+          if (!seen || (op.op === 'SUPERSEDE' && !userStated && touchedMemoryIds.has(seen.id)))
+            continue;
+          // An edit or erasure during the model call wins over its stale answer.
+          const target = await liveClaim(tx, input.userId, seen, seen.id, txNow);
+          if (
+            !target ||
+            target.text !== seen.text ||
+            target.kind !== seen.kind ||
+            target.source !== seen.source ||
+            // Earlier evidence in this batch can already have activated the
+            // same claim. Only a candidate's proposal can retire another row.
+            (target.status !== seen.status && op.op !== 'CONFIRM') ||
+            (target.detail !== seen.detail && target.status === 'CANDIDATE')
+          )
+            continue;
+
+          if (op.op === 'CONFIRM') {
+            if (userStated && (await isErased(tx, input.userId, target, claimHashOf(target.text))))
+              continue;
+            const addedCount = await attachEvidence(target.id, validSources);
+            if (addedCount > 0) {
+              await tx.memory.update({
+                where: { id: target.id, userId: input.userId },
+                data: { confirmations: { increment: addedCount } },
+              });
+              touchedMemoryIds.add(target.id);
+              confirmed += 1;
+            }
+            if (canActivate(target.kind, userStated)) {
+              await activateClaim(tx, input.userId, target, through.createdAt, txNow);
+            }
+            continue;
+          }
+
+          if (writtenAfterWindow(target)) continue;
+          replaces = target;
+          kind = target.kind;
+          scope = { botId: target.botId, groupId: target.groupId };
+          touchedMemoryIds.add(target.id);
+        }
+
         // ADD or SUPERSEDE
         const proposed = op.text.trim();
         if (proposed === '' || SENSITIVE_TOKEN.test(proposed)) continue;
@@ -628,88 +735,60 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         ) {
           continue;
         }
-        let scopeBotId: string | null;
-        let scopeGroupId: string | null;
-        let kind: 'PREFERENCE' | 'CONVENTION' | 'FACT' | 'DECISION' | 'TASK_STATE' | 'RESOURCE' =
-          op.op === 'ADD' ? op.kind : 'FACT';
-        let detail: string | null = null;
-
-        if (op.op === 'SUPERSEDE') {
-          const target = existingById.get(op.memoryId);
-          if (target === undefined || touchedMemoryIds.has(target.id)) continue;
-          // Older evidence cannot outdate a newer memory, whatever the model says.
-          if (writtenAfterWindow(target)) continue;
-          scopeBotId = target.botId;
-          scopeGroupId = target.groupId;
-          kind = target.kind;
-          detail = `${SUPERSEDE_PROPOSAL_PREFIX}${target.id}`;
-          touchedMemoryIds.add(target.id);
-        } else {
-          // Sharing widens who reads a claim, so it needs the user's own words
-          // behind it. In the live benchmarks the same model put one stated
-          // preference in different scopes on different runs; a guess that
-          // only the assistant said stays private to the bot that made it.
-          const userStated = validSources.some((id) => messageMetaById.get(id)?.author === 'user');
-          if (op.scope === 'workspace' && userStated) {
-            scopeBotId = null;
-            scopeGroupId = null;
-          } else if (op.scope === 'group' && userStated && bot.groupId !== null) {
-            scopeBotId = null;
-            scopeGroupId = bot.groupId;
-          } else {
-            scopeBotId = bot.id;
-            scopeGroupId = null;
-          }
-        }
-
+        const active = canActivate(kind, userStated);
         const hash = claimHashOf(text);
-        const tombstone = await tx.memoryTombstone.findFirst({
-          where: {
-            userId: input.userId,
-            claimHash: hash,
-            OR: [
-              { botId: null, groupId: null },
-              ...(scopeBotId !== null ? [{ botId: scopeBotId, groupId: null }] : []),
-              ...(scopeGroupId !== null
-                ? [{ botId: null, groupId: scopeGroupId }, { legacyShared: true }]
-                : []),
-            ],
-          },
-          select: { id: true },
-        });
-        if (tombstone !== null) continue;
+        if (await isErased(tx, input.userId, scope, hash)) continue;
 
         const normalizedTarget = normalizeClaim(text);
         const held = await tx.memory.findMany({
           where: {
             userId: input.userId,
-            botId: scopeBotId,
-            groupId: scopeGroupId,
+            ...scope,
             status: { in: ['ACTIVE', 'CANDIDATE'] },
             AND: [
               { OR: [{ claimHash: hash }, { claimHash: null }] },
               { OR: [{ expiresAt: null }, { expiresAt: { gt: txNow } }] },
             ],
           },
-          select: { id: true, text: true },
+          orderBy: { status: 'desc' },
+          select: claimFields,
         });
         const dup = held.find((row) => normalizeClaim(row.text) === normalizedTarget);
         if (dup !== undefined) {
           await attachEvidence(dup.id, validSources);
+          if (active) {
+            await activateClaim(tx, input.userId, dup, through.createdAt, txNow, replaces);
+          } else if (
+            replaces &&
+            replaces.id !== dup.id &&
+            dup.status === 'CANDIDATE' &&
+            dup.source === 'DISTILLED' &&
+            dup.detail === null
+          ) {
+            // Keep the proposal for a later confirmation, without retargeting
+            // an existing proposal or overwriting a decision's rationale.
+            const detail = `${SUPERSEDE_PROPOSAL_PREFIX}${replaces.id}`;
+            await tx.memory.update({
+              where: { id: dup.id, userId: input.userId, status: 'CANDIDATE', detail: null },
+              data: { detail },
+            });
+            // A later CONFIRM can refer to this candidate only if the model saw it.
+            const seen = existingById.get(dup.id);
+            if (seen) seen.detail = detail;
+          }
           continue;
         }
 
         const created = await tx.memory.create({
           data: {
             userId: input.userId,
-            botId: scopeBotId,
-            groupId: scopeGroupId,
+            ...scope,
             authorBotId: bot.id,
             kind,
             source: 'DISTILLED',
-            status: 'CANDIDATE',
+            status: active ? 'ACTIVE' : 'CANDIDATE',
             text,
-            detail,
+            detail: !active && replaces ? `${SUPERSEDE_PROPOSAL_PREFIX}${replaces.id}` : null,
             claimHash: hash,
             messageId: primaryMessageId,
             ...(kind === 'TASK_STATE'
@@ -719,6 +798,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           select: { id: true },
         });
         await attachEvidence(created.id, validSources);
+        if (active && replaces) await supersedeLocked(tx, input.userId, replaces, created.id);
         written += 1;
       }
 
@@ -846,6 +926,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         if (remaining !== sources.size) return;
       }
 
+      const txNow = new Date();
       let written = 0;
       for (const candidate of candidates) {
         // Restored from the vault, except what may never be kept: a fact
@@ -862,82 +943,68 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           continue;
         const messageId = candidate.messageId ?? window[window.length - 1]?.messageId;
         if (messageId === undefined || !sources.has(messageId)) continue;
+        const sourceRow = fetched.find((row) => row.id === messageId);
+        if (!sourceRow) continue;
+        const userStated = sourceRow.author === 'USER';
         const scopeBotId = candidate.scope === 'bot' ? bot.botId : null;
         const hash = claimHashOf(text);
+        if (await isErased(tx, bot.userId, { botId: scopeBotId, groupId: null }, hash)) continue;
 
-        // The defect this exists to prevent: re-deriving a claim the user erased
-        // from the very transcript that established it. In the candidate's OWN
-        // scope: a private fact erased privately stays erased, which checking
-        // only the user-global tombstones missed.
-        const tombstone = await tx.memoryTombstone.findFirst({
-          where: {
-            userId: bot.userId,
-            claimHash: hash,
-            groupId: null,
-            OR: [{ botId: null }, { botId: scopeBotId }],
-          },
-          select: { id: true },
-        });
-        if (tombstone !== null) continue;
-
-        // Deduplicated by NORMALISED claim, not by string equality: a sweep that
-        // re-reads a window after a crash must not insert the same fact twice
-        // with different punctuation.
-        //
-        // CANDIDATE is in the list explicitly, and has to be: this writes
-        // candidates, so deduplicating against ACTIVE alone would mean it could
-        // not see its own prior output and every re-read would duplicate.
+        // A private claim cannot cover the rest of the workspace. Keep
+        // the wider deduplication check for assistant-only suggestions.
         const target = normalizeClaim(text);
         const held = await tx.memory.findMany({
           where: {
             userId: bot.userId,
             groupId: null,
-            OR: [{ botId: null }, { botId: bot.botId }],
+            ...(userStated
+              ? { botId: scopeBotId }
+              : { OR: [{ botId: null }, { botId: bot.botId }] }),
             status: { in: ['ACTIVE', 'CANDIDATE'] },
             AND: [
               { OR: [{ claimHash: hash }, { claimHash: null }] },
-              { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+              { OR: [{ expiresAt: null }, { expiresAt: { gt: txNow } }] },
             ],
           },
-          select: { text: true },
+          orderBy: { status: 'desc' },
+          select: claimFields,
         });
-        if (held.some((row) => normalizeClaim(row.text) === target)) continue;
-
-        const created = await tx.memory.create({
-          data: {
-            userId: bot.userId,
-            botId: scopeBotId,
-            // The distilled bot is the establishing author on BOTH scopes: a
-            // private row's author is already its scope, and a workspace row
-            // distilled from this bot's conversation is exactly the one a
-            // teammate would otherwise read as their own work.
-            authorBotId: bot.botId,
-            kind: candidate.kind,
-            source: 'DISTILLED',
-            // NEVER ACTIVE. The whole reason this is safe to switch on.
-            status: 'CANDIDATE',
-            text,
-            claimHash: hash,
-            messageId,
-          },
-          select: { id: true },
-        });
-        const sourceRow = fetched.find((row) => row.id === messageId);
-        if (sourceRow !== undefined) {
-          await tx.memoryEvidence.createMany({
-            data: [
-              {
-                userId: bot.userId,
-                memoryId: created.id,
-                messageId,
-                utcDay: utcDayOf(sourceRow.createdAt),
-                author: sourceRow.author === 'USER' ? 'USER' : 'BOT',
-              },
-            ],
-            skipDuplicates: true,
+        const dup = held.find((row) => normalizeClaim(row.text) === target);
+        let memoryId: string;
+        if (dup) {
+          if (dup.status === 'ACTIVE' || !canActivate(dup.kind, userStated)) continue;
+          await activateClaim(tx, bot.userId, dup, through.createdAt, txNow);
+          memoryId = dup.id;
+        } else {
+          const created = await tx.memory.create({
+            data: {
+              userId: bot.userId,
+              botId: scopeBotId,
+              authorBotId: bot.botId,
+              kind: candidate.kind,
+              source: 'DISTILLED',
+              status: canActivate(candidate.kind, userStated) ? 'ACTIVE' : 'CANDIDATE',
+              text,
+              claimHash: hash,
+              messageId,
+            },
+            select: { id: true },
           });
+          memoryId = created.id;
+          written += 1;
         }
-        written += 1;
+        await tx.memoryEvidence.createMany({
+          data: [
+            {
+              userId: bot.userId,
+              memoryId,
+              messageId,
+              utcDay: utcDayOf(sourceRow.createdAt),
+              author: sourceRow.author,
+            },
+          ],
+          skipDuplicates: true,
+        });
       }
 
       await tx.memoryDistillation.upsert({

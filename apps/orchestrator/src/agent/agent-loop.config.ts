@@ -139,30 +139,6 @@ export function readHistoryMessages(raw: string | undefined): number {
 }
 
 /**
- * The standing memory's share of every prompt, in CHARACTERS.
- *
- * Why the number is so small
- *
- * Because the multiplier is large. `instructions` is re-sent on EVERY model
- * call of every step, not once per turn, so 2,000 characters on a 25-step turn
- * is roughly 12,500 tokens of memory rather than 500. Anyone reading this
- * bound as stingy has priced it per turn.
- *
- * Why characters and not tokens
- *
- * There is no tokenizer in this repo and there should not be one. `js-tiktoken`
- * would be a new pinned dependency AND wrong — Claude's tokenizer is not
- * public, so it would give a precise number about a different model, which is
- * worse than an honest approximation. Anthropic's count_tokens endpoint is a
- * network round trip on the turn-start path. Characters are exactly countable,
- * deterministic in tests, and already how every other bound here is expressed
- * (the memory's 16,000, the board's 32,000, MODEL_RESULT_MAX_BYTES).
- *
- * CC-37 measures the real chars-per-token ratio against recorded
- * `AgentTurn.inputTokens` and is expected to move this number. The bound stays
- * in characters either way.
- */
-/**
  * The seed's OTHER bound, the one `AGENT_HISTORY_MESSAGES` cannot be.
  *
  * A message count says nothing about size. Forty short exchanges and forty
@@ -180,17 +156,9 @@ export function readHistoryMessages(raw: string | undefined): number {
  * How often the extraction sweep runs. **The default is five minutes.**
  * Set the interval to 0 to disable it.
  *
- * Shipped off until D-251, and not out of caution about cost. D-064 puts
- * `remember` and `forget` on the `ask` fallthrough, so the operator was
- * promised that memory writes are approved; a background worker writing
- * memories silently revokes that promise. Turning this on was a
- * product-policy decision, not a tuning one, and it belonged to whoever made
- * the promise. D-251 is that decision: on, every five minutes.
- *
- * What makes it survivable on: every write lands as `CANDIDATE`, which is
- * searchable and never injected, so a wrong inference becomes a search result
- * rather than a standing truth; it runs on the utility model; and the
- * transcript passes the privacy vault before the model reads it.
+ * The utility model reads vault-redacted messages. Durable memories backed
+ * by the user's own words become active. Bot-only claims and temporary task
+ * state remain candidates.
  */
 export const DEFAULT_MEMORY_DISTILL_INTERVAL_MS = 5 * 60_000;
 
@@ -294,7 +262,18 @@ export function readHistoryChars(raw: string | undefined): number {
   return parsed;
 }
 
-export const DEFAULT_MEMORY_BUDGET_CHARS = 2_600;
+/**
+ * Memory's share of every prompt, in characters, counting each record with
+ * its attribution. Standing memory can use 7/13 of the budget and stays
+ * stable within a turn so providers can reuse a cached prefix. Triggered
+ * memory goes in the turn tail. 16,000 characters is roughly 4,000 tokens.
+ *
+ * The bound is in characters, not tokens, because the repo has no tokenizer
+ * and a public one would count a different model's tokens. Characters are
+ * exact, deterministic in tests, and how the other prompt bounds here are
+ * expressed.
+ */
+export const DEFAULT_MEMORY_BUDGET_CHARS = 16_000;
 
 /** `AGENT_MEMORY_BUDGET_CHARS` — 0 injects nothing, the pre-CC-32 behaviour. */
 export function readMemoryBudgetChars(raw: string | undefined): number {
