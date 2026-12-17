@@ -6,10 +6,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
 import {
   claimedAttachmentLoader,
+  formatPageList,
   providerContext,
+  type ClaimedAttachmentLoader,
 } from '../src/agent/execution/provider-context.js';
 import type { ArtifactStore } from '../src/attachments/artifact-store.js';
 import { AttachmentsService } from '../src/attachments/attachments.service.js';
+import type { AttachmentText } from '../src/attachments/model-attachment-text.js';
 import {
   assemblePdfMarkdown,
   extractPdfPages,
@@ -383,6 +386,94 @@ describe('PDF pages read from images', () => {
     await service.removeStoredFiles(['deck.pdf']);
     expect(store.delete).toHaveBeenCalledWith('deck.pdf');
     expect(store.delete).toHaveBeenCalledWith('deck.pdf.reading.json');
+  });
+});
+
+describe('what the model is told about pages read from images', () => {
+  const request = { model: { userId: 'owner-1' }, botId: 'bot-1', tools: {} } as ExecutionRequest;
+
+  async function contentFor(text: AttachmentText): Promise<string> {
+    const load: ClaimedAttachmentLoader = async () =>
+      new Map([['m1', [{ filename: 'deck.pdf', mimeType: 'application/pdf', kind: 'FILE', text }]]]);
+    const middleware = providerContext(request, { kind: 'anthropic', vision: true }, load);
+    const messages = [{ id: 'm1', role: 'user', content: 'Read this' }];
+    const result = await middleware.onConfig!({ phase: 'step' } as never, { messages } as never);
+    const content = result?.providerMessages?.[0]?.content;
+    const part = Array.isArray(content) ? content[1] : undefined;
+    return part?.type === 'text' ? part.content : '';
+  }
+
+  it('formats page lists with ranges', () => {
+    expect(formatPageList([2])).toBe('2');
+    expect(formatPageList([2, 5, 6, 7, 9])).toBe('2, 5–7, 9');
+  });
+
+  it('tells the model which pages were read from images and which were not', async () => {
+    const sent = await contentFor({
+      text: '## Page 2\n\n# Team',
+      truncated: false,
+      pagesWithoutText: 3,
+      pagesRead: [2],
+      pagesFailed: [4, 5],
+    });
+    expect(sent).toContain('Page 2 was read from a page image.');
+    expect(sent).toContain('Pages 4–5 are images that could not be read.');
+    expect(sent).not.toContain('had no extractable text');
+  });
+
+  it('names pages over the limit and pages no model could see', async () => {
+    const over = await contentFor({
+      text: '## Page 1\n\nCover',
+      truncated: false,
+      pagesWithoutText: 12,
+      pagesRead: [2, 3],
+      pagesOverLimit: [31, 32, 33],
+    });
+    expect(over).toContain('Pages 2–3 were read from page images.');
+    expect(over).toContain('Pages 31–33 are images and were not read (limit 30 per file).');
+    const blind = await contentFor({
+      text: '',
+      truncated: false,
+      pagesWithoutText: 12,
+      pagesNoVision: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    });
+    expect(blind).toContain(
+      '12 pages are images and no model available to you can see images, so they were not read.',
+    );
+    const one = await contentFor({
+      text: '## Page 1\n\nCover',
+      truncated: false,
+      pagesWithoutText: 1,
+      pagesNoVision: [2],
+    });
+    expect(one).toContain(
+      '1 page is an image and no model available to you can see images, so it was not read.',
+    );
+  });
+
+  it('passes the turn’s PDF reader through providerContext to the attachment loader', async () => {
+    const load = vi.fn<ClaimedAttachmentLoader>(async () => new Map());
+    const pdfReader = async () => null;
+    const middleware = providerContext(
+      request,
+      { kind: 'anthropic', vision: true, pdfReader },
+      load,
+    );
+    await middleware.onConfig!(
+      { phase: 'step' } as never,
+      { messages: [{ id: 'm1', role: 'user', content: 'hi' }] } as never,
+    );
+    expect(load).toHaveBeenCalledWith(request, ['m1'], true, pdfReader);
+  });
+
+  it('hands the PDF reader from the loader to forModelBatch', async () => {
+    const forModelBatch = vi.fn(async () => new Map());
+    const pdfReader = async () => null;
+    await claimedAttachmentLoader({ forModelBatch } as never)(request, ['m1'], false, pdfReader);
+    expect(forModelBatch).toHaveBeenCalledWith('owner-1', 'bot-1', ['m1'], {
+      includeImages: false,
+      pdfReader,
+    });
   });
 });
 

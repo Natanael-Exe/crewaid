@@ -48,6 +48,7 @@ import { formatPlanForTail } from '../plan-tool.js';
 import { promptCacheTail } from './prompt-cache.js';
 import { createSessionSummarizer } from './session-summary.js';
 import { withModelCallRetry } from './model-call-retry.js';
+import { pickPdfReader } from '../../models/pdf-page-model.js';
 import { reasoningChatOptions } from '../../models/reasoning-policy.js';
 import { resolveCoveredMessageId, resolveCoveredMessageIds } from './compaction-state.js';
 import { providerCompaction } from './context-compaction.js';
@@ -453,7 +454,18 @@ export class TanStackExecutionBackend implements ExecutionBackend {
             lifecycle,
             providerContext(
               request,
-              { kind: resolved.kind, vision: resolved.capabilities.vision },
+              {
+                kind: resolved.kind,
+                vision: resolved.capabilities.vision,
+                // The utility model reads image-only PDF pages when it can see;
+                // otherwise this run's model does, if it can.
+                pdfReader: pickPdfReader({
+                  run: resolved,
+                  ...(resolveUtility === undefined
+                    ? {}
+                    : { utility: () => resolveUtility(request.model.userId) }),
+                }),
+              },
               this.deps.loadAttachments,
               this.deps.loadSenders,
               vault,

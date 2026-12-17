@@ -1,5 +1,7 @@
 import type { ChatMiddleware, ContentPart, ModelMessage, SystemPrompt } from '@tanstack/ai';
 import type { AttachmentsService, ModelAttachment } from '../../attachments/attachments.service.js';
+import type { AttachmentText } from '../../attachments/model-attachment-text.js';
+import type { PdfReaderSource } from '../../attachments/pdf-page-reader.js';
 import type { BuiltTextAdapter } from '../../models/tanstack/text-adapter.js';
 import { agentInstructionBlocks, agentInstructions } from '../agent-instructions.js';
 import { interBotToUserContent, triggerToUserContent } from '../trigger-content.js';
@@ -50,12 +52,16 @@ export type ClaimedAttachmentLoader = (
   request: ExecutionRequest,
   messageIds: readonly string[],
   vision: boolean,
+  pdfReader?: PdfReaderSource,
 ) => Promise<ReadonlyMap<string, readonly ModelAttachment[]>>;
 
 /** All reads remain message/bot/principal scoped through the existing attachment service. */
 export function claimedAttachmentLoader(service: AttachmentsService): ClaimedAttachmentLoader {
-  return async (request, ids, vision) =>
-    service.forModelBatch(request.model.userId, request.botId, ids, { includeImages: vision });
+  return async (request, ids, vision, pdfReader) =>
+    service.forModelBatch(request.model.userId, request.botId, ids, {
+      includeImages: vision,
+      ...(pdfReader === undefined ? {} : { pdfReader }),
+    });
 }
 
 /**
@@ -103,6 +109,61 @@ export const SPOKEN_NOTE =
   '(The user said this in a voice message. Your reply will be read aloud to them, so answer ' +
   'conversationally and keep code, tables and links to what they asked for.)';
 
+/** `[2, 5, 6, 7, 9]` → `2, 5–7, 9`. */
+export function formatPageList(pages: readonly number[]): string {
+  const sorted = [...new Set(pages)].sort((a, b) => a - b);
+  const runs: string[] = [];
+  for (let index = 0; index < sorted.length; index += 1) {
+    const start = sorted[index] ?? 0;
+    let end = start;
+    while (sorted[index + 1] === end + 1) {
+      end += 1;
+      index += 1;
+    }
+    runs.push(start === end ? String(start) : `${start}–${end}`);
+  }
+  return runs.join(', ');
+}
+
+/**
+ * What the model is told about PDF pages that had no text layer. Every page
+ * that did not reach it as text is named, so a turn never silently gets less
+ * than the file holds.
+ */
+function imagePageNotes(text: AttachmentText): string[] {
+  const notes: string[] = [];
+  const { pagesRead, pagesOverLimit, pagesFailed, pagesNoVision } = text;
+  if (pagesRead !== undefined && pagesRead.length > 0) {
+    notes.push(
+      pagesRead.length === 1
+        ? `Page ${formatPageList(pagesRead)} was read from a page image.`
+        : `Pages ${formatPageList(pagesRead)} were read from page images.`,
+    );
+  }
+  if (pagesOverLimit !== undefined && pagesOverLimit.length > 0) {
+    notes.push(
+      pagesOverLimit.length === 1
+        ? `Page ${formatPageList(pagesOverLimit)} is an image and was not read (limit 30 per file).`
+        : `Pages ${formatPageList(pagesOverLimit)} are images and were not read (limit 30 per file).`,
+    );
+  }
+  if (pagesFailed !== undefined && pagesFailed.length > 0) {
+    notes.push(
+      pagesFailed.length === 1
+        ? `Page ${formatPageList(pagesFailed)} is an image that could not be read.`
+        : `Pages ${formatPageList(pagesFailed)} are images that could not be read.`,
+    );
+  }
+  if (pagesNoVision !== undefined && pagesNoVision.length > 0) {
+    notes.push(
+      pagesNoVision.length === 1
+        ? '1 page is an image and no model available to you can see images, so it was not read.'
+        : `${pagesNoVision.length} pages are images and no model available to you can see images, so they were not read.`,
+    );
+  }
+  return notes;
+}
+
 function fileContent(attachment: ModelAttachment): ContentPart {
   const name = JSON.stringify(attachment.filename);
   if (attachment.unavailable === true) {
@@ -124,9 +185,14 @@ function fileContent(attachment: ModelAttachment): ContentPart {
   }
   if (attachment.text !== undefined) {
     const { text, truncated, pagesWithoutText } = attachment.text;
+    const imageNotes = imagePageNotes(attachment.text);
     const status = [
       truncated ? 'Only the beginning fits in the attachment context.' : '',
-      pagesWithoutText ? `${pagesWithoutText} inspected PDF page(s) had no extractable text.` : '',
+      ...imageNotes,
+      // The older, vaguer note stands only when no page-by-page account exists.
+      pagesWithoutText && imageNotes.length === 0
+        ? `${pagesWithoutText} inspected PDF page(s) had no extractable text.`
+        : '',
     ].filter(Boolean);
     const label = `Attachment ${name} (${attachment.mimeType}).`;
     return {
@@ -178,7 +244,12 @@ export function fromFirstUserTurn(messages: readonly ModelMessage[]): ModelMessa
  */
 export function providerContext(
   request: ExecutionRequest,
-  model: { readonly kind: BuiltTextAdapter['kind']; readonly vision: boolean },
+  model: {
+    readonly kind: BuiltTextAdapter['kind'];
+    readonly vision: boolean;
+    /** Reads uploaded PDF pages that have no text layer, resolved only if one does. */
+    readonly pdfReader?: PdfReaderSource;
+  },
   loadAttachments: ClaimedAttachmentLoader,
   loadSenders?: TeammateNameLoader,
   vault?: PrivacyVault,
@@ -201,7 +272,9 @@ export function providerContext(
         // Load missing attachments and teammate sender names concurrently so
         // pre-flight DB lookups overlap instead of serializing (Wave B5).
         const [loaded, named] = await Promise.all([
-          loadAttachments(request, missing, vision),
+          model.pdfReader === undefined
+            ? loadAttachments(request, missing, vision)
+            : loadAttachments(request, missing, vision, model.pdfReader),
           loadSenders === undefined ? Promise.resolve(undefined) : loadSenders(request, missing),
         ]);
         for (const id of missing) {
