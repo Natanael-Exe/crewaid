@@ -132,10 +132,6 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     });
 
     it('is on by default since D-251, and 0 still turns it off', () => {
-      // D-064 puts remember/forget on the `ask` fallthrough, so the operator was
-      // promised memory writes are approved. A background worker writing them
-      // revokes that promise, which made switching this on a product decision
-      // rather than a tuning one; D-251 took it, on CANDIDATE-only terms.
       expect(DEFAULT_MEMORY_DISTILL_INTERVAL_MS).toBe(5 * 60_000);
       expect(readMemoryDistillIntervalMs(undefined)).toBe(5 * 60_000);
       expect(readMemoryDistillIntervalMs('0')).toBe(0);
@@ -150,9 +146,42 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(extract.calls).toBe(0);
     });
 
-    it('writes what it finds as CANDIDATE, never ACTIVE', async () => {
-      // The whole reason this is safe to switch on: a wrong inference becomes a
-      // search result, not a standing truth in a trim-proof prompt.
+    async function latestUserLine() {
+      return prisma.message.findFirstOrThrow({
+        where: { conversationId, author: 'USER' },
+        orderBy: { sequence: 'desc' },
+        select: { id: true },
+      });
+    }
+
+    it('activates a user-sourced claim and preserves distilled provenance', async () => {
+      await say(10);
+      const { id: messageId } = await latestUserLine();
+      const text = `Deploys run from the repo root ${RUN_ID}`;
+      await service.sweep(
+        everyOwner(
+          extractor([
+            { text, kind: 'CONVENTION', scope: 'workspace', messageId },
+            { text: 'Outside the window', kind: 'FACT', scope: 'bot', messageId: randomUUID() },
+          ]),
+        ),
+      );
+      const rows = await prisma.memory.findMany({
+        where: { userId: OWNER },
+        include: { evidence: true },
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        text,
+        messageId,
+        status: 'ACTIVE',
+        source: 'DISTILLED',
+        confirmedAt: null,
+        evidence: [{ messageId, author: 'USER' }],
+      });
+    });
+
+    it('keeps a claim sourced from the last bot message as a candidate', async () => {
       await say(10);
       await service.sweep(
         everyOwner(
@@ -181,9 +210,49 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       });
       await say(10);
       await service.sweep(
-        everyOwner(extractor([{ text, kind: 'PREFERENCE', scope: 'workspace' }])),
+        everyOwner(
+          extractor([
+            {
+              text,
+              kind: 'PREFERENCE',
+              scope: 'workspace',
+              messageId: (await latestUserLine()).id,
+            },
+          ]),
+        ),
       );
       expect(await prisma.memory.count({ where: { userId: OWNER } })).toBe(0);
+    });
+
+    it('activates a matching candidate in place when the user states it', async () => {
+      const text = `Use French for reports ${RUN_ID}`;
+      const held = await prisma.memory.create({
+        data: {
+          userId: OWNER,
+          botId,
+          kind: 'PREFERENCE',
+          source: 'DISTILLED',
+          status: 'CANDIDATE',
+          text,
+        },
+      });
+      await say(10);
+      const { id: messageId } = await latestUserLine();
+      await service.sweep(
+        everyOwner(extractor([{ text: text + '.', kind: 'PREFERENCE', scope: 'bot', messageId }])),
+      );
+      const rows = await prisma.memory.findMany({
+        where: { userId: OWNER },
+        include: { evidence: true },
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        id: held.id,
+        status: 'ACTIVE',
+        source: 'DISTILLED',
+        confirmedAt: null,
+        evidence: [{ messageId }],
+      });
     });
 
     it('does not duplicate a fact that is already held', async () => {

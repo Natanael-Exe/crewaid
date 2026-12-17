@@ -180,17 +180,9 @@ export function readHistoryMessages(raw: string | undefined): number {
  * How often the extraction sweep runs. **The default is five minutes.**
  * Set the interval to 0 to disable it.
  *
- * Shipped off until D-251, and not out of caution about cost. D-064 puts
- * `remember` and `forget` on the `ask` fallthrough, so the operator was
- * promised that memory writes are approved; a background worker writing
- * memories silently revokes that promise. Turning this on was a
- * product-policy decision, not a tuning one, and it belonged to whoever made
- * the promise. D-251 is that decision: on, every five minutes.
- *
- * What makes it survivable on: every write lands as `CANDIDATE`, which is
- * searchable and never injected, so a wrong inference becomes a search result
- * rather than a standing truth; it runs on the utility model; and the
- * transcript passes the privacy vault before the model reads it.
+ * The utility model reads vault-redacted messages. Durable memories backed
+ * by the user's own words become active. Bot-only claims and temporary task
+ * state remain candidates.
  */
 export const DEFAULT_MEMORY_DISTILL_INTERVAL_MS = 5 * 60_000;
 
