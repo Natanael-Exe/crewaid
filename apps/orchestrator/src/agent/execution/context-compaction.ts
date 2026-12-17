@@ -26,7 +26,9 @@ export const MAX_SCREENSHOTS_BEFORE_COMPACT = 6;
  * history one call carries, never whether a run may continue.
  *
  * Compact when the message budget or the screenshot limit is exceeded.
- * Retain the latest screen and clear earlier captures before summarizing.
+ * Retain the latest screen and clear earlier captures. If still over target,
+ * summarize the oldest messages into a handoff with the goal, findings and
+ * open work. For a failed summary or an oversized tail, shrink in this order:
  * 1. Deduplicate superseded `fs_read` outputs (re-read over the same/wider
  *    line range or modified later by a successful `fs_edit`/`fs_write`).
  * 2. Semantically clear bulky tool results older than the last 12, keeping
@@ -35,10 +37,7 @@ export const MAX_SCREENSHOTS_BEFORE_COMPACT = 6;
  * 3. Escalate by clearing remaining tool results down to the last 4 (first
  *    with semantic stubs, then collapsing retained failure tails and old
  *    receipts to one-line stubs).
- * 4. Summarize the oldest messages into a `<session_state>` handoff note on
- *    the utility model, when one is wired — the goal, the active task, what
- *    was decided and changed, what is blocked.
- * 5. Fall back to `evictOldest` at a message boundary so no tool result is
+ * 4. Fall back to `evictOldest` at a message boundary so no tool result is
  *    ever separated from its call.
  *
  * Superseded `browser_read` page snapshots are cleared alongside Pass 1: a
@@ -722,13 +721,16 @@ function dedupeBrowserSnapshots(): CompactionStrategy {
 }
 
 /**
- * Summarizes the head of a history that clearing tool output could not
- * shrink enough. Returns the summary text; an empty answer or a throw falls
- * back to dropping the oldest messages.
+ * Writes the head of a history down as a handoff note. It is shown the head
+ * as it was, tool output included, because what the bot read is usually what
+ * the rest of the work needs. Returns the summary text; an empty answer or a
+ * throw falls back to clearing tool output and dropping the oldest messages.
  */
 export type SessionSummarizer = (
   head: readonly ModelMessage[],
   signal?: AbortSignal,
+  /** Still visible to the agent, provided only to scope the findings. */
+  request?: ModelMessage,
 ) => Promise<string>;
 
 /**
@@ -775,11 +777,19 @@ const clearToolOutput = composeStrategies(
  * compactions pass a lower target (`compactionBudget`). `summarize` enables
  * the `<session_state>` pass. The checkpoint lives for the run; a new run
  * compacts its history afresh.
+ *
+ * A pinned message (`pinMessageId`, or the first message with
+ * `pinFirstMessage`) is never summarized, cleared or evicted: it is the
+ * request the run is working on, and a paraphrase of it is how a bot ends up
+ * asked the same thing twice. Keep its position in the surviving tail or
+ * put it ahead of that tail, after any persistent handoff.
  */
 export function providerCompaction(input: {
   readonly maxTokens: number;
   readonly targetTokens?: number;
   readonly pinFirstMessage?: boolean;
+  /** Keep this message verbatim, wherever it is in the history. */
+  readonly pinMessageId?: string;
   readonly summarize?: SessionSummarizer;
   readonly onCompact?: (info: CompactionReport) => void;
   /** Called whenever a new compacted rendition is produced, with the covered canonical messages. */
@@ -808,32 +818,60 @@ export function providerCompaction(input: {
       }
 
       const trimmed = screenshots > 1 ? stubOlderScreenshots(working, calls) : working;
-      const goal = input.pinFirstMessage ? trimmed[0] : undefined;
+      const pinIndex =
+        input.pinMessageId !== undefined
+          ? trimmed.findIndex((message) => message.id === input.pinMessageId)
+          : input.pinFirstMessage
+            ? 0
+            : -1;
+      const request = trimmed[pinIndex];
+      // Both summary and eviction always retain the last message. Leave a
+      // final request in place so the previous reply can be dropped in full.
+      const pinned = pinIndex === trimmed.length - 1 ? undefined : request;
+      const rest =
+        pinned === undefined
+          ? trimmed
+          : [...trimmed.slice(0, pinIndex), ...trimmed.slice(pinIndex + 1)];
+      const summarize = input.summarize;
       const result = await compactTo(
-        goal ? trimmed.slice(1) : trimmed,
-        goal ? Math.max(1, target - estimateTokens(goal)) : target,
-        input.summarize,
+        rest,
+        pinned ? Math.max(1, target - estimateTokens(pinned)) : target,
+        request && summarize ? (head, signal) => summarize(head, signal, request) : summarize,
         ctx.signal,
         ctx.threadId,
       );
-      if (goal) result.messages.unshift(goal);
+      const messages = [...result.messages];
+      if (pinned !== undefined) {
+        // The next run looks for persisted state at index zero. Only the
+        // single-run coding and delegated loops need the task itself first
+        // so pinFirstMessage still finds it on the next compaction.
+        const tailStart = rest.length - result.retained;
+        const first = messages[0];
+        const afterState =
+          input.pinMessageId !== undefined && first && isSessionState(first) ? 1 : 0;
+        const at =
+          pinIndex >= tailStart
+            ? messages.length - result.retained + (pinIndex - tailStart)
+            : afterState;
+        messages.splice(at, 0, pinned);
+      }
       checkpoint = {
         sourceCount: source.length,
         digests: source.map(digest),
-        compacted: result.messages,
+        compacted: messages,
       };
       input.onCheckpoint?.({
-        compacted: result.messages,
+        compacted: messages,
         coveredMessages: config.messages,
       });
       input.onCompact?.({
         before,
-        after: totalTokens(result.messages, estimateTokens),
+        after: totalTokens(messages, estimateTokens),
         messagesBefore: working.length,
-        messagesAfter: result.messages.length,
+        messagesAfter: messages.length,
         summarized: result.summarized,
       });
-      return { providerMessages: result.messages };
+      return { providerMessages: messages };
     },
   };
 }
@@ -851,13 +889,35 @@ function digest(message: ModelMessage): string {
   return createHash('sha256').update(JSON.stringify(message)).digest('base64');
 }
 
+type Compacted = {
+  readonly messages: ModelMessage[];
+  readonly summarized: boolean;
+  /** How many messages at the end of `messages` are the input's own last messages, in order. */
+  readonly retained: number;
+};
+
+/**
+ * Bring `messages` under `target`.
+ *
+ * With a summarizer, the head is written down first, from the messages as
+ * they were: clearing tool output before summarizing (the old order) threw
+ * away exactly what the bot had read — a page, a search result, an inbox —
+ * and left a stub saying only that a call happened, so the work carried on
+ * without the facts it had gathered. Clearing and eviction are the fallback
+ * for a failed summary, and for a kept tail that is still too large.
+ */
 async function compactTo(
   messages: readonly ModelMessage[],
   target: number,
   summarize: SessionSummarizer | undefined,
   signal: AbortSignal | undefined,
   threadId: string,
-): Promise<{ readonly messages: ModelMessage[]; readonly summarized: boolean }> {
+): Promise<Compacted> {
+  // Replacing old screenshots alone may have brought the history under
+  // target. Keep all the remaining text and avoid a utility call in that case.
+  if (totalTokens(messages, estimateTokens) <= target) {
+    return { messages: [...messages], summarized: false, retained: messages.length };
+  }
   const ctx: CompactionContext = {
     maxTokens: target,
     estimate: estimateTokens,
@@ -867,34 +927,55 @@ async function compactTo(
     addUsage: () => undefined,
     threadId,
   };
-  const cleared = (await clearToolOutput(messages, ctx)) ?? [...messages];
-  const clearedTokens = totalTokens(cleared, estimateTokens);
-  if (clearedTokens <= target) {
-    return { messages: cleared, summarized: false };
-  }
-  let base = cleared;
+
   if (summarize !== undefined) {
-    const summarized = await summarizeHead(cleared, target, summarize, signal);
-    const summarySize = summarized ? totalTokens(summarized, estimateTokens) : Infinity;
-    if (summarized && summarySize < clearedTokens) {
-      if (summarySize <= target) return { messages: summarized, summarized: true };
-      base = summarized;
+    const summarized = await summarizeHead(messages, target, summarize, signal);
+    if (summarized !== null) {
+      const { state, tail } = summarized;
+      if (totalTokens([state, ...tail], estimateTokens) <= target) {
+        return { messages: [state, ...tail], summarized: true, retained: tail.length };
+      }
+      return { ...(await fitAfterState(state, tail, ctx)), summarized: true };
     }
   }
-  const state = base[0];
-  if (state && isSessionState(state)) {
-    const tail = base.slice(1);
-    const kept = await evictWithMarker(tail, {
-      ...ctx,
-      maxTokens: Math.max(1, target - estimateTokens(state)),
-    });
-    return { messages: [state, ...(kept ?? tail)], summarized: base !== cleared };
+
+  const cleared = (await clearToolOutput(messages, ctx)) ?? [...messages];
+  if (totalTokens(cleared, estimateTokens) <= target) {
+    return { messages: cleared, summarized: false, retained: cleared.length };
   }
-  return { messages: (await evictWithMarker(base, ctx)) ?? base, summarized: false };
+  const state = cleared[0];
+  if (state && isSessionState(state)) {
+    return { ...(await fitAfterState(state, cleared.slice(1), ctx)), summarized: false };
+  }
+  const kept = await evictWithMarker(cleared, ctx);
+  return kept === null
+    ? { messages: cleared, summarized: false, retained: cleared.length }
+    : { messages: kept, summarized: false, retained: kept.length - 1 };
 }
 
-/** Upper bound on a handoff summary so a rambling utility model cannot blow the budget. */
-const MAX_SUMMARY_CHARS = 8_000;
+/** Keep `state` first and shrink what follows it into the rest of the budget. */
+async function fitAfterState(
+  state: ModelMessage,
+  tail: readonly ModelMessage[],
+  ctx: CompactionContext,
+): Promise<{ readonly messages: ModelMessage[]; readonly retained: number }> {
+  const room = { ...ctx, maxTokens: Math.max(1, ctx.maxTokens - estimateTokens(state)) };
+  const cleared = (await clearToolOutput(tail, room)) ?? [...tail];
+  if (totalTokens(cleared, estimateTokens) <= room.maxTokens) {
+    return { messages: [state, ...cleared], retained: cleared.length };
+  }
+  const kept = await evictWithMarker(cleared, room);
+  return kept === null
+    ? { messages: [state, ...cleared], retained: cleared.length }
+    : { messages: [state, ...kept], retained: kept.length - 1 };
+}
+
+/**
+ * Upper bound on a handoff summary so a rambling utility model cannot blow the
+ * budget. Room for findings, not only a goal and a decision list: a research
+ * turn's handoff is mostly what it found.
+ */
+export const MAX_SUMMARY_CHARS = 16_000;
 
 /**
  * Replace the oldest messages with one `<session_state>` row.
@@ -903,20 +984,20 @@ const MAX_SUMMARY_CHARS = 8_000;
  * boundary and falling back to any safe assistant boundary (zero pending tool
  * calls) so long single-turn tool loops still summarize instead of dropping
  * history. Returns null when there is nothing to summarize or the summarizer
- * fails, so the caller falls back to eviction.
+ * fails, so the caller falls back to clearing and eviction.
  */
 async function summarizeHead(
   messages: readonly ModelMessage[],
   target: number,
   summarize: SessionSummarizer,
   signal: AbortSignal | undefined,
-): Promise<ModelMessage[] | null> {
+): Promise<{ readonly state: ModelMessage; readonly tail: ModelMessage[] } | null> {
   const cut = keepFrom(messages, Math.floor(target / 2));
   if (cut <= 0) return null;
   const head = messages.slice(0, cut);
   // Nothing new to fold in: summarizing the last summary again would buy a
   // model call per step for the same bytes, while the turn that keeps the
-  // history over budget sits in the kept tail. Eviction handles that.
+  // history over budget sits in the kept tail. Clearing handles that.
   if (head.every(isSessionState)) return null;
   let summary: string;
   try {
@@ -929,14 +1010,14 @@ async function summarizeHead(
   if (summary.length > maxChars) {
     summary = `${summary.slice(0, maxChars - 1).trimEnd()}…`;
   }
-  return [
-    {
+  return {
+    state: {
       role: 'user',
       id: SESSION_STATE_ID,
       content: `${SESSION_STATE_HEADER}\n<session_state>\n${summary}\n</session_state>`,
     },
-    ...messages.slice(cut),
-  ];
+    tail: messages.slice(cut),
+  };
 }
 
 /** How a summary row introduces itself, and how one is recognised. */

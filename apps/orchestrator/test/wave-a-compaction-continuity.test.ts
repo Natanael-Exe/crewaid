@@ -145,7 +145,8 @@ describe('Wave A Task 5 — compaction #2, screenshot hysteresis, checkpoint dur
         },
       );
     }
-    const compact = providerCompaction({ maxTokens: 100_000, targetTokens: 58_000 });
+    const summarize = vi.fn(async () => 'A summary would discard the first screen action.');
+    const compact = providerCompaction({ maxTokens: 100_000, targetTokens: 58_000, summarize });
     const out = await compact.onConfig?.(
       { phase: 'beforeModel', threadId: 't' } as never,
       { messages: many, systemPrompts: [], tools: [] } as never,
@@ -154,6 +155,8 @@ describe('Wave A Task 5 — compaction #2, screenshot hysteresis, checkpoint dur
       (m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image'),
     );
     expect(keptImages).toHaveLength(1);
+    expect(summarize).not.toHaveBeenCalled();
+    expect(out?.providerMessages).toHaveLength(many.length);
     const upload: ModelMessage = {
       role: 'user',
       content: [

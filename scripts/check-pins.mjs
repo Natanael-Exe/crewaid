@@ -87,14 +87,14 @@ const LOAD_BEARING = {
   // still agrees with itself. `@ag-ui/core` is the protocol version the core
   // pins exactly. D-256 runs the desktop chat on the same core and client;
   // `@ag-ui/client` only checks the stream in the orchestrator's tests.
-  '@tanstack/ai': '1.12.0',
-  '@tanstack/ai-client': '1.5.0',
+  '@tanstack/ai': '1.15.0',
+  '@tanstack/ai-client': '1.6.0',
   '@tanstack/ai-persistence': '1.2.0',
-  '@tanstack/ai-compaction': '1.1.0',
-  '@tanstack/ai-mcp': '1.3.5',
-  '@tanstack/ai-openai': '1.3.0',
-  '@tanstack/ai-anthropic': '1.3.1',
-  '@tanstack/ai-openrouter': '1.2.0',
+  '@tanstack/ai-compaction': '1.1.2',
+  '@tanstack/ai-mcp': '1.5.0',
+  '@tanstack/ai-openai': '1.5.0',
+  '@tanstack/ai-anthropic': '1.4.1',
+  '@tanstack/ai-openrouter': '1.4.0',
   // D-221: speech-to-text and text-to-speech, peered on the same core.
   '@tanstack/ai-elevenlabs': '1.2.0',
   // D-222: the call's voice, imported only by renderer/voice/elevenLabsLine.ts.
