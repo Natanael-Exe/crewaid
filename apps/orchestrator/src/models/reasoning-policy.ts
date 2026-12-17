@@ -8,15 +8,15 @@ import type { BuiltTextAdapter } from './tanstack/text-adapter.js';
 /**
  * How hard a reasoning model thinks, by what the call is for.
  *
- * A conversation turn, a coding task and a background summary want different
- * things from the same model: a summary nobody reads directly is wasted on a
- * long think, and a coding task that edits files is where thinking pays. Each
- * kind of turn has a default; a bot's own setting overrides it.
+ * Medium gives everyday chat more room to reason through a request, at the
+ * cost of potentially using more tokens and taking longer to start a reply.
+ * Coding gets more time to plan edits. Background summaries skip reasoning
+ * where possible. A bot's own setting overrides these defaults.
  */
 export type TurnKind = 'standard' | 'coding' | 'utility';
 
 export const DEFAULT_REASONING_EFFORT: Readonly<Record<TurnKind, ReasoningEffort>> = {
-  standard: 'low',
+  standard: 'medium',
   coding: 'high',
   utility: 'off',
 };

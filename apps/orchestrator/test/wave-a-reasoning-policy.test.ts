@@ -11,9 +11,9 @@ import { askModelText } from '../src/models/text-call.js';
 const thinking = { tools: true, vision: false, reasoning: true };
 
 describe('Wave A Task 2 — reasoning policy & askModelText', () => {
-  it('uses low for standard, high for coding, and off for utility by default', () => {
+  it('uses medium for standard, high for coding, and off for utility by default', () => {
     expect(DEFAULT_REASONING_EFFORT).toEqual({
-      standard: 'low',
+      standard: 'medium',
       coding: 'high',
       utility: 'off',
     });
