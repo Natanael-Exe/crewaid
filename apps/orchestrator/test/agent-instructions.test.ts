@@ -260,7 +260,8 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
 describe('teamInstructions', () => {
   it('routes immediate answers separately from queued requests and respects withheld tools', () => {
     const team = [{ id: 'bot_atlas', name: 'Atlas', role: 'Revenue analyst' }];
-    const render = (...names: string[]) => agentInstructions({ team, mainAssistant: true, availableTools: new Set(names) });
+    const render = (...names: string[]) =>
+      agentInstructions({ team, mainAssistant: true, availableTools: new Set(names) });
     const full = render('delegate_task', 'send_message', 'task_list');
     expect(full).toContain('this turn, use delegate_task');
     expect(full).toContain('expectReply: false');
