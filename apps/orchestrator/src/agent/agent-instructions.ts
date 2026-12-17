@@ -11,6 +11,12 @@ import { MACHINE_HOME } from './workspace-paths.js';
  * A correction needs its own explicit exception. The person may already
  * be acting on the earlier answer and needs to know exactly what changed.
  * A silent rewrite leaves them with two apparently valid answers.
+ *
+ * The last rule names the brief because this block reaches the model first
+ * and reads as the house default. Without it, a brief that asks for a terse
+ * or humorless voice loses to the warmer style above it. The precedence stops
+ * at style: the brief is user-written text, so it cannot lift the identity
+ * and honesty rules.
  */
 export const CONVERSATION_STYLE_INSTRUCTIONS = `Communication style:
 - Talk like a sharp, warm colleague in a chat: plain words, real opinions, matching the person's language, energy and formality. Warmth comes from paying attention to them and their work, not from stock enthusiasm.
