@@ -179,6 +179,39 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       });
     });
 
+    it('records a bot proposal even when the suggested claim is already a candidate', async () => {
+      const old = await seed(original);
+      const held = await seed(replacement, { status: 'CANDIDATE' });
+      await capture(async () => [
+        { op: 'SUPERSEDE', memoryId: old.id, text: replacement, sourceIds: [botLine] },
+      ]);
+      expect(await read(held.id)).toMatchObject({
+        status: 'CANDIDATE',
+        detail: SUPERSEDE_PROPOSAL_PREFIX + old.id,
+      });
+      expect((await read(old.id)).status).toBe('ACTIVE');
+    });
+
+    it('discards an extraction if the bot has left the group that supplied its context', async () => {
+      const group = await prisma.botGroup.create({
+        data: { userId, name: 'Team', instructions: '' },
+      });
+      await prisma.bot.update({ where: { id: botId }, data: { groupId: group.id } });
+      await capture(async () => {
+        await prisma.bot.update({ where: { id: botId }, data: { groupId: null } });
+        return [
+          {
+            op: 'ADD',
+            scope: 'group',
+            kind: 'PREFERENCE',
+            text: 'Use French',
+            sourceIds: [userLine],
+          },
+        ];
+      });
+      expect(await prisma.memory.count({ where: { userId } })).toBe(0);
+    });
+
     it('promotes a confirmed proposal and retires its target outside the model context', async () => {
       const old = await seed(original, { status: 'CANDIDATE' });
       const candidate = await seed(replacement, {
@@ -283,6 +316,29 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       );
       expect((await read(candidate.id)).status).toBe('CANDIDATE');
       expect((await read(task.id)).status).toBe('CANDIDATE');
+    });
+
+    it('counts distinct evidence when a bot confirmation precedes a user confirmation', async () => {
+      const held = await seed(replacement, { status: 'CANDIDATE' });
+      await capture(async () => [
+        { op: 'CONFIRM', memoryId: held.id, sourceIds: [botLine] },
+        { op: 'CONFIRM', memoryId: held.id, sourceIds: [userLine, botLine] },
+      ]);
+      expect(await read(held.id)).toMatchObject({ status: 'ACTIVE', confirmations: 3 });
+    });
+
+    it('leaves a proposal tentative when the user edited its target during extraction', async () => {
+      const old = await seed(original);
+      const held = await seed(replacement, {
+        status: 'CANDIDATE',
+        detail: SUPERSEDE_PROPOSAL_PREFIX + old.id,
+      });
+      await capture(async () => {
+        await new MemoryService(prisma).editOwned(userId, old.id, 'Daily limit is 50 emails');
+        return [{ op: 'CONFIRM', memoryId: held.id, sourceIds: [userLine] }];
+      });
+      expect((await read(held.id)).status).toBe('CANDIDATE');
+      expect(await prisma.memory.count({ where: { userId, status: 'ACTIVE' } })).toBe(1);
     });
 
     it('discards a correction when its target was forgotten during extraction', async () => {
