@@ -13,6 +13,7 @@ import { ModelSetupError } from './model-setup-error.js';
 export type IncludedTextResolution = {
   readonly adapter: AnyTextAdapter;
   readonly upstreamModelId: string;
+  readonly vision?: boolean;
 };
 
 export interface IncludedModels {

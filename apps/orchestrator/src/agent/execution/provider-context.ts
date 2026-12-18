@@ -57,14 +57,16 @@ export type ClaimedAttachmentLoader = (
   messageIds: readonly string[],
   vision: boolean,
   pdfReader?: PdfReaderSource,
+  signal?: AbortSignal,
 ) => Promise<ReadonlyMap<string, readonly ModelAttachment[]>>;
 
 /** All reads remain message/bot/principal scoped through the existing attachment service. */
 export function claimedAttachmentLoader(service: AttachmentsService): ClaimedAttachmentLoader {
-  return async (request, ids, vision, pdfReader) =>
+  return async (request, ids, vision, pdfReader, signal) =>
     service.forModelBatch(request.model.userId, request.botId, ids, {
       includeImages: vision,
       ...(pdfReader === undefined ? {} : { pdfReader }),
+      ...(signal === undefined ? {} : { signal }),
     });
 }
 
@@ -285,9 +287,11 @@ export function providerContext(
         // Load missing attachments and teammate sender names concurrently so
         // pre-flight DB lookups overlap instead of serializing (Wave B5).
         const [loaded, named] = await Promise.all([
-          model.pdfReader === undefined
-            ? loadAttachments(request, missing, vision)
-            : loadAttachments(request, missing, vision, model.pdfReader),
+          ctx.signal !== undefined
+            ? loadAttachments(request, missing, vision, model.pdfReader, ctx.signal)
+            : model.pdfReader === undefined
+              ? loadAttachments(request, missing, vision)
+              : loadAttachments(request, missing, vision, model.pdfReader),
           loadSenders === undefined ? Promise.resolve(undefined) : loadSenders(request, missing),
         ]);
         for (const id of missing) {

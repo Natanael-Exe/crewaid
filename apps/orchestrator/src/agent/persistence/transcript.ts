@@ -348,6 +348,8 @@ export function triggerRowColumns(
   return { ...row.value };
 }
 
+const TRIGGER_ID_PREFIX = 'tm_';
+
 /**
  * An id for a trigger row the server is about to write.
  *
@@ -357,7 +359,20 @@ export function triggerRowColumns(
  * make the second one a collision.
  */
 export function newTranscriptMessageId(): string {
-  return `tm_${randomUUID().replaceAll('-', '')}`;
+  return `${TRIGGER_ID_PREFIX}${randomUUID().replaceAll('-', '')}`;
+}
+
+/**
+ * Whether the server wrote this row rather than a person typing it.
+ *
+ * A routine, webhook, follow-up, Work brief or finished process wakes a bot
+ * with a USER row, because a `user` turn is what its model answers. The author
+ * column therefore cannot say who spoke. The id can: only `triggerRowColumns`
+ * mints this prefix, and a typed message keeps the id its client chose. Text
+ * markers such as `[Webhook: …]` are content, which a sender controls.
+ */
+export function isTriggerMessageId(id: string): boolean {
+  return id.startsWith(TRIGGER_ID_PREFIX);
 }
 
 /** 40 hex characters of sha256 over the parts, so a prefixed id fits `CuidSchema`. */
@@ -502,8 +517,7 @@ export function crewaidMetadataOf(
 export type RunTrigger = { readonly run: { readonly triggerMessageId: string } | null };
 
 /** The columns `fromTranscriptRowForOperator` reads. */
-export type OperatorRow = RunTrigger & { readonly initiativeId?: string | null | undefined } &
-  Pick<
+export type OperatorRow = RunTrigger & { readonly initiativeId?: string | null | undefined } & Pick<
     Message,
     | 'id'
     | 'author'

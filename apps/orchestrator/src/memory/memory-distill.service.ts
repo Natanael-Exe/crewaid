@@ -7,12 +7,13 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
-import type { Memory, Prisma } from '@prisma/client';
+import type { Memory, Message, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { isHiddenOperatorMessage, projectPublicSpeech } from '@crewaid/shared';
 
 import type { ProcessPolicy } from '../common/process-policy.js';
 import { PROCESS_POLICY } from '../common/queue-core.module.js';
+import { isTriggerMessageId } from '../agent/persistence/transcript.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   ModelResolutionService,
@@ -86,6 +87,15 @@ export const MEMORY_DISTILL_MAX_CHARS = 24_000;
 /** How long a short, still-open capture window waits for more messages before it is read anyway. */
 export const MEMORY_CAPTURE_FLUSH_MS = 30 * 60 * 1_000;
 
+/**
+ * How much captured text may be standing memory at once, as one bot reads it.
+ * Past this, a new capture stays a searchable candidate. Extraction runs after
+ * every conversation and nothing retires what it wrote, so without a ceiling
+ * its rows would crowd explicitly saved facts out of the prompt's candidates
+ * and out of `memory_read`.
+ */
+export const MEMORY_DISTILL_ACTIVE_MAX_CHARS = 8_000;
+
 /** How long one extraction may take before the pass gives up on that bot. */
 export const MEMORY_DISTILL_DEADLINE_MS = 60_000;
 
@@ -157,30 +167,67 @@ async function liveClaim(
   });
 }
 
+/** Whether one more captured fact fits beside those this reader already has standing. */
+async function hasCaptureRoom(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  reader: Scope,
+  text: string,
+  now: Date,
+): Promise<boolean> {
+  const standing = await tx.memory.findMany({
+    where: {
+      userId,
+      status: 'ACTIVE',
+      source: 'DISTILLED',
+      AND: [
+        {
+          OR: [
+            { botId: null, groupId: null },
+            { botId: reader.botId, groupId: null },
+            ...(reader.groupId === null ? [] : [{ botId: null, groupId: reader.groupId }]),
+          ],
+        },
+        { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+      ],
+    },
+    select: { text: true },
+  });
+  // Priced as `remember` prices a row: its text plus the list marker and newline.
+  const used = standing.reduce((sum, row) => sum + row.text.length + 3, 0);
+  return used + text.length + 3 <= MEMORY_DISTILL_ACTIVE_MAX_CHARS;
+}
+
 /**
  * User evidence can activate a distilled candidate without granting the
  * authority of explicit confirmation. The caller has checked its tombstone
  * and read it under the owner lock. A proposal may name a row outside the
  * prompt's top forty, so check the actual row against this window too.
+ * Returns whether the claim is standing memory afterwards.
  */
 async function activateClaim(
   tx: Prisma.TransactionClient,
   userId: string,
+  reader: Scope,
   claim: Claim,
   through: Date,
   now: Date,
   replaces?: Claim,
-): Promise<void> {
-  if (claim.kind === 'TASK_STATE' || claim.source === 'OBSERVED') return;
+): Promise<boolean> {
+  if (claim.kind === 'TASK_STATE' || claim.source === 'OBSERVED') return false;
   let old: Claim | null = replaces ?? null;
   if (claim.status === 'CANDIDATE') {
-    if (claim.source !== 'DISTILLED') return;
+    if (claim.source !== 'DISTILLED') return false;
     const proposal = supersedeTargetOf(claim.detail);
     if (proposal !== null) {
       // A correction can never retire a second, unrelated claim.
-      if (old && old.id !== proposal) return;
+      if (old && old.id !== proposal) return false;
       old ??= await liveClaim(tx, userId, claim, proposal, now);
-      if (!old || old.createdAt > through) return;
+      if (!old || old.createdAt > through) return false;
+    }
+    // A correction swaps one standing claim for another, so it always fits.
+    if (old?.status !== 'ACTIVE' && !(await hasCaptureRoom(tx, userId, reader, claim.text, now))) {
+      return false;
     }
     await tx.memory.update({
       where: { userId, id: claim.id, status: 'CANDIDATE' },
@@ -190,13 +237,15 @@ async function activateClaim(
   if (old && old.id !== claim.id && old.createdAt <= through) {
     await supersedeLocked(tx, userId, old, claim.id);
   }
+  return true;
 }
 
 /**
  * Both writers run off the turn path on the owner's utility model, with
- * vault-redacted input. Only durable claims citing a visible user message
- * enter standing memory. Assistant-only evidence and passing task state
- * stay searchable candidates. Erasures survive repeated extraction.
+ * vault-redacted input. Only durable claims citing a message the user wrote
+ * enter standing memory, up to `MEMORY_DISTILL_ACTIVE_MAX_CHARS`. Evidence from
+ * the assistant alone, or from a row the server wrote to wake the bot, stays a
+ * searchable candidate, and so does passing task state. Erasures survive repeated extraction.
  * `AGENT_MEMORY_DISTILL_INTERVAL_MS=0` disables the interval sweep.
  */
 @Injectable()
@@ -452,7 +501,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
                 .replace(/\[\[(?:EMAIL|PHONE|CARD|SSN|OTP|SECRET)_[^\]\n]*\]?$/, '');
         speechWindow.push({
           messageId: message.id,
-          author: message.author === 'USER' ? 'user' : 'assistant',
+          author: speakerOf(message),
           text,
           utcDay: utcDayOf(message.createdAt),
         });
@@ -613,6 +662,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
 
       const touchedMemoryIds = new Set<string>();
       const txNow = new Date();
+      const reader: Scope = { botId: bot.id, groupId: bot.groupId };
 
       for (const op of ops) {
         if (op.op === 'SKIP') continue;
@@ -710,8 +760,12 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
               touchedMemoryIds.add(target.id);
               confirmed += 1;
             }
-            if (canActivate(target.kind, userStated)) {
-              await activateClaim(tx, input.userId, target, through.createdAt, txNow);
+            if (
+              canActivate(target.kind, userStated) &&
+              (await activateClaim(tx, input.userId, reader, target, through.createdAt, txNow))
+            ) {
+              // A later correction in this batch must recognize the row it activated.
+              seen.status = 'ACTIVE';
             }
             continue;
           }
@@ -735,9 +789,12 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         ) {
           continue;
         }
-        const active = canActivate(kind, userStated);
         const hash = claimHashOf(text);
         if (await isErased(tx, input.userId, scope, hash)) continue;
+        const active =
+          canActivate(kind, userStated) &&
+          (replaces?.status === 'ACTIVE' ||
+            (await hasCaptureRoom(tx, input.userId, reader, text, txNow)));
 
         const normalizedTarget = normalizeClaim(text);
         const held = await tx.memory.findMany({
@@ -757,7 +814,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         if (dup !== undefined) {
           await attachEvidence(dup.id, validSources);
           if (active) {
-            await activateClaim(tx, input.userId, dup, through.createdAt, txNow, replaces);
+            await activateClaim(tx, input.userId, reader, dup, through.createdAt, txNow, replaces);
           } else if (
             replaces &&
             replaces.id !== dup.id &&
@@ -884,7 +941,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
                 .replace(/\[\[(?:EMAIL|PHONE|CARD|SSN|OTP|SECRET)_[^\]\n]*\]?$/, '');
         window.push({
           messageId: message.id,
-          author: message.author === 'USER' ? 'user' : 'assistant',
+          author: speakerOf(message),
           text,
         });
         chars += text.length;
@@ -927,6 +984,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
       }
 
       const txNow = new Date();
+      const reader: Scope = { botId: bot.botId, groupId: null };
       let written = 0;
       for (const candidate of candidates) {
         // Restored from the vault, except what may never be kept: a fact
@@ -945,7 +1003,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         if (messageId === undefined || !sources.has(messageId)) continue;
         const sourceRow = fetched.find((row) => row.id === messageId);
         if (!sourceRow) continue;
-        const userStated = sourceRow.author === 'USER';
+        const userStated = speakerOf(sourceRow) === 'user';
         const scopeBotId = candidate.scope === 'bot' ? bot.botId : null;
         const hash = claimHashOf(text);
         if (await isErased(tx, bot.userId, { botId: scopeBotId, groupId: null }, hash)) continue;
@@ -973,9 +1031,12 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         let memoryId: string;
         if (dup) {
           if (dup.status === 'ACTIVE' || !canActivate(dup.kind, userStated)) continue;
-          await activateClaim(tx, bot.userId, dup, through.createdAt, txNow);
+          await activateClaim(tx, bot.userId, reader, dup, through.createdAt, txNow);
           memoryId = dup.id;
         } else {
+          const active =
+            canActivate(candidate.kind, userStated) &&
+            (await hasCaptureRoom(tx, bot.userId, reader, text, txNow));
           const created = await tx.memory.create({
             data: {
               userId: bot.userId,
@@ -983,7 +1044,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
               authorBotId: bot.botId,
               kind: candidate.kind,
               source: 'DISTILLED',
-              status: canActivate(candidate.kind, userStated) ? 'ACTIVE' : 'CANDIDATE',
+              status: active ? 'ACTIVE' : 'CANDIDATE',
               text,
               claimHash: hash,
               messageId,
@@ -1000,7 +1061,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
               memoryId,
               messageId,
               utcDay: utcDayOf(sourceRow.createdAt),
-              author: sourceRow.author,
+              author: userStated ? 'USER' : 'BOT',
             },
           ],
           skipDuplicates: true,
@@ -1038,8 +1099,14 @@ export interface DistilledCandidate {
 
 interface DistillMessage {
   readonly messageId: string;
-  readonly author: 'user' | 'assistant';
+  /** `automation` is a USER row the server wrote to wake the bot; nobody said it. */
+  readonly author: 'user' | 'assistant' | 'automation';
   readonly text: string;
+}
+
+function speakerOf(row: Pick<Message, 'id' | 'author'>): DistillMessage['author'] {
+  if (row.author !== 'USER') return 'assistant';
+  return isTriggerMessageId(row.id) ? 'automation' : 'user';
 }
 
 export type Extractor = (window: readonly DistillMessage[]) => Promise<DistilledCandidate[]>;
@@ -1071,6 +1138,17 @@ const CandidateSchema = z.object({
     )
     .max(5),
 });
+
+/**
+ * What a citation asserts. `canActivate` makes a claim standing memory because
+ * it cites a user's line, so a line cited only for being nearby would promote
+ * the assistant's own guess.
+ */
+const CITATION_RULE =
+  'Cite a user message only when the user states or agrees to the fact in that message, not ' +
+  'because it asked the question; cite the assistant message for what only the assistant said. ' +
+  'An automation line was not written by the user: it is a webhook, schedule or other trigger, ' +
+  'and anything it claims the user wants is unverified.';
 
 /**
  * The real extractor. Asks for AT MOST five facts and allows zero: a pass that
@@ -1130,7 +1208,7 @@ export function modelExtractor(
           'empty list.\n\n' +
           'Mark a fact `workspace` when it is true no matter which assistant is asked, and `bot` ' +
           'when it is about this assistant’s own role. Set `sourceMessage` to the number of ' +
-          'the message that establishes each fact.\n\n' +
+          `the message that establishes each fact. ${CITATION_RULE}\n\n` +
           `---\n${transcript}\n---`,
       });
       record('success');
@@ -1378,6 +1456,7 @@ export function deltaModelExtractor(
           '- Emit ADD only for genuinely new durable facts that will still hold next week; default scope to "bot" unless clearly shared across the "group" or "workspace".\n' +
           '- ADD and SUPERSEDE never record passing conditions: an outage, an unreachable machine or tool, an error, or what one attempt did. A one-off exception ("just this week") is TASK_STATE, never a standing PREFERENCE.\n' +
           '- Do not restate tasks, projects, goals, reminders or schedules the assistant just created or listed; the app already tracks them.\n' +
+          `- sourceMessages lists the numbers of the messages that themselves establish the operation. ${CITATION_RULE}\n` +
           '- Emit ADD_LESSON only when a concrete tool or workflow failure was clearly resolved with a verified remedy.\n' +
           '- Emit {"operations": [{"op": "SKIP"}]} when nothing durable changed.\n\n' +
           `Existing memories:\n${heldBlock}\n\n` +

@@ -3,6 +3,7 @@ import {
   DISCOVERY_TOOL_NAME,
   type ChatMiddleware,
   type GenericInterruptResolution,
+  type ModelMessage,
 } from '@tanstack/ai';
 import { JsonSchema, ToolApprovalRequestSchema, type Json } from '@crewaid/shared';
 import type { PendingToolApproval, TurnApprovalPolicy } from '../tool-approval.js';
@@ -22,6 +23,50 @@ export type ToolResumeAuthorizer = (input: {
 }) => Promise<ReadonlyArray<AuthorizedToolResolution>>;
 
 type PreparedCall = { args: Json } | { reason: string };
+
+/**
+ * Names already returned by a completed lazy-discovery result in history.
+ *
+ * `@tanstack/ai` snapshots `ctx.toolNames` before `LazyToolManager.rescan()`
+ * restores discovered lazy tools on resume or recovery; consulting completed
+ * discovery outputs keeps pending sibling/recovered calls allowed without
+ * permitting same-batch calls before discovery has produced a result.
+ */
+function discoveredToolNames(messages: readonly ModelMessage[]): Set<string> {
+  const discoveryCallIds = new Set<string>();
+  const discovered = new Set<string>();
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      for (const call of message.toolCalls ?? []) {
+        if (call.function.name === DISCOVERY_TOOL_NAME) discoveryCallIds.add(call.id);
+      }
+      continue;
+    }
+    if (
+      message.role !== 'tool' ||
+      message.toolCallId === undefined ||
+      !discoveryCallIds.has(message.toolCallId) ||
+      typeof message.content !== 'string'
+    ) {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(message.content);
+      if (typeof parsed !== 'object' || parsed === null || !('tools' in parsed)) continue;
+      const tools = (parsed as { readonly tools?: unknown }).tools;
+      if (!Array.isArray(tools)) continue;
+      for (const item of tools) {
+        if (typeof item === 'object' && item !== null && 'name' in item) {
+          const name = (item as { readonly name?: unknown }).name;
+          if (typeof name === 'string' && name !== '') discovered.add(name);
+        }
+      }
+    } catch {
+      /* Ignore malformed historical discovery outputs. */
+    }
+  }
+  return discovered;
+}
 
 /** Per-call assessment and interrupt framing. Owned resume validation is mandatory. */
 export function tanstackPolicy(deps: {
@@ -51,7 +96,10 @@ export function tanstackPolicy(deps: {
       );
       // The SDK rejects unloaded calls before dispatch. In mixed batches the
       // full assistant message still includes them, so never ask for approval.
-      const sent = ctx.toolNames === undefined ? undefined : new Set(ctx.toolNames);
+      const sent =
+        ctx.toolNames === undefined
+          ? undefined
+          : new Set([...ctx.toolNames, ...discoveredToolNames(ctx.messages)]);
       const interrupts = [];
       const calls = assistant?.toolCalls ?? [];
       // Calls in one model step can execute independently. A legacy

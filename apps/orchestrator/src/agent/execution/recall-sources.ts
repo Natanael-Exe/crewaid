@@ -35,6 +35,9 @@ export function nameToolResults(
   });
 }
 
+const RECALL_NON_PAGE =
+  /^(?:No earlier tool output|This result was an image\.|Nothing after character |recall_tool_output (?:failed|refused):|INVALID_ARGUMENTS:|\{"error":)/;
+
 export function recallSources(
   messages: readonly ModelMessage[],
   calls: ReadonlyMap<string, { name: string; args: Record<string, unknown> | null }>,
@@ -48,6 +51,7 @@ export function recallSources(
     const { name, args } = call;
     if (name === 'fs_read' || name === 'screenshot' || name === 'capture_screen') continue;
     if (name === RECALL_TOOL_NAME) {
+      if (typeof message.content !== 'string' || RECALL_NON_PAGE.test(message.content)) continue;
       const ref = args['ref'];
       const offset = args['offset'];
       if (typeof ref !== 'string' || !RECALL_REF.test(ref)) continue;
@@ -76,7 +80,7 @@ const INDEX_LINE =
 /** Distinguish page snapshots without carrying URL credentials, paths or query strings. */
 function pageHost(content: ModelMessage['content']): string {
   if (typeof content !== 'string') return '';
-  const url = /^(?:Page|URL): (https?:\/\/\S+)/.exec(content)?.[1];
+  const url = /^(?:Page|URL): (https?:\/\/\S+)/m.exec(content)?.[1];
   if (!url || !URL.canParse(url)) return '';
   const host = new URL(url).hostname;
   return /^[a-zA-Z0-9.-]{1,80}$/.test(host) ? ' ' + host : '';

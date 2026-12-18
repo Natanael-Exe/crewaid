@@ -190,8 +190,12 @@ function setupBotHarness(input: {
     logger: { warn: vi.fn(), info },
   });
 
-  async function run(extra: Partial<ExecutionRequest> = {}, userText = 'Run the task.') {
-    if (extra.resume === undefined) {
+  async function run(
+    extra: Partial<ExecutionRequest> = {},
+    userText = 'Run the task.',
+    preserveThread = false,
+  ) {
+    if (extra.resume === undefined && !preserveThread) {
       await f.persistence.stores.messages.saveThread(f.threadId, [
         { id: 'user-1', role: 'user', content: userText },
       ]);
@@ -449,6 +453,137 @@ describe('TanStack lazy tools', () => {
     });
     expect(resumed.status).toBe('completed');
     expect(shellExec).toHaveBeenCalledTimes(1);
+  });
+
+  it('executes a sibling read-only lazy tool alongside an approved lazy tool on resume', async () => {
+    const readExec = vi.fn(() => 'issues-listed');
+    const writeExec = vi.fn(() => 'issue-created');
+    const entries: RegisteredTool[] = [
+      makeRegisteredTool('task_list', 'List tasks'),
+      makeRegisteredTool('github__list_issues', 'List issues', OBSERVING_BUILTIN, readExec),
+      makeRegisteredTool('github__create_issue', 'Create issue', SENSITIVE_BUILTIN, writeExec),
+    ];
+
+    const h = setupBotHarness({
+      botId: 'bot-parallel-resume',
+      mode: 'AUTO',
+      entries,
+      steps: [
+        {
+          kind: 'calls',
+          calls: [
+            {
+              id: 'd1',
+              name: DISCOVERY_TOOL_NAME,
+              args: { toolNames: ['github__list_issues', 'github__create_issue'] },
+            },
+          ],
+        },
+        {
+          kind: 'calls',
+          calls: [
+            { id: 'r1', name: 'github__list_issues', args: { input: 'open' } },
+            { id: 'w1', name: 'github__create_issue', args: { input: 'bug' } },
+          ],
+        },
+        { kind: 'text', text: 'Both tools finished.' },
+      ],
+    });
+
+    const first = await h.run({ runId: 'run-1' });
+    expect(first.status).toBe('interrupted');
+    expect(readExec).not.toHaveBeenCalled();
+    expect(writeExec).not.toHaveBeenCalled();
+
+    const pending = await h.f.persistence.stores.interrupts.listPending(h.f.threadId);
+    expect(pending).toHaveLength(1);
+
+    // Only the interrupted tool (github__create_issue) was in RunInterrupt;
+    // github__list_issues remained lazy on the fresh runtime.
+    const resumed = await h.run({
+      runId: 'run-2',
+      parentRunId: 'run-1',
+      lazyToolNames: new Set(['github__list_issues']),
+      resume: pending.map((record) => ({
+        interruptId: record.interruptId,
+        status: 'resolved',
+        payload: { approved: true },
+      })),
+    });
+    expect(resumed.status).toBe('completed');
+    expect(readExec).toHaveBeenCalledTimes(1);
+    expect(writeExec).toHaveBeenCalledTimes(1);
+    const transcript = await h.f.persistence.stores.messages.loadThread(h.f.threadId);
+    const readResult = transcript.find((m) => m.role === 'tool' && m.toolCallId === 'r1');
+    expect(String(readResult?.content)).toContain('issues-listed');
+  });
+
+  it('recovers a pending discovered lazy tool call after a worker crash without resume interrupts', async () => {
+    const readExec = vi.fn(() => 'recovered-result');
+    const entries: RegisteredTool[] = [
+      makeRegisteredTool('task_list', 'List tasks'),
+      makeRegisteredTool('github__list_issues', 'List issues', OBSERVING_BUILTIN, readExec),
+    ];
+    const h = setupBotHarness({
+      botId: 'bot-crash-recover',
+      mode: 'AUTO',
+      entries,
+      steps: [{ kind: 'text', text: 'Recovered cleanly.' }],
+    });
+
+    // Seed thread as if worker crashed right after persistBeforeTools on a discovered lazy call.
+    await h.f.persistence.stores.messages.saveThread(h.f.threadId, [
+      { id: 'u1', role: 'user', content: 'List open issues.' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          {
+            id: 'd1',
+            type: 'function',
+            function: {
+              name: DISCOVERY_TOOL_NAME,
+              arguments: JSON.stringify({ toolNames: ['github__list_issues'] }),
+            },
+          },
+        ],
+      },
+      {
+        id: 't1',
+        role: 'tool',
+        toolCallId: 'd1',
+        content: JSON.stringify({
+          tools: [{ name: 'github__list_issues', description: 'List issues' }],
+        }),
+      },
+      {
+        id: 'a2',
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          {
+            id: 'r1',
+            type: 'function',
+            function: { name: 'github__list_issues', arguments: JSON.stringify({ input: 'open' }) },
+          },
+        ],
+      },
+    ]);
+
+    const recovered = await h.run(
+      {
+        runId: 'run-recovered',
+        lazyToolNames: new Set(['github__list_issues']),
+      },
+      undefined,
+      true,
+    );
+    expect(recovered.status).toBe('completed');
+    expect(readExec).toHaveBeenCalledTimes(1);
+    const transcript = await h.f.persistence.stores.messages.loadThread(h.f.threadId);
+    const readResult = transcript.find((m) => m.role === 'tool' && m.toolCallId === 'r1');
+    expect(String(readResult?.content)).toContain('recovered-result');
   });
 
   it('prevents malicious tool output from expanding the catalog', async () => {

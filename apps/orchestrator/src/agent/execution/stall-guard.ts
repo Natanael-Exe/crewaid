@@ -1,6 +1,6 @@
 import { toolResultFailed } from '@crewaid/shared';
 import { createHash } from 'node:crypto';
-import type { ModelMessage } from '@tanstack/ai';
+import { DISCOVERY_TOOL_NAME, type ModelMessage } from '@tanstack/ai';
 
 /**
  * The loop's progress watch.
@@ -120,12 +120,24 @@ function looksLikeFailure(name: string, content: string, input: unknown): boolea
   if (!content.trimStart().startsWith('{')) return false;
   try {
     const value: unknown = JSON.parse(content);
-    return (
-      value !== null &&
-      typeof value === 'object' &&
-      (('error' in value && typeof value.error === 'string') ||
-        ('isError' in value && value.isError === true))
-    );
+    if (value === null || typeof value !== 'object') return false;
+    if (
+      ('error' in value && typeof value.error === 'string') ||
+      ('isError' in value && value.isError === true)
+    ) {
+      return true;
+    }
+    // Lazy tool discovery returns `{ tools: [], errors: ["..."] }` on empty/invalid searches.
+    if (
+      name === DISCOVERY_TOOL_NAME &&
+      'errors' in value &&
+      Array.isArray(value.errors) &&
+      value.errors.length > 0 &&
+      (!('tools' in value) || (Array.isArray(value.tools) && value.tools.length === 0))
+    ) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -167,7 +179,11 @@ export function scanForStall(
   const identical = new Map<string, { readonly signature: string; readonly repeats: number }>();
   const toolFailures = new Map<string, number>();
   for (const exchange of exchanges.slice(-window)) {
-    if (exchange.failed || observationTools.has(exchange.name)) {
+    if (
+      exchange.failed ||
+      exchange.name === DISCOVERY_TOOL_NAME ||
+      observationTools.has(exchange.name)
+    ) {
       const signature = `${exchange.argsKey}|${exchange.resultKey}`;
       const previous = identical.get(exchange.name);
       identical.set(exchange.name, {

@@ -197,7 +197,7 @@ export class ModelResolutionService {
             contextWindow: INCLUDED_UTILITY_CONTEXT_WINDOW,
             capabilities: {
               tools: false,
-              vision: false,
+              vision: resolved.vision ?? false,
               reasoning: false,
             },
             kind: 'openrouter',

@@ -205,6 +205,13 @@ describe.skipIf(!DATABASE_URL)('D-259 steps on demand (real app, real db)', () =
     const { base64: _image, ...rest } = capture;
     expect(JSON.parse(result?.content as string)).toEqual(rest);
     expect(body.cut).toEqual([]);
+
+    const full = await get(
+      `/bots/${t.botId}/chat/tool-result?threadId=${t.threadId}&messageId=t1_${seeded.first}`,
+    );
+    expect(full.status).toBe(200);
+    const fullBody = ChatToolResultResponseSchema.parse(await full.json());
+    expect(JSON.parse((fullBody.message as WireMessage).content as string)).toEqual(rest);
   });
 
   it('tool-result returns the full content', async () => {

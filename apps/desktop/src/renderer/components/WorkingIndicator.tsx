@@ -104,6 +104,8 @@ export function statusLabelForTool(toolName: string, tools?: readonly ToolInfo[]
     case 'fs_glob':
     case 'memory_read':
     case 'memory_search':
+    case 'recall_tool_output':
+    case '__lazy__tool__discovery__':
       return t('working.reviewingFiles');
     case 'fs_write':
     case 'fs_edit':

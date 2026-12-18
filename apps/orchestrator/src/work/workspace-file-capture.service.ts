@@ -202,7 +202,6 @@ export class WorkspaceFileCaptureService {
       if (candidate.mode === 'replied' && insideUploads(path, input.botId)) continue;
       if (seen.has(path) || tracker.attachedPaths.has(path) || tracker.pendingPaths.has(path))
         continue;
-      seen.add(path);
       tracker.pendingPaths.add(path);
       try {
         scope ??= await resolveFiling(this.prisma, input.userId, input.filing);
@@ -210,14 +209,17 @@ export class WorkspaceFileCaptureService {
         if (!input.computerWasRequested() && (alreadyFiled || !input.allowWakeIfUnfiled)) continue;
         session ??= await input.session();
         const file = await statWorkspaceAttachment(session, input, path, input.signal);
+        const writtenThisRequest =
+          file !== null && (tracker.writtenPaths.has(path) || tracker.writtenPaths.has(file.path));
         if (
           file === null ||
           file.size <= 0 ||
           file.size > ATTACHMENT_MAX_BYTES ||
           !implicitPath(file.path, candidate.mode) ||
-          (alreadyFiled && file.mtime < tracker.startedAtSec) ||
+          (alreadyFiled && !writtenThisRequest && file.mtime < tracker.startedAtSec) ||
           (candidate.mode === 'replied' &&
-            (file.mtime < tracker.startedAtSec || insideUploads(file.path, input.botId)))
+            ((!writtenThisRequest && file.mtime < tracker.startedAtSec) ||
+              insideUploads(file.path, input.botId)))
         )
           continue;
         if (candidate.mode === 'written') {
@@ -233,6 +235,7 @@ export class WorkspaceFileCaptureService {
           }
           if (!outsideRepos) continue;
         }
+        seen.add(path);
         const outcome = await this.snapshot(input, session, path, file.path, input.stageAttachment);
         if (outcome !== null) {
           outcomes.push(outcome);

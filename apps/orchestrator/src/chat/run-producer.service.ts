@@ -45,7 +45,7 @@ import type {
 } from '../agent/execution/execution-backend.port.js';
 import { executeOwned } from '../agent/persistence/owned-tanstack-persistence.js';
 import { RunLeaseService, type RunLease } from '../agent/persistence/run-lease.js';
-import { toolResultMessageId } from '../agent/persistence/transcript.js';
+import { fromTranscriptRow, toolResultMessageId } from '../agent/persistence/transcript.js';
 import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
 import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import type { ProducedTrigger, StatusWriter, SystemMessagePoster } from './chat-run.types.js';
@@ -147,7 +147,7 @@ export class RunProducerService {
       }),
       // Assembly binds resumed tool definitions and carries forward earlier file work.
       Promise.all([
-        this.readResumedDefinitionNames(lease, trigger.parentRunId, trigger.resume),
+        this.readResumedDefinitionNames(lease, bot.id, trigger.parentRunId, trigger.resume),
         this.seedFileTracker(lease, bot, trigger, logger),
       ]).then(([resumeToolNames, fileTracker]) =>
         assembleTurn(
@@ -544,30 +544,79 @@ export class RunProducerService {
     return stored?.id ?? own;
   }
 
-  /** The SDK resumes by native interrupt ID. The row's ID identifies the private proposal. */
+  /**
+   * Names any pending tool calls that will run before the next model step —
+   * resumed approvals, their sibling calls in a parallel batch, and recovered
+   * in-flight calls after a crash — so lazy tools stay eager even if an earlier
+   * discovery message was compacted out of history.
+   */
   private async readResumedDefinitionNames(
     lease: RunLease,
+    botId: string,
     parentRunId: string | undefined,
     resume: readonly ExecutionResume[] | undefined,
   ): Promise<ReadonlySet<string>> {
-    if (!parentRunId || resume === undefined || resume.length === 0) return new Set();
-    const ids = resume.map((entry) => entry.interruptId);
-    const rows = await this.prisma.runInterrupt.findMany({
-      where: {
-        nativeInterruptId: { in: ids },
-        userId: lease.userId,
-        conversationId: lease.threadId,
-        runId: parentRunId,
-      },
-      select: { payload: true },
-    });
     const names = new Set<string>();
-    for (const row of rows) {
-      if (typeof row.payload !== 'object' || row.payload === null) continue;
-      const definitionName = (row.payload as { readonly definitionName?: unknown }).definitionName;
-      if (typeof definitionName === 'string' && definitionName !== '') {
-        names.add(definitionName);
+    if (parentRunId && resume !== undefined && resume.length > 0) {
+      const ids = resume.map((entry) => entry.interruptId);
+      const rows = await this.prisma.runInterrupt.findMany({
+        where: {
+          nativeInterruptId: { in: ids },
+          userId: lease.userId,
+          conversationId: lease.threadId,
+          runId: parentRunId,
+        },
+        select: { payload: true },
+      });
+      for (const row of rows) {
+        if (typeof row.payload !== 'object' || row.payload === null) continue;
+        const definitionName = (row.payload as { readonly definitionName?: unknown })
+          .definitionName;
+        if (typeof definitionName === 'string' && definitionName !== '') {
+          names.add(definitionName);
+        }
       }
+    }
+
+    // Check whether the thread currently ends on an assistant turn with
+    // unanswered tool calls (parallel approval sibling or lease crash recovery).
+    const recent = await this.prisma.message.findMany({
+      where: {
+        conversationId: lease.threadId,
+        conversation: { botId, bot: { userId: lease.userId } },
+      },
+      orderBy: { sequence: 'desc' },
+      take: 20,
+      select: {
+        id: true,
+        author: true,
+        fromBotId: true,
+        runId: true,
+        parts: true,
+        createdAt: true,
+        startsTopic: true,
+      },
+    });
+    const answered = new Set<string>();
+    for (const row of recent) {
+      if (row.startsTopic || row.author === 'USER') break;
+      if (row.author === 'SYSTEM') continue;
+      if (row.author === 'TOOL') {
+        const parsed = fromTranscriptRow(row, botId);
+        if (parsed.ok && parsed.value?.role === 'tool' && parsed.value.toolCallId !== undefined) {
+          answered.add(parsed.value.toolCallId);
+        }
+        continue;
+      }
+      if (row.author === 'BOT' && row.fromBotId === botId) {
+        const parsed = fromTranscriptRow(row, botId);
+        if (!parsed.ok || parsed.value?.role !== 'assistant') continue;
+        for (const call of parsed.value.toolCalls ?? []) {
+          if (!answered.has(call.id)) names.add(call.function.name);
+        }
+        break;
+      }
+      break;
     }
     return names;
   }

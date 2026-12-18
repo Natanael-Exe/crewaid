@@ -97,6 +97,8 @@ describe('RunProducerService proactive delivery lifecycle', () => {
 
     const prisma = {
       message: {
+        // No unanswered tool calls: the run starts from its trigger.
+        findMany: vi.fn(async () => []),
         findFirst: vi.fn(async () => ({
           id: 'reply-main-1',
           content: 'Here is what Nova found.',

@@ -14,6 +14,7 @@ import { compactionBudget } from '../src/models/context-budget.js';
 const budget = compactionBudget(1_050_000, 60_000, 15_000);
 const request: ModelMessage = { role: 'user', id: 'trigger', content: 'Gather evidence.' };
 const tools = new Set([
+  'browser_navigate',
   'browser_read',
   'fs_read',
   'shell',
@@ -208,5 +209,56 @@ describe('compaction recall references', () => {
     expect(String(sent[0]?.content).length).toBeLessThan(16_160);
     expect(String(sent[0]?.content)).toContain('shell [ref:');
     expect(String(sent[0]?.content)).not.toContain(ref(0));
+  });
+
+  it('does not overwrite persisted checkpoints when recall hints are suppressed on a stalled closing call', async () => {
+    const checkpoints: unknown[] = [];
+    const middleware = providerCompaction({
+      ...budget,
+      pinMessageId: 'trigger',
+      summarize: async () => 'Stalled closing summary.',
+      recall: { runId: 'run', tools },
+      onCheckpoint: (checkpoint) => checkpoints.push(checkpoint),
+    });
+    const messages = [request, ...history()];
+    const result = await middleware.onConfig?.(
+      { phase: 'beforeModel', threadId: 'thread' } as never,
+      {
+        messages,
+        providerMessages: dedupeToolHistory(messages).messages,
+        toolChoice: 'none',
+      } as never,
+    );
+    expect(result).toBeDefined();
+    expect(checkpoints).toHaveLength(0);
+  });
+
+  it('indexes page hosts for browser_navigate readAfter snapshots and skips failed recall_tool_output refs', async () => {
+    const bogusRef = ref(999);
+    const navRef = ref(0);
+    const messages = [
+      request,
+      ...history(
+        0,
+        1,
+        'browser_navigate',
+        { url: 'https://docs.vendor.example/pricing', readAfter: true },
+        'navigated to https://docs.vendor.example/pricing\nPage: https://docs.vendor.example/pricing?token=secret\n' +
+          'x'.repeat(18_000),
+      ),
+      ...history(
+        1,
+        1,
+        RECALL_TOOL_NAME,
+        { ref: bogusRef },
+        'No earlier tool output with that reference in this topic. Check the reference in the cleared note.',
+      ),
+      ...history(2, 14),
+    ];
+    const sent = await compact(messages, async () => 'Summary.');
+    const note = String(sent[0]?.content);
+    expect(note).toContain(`browser_navigate [ref: ${navRef}] docs.vendor.example`);
+    expect(note).not.toContain('token=secret');
+    expect(note).not.toContain(bogusRef);
   });
 });

@@ -871,15 +871,19 @@ export function providerCompaction(input: {
             : afterState;
         messages.splice(at, 0, pinned);
       }
-      checkpoint = {
-        sourceCount: source.length,
-        digests: source.map(digest),
-        compacted: messages,
-      };
-      input.onCheckpoint?.({
-        compacted: messages,
-        coveredMessages: config.messages,
-      });
+      // Closing / tool-less steps intentionally omit recall hints; never store
+      // that stripped compaction in-memory or persist it over the saved state.
+      if (config.toolChoice !== 'none') {
+        checkpoint = {
+          sourceCount: source.length,
+          digests: source.map(digest),
+          compacted: messages,
+        };
+        input.onCheckpoint?.({
+          compacted: messages,
+          coveredMessages: config.messages,
+        });
+      }
       input.onCompact?.({
         before,
         after: totalTokens(messages, estimateTokens),

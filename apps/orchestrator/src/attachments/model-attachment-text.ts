@@ -9,6 +9,8 @@ const PDF_WORKER_URL = new URL(
 );
 
 const PDF_RENDER_TIMEOUT_MS = 30_000;
+const PDF_RENDER_MAX_TIMEOUT_MS = 120_000;
+const PDF_RENDER_MS_PER_PAGE = 4_000;
 const PDF_RENDER_WORKER_URL = new URL(
   import.meta.url.endsWith('.ts') ? './pdf-render-worker.ts' : './pdf-render-worker.js',
   import.meta.url,
@@ -112,7 +114,8 @@ export function assemblePdfMarkdown(
   return { text, truncated, pagesWithoutText: pages.textless.length };
 }
 
-export async function extractPdfPages(data: Uint8Array): Promise<PdfPages> {
+export async function extractPdfPages(data: Uint8Array, signal?: AbortSignal): Promise<PdfPages> {
+  if (signal?.aborted) throw new Error('PDF text extraction aborted');
   // End parsing on timeout without blocking the orchestrator's event loop.
   const bytes = Uint8Array.from(data);
   const worker = new Worker(PDF_WORKER_URL, {
@@ -122,12 +125,17 @@ export async function extractPdfPages(data: Uint8Array): Promise<PdfPages> {
     resourceLimits: { maxOldGenerationSizeMb: 128 },
   });
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
     return await new Promise<PdfPages>((resolve, reject) => {
       timeout = setTimeout(
         () => reject(new Error('PDF text extraction timed out')),
         PDF_EXTRACTION_TIMEOUT_MS,
       );
+      if (signal !== undefined) {
+        onAbort = () => reject(new Error('PDF text extraction aborted'));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       worker.once('message', resolve);
       // Keep an error listener attached until termination so a late error cannot go uncaught.
       worker.on('error', reject);
@@ -135,6 +143,7 @@ export async function extractPdfPages(data: Uint8Array): Promise<PdfPages> {
     });
   } finally {
     clearTimeout(timeout);
+    if (signal !== undefined && onAbort !== undefined) signal.removeEventListener('abort', onAbort);
     await worker.terminate();
   }
 }
@@ -149,8 +158,14 @@ export async function extractPdfPages(data: Uint8Array): Promise<PdfPages> {
 export async function renderPdfPages(
   data: Uint8Array,
   pages: readonly number[],
+  signal?: AbortSignal,
 ): Promise<RenderedPdfPage[]> {
+  if (signal?.aborted) throw new Error('PDF page rendering aborted');
   const bytes = Uint8Array.from(data);
+  const timeoutMs = Math.min(
+    PDF_RENDER_MAX_TIMEOUT_MS,
+    Math.max(PDF_RENDER_TIMEOUT_MS, pages.length * PDF_RENDER_MS_PER_PAGE),
+  );
   const worker = new Worker(PDF_RENDER_WORKER_URL, {
     workerData: {
       bytes,
@@ -164,12 +179,14 @@ export async function renderPdfPages(
     resourceLimits: { maxOldGenerationSizeMb: 128 },
   });
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
     return await new Promise<RenderedPdfPage[]>((resolve, reject) => {
-      timeout = setTimeout(
-        () => reject(new Error('PDF page rendering timed out')),
-        PDF_RENDER_TIMEOUT_MS,
-      );
+      timeout = setTimeout(() => reject(new Error('PDF page rendering timed out')), timeoutMs);
+      if (signal !== undefined) {
+        onAbort = () => reject(new Error('PDF page rendering aborted'));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       worker.once('message', resolve);
       // Keep an error listener attached until termination so a late error cannot go uncaught.
       worker.on('error', reject);
@@ -177,6 +194,7 @@ export async function renderPdfPages(
     });
   } finally {
     clearTimeout(timeout);
+    if (signal !== undefined && onAbort !== undefined) signal.removeEventListener('abort', onAbort);
     await worker.terminate();
   }
 }

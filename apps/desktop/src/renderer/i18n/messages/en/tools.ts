@@ -96,6 +96,8 @@ export const tools = {
   'tools.title.attachFile': 'Share a file',
   'tools.title.copyFileToComputer': 'Put a file on the computer',
   'tools.title.presentVisual': 'Present visual',
+  'tools.title.recallToolOutput': 'Re-read earlier output',
+  'tools.title.discoverTools': 'Search available tools',
   'tools.source.connection': 'Connected app',
   'tools.source.computer': 'Computer',
   'tools.source.file': 'File',

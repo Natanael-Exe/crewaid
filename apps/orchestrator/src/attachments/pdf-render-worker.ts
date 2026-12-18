@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import { createCanvas } from '@napi-rs/canvas';
 import { getDocument, VerbosityLevel } from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -28,6 +29,9 @@ async function render(job: RenderJob): Promise<RenderedPdfPage[]> {
     cMapUrl: join(pdfjs, 'cmaps/'),
     cMapPacked: true,
     standardFontDataUrl: join(pdfjs, 'standard_fonts/'),
+    // Scanned PDFs often embed CCITTFax, JBIG2, or JPEG 2000 XObjects; pdf.js
+    // imports its JS fallback decoders relative to wasmUrl when useWasm is false.
+    wasmUrl: pathToFileURL(join(pdfjs, 'wasm/')).href,
     useWasm: false,
     verbosity: VerbosityLevel.ERRORS,
   });
@@ -39,26 +43,35 @@ async function render(job: RenderJob): Promise<RenderedPdfPage[]> {
     const out: RenderedPdfPage[] = [];
     for (const number of wanted) {
       const page = await doc.getPage(number);
-      const natural = page.getViewport({ scale: 1 });
-      const scale = Math.min(job.widthPx / natural.width, job.maxHeightPx / natural.height);
-      const viewport = page.getViewport({ scale });
-      const canvas = createCanvas(Math.round(viewport.width), Math.round(viewport.height));
-      const context = canvas.getContext('2d');
-      // JPEG has no alpha: paint the page white so transparent areas are not black.
-      context.fillStyle = '#ffffff';
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({
-        canvas: null,
-        // The napi canvas implements the 2D context pdf.js draws with. The
-        // orchestrator compiles without the DOM library, so pdf.js's DOM
-        // context type does not constrain this argument.
-        canvasContext: context,
-        viewport,
-      }).promise;
-      const jpeg = await canvas.encode('jpeg', job.quality);
-      page.cleanup();
-      // A copy the worker owns outright, so its buffer can be transferred.
-      out.push({ page: number, jpeg: Uint8Array.from(jpeg) });
+      try {
+        const natural = page.getViewport({ scale: 1 });
+        if (!(natural.width > 0) || !(natural.height > 0)) continue;
+        const scale = Math.min(job.widthPx / natural.width, job.maxHeightPx / natural.height);
+        const viewport = page.getViewport({ scale });
+        const width = Math.max(1, Math.round(viewport.width));
+        const height = Math.max(1, Math.round(viewport.height));
+        const canvas = createCanvas(width, height);
+        const context = canvas.getContext('2d');
+        // JPEG has no alpha: paint the page white so transparent areas are not black.
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({
+          canvas: null,
+          // The napi canvas implements the 2D context pdf.js draws with. The
+          // orchestrator compiles without the DOM library, so pdf.js's DOM
+          // context type does not constrain this argument.
+          canvasContext: context,
+          viewport,
+        }).promise;
+        const jpeg = await canvas.encode('jpeg', job.quality);
+        // A copy the worker owns outright, so its buffer can be transferred.
+        out.push({ page: number, jpeg: Uint8Array.from(jpeg) });
+      } catch {
+        // Isolate a single corrupt page so the rest of the PDF still renders;
+        // readPdf marks missing page numbers as failed.
+      } finally {
+        page.cleanup();
+      }
     }
     return out;
   } finally {

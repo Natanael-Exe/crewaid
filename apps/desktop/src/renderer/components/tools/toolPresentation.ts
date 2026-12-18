@@ -64,6 +64,8 @@ const TITLES: Readonly<Record<string, PlainKey>> = {
   attach_file: 'tools.title.attachFile',
   copy_file_to_computer: 'tools.title.copyFileToComputer',
   present_visual: 'tools.title.presentVisual',
+  recall_tool_output: 'tools.title.recallToolOutput',
+  __lazy__tool__discovery__: 'tools.title.discoverTools',
 };
 
 const SOURCES = {

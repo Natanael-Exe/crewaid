@@ -231,4 +231,20 @@ describe('isHiddenOperatorMessage', () => {
       ),
     ).toBe(false);
   });
+
+  it('strips leaked XML invocations for lazy tool discovery, recall_tool_output, and copy_file_to_computer', () => {
+    expect(
+      projectPublicSpeech(
+        'Checking now. <__lazy__tool__discovery__ query="mail"></__lazy__tool__discovery__>',
+      ),
+    ).toBe('Checking now.');
+    expect(
+      projectPublicSpeech('Reading back. <recall_tool_output ref="tr_abc"></recall_tool_output>'),
+    ).toBe('Reading back.');
+    expect(
+      projectPublicSpeech(
+        'Copying it. <copy_file_to_computer filename="deck.pdf"></copy_file_to_computer>',
+      ),
+    ).toBe('Copying it.');
+  });
 });

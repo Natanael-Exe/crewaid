@@ -28,6 +28,7 @@ import { crossedLevel } from './usage-notice.js';
 import {
   CREWAID_DEFAULT_MODEL_ID,
   DEFAULT_INCLUDED_MODEL,
+  DEFAULT_UTILITY_UPSTREAM_MODEL,
   INCLUDED_CONNECTION_NAME,
   INCLUDED_MODEL_LIST,
 } from './included-models.js';
@@ -107,6 +108,7 @@ export class IncludedModelsService implements IncludedModels {
     return {
       adapter: this.meterAdapter(userId, upstreamModelId, this.upstreamText(upstreamModelId)),
       upstreamModelId,
+      vision: upstreamModelId === DEFAULT_UTILITY_UPSTREAM_MODEL,
     };
   }
 
@@ -237,7 +239,7 @@ export class IncludedModelsService implements IncludedModels {
   ): Promise<Hold> {
     const entitlement = await this.ledger.entitlementFor(userId);
     if (entitlement.period === null) throw new ModelAllowanceExhaustedError();
-    const promptTokens = Math.ceil(JSON.stringify(params.prompt).length / CHARS_PER_TOKEN);
+    const promptTokens = estimatePromptTokens(params.prompt);
     const promptEstimate = estimateMicroUsd(upstreamModelId, promptTokens, 0);
     const outputTokens = params.maxOutputTokens ?? RESERVED_OUTPUT_TOKENS;
     const reserved = promptEstimate + estimateMicroUsd(upstreamModelId, 0, outputTokens);
@@ -384,9 +386,48 @@ type Hold = {
 
 /** A rough count, for estimates only; an exact one comes back with `finish`. */
 const CHARS_PER_TOKEN = 4;
+/** Fixed token reserve per inline image part so base64 payloads do not inflate holds ~100x. */
+const RESERVED_IMAGE_TOKENS = 1_600;
 /** Output reserved for a call that names no limit; settled to the real figure. */
 const RESERVED_OUTPUT_TOKENS = 4096;
 const SETTLE_ATTEMPTS = 3;
+
+/**
+ * Estimates prompt tokens for pre-call reservation without pricing inline base64
+ * image bytes at 1 token per 4 characters. Exported for unit tests.
+ */
+export function estimatePromptTokens(prompt: unknown): number {
+  let chars = 0;
+  let images = 0;
+  const visit = (node: unknown): void => {
+    if (node === null || node === undefined) return;
+    if (typeof node === 'string') {
+      chars += node.length;
+      return;
+    }
+    if (typeof node === 'number' || typeof node === 'boolean') {
+      chars += String(node).length;
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (typeof node === 'object') {
+      const record = node as Record<string, unknown>;
+      if (record['type'] === 'image') {
+        images += 1;
+        return;
+      }
+      for (const [key, value] of Object.entries(record)) {
+        chars += key.length + 4;
+        visit(value);
+      }
+    }
+  };
+  visit(prompt);
+  return Math.ceil(chars / CHARS_PER_TOKEN) + images * RESERVED_IMAGE_TOKENS;
+}
 
 type CallUsage = {
   readonly inputTokens: {

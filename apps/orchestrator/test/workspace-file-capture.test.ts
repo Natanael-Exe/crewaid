@@ -391,4 +391,17 @@ describe('captureCandidates', () => {
       written('/home/bot/agents/mine/report.md'),
     ]);
   });
+
+  it('still publishes a file written this turn when cited by full path despite sandbox clock lag', async () => {
+    // Sandbox clock lags 10 seconds behind the orchestrator/DB start timestamp.
+    const report = '/home/bot/agents/mine/report.md';
+    const { service, request, storeFromBot } = setup({ mtime: START - 10 });
+    request.tracker.recordWritten(report);
+    const candidates = captureCandidates(`Saved the report at ${report}.`, request.tracker);
+
+    expect(await service.captureImplicit({ ...request, candidates })).toEqual([
+      { path: report, filename: 'report.md', deliverableId: 'created' },
+    ]);
+    expect(storeFromBot).toHaveBeenCalledTimes(1);
+  });
 });

@@ -43,8 +43,12 @@ const ascending = (pages: Iterable<number>): number[] => [...pages].sort((a, b) 
 export async function readPdf(
   data: Uint8Array,
   source: PdfReaderSource | undefined,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly onError?: (detail: string) => void;
+  } = {},
 ): Promise<{ readonly text: AttachmentText; readonly complete: boolean }> {
-  const pages = await extractPdfPages(data);
+  const pages = await extractPdfPages(data, options.signal);
   const wanted = pages.textless.slice(0, MAX_PDF_IMAGE_PAGES);
   const overLimit = pages.textless.slice(MAX_PDF_IMAGE_PAGES);
   if (wanted.length === 0) return { text: assemblePdfMarkdown(pages), complete: true };
@@ -60,14 +64,22 @@ export async function readPdf(
   let read = new Map<number, string>();
   let failed: number[];
   try {
-    const rendered = await renderPdfPages(data, wanted);
-    const result = await readPdfPages(reader, rendered);
+    const rendered = await renderPdfPages(data, wanted, options.signal);
+    const result = await readPdfPages(reader, rendered, {
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      onPageError: (page, error) => {
+        const detail = error instanceof Error ? error.message : String(error);
+        options.onError?.(`page ${page} transcription failed: ${detail}`);
+      },
+    });
     read = result.read;
     const renderedPages = new Set(rendered.map((page) => page.page));
     failed = [...result.failed, ...wanted.filter((page) => !renderedPages.has(page))];
-  } catch {
+  } catch (error: unknown) {
     // Rendering itself failed (a platform without the canvas build, a page
-    // the renderer cannot draw): every page it was asked for is unread.
+    // the renderer cannot draw, or cancellation): every page it was asked for is unread.
+    const detail = error instanceof Error ? error.message : String(error);
+    options.onError?.(`PDF rendering failed: ${detail}`);
     failed = [...wanted];
   }
   const text: AttachmentText = {
@@ -76,7 +88,7 @@ export async function readPdf(
     ...(overLimit.length > 0 ? { pagesOverLimit: overLimit } : {}),
     ...(failed.length > 0 ? { pagesFailed: ascending(failed) } : {}),
   };
-  return { text, complete: failed.length === 0 };
+  return { text, complete: failed.length === 0 && options.signal?.aborted !== true };
 }
 
 /** The bytes a complete reading is kept as. */
