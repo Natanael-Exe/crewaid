@@ -99,10 +99,14 @@ describe('PDF page reader', () => {
   it('picks the utility model when it sees images, else the run model, else nothing', async () => {
     const run = model(new Recorder('run'), true);
     expect(
-      await readWith(pickPdfReader({ utility: async () => model(new Recorder('util'), true), run })),
+      await readWith(
+        pickPdfReader({ utility: async () => model(new Recorder('util'), true), run }),
+      ),
     ).toBe('util');
     expect(
-      await readWith(pickPdfReader({ utility: async () => model(new Recorder('util'), false), run })),
+      await readWith(
+        pickPdfReader({ utility: async () => model(new Recorder('util'), false), run }),
+      ),
     ).toBe('run');
     expect(
       await readWith(
@@ -150,5 +154,63 @@ describe('PDF page reader', () => {
     expect(peak).toBeLessThanOrEqual(4);
     expect([...result.read.keys()].sort()).toEqual([1, 2, 4, 6, 7]);
     expect(result.failed.sort()).toEqual([3, 5]);
+  });
+
+  it('retries a transient provider error before succeeding on a page', async () => {
+    let attempts = 0;
+    class Flaky extends Recorder {
+      override async *chatStream(
+        options: TextOptions<Record<string, unknown>>,
+      ): AsyncIterable<StreamChunk> {
+        attempts += 1;
+        if (attempts === 1) {
+          throw Object.assign(new Error('503 Service Unavailable'), { status: 503 });
+        }
+        yield* super.chatStream(options);
+      }
+    }
+    const reader = modelPdfPageReader(model(new Flaky('# Recovered'), true));
+    expect(await reader.read(page(1), signal())).toBe('# Recovered');
+    expect(attempts).toBe(2);
+  });
+
+  it('rejects instead of returning BLANK_PAGE_TEXT when the call aborts with empty text', async () => {
+    const controller = new AbortController();
+    class Aborting extends Recorder {
+      override async *chatStream(
+        options: TextOptions<Record<string, unknown>>,
+      ): AsyncIterable<StreamChunk> {
+        this.sent.push(options);
+        controller.abort(new Error('stopped'));
+        yield {
+          type: EventType.RUN_STARTED,
+          runId: 'r',
+          threadId: 't',
+          timestamp: Date.now(),
+        } as StreamChunk;
+      }
+    }
+    const reader = modelPdfPageReader(model(new Aborting(''), true));
+    await expect(reader.read(page(1), controller.signal)).rejects.toThrow(/stopped|abort/i);
+  });
+
+  it('stops reading remaining pages when the caller aborts', async () => {
+    const controller = new AbortController();
+    const seen: number[] = [];
+    const reader: PdfPageReader = {
+      async read({ page: n }, sig) {
+        seen.push(n);
+        if (n === 1) controller.abort(new Error('user stopped'));
+        sig.throwIfAborted();
+        return `p${n}`;
+      },
+    };
+    const result = await readPdfPages(reader, [1, 2, 3, 4, 5].map(page), {
+      concurrency: 1,
+      signal: controller.signal,
+    });
+    expect(seen).toEqual([1]);
+    expect(result.read.size).toBe(0);
+    expect(result.failed).toEqual([1, 2, 3, 4, 5]);
   });
 });

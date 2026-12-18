@@ -3,7 +3,26 @@ import { chat } from '@tanstack/ai';
 
 import type { PdfPageReader, PdfReaderSource } from '../attachments/pdf-page-reader.js';
 import type { ResolvedTextModel } from './model-resolution.service.js';
+import { normalizeModelError } from './normalize-error.js';
 import { reasoningChatOptions } from './reasoning-policy.js';
+
+const MAX_PAGE_ATTEMPTS = 3;
+const RETRY_BASE_DELAY_MS = 250;
+
+function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 /** What a page read needs from a resolved model. */
 export type PdfReaderModel = Pick<
@@ -40,35 +59,56 @@ function linkedAbortController(signal: AbortSignal): AbortController {
 export function modelPdfPageReader(model: PdfReaderModel): PdfPageReader {
   return {
     async read({ page, jpeg }, signal) {
-      const { text } = await chat({
-        adapter: model.adapter,
-        debug: false,
-        threadId: `pdf-page:${randomUUID()}`,
-        stream: false,
-        abortController: linkedAbortController(signal),
-        systemPrompts: [PDF_PAGE_PROMPT],
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', content: `Page ${page}` },
+      let lastError: unknown;
+      for (let attempt = 1; attempt <= MAX_PAGE_ATTEMPTS; attempt += 1) {
+        signal.throwIfAborted();
+        try {
+          const { text } = await chat({
+            adapter: model.adapter,
+            debug: false,
+            threadId: `pdf-page:${randomUUID()}`,
+            stream: false,
+            abortController: linkedAbortController(signal),
+            systemPrompts: [PDF_PAGE_PROMPT],
+            messages: [
               {
-                type: 'image',
-                source: {
-                  type: 'data',
-                  mimeType: 'image/jpeg',
-                  value: Buffer.from(jpeg).toString('base64'),
-                },
+                role: 'user',
+                content: [
+                  { type: 'text', content: `Page ${page}` },
+                  {
+                    type: 'image',
+                    source: {
+                      type: 'data',
+                      mimeType: 'image/jpeg',
+                      value: Buffer.from(jpeg).toString('base64'),
+                    },
+                  },
+                ],
               },
             ],
-          },
-        ],
-        ...reasoningChatOptions(model, 'utility'),
-      });
-      // Models told not to fence often fence anyway; the fence is not the page.
-      const trimmed = text.trim();
-      const body = (WRAPPING_FENCE.exec(trimmed)?.[1] ?? trimmed).trim();
-      return body === '' ? BLANK_PAGE_TEXT : body;
+            ...reasoningChatOptions(model, 'utility'),
+          });
+          // Non-streaming chat() can settle with empty text when aborted mid-flight;
+          // reject instead of mistaking cancellation for a blank slide.
+          signal.throwIfAborted();
+          // Models told not to fence often fence anyway; the fence is not the page.
+          const trimmed = text.trim();
+          const body = (WRAPPING_FENCE.exec(trimmed)?.[1] ?? trimmed).trim();
+          return body === '' ? BLANK_PAGE_TEXT : body;
+        } catch (error: unknown) {
+          lastError = error;
+          if (signal.aborted) throw error;
+          const retryable = normalizeModelError(error, {
+            modelId: model.upstreamModelId,
+          }).retryable;
+          if (!retryable || attempt >= MAX_PAGE_ATTEMPTS) throw error;
+          if (!(await sleepUnlessAborted(RETRY_BASE_DELAY_MS * attempt, signal))) {
+            signal.throwIfAborted();
+            throw error;
+          }
+        }
+      }
+      throw lastError;
     },
   };
 }

@@ -193,6 +193,7 @@ describe('claimed attachments used as model input', () => {
               kind: 'FILE',
             },
           ]),
+          findFirst: vi.fn(async () => ({ id: 'pdf-1' })),
         },
       } as never,
       {} as never,
@@ -267,7 +268,10 @@ describe('PDF pages read from images', () => {
       }));
     const service = new AttachmentsService(
       {
-        attachment: { findMany: vi.fn(async () => rows) },
+        attachment: {
+          findMany: vi.fn(async () => rows),
+          findFirst: vi.fn(async () => ({ id: rows[0]?.id ?? 'pdf-0' })),
+        },
         artifactDeletion: { deleteMany: vi.fn(async () => ({ count: 0 })) },
       } as never,
       {} as never,
@@ -287,7 +291,12 @@ describe('PDF pages read from images', () => {
   it('reads a textless page with the reader and saves the reading beside the file', async () => {
     const put = vi.fn(async () => undefined);
     const { service } = serviceWith({ 'deck.pdf': deckPdf }, { put });
-    expect(await load(service, readerOf((page) => `# Slide ${page}`))).toMatchObject({
+    expect(
+      await load(
+        service,
+        readerOf((page) => `# Slide ${page}`),
+      ),
+    ).toMatchObject({
       text: '## Page 1\n\nCover\n\n## Page 2\n\n# Slide 2',
       pagesRead: [2],
     });
@@ -377,7 +386,11 @@ describe('PDF pages read from images', () => {
       const reader = readerOf((page) => `# Slide ${page}`);
       expect(await load(service, reader)).toMatchObject({ pagesRead: [2] });
       expect(reader.calls).toEqual([2]);
-      expect(put).toHaveBeenCalledWith('deck.pdf.reading.json', expect.any(Buffer), 'application/json');
+      expect(put).toHaveBeenCalledWith(
+        'deck.pdf.reading.json',
+        expect.any(Buffer),
+        'application/json',
+      );
     }
   });
 
@@ -387,6 +400,112 @@ describe('PDF pages read from images', () => {
     expect(store.delete).toHaveBeenCalledWith('deck.pdf');
     expect(store.delete).toHaveBeenCalledWith('deck.pdf.reading.json');
   });
+
+  it('does not coalesce a vision-enabled PDF read onto an in-flight non-vision read', async () => {
+    let releaseGet!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGet = resolve;
+    });
+    const get = vi.fn(async (key: string) => {
+      if (key === 'deck.pdf') await gate;
+      return key === 'deck.pdf' ? deckPdf : null;
+    });
+    const { service } = serviceWith({ 'deck.pdf': deckPdf }, { get });
+    const reader = readerOf((page) => `# Slide ${page}`);
+    const withoutVision = load(service);
+    const withVision = load(service, reader);
+    releaseGet();
+    const [blind, seen] = await Promise.all([withoutVision, withVision]);
+    expect(blind?.pagesNoVision).toEqual([2]);
+    expect(seen?.pagesRead).toEqual([2]);
+  });
+
+  it('starts no conversion for a turn that is already cancelled', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const { service, store } = serviceWith({ 'deck.pdf': deckPdf });
+      const read = service.forModelBatch('owner', 'bot', ['m1'], {
+        includeImages: false,
+        pdfReader: readerOf((page) => `# Slide ${page}`),
+        signal: AbortSignal.abort(),
+      });
+      expect((await read).get('m1')?.[0]?.textExtractionFailed).toBe(true);
+      expect(store.get).not.toHaveBeenCalled();
+      // Node reports an unhandled rejection only after the microtask queue drains.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('reads afresh for a turn that starts while a cancelled read is winding down', async () => {
+    let releaseFirst!: () => void;
+    const firstRead = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let reads = 0;
+    const get = vi.fn(async (key: string) => {
+      if (key !== 'deck.pdf') return null;
+      reads += 1;
+      if (reads === 1) await firstRead;
+      return deckPdf;
+    });
+    const { service } = serviceWith({ 'deck.pdf': deckPdf }, { get });
+    const reader = readerOf((page) => `# Slide ${page}`);
+    const stopped = new AbortController();
+    const cancelled = service.forModelBatch('owner', 'bot', ['m1'], {
+      includeImages: false,
+      pdfReader: reader,
+      signal: stopped.signal,
+    });
+    await vi.waitFor(() => expect(reads).toBe(1));
+    stopped.abort();
+    const resent = load(service, reader);
+    releaseFirst();
+    expect((await cancelled).get('m1')?.[0]?.textExtractionFailed).toBe(true);
+    expect((await resent)?.pagesRead).toEqual([2]);
+  });
+
+  it('does not persist a sidecar reading if the attachment row was deleted mid-conversion', async () => {
+    const put = vi.fn(async () => undefined);
+    const store: ArtifactStore = {
+      kind: 'r2',
+      get: vi.fn(async (key: string) => (key === 'deck.pdf' ? deckPdf : null)),
+      put,
+      open: vi.fn(),
+      delete: vi.fn(async () => undefined),
+    };
+    const findFirst = vi.fn(async () => null);
+    const service = new AttachmentsService(
+      {
+        attachment: {
+          findMany: vi.fn(async () => [
+            {
+              id: 'pdf-0',
+              messageId: 'm1',
+              storageKey: 'deck.pdf',
+              filename: 'deck.pdf',
+              mimeType: 'application/pdf',
+              kind: 'FILE',
+            },
+          ]),
+          findFirst,
+        },
+        artifactDeletion: { deleteMany: vi.fn(async () => ({ count: 0 })) },
+      } as never,
+      {} as never,
+      store,
+    );
+    const text = await load(
+      service,
+      readerOf(() => '# Slide 2'),
+    );
+    expect(text?.pagesRead).toEqual([2]);
+    expect(findFirst).toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+  });
 });
 
 describe('what the model is told about pages read from images', () => {
@@ -394,7 +513,9 @@ describe('what the model is told about pages read from images', () => {
 
   async function contentFor(text: AttachmentText): Promise<string> {
     const load: ClaimedAttachmentLoader = async () =>
-      new Map([['m1', [{ filename: 'deck.pdf', mimeType: 'application/pdf', kind: 'FILE', text }]]]);
+      new Map([
+        ['m1', [{ filename: 'deck.pdf', mimeType: 'application/pdf', kind: 'FILE', text }]],
+      ]);
     const middleware = providerContext(request, { kind: 'anthropic', vision: true }, load);
     const messages = [{ id: 'm1', role: 'user', content: 'Read this' }];
     const result = await middleware.onConfig!({ phase: 'step' } as never, { messages } as never);
@@ -557,7 +678,9 @@ describe('a conversation file read for its bot', () => {
   it('names an image attachment so the bot can copy it to its computer', async () => {
     const bytes = Buffer.from([137, 80, 78, 71]);
     const load: ClaimedAttachmentLoader = async () =>
-      new Map([['m1', [{ filename: 'photo.png', mimeType: 'image/png', kind: 'FILE', data: bytes }]]]);
+      new Map([
+        ['m1', [{ filename: 'photo.png', mimeType: 'image/png', kind: 'FILE', data: bytes }]],
+      ]);
     const request = { model: { userId: 'owner-1' }, botId: 'bot-1', tools: {} } as ExecutionRequest;
     const middleware = providerContext(request, { kind: 'anthropic', vision: true }, load);
     const messages = [{ id: 'm1', role: 'user', content: 'Look' }];

@@ -15,6 +15,9 @@ const PDF_READ_CONCURRENCY = 4;
 const PDF_PAGE_TIMEOUT_MS = 60_000;
 
 function timedOut(signal: AbortSignal): Promise<never> {
+  if (signal.aborted) {
+    return Promise.reject(new Error('page read aborted'));
+  }
   return new Promise((_, reject) => {
     signal.addEventListener('abort', () => reject(new Error('page read timed out')), {
       once: true,
@@ -31,7 +34,12 @@ function timedOut(signal: AbortSignal): Promise<never> {
 export async function readPdfPages(
   reader: PdfPageReader,
   pages: readonly RenderedPdfPage[],
-  options: { readonly concurrency?: number; readonly timeoutMs?: number } = {},
+  options: {
+    readonly concurrency?: number;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+    readonly onPageError?: (page: number, error: unknown) => void;
+  } = {},
 ): Promise<{ readonly read: Map<number, string>; readonly failed: number[] }> {
   const concurrency = Math.max(1, options.concurrency ?? PDF_READ_CONCURRENCY);
   const timeoutMs = options.timeoutMs ?? PDF_PAGE_TIMEOUT_MS;
@@ -42,10 +50,17 @@ export async function readPdfPages(
     for (let index = next++; index < pages.length; index = next++) {
       const page = pages[index];
       if (page === undefined) continue;
-      const signal = AbortSignal.timeout(timeoutMs);
+      if (options.signal?.aborted) {
+        failed.push(page.page);
+        continue;
+      }
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const signal =
+        options.signal === undefined ? timeout : AbortSignal.any([timeout, options.signal]);
       try {
         read.set(page.page, await Promise.race([reader.read(page, signal), timedOut(signal)]));
-      } catch {
+      } catch (error: unknown) {
+        options.onPageError?.(page.page, error);
         failed.push(page.page);
       }
     }

@@ -6,7 +6,10 @@ import {
   DEFAULT_UTILITY_UPSTREAM_MODEL,
   INCLUDED_MODEL_LIST,
 } from '../../src/ee/billing/included-models.js';
-import { costMicroUsd } from '../../src/ee/billing/included-models.service.js';
+import {
+  costMicroUsd,
+  estimatePromptTokens,
+} from '../../src/ee/billing/included-models.service.js';
 import { crossedLevel } from '../../src/ee/billing/usage-notice.js';
 import { ModelAllowanceExhaustedError } from '../../src/models/included-models.port.js';
 import { normalizeModelError } from '../../src/models/normalize-error.js';
@@ -79,6 +82,25 @@ describe('D-157 — what one call costs', () => {
         }),
       ).toBe(6000);
     }
+  });
+
+  it('prices inline base64 images as a fixed image budget rather than raw base64 characters', () => {
+    const bigBase64 = 'A'.repeat(400_000);
+    const prompt = [
+      ['Transcribe this page.'],
+      [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', content: 'Page 1' },
+            { type: 'image', source: { type: 'data', mimeType: 'image/jpeg', value: bigBase64 } },
+          ],
+        },
+      ],
+    ];
+    const tokens = estimatePromptTokens(prompt);
+    expect(tokens).toBeGreaterThanOrEqual(1_600);
+    expect(tokens).toBeLessThan(3_000);
   });
 });
 

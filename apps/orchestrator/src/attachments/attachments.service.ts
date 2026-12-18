@@ -72,6 +72,13 @@ const MAX_LISTED_FILENAMES = 10;
 export const MAX_HYDRATED_MODEL_IMAGES = 2;
 const MAX_HYDRATED_MODEL_TEXT_FILES = 3;
 
+/** A PDF conversion several turns may be waiting on; it stops when the last one leaves. */
+type PdfReading = {
+  readonly promise: Promise<AttachmentText | null>;
+  readonly controller: AbortController;
+  activeWaiters: number;
+};
+
 /**
  * Attachment storage (: `POST /attachments`, multipart).
  *
@@ -90,11 +97,11 @@ export class AttachmentsService {
   private readonly logger = new Logger(AttachmentsService.name);
   private readonly pdfTextCache = new Map<string, AttachmentText>();
   /**
-   * One conversion per PDF at a time. Two turns loading the same new PDF
-   * together (two bots, a fast follow-up) share it, so each page is read by a
-   * model once rather than once per turn.
+   * One conversion per PDF (and vision capability) at a time. Two turns loading
+   * the same new PDF together share it, while a caller without vision never
+   * blocks a vision-capable turn from reading image pages.
    */
-  private readonly pdfReadings = new Map<string, Promise<AttachmentText | null>>();
+  private readonly pdfReadings = new Map<string, PdfReading>();
 
   // Explicit token: vitest/esbuild does not emit design:paramtypes, so
   // type-based DI resolution silently fails in the integration suite.
@@ -335,7 +342,7 @@ export class AttachmentsService {
       rows.map(async (row) => {
         if (isTextAttachment(row.mimeType)) {
           const attachment = await this.findReadable(userId, row.id);
-          return this.loadTextForModel(attachment);
+          return this.loadTextForModel(userId, attachment);
         }
         if (!includeImages || !row.mimeType.startsWith('image/')) {
           return { filename: row.filename, mimeType: row.mimeType, kind: row.kind };
@@ -374,6 +381,7 @@ export class AttachmentsService {
       readonly maxImages?: number;
       /** Reads PDF pages that have no text layer; without it they are named as unread. */
       readonly pdfReader?: PdfReaderSource;
+      readonly signal?: AbortSignal;
     },
   ): Promise<ReadonlyMap<string, readonly ModelAttachment[]>> {
     const out = new Map<string, ModelAttachment[]>(messageIds.map((id) => [id, []]));
@@ -425,7 +433,7 @@ export class AttachmentsService {
         const messageId = row.messageId ?? '';
         if (isTextAttachment(row.mimeType)) {
           const item = textIds.has(row.id)
-            ? await this.loadTextForModel(row, options.pdfReader)
+            ? await this.loadTextForModel(userId, row, options.pdfReader, options.signal)
             : { filename: row.filename, mimeType: row.mimeType, kind: row.kind, omitted: true };
           return { messageId, item };
         }
@@ -471,8 +479,10 @@ export class AttachmentsService {
   }
 
   private async loadTextForModel(
+    userId: string,
     row: Pick<Attachment, 'id' | 'filename' | 'mimeType' | 'kind' | 'storageKey'>,
     pdfReader?: PdfReaderSource,
+    signal?: AbortSignal,
   ): Promise<ModelAttachment> {
     const item: ModelAttachment = {
       filename: row.filename,
@@ -483,7 +493,7 @@ export class AttachmentsService {
       if (row.mimeType === 'application/pdf') {
         const cached = this.readCachedPdfText(row.storageKey);
         if (cached !== undefined) return { ...item, text: cached };
-        const text = await this.readPdfOnce(row.storageKey, pdfReader);
+        const text = await this.readPdfOnce(userId, row.id, row.storageKey, pdfReader, signal);
         return text === null ? { ...item, unavailable: true } : { ...item, text };
       }
       const stream = await this.artifacts.open(row.storageKey);
@@ -497,17 +507,58 @@ export class AttachmentsService {
     }
   }
 
-  private readPdfOnce(
+  private async readPdfOnce(
+    userId: string,
+    attachmentId: string,
     storageKey: string,
     pdfReader: PdfReaderSource | undefined,
+    signal: AbortSignal | undefined,
   ): Promise<AttachmentText | null> {
-    const inFlight = this.pdfReadings.get(storageKey);
-    if (inFlight !== undefined) return inFlight;
-    const reading = this.convertPdf(storageKey, pdfReader).finally(() => {
-      this.pdfReadings.delete(storageKey);
-    });
-    this.pdfReadings.set(storageKey, reading);
-    return reading;
+    // Nobody is waiting, and a conversion started here would reject unobserved.
+    if (signal?.aborted) throw new Error('PDF read aborted');
+    const key = `${storageKey}:${pdfReader === undefined ? 'text' : 'vision'}`;
+    const entry =
+      this.pdfReadings.get(key) ??
+      this.startPdfReading(key, (stop) =>
+        this.convertPdf(userId, attachmentId, storageKey, pdfReader, stop),
+      );
+    entry.activeWaiters += 1;
+    let onAbort: (() => void) | undefined;
+    try {
+      if (signal === undefined) return await entry.promise;
+      return await Promise.race([
+        entry.promise,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(new Error('PDF read aborted'));
+          signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
+      entry.activeWaiters -= 1;
+      if (entry.activeWaiters === 0 && this.pdfReadings.get(key) === entry) {
+        // Forgotten before it stops, so a turn sent right after a cancelled one
+        // starts its own read instead of joining this one's failure.
+        this.pdfReadings.delete(key);
+        entry.controller.abort(new Error('PDF read aborted'));
+      }
+    }
+  }
+
+  private startPdfReading(
+    key: string,
+    convert: (signal: AbortSignal) => Promise<AttachmentText | null>,
+  ): PdfReading {
+    const controller = new AbortController();
+    const entry: PdfReading = {
+      controller,
+      activeWaiters: 0,
+      promise: convert(controller.signal).finally(() => {
+        if (this.pdfReadings.get(key) === entry) this.pdfReadings.delete(key);
+      }),
+    };
+    this.pdfReadings.set(key, entry);
+    return entry;
   }
 
   /**
@@ -517,8 +568,11 @@ export class AttachmentsService {
    * retries the pages it missed.
    */
   private async convertPdf(
+    userId: string,
+    attachmentId: string,
     storageKey: string,
     pdfReader: PdfReaderSource | undefined,
+    signal: AbortSignal,
   ): Promise<AttachmentText | null> {
     const kept = await this.artifacts.get(pdfReadingKey(storageKey)).catch((error: unknown) => {
       this.logger.warn(`could not read the saved reading for ${storageKey}: ${errorReason(error)}`);
@@ -531,17 +585,28 @@ export class AttachmentsService {
     }
     const data = await this.artifacts.get(storageKey);
     if (data === null) return null;
-    const { text, complete } = await readPdf(data, pdfReader);
-    if (complete) {
-      this.cachePdfText(storageKey, text);
-      try {
-        await this.artifacts.put(
-          pdfReadingKey(storageKey),
-          serializeReading(text),
-          'application/json',
-        );
-      } catch (error: unknown) {
-        this.logger.warn(`could not save the reading for ${storageKey}: ${errorReason(error)}`);
+    const { text, complete } = await readPdf(data, pdfReader, {
+      signal,
+      onError: (detail) => this.logger.warn(`attachment ${attachmentId} ${detail}`),
+    });
+    if (complete && !signal.aborted) {
+      // Confirm the row still exists before writing a sidecar so deleting a
+      // bot or message mid-conversion never leaves an orphaned .reading.json.
+      const stillPresent = await this.prisma.attachment.findFirst({
+        where: { id: attachmentId, ownerId: userId },
+        select: { id: true },
+      });
+      if (stillPresent !== null) {
+        this.cachePdfText(storageKey, text);
+        try {
+          await this.artifacts.put(
+            pdfReadingKey(storageKey),
+            serializeReading(text),
+            'application/json',
+          );
+        } catch (error: unknown) {
+          this.logger.warn(`could not save the reading for ${storageKey}: ${errorReason(error)}`);
+        }
       }
     }
     return text;

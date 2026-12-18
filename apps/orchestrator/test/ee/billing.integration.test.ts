@@ -555,7 +555,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         .send({ email: `${user.userId}@test.invalid` })
         .expect(204);
 
-      expect(await prisma.subscription.findUnique({ where: { stripeSubscriptionId: subscription.id } })).toMatchObject({
+      expect(
+        await prisma.subscription.findUnique({ where: { stripeSubscriptionId: subscription.id } }),
+      ).toMatchObject({
         status: 'active',
       });
       expect(await prisma.usageLedger.findUnique({ where: { id: usage.id } })).toMatchObject({
@@ -1373,9 +1375,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         where: { userId: user.userId },
       });
       expect(migratedSettings.utilityModelId).toBe(crewaidId);
-      expect(
-        await prisma.providerModel.findUnique({ where: { id: legacyHaiku.id } }),
-      ).toBeNull();
+      expect(await prisma.providerModel.findUnique({ where: { id: legacyHaiku.id } })).toBeNull();
     });
 
     it('leaves the default alone for an account that already has its own connection', async () => {
@@ -1472,7 +1472,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         expect(resolved.contextWindow).toBe(128_000);
         expect(resolved.capabilities).toEqual({
           tools: false,
-          vision: false,
+          vision: true,
           reasoning: false,
         });
         for await (const _chunk of resolved.adapter.chatStream({
