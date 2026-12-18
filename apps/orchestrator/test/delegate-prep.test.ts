@@ -1,10 +1,12 @@
+import { DISCOVERY_TOOL_NAME } from '@tanstack/ai';
+import { mcpToolBehavior } from '../src/mcp/mcp-tool-binding.js';
+import { runDelegatedTurn } from '../src/agent/execution/delegated-turn-runner.js';
+import { PluginPlanAdapter } from './plugin-plan-adapter.js';
 import { describe, expect, it, vi } from 'vitest';
 import { ToolPolicyStateService } from '../src/agent/policy/state.service.js';
 import {
-  AUTHORITY_BUILTIN,
   CONTAINED_BUILTIN,
   OBSERVING_BUILTIN,
-  SEAT_BUILTIN,
   ToolRegistry,
   type ToolContext,
 } from '../src/agent/tool-registry.js';
@@ -14,7 +16,7 @@ import { DelegateTaskService } from '../src/interbot/delegate-task.service.js';
 import { z } from 'zod';
 
 describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging (Review Focus #2)', () => {
-  it('enforces prep-only policy ceiling BEFORE FULL approvalMode / autoReviewRules, including unwrapped MCP bridges', async () => {
+  it('never lets discovery reach a tool prep filtered out, even in FULL mode', async () => {
     const registry = new ToolRegistry();
     const dummySchema = z.object({ q: z.string().optional() });
     const shellExec = vi.fn(async () => 'ran shell');
@@ -29,7 +31,8 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
     registry.register({
       name: 'memory_read',
       behavior: OBSERVING_BUILTIN,
-      build: () => tool({ description: 'mem', inputSchema: dummySchema, execute: async () => 'ok' }),
+      build: () =>
+        tool({ description: 'mem', inputSchema: dummySchema, execute: async () => 'ok' }),
     });
     registry.register({
       name: 'fs_write',
@@ -47,48 +50,27 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
           execute: async (_args, _opts) => 'attached',
         }),
     });
-    registry.register({
-      name: 'use_plugin_tool',
-      behavior: { ...AUTHORITY_BUILTIN, effect: 'unknown', alwaysAsk: true },
-      unwrap: (args: unknown) => {
-        const name = (args as { tool?: string } | null)?.tool;
-        if (name === 'gmail__send_email') {
-          return {
-            name: 'gmail__send_email',
-            args,
-            behavior: {
-              origin: { kind: 'mcp', serverId: 'srv-gmail' },
-              failure: { kind: 'isolate-remote', callTimeoutMs: 30_000, strikeLimit: 3 },
-              effect: 'unknown',
-              authority: false,
-            },
-          };
-        }
-        if (name === 'gmail__search_threads') {
-          return {
-            name: 'gmail__search_threads',
-            args,
-            behavior: {
-              origin: { kind: 'mcp', serverId: 'srv-gmail' },
-              failure: { kind: 'isolate-remote', callTimeoutMs: 30_000, strikeLimit: 3 },
-              effect: 'read',
-              authority: false,
-            },
-          };
-        }
-        return undefined;
+    const tools = [
+      {
+        name: 'gmail__send_email',
+        behavior: mcpToolBehavior('gmail', false),
+        build: () =>
+          tool({ description: 'Send mail', inputSchema: dummySchema, execute: mcpWriteExec }),
       },
-      build: (ctx: ToolContext) =>
-        tool({
-          description: 'bridge',
-          inputSchema: z.object({ tool: z.string() }),
-          execute: async (args) => {
-            if (args.tool === 'gmail__send_email') return mcpWriteExec();
-            if (args.tool === 'gmail__search_threads') return mcpReadExec();
-            return `ctx:${ctx.botId}`;
-          },
-        }),
-    });
+      {
+        name: 'gmail__search_threads',
+        behavior: mcpToolBehavior('gmail', true),
+        build: () =>
+          tool({ description: 'Search mail', inputSchema: dummySchema, execute: mcpReadExec }),
+      },
+    ];
+    const adapter = new PluginPlanAdapter();
+    adapter.plan = [
+      { call: DISCOVERY_TOOL_NAME, args: { query: 'gmail' } },
+      { call: 'gmail__send_email', args: {} },
+      { call: 'gmail__search_threads', args: {} },
+      { text: 'Prepared brief.md with competitor notes.' },
+    ];
 
     // FULL approval mode + explicit allow-all rule for shell MUST still be overridden by prep policy
     const policyState = {
@@ -108,22 +90,24 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
     let capturedToolSetKeys: string[] = [];
     const executeTurn = vi.fn(async (input) => {
       capturedToolSetKeys = Object.keys(input.toolSet);
-      // Verify indirect MCP write is blocked before reaching underlying handler
-      const pluginBridge = input.toolSet['use_plugin_tool'];
-      const writeRes = await pluginBridge.execute?.(
-        { tool: 'gmail__send_email' },
-        { toolCallId: 'tc-mcp-write' },
+      const outcome = await runDelegatedTurn({ ...input, maxSteps: 5 });
+      expect(adapter.sent[0]?.tools).toContain(DISCOVERY_TOOL_NAME);
+      expect(adapter.sent[0]?.tools).not.toContain('gmail__search_threads');
+      expect(adapter.sent[1]?.tools).toContain('gmail__search_threads');
+      expect(adapter.sent[1]?.prompt).toContain('Gmail (1 tool)');
+      expect(adapter.sent[1]?.prompt).not.toContain('gmail__send_email');
+      expect(adapter.sent[2]?.prompt).toContain('Unknown tool');
+      expect(mcpReadExec).toHaveBeenCalledTimes(1);
+      expect(mcpWriteExec).not.toHaveBeenCalled();
+
+      const writeRes = await capturedContext?.policy?.execute(
+        'gmail__send_email',
+        {},
+        'tc-mcp-write',
+        mcpWriteExec,
       );
       expect(String(writeRes)).toContain('PREP_READ_ONLY');
       expect(mcpWriteExec).not.toHaveBeenCalled();
-
-      // Verify read-only MCP executes cleanly
-      const readRes = await pluginBridge.execute?.(
-        { tool: 'gmail__search_threads' },
-        { toolCallId: 'tc-mcp-read' },
-      );
-      expect(readRes).toBe('read email via mcp');
-      expect(mcpReadExec).toHaveBeenCalledTimes(1);
 
       // Even if someone calls policy dispatch directly for `shell`, prep ceiling blocks it before policyState.read
       const directShellRes = await capturedContext?.policy?.execute(
@@ -143,12 +127,7 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
         summary: 'Pricing diff draft',
       });
 
-      return {
-        status: 'completed' as const,
-        summary: 'Prepared brief.md with competitor notes.',
-        steps: 2,
-        usage: { inputTokens: 120, outputTokens: 80, cachedInputTokens: 0, cacheCreationTokens: 0 },
-      };
+      return outcome;
     });
 
     const spyResolveFor = vi.spyOn(registry, 'resolveFor');
@@ -189,17 +168,36 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
         findMany: vi.fn(async () => []),
       },
       conversation: { findFirst: vi.fn(async () => ({ id: 'conv-spec' })) },
-      agentTurn: { findFirst: vi.fn(async () => null), create: vi.fn(async () => ({ id: 'run-prep-1', startedAt: new Date() })), updateMany: vi.fn(async () => ({ count: 1 })) },
+      agentTurn: {
+        findFirst: vi.fn(async () => null),
+        create: vi.fn(async () => ({ id: 'run-prep-1', startedAt: new Date() })),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
       runInterrupt: { count: vi.fn(async () => 0) },
       toolDispatch: { create: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn(async () => null) },
     };
 
     const service = new DelegateTaskService(
       prisma as never,
-      { resolveText: vi.fn(async () => ({ modelId: 'm1' })) } as never,
+      {
+        resolveText: vi.fn(async () => ({
+          modelId: 'm1',
+          adapter,
+          kind: 'custom',
+          upstreamModelId: 'fixture',
+          contextWindow: 32000,
+          capabilities: { vision: false, tools: true, reasoning: false },
+        })),
+      } as never,
       { candidatesForInjection: vi.fn(async () => []), search: vi.fn(async () => []) } as never,
       registry,
-      { toolsForBot: vi.fn(async () => ({ servers: [], tools: [] })) } as never,
+      {
+        toolsForBot: vi.fn(async () => ({
+          servers: [{ name: 'Gmail', serverId: 'gmail', toolCount: 2 }],
+          tools,
+          lazyNames: new Set(tools.map((t) => t.name)),
+        })),
+      } as never,
       { ensureReady: vi.fn() } as never,
       { connect: vi.fn() } as never,
       { restrictedFor: vi.fn() } as never,
@@ -210,7 +208,10 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
       { spentTokens: vi.fn(async () => 0) } as never,
       { maxHops: 4, maxTokens: 0, maxRepeatSends: 0 },
       { record: vi.fn() } as never,
-      { child: vi.fn(() => ({ log: vi.fn(), warn: vi.fn(), info: vi.fn() })), warn: vi.fn() } as never,
+      {
+        child: vi.fn(() => ({ log: vi.fn(), warn: vi.fn(), info: vi.fn() })),
+        warn: vi.fn(),
+      } as never,
       undefined,
       undefined,
       undefined,
@@ -244,18 +245,23 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
       },
       bot: { updateMany: vi.fn(async () => ({ count: 1 })) },
     };
-    (prisma as unknown as {
-      agentTurn: typeof txClient.agentTurn;
-      runInterrupt: typeof txClient.runInterrupt;
-      toolDispatch: typeof txClient.toolDispatch;
-      $transaction: (fn: (tx: typeof txClient) => Promise<unknown>) => Promise<unknown>;
-    }).agentTurn = txClient.agentTurn;
+    (
+      prisma as unknown as {
+        agentTurn: typeof txClient.agentTurn;
+        runInterrupt: typeof txClient.runInterrupt;
+        toolDispatch: typeof txClient.toolDispatch;
+        $transaction: (fn: (tx: typeof txClient) => Promise<unknown>) => Promise<unknown>;
+      }
+    ).agentTurn = txClient.agentTurn;
     (prisma as unknown as { runInterrupt: typeof txClient.runInterrupt }).runInterrupt =
       txClient.runInterrupt;
     (prisma as unknown as { toolDispatch: typeof txClient.toolDispatch }).toolDispatch =
       txClient.toolDispatch;
-    (prisma as unknown as { $transaction: (fn: (tx: typeof txClient) => Promise<unknown>) => Promise<unknown> }).$transaction =
-      vi.fn(async (fn) => fn(txClient));
+    (
+      prisma as unknown as {
+        $transaction: (fn: (tx: typeof txClient) => Promise<unknown>) => Promise<unknown>;
+      }
+    ).$transaction = vi.fn(async (fn) => fn(txClient));
 
     const result = await service.runBackgroundPrep({
       userId: 'user-1',
@@ -268,7 +274,8 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
     expect(capturedToolSetKeys).toContain('memory_read');
     expect(capturedToolSetKeys).toContain('fs_write');
     expect(capturedToolSetKeys).toContain('attach_file');
-    expect(capturedToolSetKeys).toContain('use_plugin_tool');
+    expect(capturedToolSetKeys).toContain('gmail__search_threads');
+    expect(capturedToolSetKeys).not.toContain('gmail__send_email');
 
     expect(result.status).toBe('completed');
     expect(result.stagedAttachments).toHaveLength(1);
@@ -453,7 +460,9 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
       conversation: { findFirst: vi.fn(async () => ({ id: 'conv-spec' })) },
       agentTurn: {
         findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
-          where['id'] === 'run-prep-blocked' ? { id: 'run-prep-blocked', resumesRunId: null } : null,
+          where['id'] === 'run-prep-blocked'
+            ? { id: 'run-prep-blocked', resumesRunId: null }
+            : null,
         ),
         create: vi.fn(async () => ({ id: 'run-prep-blocked', startedAt: new Date() })),
         updateMany: vi.fn(async () => ({ count: 1 })),
@@ -491,7 +500,10 @@ describe('DelegateTaskService.runBackgroundPrep & AgentAttachmentService staging
       { spentTokens: vi.fn(async () => 0) } as never,
       { maxHops: 4, maxTokens: 0, maxRepeatSends: 0 },
       { record: vi.fn() } as never,
-      { child: vi.fn(() => ({ log: vi.fn(), warn: vi.fn(), info: vi.fn() })), warn: vi.fn() } as never,
+      {
+        child: vi.fn(() => ({ log: vi.fn(), warn: vi.fn(), info: vi.fn() })),
+        warn: vi.fn(),
+      } as never,
       undefined,
       undefined,
       undefined,

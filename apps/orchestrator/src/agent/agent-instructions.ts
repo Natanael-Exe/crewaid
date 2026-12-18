@@ -263,7 +263,7 @@ export type PersonContext = {
 
 /**
  * Lists connected plugins in the static prefix so the bot knows to discover
- * their tools via `find_plugin_tools` instead of claiming it has no integration.
+ * their tools by searching for the operation it needs.
  * Returns empty when no plugins are enabled.
  */
 export function pluginInstructions(plugins: readonly ActivePlugin[]): string {
@@ -280,8 +280,8 @@ export function pluginInstructions(plugins: readonly ActivePlugin[]): string {
     .join(', ');
 
   return [
-    `- You have plugins connected, and their tools are yours to use: ${list}. They are NOT listed among your tools one by one — there are too many to name each — so find_plugin_tools searches them and tells you what a tool takes, and use_plugin_tool runs one by name.`,
-    `- When you are asked whether you can reach one of these, or what it can do, SEARCH it with find_plugin_tools before you answer. Do not say you have no integration for something in that list; you do, and the search is how you find out what it offers.`,
+    `- You have plugins connected, and their tools are yours to use: ${list}. Search for what you need with the tool search, then call the tool by its name on the next step.`,
+    `- When you are asked whether you can reach one of these, or what it can do, search before you answer. Do not say you have no integration for something in that list.`,
   ].join('\n');
 }
 

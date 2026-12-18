@@ -62,8 +62,6 @@ export const EAGER_CORE_TOOLS: ReadonlySet<string> = new Set([
   'fs_grep',
   'attach_file',
   'list_skills',
-  'find_plugin_tools',
-  'use_plugin_tool',
 ]);
 
 /** The row a run reads before assembling anything. Selected once, reused whole. */
@@ -263,13 +261,6 @@ export async function assembleTurn(
   let delegatedUsageReporter: ((usage: DelegatedUsageReport) => void) | undefined;
   let activePlan: readonly TurnPlanStep[] | undefined;
   const preferences = userPreferences(bot.user?.settings);
-  const bridgeNames = new Set(pluginTools.tools.map((tool) => tool.name));
-  const resumedDirectTools =
-    input.resumeToolNames === undefined || input.resumeToolNames.size === 0
-      ? []
-      : (pluginTools.directTools ?? []).filter(
-          (tool) => input.resumeToolNames?.has(tool.name) === true && !bridgeNames.has(tool.name),
-        );
   const toolContext: ToolContext = {
     userId,
     language: preferences.language,
@@ -322,14 +313,18 @@ export async function assembleTurn(
       return granted;
     },
   };
-  const baseExtras = [...pluginTools.tools, ...resumedDirectTools, ...connectorTools.tools];
-  const resolvedTools = services.tools.resolveFor(toolContext, baseExtras);
+  const resolvedTools = services.tools.resolveFor(toolContext, [
+    ...pluginTools.tools,
+    ...connectorTools.tools,
+  ]);
+  // The resumed batch executes before another model call. Its authorized
+  // definitions must be available even if history no longer contains search.
   const lazyToolNames = new Set(
     Object.keys(resolvedTools.toolSet).filter(
       (name) =>
-        input.deferTools === true &&
-        !EAGER_CORE_TOOLS.has(name) &&
-        !input.resumeToolNames?.has(name),
+        !input.resumeToolNames?.has(name) &&
+        (pluginTools.lazyNames.has(name) ||
+          (input.deferTools === true && !EAGER_CORE_TOOLS.has(name))),
     ),
   );
   const policy = createPolicyRuntime({

@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { DISCOVERY_TOOL_NAME } from '@tanstack/ai';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -11,12 +12,7 @@ import {
 } from './model-resolution-fake.js';
 import type { ScriptPart as LanguageModelV4StreamPart } from './model-resolution-fake.js';
 import type { INestApplication } from '@nestjs/common';
-import {
-  DEFAULT_AUTO_REVIEW_RULES,
-  FIND_PLUGIN_TOOLS,
-  McpServerSummarySchema,
-  USE_PLUGIN_TOOL,
-} from '@crewaid/shared';
+import { DEFAULT_AUTO_REVIEW_RULES, McpServerSummarySchema } from '@crewaid/shared';
 
 import { SANDBOX_PROVIDER } from '../src/sandbox/sandbox.provider.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -128,18 +124,7 @@ const http = (): request.Test => request(app.getHttpServer()) as unknown as requ
 
 const usage = { inputTokens: { total: 3 }, outputTokens: { total: 2 } };
 
-/**
- * Calls one tool, then answers.
- *
- * The second call is what carries the tool RESULT: the SDK appends it to the
- * next step's messages, so a model that answered on the first call would leave
- * "did the result reach the model" unanswerable.
- */
-/**
- * A model that reaches a plugin tool the way D-244 says it does on a run:
- * `find_plugin_tools` looks it up by the name the listing gave, and the next
- * call runs it through `use_plugin_tool`. Then it answers.
- */
+// Search by operation so sibling servers with the same operation are visible too.
 function callingPluginTool(toolName: string, input: Record<string, unknown>): MockLanguageModelV4 {
   let calls = 0;
   return new MockLanguageModelV4({
@@ -160,9 +145,9 @@ function callingPluginTool(toolName: string, input: Record<string, unknown>): Mo
       ];
       const chunks: LanguageModelV4StreamPart[] =
         calls === 1
-          ? call(FIND_PLUGIN_TOOLS, { query: toolName })
+          ? call(DISCOVERY_TOOL_NAME, { query: toolName.split('__').at(-1) })
           : calls === 2
-            ? call(USE_PLUGIN_TOOL, { tool: toolName, arguments: input })
+            ? call(toolName, input)
             : [
                 { type: 'stream-start', warnings: [] },
                 { type: 'text-start', id: 't' },
@@ -197,26 +182,8 @@ function toolResults(prompt: unknown): unknown[] {
   return found;
 }
 
-/** The names the provider was offered on the first call. */
-function offeredTools(): string[] {
-  return (model.doStreamCalls[0]?.tools ?? []).map((entry) => entry.name);
-}
-
-/** What the provider was told about one offered tool. */
-function offeredTool(name: string): { description?: string } | undefined {
-  return (model.doStreamCalls[0]?.tools ?? []).find((entry) => entry.name === name);
-}
-
-/**
- * The plugin tools the bridge advertised on the first call.
- *
- * D-113 moved every plugin tool behind the door, so "was it offered" is now a
- * question about the LISTING the search definition carries — and it is still
- * the question §6/M6's failure isolation asks, because a tool missing from the
- * listing is a tool the model has to guess its way to.
- */
-function offeredListing(): string {
-  return String(offeredTool('find_plugin_tools')?.description ?? '');
+function offeredTools(step: number): string[] {
+  return (model.doStreamCalls[step]?.tools ?? []).map((entry) => entry.name);
 }
 
 describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
@@ -519,12 +486,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       model = callingPluginTool(`${server.slug}__list_invoices`, { since: '2026-01-01' });
       await runTurn(botId, finished);
 
-      // 1. The tool was OFFERED — as part of the listing the bridge carries
-      //    (D-113), under §6/M6's namespaced name.
-      expect(offeredTools()).toContain(FIND_PLUGIN_TOOLS);
-      expect(offeredTool('find_plugin_tools')?.description).toContain(
-        `${server.slug}__list_invoices`,
-      );
+      expect(offeredTools(0)).toContain(DISCOVERY_TOOL_NAME);
+      expect(offeredTools(0)).not.toContain(`${server.slug}__list_invoices`);
+      expect(offeredTools(1)).toContain(`${server.slug}__list_invoices`);
 
       // 2. The call reached the server under the server's OWN name — the round
       //    trip D-104 makes a closure rather than a parse — with the model's
@@ -601,12 +565,6 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(stub.calls).toEqual([]);
       // Suspended rather than settled: the turn is parked on a person.
       expect(turn.status).toBe('interrupted');
-      // And the prompt names the PLUGIN TOOL, not the door it came through.
-      // The model called `use_plugin_tool`; the operator is asked about
-      // `...__send_invoice`, because that is what will run on their account if
-      // they say yes (D-113). The classification that got it here is the same
-      // unwrap — `readOnly: false` → `sensitive` → ask — so this assertion is
-      // the other half of the read-only case above.
       expect(
         (await turns.listPendingApprovals(ACTOR.userId, botId)).map((entry) => entry.toolName),
       ).toEqual([`${server.slug}__send_invoice`]);
@@ -633,7 +591,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         expect(turn.status).toBe('completed');
         // All three servers' tools were advertised — the failure is at call
         // time, not at resolution time, so nothing was withheld.
-        const offered = offeredListing();
+        const offered = offeredTools(1);
         for (const server of [first, down, third]) {
           expect(offered).toContain(`${server.slug}__list_invoices`);
         }
@@ -698,7 +656,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         // The healthy one is still there — the presence this refusal is
         // asserted against, so "nothing was advertised" cannot pass for
         // "the broken ones were dropped".
-        const offered = offeredListing();
+        const offered = offeredTools(1);
         expect(offered).toContain(`${healthy.slug}__list_invoices`);
         expect(offered).not.toContain(`${down.slug}__list_invoices`);
         expect(offered).not.toContain(`${alsoDown.slug}__list_invoices`);

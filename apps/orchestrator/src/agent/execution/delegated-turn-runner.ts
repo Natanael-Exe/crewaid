@@ -24,7 +24,7 @@ import {
 } from '../../telemetry/ai-telemetry.js';
 import type { ToolSet } from '../tool-contract.js';
 import { EPHEMERAL_CACHE, promptCacheTail, sendsCacheBreakpoints } from './prompt-cache.js';
-import { tanstackTools } from './tanstack-tools.js';
+import { LAZY_TOOLS_CONFIG, tanstackTools } from './tanstack-tools.js';
 import { providerCompaction } from './context-compaction.js';
 import { readContextTrimTokens } from '../agent-loop.config.js';
 import { compactionBudget, estimateFixedOverhead } from '../../models/context-budget.js';
@@ -61,6 +61,7 @@ export interface DelegatedTurnInput {
   readonly triggeredMemory?: string | null | undefined;
   readonly userPrompt: string;
   readonly toolSet: ToolSet;
+  readonly lazyToolNames?: ReadonlySet<string>;
   readonly maxSteps?: number | undefined;
   readonly maxDurationMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
@@ -264,7 +265,10 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
 
   try {
     controller.signal.throwIfAborted();
-    const sdkTools = tanstackTools(input.toolSet);
+    const sdkTools = tanstackTools(input.toolSet, {
+      lazy: (name) => input.lazyToolNames?.has(name) === true,
+    });
+    const eagerTools = sdkTools.filter((tool) => !tool.lazy);
     const initialUserMessage: ModelMessage = {
       role: 'user',
       content: input.userPrompt,
@@ -280,7 +284,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     const budget = compactionBudget(
       input.resolved.contextWindow,
       readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
-      estimateFixedOverhead(systemPrompts, sdkTools),
+      estimateFixedOverhead(systemPrompts, eagerTools),
     );
     for await (const chunk of chat({
       adapter: withChildModelRetry(input.resolved.adapter, input.resolved.modelId, input.logger),
@@ -290,6 +294,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       messages: [initialUserMessage],
       systemPrompts,
       tools: sdkTools,
+      ...(eagerTools.length < sdkTools.length && { lazyToolsConfig: LAZY_TOOLS_CONFIG }),
       ...reasoningChatOptions(input.resolved, 'standard', input.reasoningEffort),
       abortController: controller,
       agentLoopStrategy: ({ lastTurnToolCallCount }) =>

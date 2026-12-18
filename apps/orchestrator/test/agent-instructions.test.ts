@@ -485,21 +485,21 @@ describe('D-116 a bot is told which plugins it has', () => {
     expect(block).toContain('Linear (1 tool)');
   });
 
-  it('says the two doors are how their tools are reached', () => {
+  it('explains how to discover tools without listing them', () => {
     const block = pluginInstructions([{ name: 'Notion', toolCount: 45 }]);
 
     // D-113 put the tools behind a search. A bot told it "has Notion" and not
     // told how to reach it would look for notion__* in its tool list, not find
     // it, and conclude the prompt was wrong.
-    expect(block).toContain('find_plugin_tools');
-    expect(block).toContain('use_plugin_tool');
+    expect(block).toContain('tool search');
+    expect(block).toContain('call the tool by its name on the next step');
   });
 
   it('tells it to search before answering whether it can reach one', () => {
     // The sentence the reported bug exists for: the bot did not fail to CALL
     // anything, it declined to look, and answered from memory instead.
     expect(pluginInstructions([{ name: 'Notion', toolCount: 45 }])).toContain(
-      'SEARCH it with find_plugin_tools before you answer',
+      'search before you answer',
     );
   });
 

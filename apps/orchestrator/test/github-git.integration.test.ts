@@ -494,13 +494,10 @@ describe.skipIf(!process.env['DATABASE_URL'])(
           owner.userId,
           botId,
         );
-        // Classified the way a real call is: through the bridge's unwrap.
         const name = 'github__crewaid_git_push';
         const args = { checkoutId: checkout.id, branch: 'fix' };
-        const registered = plugins.tools
-          .find((t) => t.name === 'use_plugin_tool')
-          ?.unwrap?.({ tool: name, arguments: args });
-        if (registered?.behavior === undefined) throw new Error('Missing bridged tool');
+        const registered = plugins.tools.find((t) => t.name === name);
+        if (!registered) throw new Error('Missing direct tool');
         const commit = await registered.commitAdapter?.proposal(args);
         const snapshot = {
           mode,
@@ -581,10 +578,12 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         service.call(owner.userId, botId, serverId, 'crewaid_git_fetch', { checkoutId: 'deleted' }),
       ).rejects.toThrow('GRANT_REVOKED');
     });
-    it('offers draft clone/fetch and a commit adapter through the discovery bridge', async () => {
+    it('offers draft clone/fetch and a commit adapter as lazy tools', async () => {
       const plugins = new BotPluginsService(prisma, gateway as never, service);
       const set = await plugins.toolsForBot(owner.userId, botId);
-      expect(set.tools.map((t) => t.name)).toEqual(['find_plugin_tools', 'use_plugin_tool']);
+      expect([...set.lazyNames]).toEqual(
+        expect.arrayContaining(['github__crewaid_git_push', 'github__crewaid_git_fetch']),
+      );
       const descriptor = gitToolDescriptors()[0];
       if (!descriptor) throw new Error('Missing clone descriptor');
       const binding = bindMcpTool(

@@ -19,8 +19,7 @@ import type {
   ExecutionPorts,
   ExecutionRequest,
 } from '../src/agent/execution/execution-backend.port.js';
-import { indirectPluginTools, type CatalogueEntry } from '../src/mcp/mcp-indirect-tools.js';
-import { mcpToolBehavior } from '../src/mcp/mcp-tool-binding.js';
+import { bindMcpTool } from '../src/mcp/mcp-tool-binding.js';
 import { formatTurnClockNotice } from '../src/agent/execution/prompt-cache.js';
 import { ScriptedAdapter } from './mod-02-tanstack-harness.js';
 import { toolFixture } from './mod-ai02-harness.js';
@@ -541,16 +540,14 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
     ]);
   });
 
-  it('8. Plugin requiring approval discovers via bridge, interrupts for approval, and refuses execution on denial', async () => {
+  it('8. Plugin requiring approval loads its direct schema and interrupts before execution', async () => {
     const remoteCall = vi.fn(async () => ({
       content: [{ type: 'text' as const, text: 'issue-created' }],
     }));
-    const catalogue: CatalogueEntry[] = [
+    const plugin = bindMcpTool(
+      { id: 'srv-gh', name: 'GitHub', slug: 'github' },
       {
-        name: 'github__create_issue',
-        serverName: 'GitHub',
-        serverId: 'srv-gh',
-        toolName: 'create_issue',
+        name: 'create_issue',
         description: 'Open a GitHub issue',
         inputSchema: {
           type: 'object',
@@ -558,28 +555,27 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
           required: ['title'],
         },
         readOnly: false,
-        behavior: mcpToolBehavior('srv-gh', false),
       },
-    ];
-    const pluginBridge = indirectPluginTools(catalogue, remoteCall);
-
+      remoteCall,
+    );
+    if (!plugin.ok) throw new Error('Missing plugin');
     const res = await runEvalCase({
       id: 'plugin-approval',
       prompt: 'Open a GitHub issue titled Sync check.',
       mode: 'AUTO',
-      entries: [...standardCatalog(), ...pluginBridge],
+      entries: [...standardCatalog(), plugin.tool],
       steps: [
         {
           kind: 'calls',
-          calls: [{ id: 'f1', name: 'find_plugin_tools', args: { query: 'issue' } }],
+          calls: [{ id: 'f1', name: DISCOVERY_TOOL_NAME, args: { query: 'issue' } }],
         },
         {
           kind: 'calls',
           calls: [
             {
               id: 'u1',
-              name: 'use_plugin_tool',
-              args: { tool: 'github__create_issue', arguments: { title: 'Sync check' } },
+              name: 'github__create_issue',
+              args: { title: 'Sync check' },
             },
           ],
         },
