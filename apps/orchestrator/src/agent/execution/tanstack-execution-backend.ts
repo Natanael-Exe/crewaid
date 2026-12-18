@@ -44,7 +44,7 @@ import {
 import { runLoopStrategy } from './loop-strategy.js';
 import { LAZY_TOOLS_CONFIG, tanstackTools } from './tanstack-tools.js';
 import { formatPlanForTail } from '../plan-tool.js';
-import { promptCacheTail } from './prompt-cache.js';
+import { promptCacheOption, promptCacheTail } from './prompt-cache.js';
 import { createSessionSummarizer } from './session-summary.js';
 import { withModelCallRetry } from './model-call-retry.js';
 import { reasoningChatOptions } from '../../models/reasoning-policy.js';
@@ -421,6 +421,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           threadId: request.threadId,
           runId: request.runId,
           messages: [],
+          promptCache: promptCacheOption(request.botId),
           systemPrompts,
           tools: runTools,
           ...(hasLazyTools && { lazyToolsConfig: LAZY_TOOLS_CONFIG }),
@@ -500,7 +501,6 @@ export class TanStackExecutionBackend implements ExecutionBackend {
                 ];
               },
               vault,
-              cacheKey: request.botId,
             }),
           ],
         })) {

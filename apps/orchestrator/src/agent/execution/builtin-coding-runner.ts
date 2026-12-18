@@ -70,6 +70,7 @@ import { PrivacyVault } from './privacy-vault.js';
 import { reasoningChatOptions } from '../../models/reasoning-policy.js';
 import {
   EPHEMERAL_CACHE,
+  promptCacheOption,
   promptCacheTail,
   sendsCacheBreakpoints,
   type CacheTarget,
@@ -905,6 +906,7 @@ export class BuiltInCodingRunner implements CodingRunner {
         debug: false,
         threadId,
         messages: [initialUserMessage],
+        promptCache: promptCacheOption(`${invocation.botId}:coding`),
         systemPrompts,
         tools: cappedTools,
         ...reasoningChatOptions(resolved, 'coding', invocation.reasoningEffort),
@@ -939,7 +941,6 @@ export class BuiltInCodingRunner implements CodingRunner {
             target: { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId },
             readTail: () => pendingNotices.splice(0, pendingNotices.length),
             vault,
-            cacheKey: `${invocation.botId}:coding`,
           }),
         ],
       })) {

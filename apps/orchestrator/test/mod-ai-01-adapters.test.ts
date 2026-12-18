@@ -7,7 +7,7 @@
  * reasoning, an image, a cancel, and the provider errors a person is told
  * about. What is not supported is said in the table, not skipped silently.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   chat,
   toSpecTokenUsage,
@@ -16,6 +16,12 @@ import {
   type StreamChunk,
 } from '@tanstack/ai';
 import { z } from 'zod';
+import {
+  promptCacheOption,
+  promptCacheTail,
+  EPHEMERAL_CACHE,
+  sendsCacheBreakpoints,
+} from '../src/agent/execution/prompt-cache.js';
 import { normalizeRunError } from '../src/models/normalize-error.js';
 import { reasoningChatOptions } from '../src/models/reasoning-policy.js';
 import { buildTextAdapter, type TextAdapterDeps } from '../src/models/tanstack/text-adapter.js';
@@ -444,6 +450,82 @@ describe('MOD-AI-01 a dynamic model id is checked at runtime', () => {
   it('refuses a Fish Audio speech key, which is not a model provider', () => {
     expect(() => build(openrouter, { kind: 'fish' })).toThrow(/voice key, not a model provider/);
   });
+});
+
+describe('prompt cache wire format', () => {
+  async function cachedRequest(kind: Kind, key = 'bot_1', model?: string) {
+    const c = CASES.find((entry) => entry.kind === kind)!;
+    const target = { kind, upstreamModelId: model ?? c.model };
+    stub.answer({ kind: 'sse', frames: c.wire.text(['ok'], USAGE) });
+    // The SDK only sends a short-retention key to an OpenAI host. Route
+    // that host to the loopback fixture below the adapter's host check.
+    const transport = globalThis.fetch;
+    const redirect =
+      kind === 'openai'
+        ? vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            return transport(new URL(url.pathname, stub.origin), init);
+          })
+        : undefined;
+    try {
+      const built = build(
+        { ...c, model: target.upstreamModelId },
+        {},
+        kind === 'openai' ? { baseURL: 'https://api.openai.com/v1' } : {},
+      );
+      for await (const chunk of chat({
+        adapter: built.adapter,
+        messages: ask('Stable history'),
+        threadId: 'different-thread',
+        systemPrompts: sendsCacheBreakpoints(target)
+          ? [{ content: 'Stable prefix', metadata: { cache_control: EPHEMERAL_CACHE } }]
+          : [],
+        promptCache: promptCacheOption(key),
+        middleware: [promptCacheTail({ target, readTail: () => ['Volatile tail'] })],
+      })) {
+        expect(chunk.type).not.toBe('RUN_ERROR');
+      }
+      return stub.requests.at(-1)?.body as Record<string, unknown>;
+    } finally {
+      redirect?.mockRestore();
+    }
+  }
+
+  it('routes OpenAI requests by bot and leaves custom endpoints alone', async () => {
+    expect(await cachedRequest('openai')).toMatchObject({ prompt_cache_key: 'bot_1' });
+    const custom = await cachedRequest('custom');
+    expect(custom).not.toHaveProperty('prompt_cache_key');
+    expect(custom).not.toHaveProperty('session_id');
+  });
+
+  it('sends OpenRouter a bot session key bounded to 256 characters', async () => {
+    expect(await cachedRequest('openrouter')).toMatchObject({ session_id: 'bot_1' });
+    expect(await cachedRequest('openrouter', 'b'.repeat(300))).toMatchObject({
+      session_id: 'b'.repeat(256),
+    });
+  });
+
+  it.each([
+    ['anthropic', 'claude-sonnet-4-5'],
+    ['openrouter', 'anthropic/claude-sonnet-4.5'],
+    ['openrouter', 'google/gemini-2.5-pro'],
+  ] as const)(
+    'keeps the prefix and rolling markers ahead of the tail on %s %s',
+    async (kind, model) => {
+      const body = await cachedRequest(kind, 'bot_1', model);
+      const serialized = JSON.stringify(body);
+      expect(serialized.match(/"cache_control"/g)).toHaveLength(2);
+      const messages = body['messages'] as { content: unknown }[];
+      // Anthropic coalesces adjacent user messages into one array of blocks.
+      const blocks = messages.flatMap(({ content }) =>
+        Array.isArray(content) ? content : [content],
+      );
+      expect(JSON.stringify(blocks.at(-2))).toContain('Stable history');
+      expect(JSON.stringify(blocks.at(-2))).toContain('cache_control');
+      expect(JSON.stringify(blocks.at(-1))).toContain('Volatile tail');
+      expect(JSON.stringify(blocks.at(-1))).not.toContain('cache_control');
+    },
+  );
 });
 
 /**

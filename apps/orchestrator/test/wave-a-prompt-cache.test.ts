@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { agentInstructionBlocks, agentInstructions } from '../src/agent/agent-instructions.js';
 import { executionSystemPrompts } from '../src/agent/execution/provider-context.js';
-import { cacheProviderOptions, EPHEMERAL_CACHE } from '../src/agent/execution/prompt-cache.js';
+import { EPHEMERAL_CACHE } from '../src/agent/execution/prompt-cache.js';
 import { buildStallCloseMiddleware } from '../src/agent/execution/run-lifecycle-middleware.js';
 import { buildMemoryBlock, type MemoryReader } from '../src/agent/turn-memory.js';
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
@@ -54,24 +54,6 @@ describe('Wave A Task 3 — KV prompt-cache preservation', () => {
       'deepseek/deepseek-v4.1-flash-1214',
     );
     expect(JSON.stringify(openrouterAuto)).not.toContain('Your previous turn was cut short');
-  });
-
-  it('sends sessionId for OpenRouter session affinity and truncates to 256 chars', () => {
-    const longKey = 'b'.repeat(300);
-    expect(
-      cacheProviderOptions(
-        { kind: 'openrouter', upstreamModelId: 'deepseek/deepseek-v4.1-flash-1214' },
-        longKey,
-      ),
-    ).toEqual({
-      sessionId: 'b'.repeat(256),
-    });
-    expect(cacheProviderOptions({ kind: 'openai', upstreamModelId: 'gpt-5' }, 'bot_1')).toEqual({
-      prompt_cache_key: 'bot_1',
-    });
-    expect(
-      cacheProviderOptions({ kind: 'custom', upstreamModelId: 'llama' }, 'bot_1'),
-    ).toBeUndefined();
   });
 
   it('omits volatile droppedCount numbers from standing memory block so adding 1 workspace row does not bust cache', async () => {

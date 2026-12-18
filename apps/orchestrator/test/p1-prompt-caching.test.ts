@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
 import { PrivacyVault } from '../src/agent/execution/privacy-vault.js';
 import {
-  cacheProviderOptions,
   formatTurnClockNotice,
   promptCacheTail,
   sendsCacheBreakpoints,
@@ -145,20 +144,6 @@ describe('PR 1.1 — system prompt breakpoints by provider', () => {
     );
     expect(sendsCacheBreakpoints({ kind: 'openai', upstreamModelId: 'gpt-5' })).toBe(false);
     expect(sendsCacheBreakpoints({ kind: 'custom', upstreamModelId: 'llama' })).toBe(false);
-  });
-});
-
-describe('PR 1.1 — OpenAI is told which requests share a prefix', () => {
-  it('keys OpenAI and OpenRouter requests by bot', () => {
-    expect(cacheProviderOptions({ kind: 'openai', upstreamModelId: 'gpt-5' }, 'bot_1')).toEqual({
-      prompt_cache_key: 'bot_1',
-    });
-    expect(cacheProviderOptions({ kind: 'openrouter', upstreamModelId: 'm' }, 'bot_1')).toEqual({
-      sessionId: 'bot_1',
-    });
-    for (const kind of ['anthropic', 'custom'] as const) {
-      expect(cacheProviderOptions({ kind, upstreamModelId: 'm' }, 'bot_1'), kind).toBeUndefined();
-    }
   });
 });
 

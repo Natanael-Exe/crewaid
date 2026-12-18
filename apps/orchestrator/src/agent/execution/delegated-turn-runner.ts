@@ -23,7 +23,12 @@ import {
   type AiTelemetrySink,
 } from '../../telemetry/ai-telemetry.js';
 import type { ToolSet } from '../tool-contract.js';
-import { EPHEMERAL_CACHE, promptCacheTail, sendsCacheBreakpoints } from './prompt-cache.js';
+import {
+  EPHEMERAL_CACHE,
+  promptCacheOption,
+  promptCacheTail,
+  sendsCacheBreakpoints,
+} from './prompt-cache.js';
 import { LAZY_TOOLS_CONFIG, tanstackTools } from './tanstack-tools.js';
 import { providerCompaction } from './context-compaction.js';
 import { readContextTrimTokens } from '../agent-loop.config.js';
@@ -292,6 +297,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       // A delegated turn is a conversation of its own, started fresh and never stored.
       threadId,
       messages: [initialUserMessage],
+      promptCache: promptCacheOption(`${input.botId}:delegate`),
       systemPrompts,
       tools: sdkTools,
       ...(eagerTools.length < sdkTools.length && { lazyToolsConfig: LAZY_TOOLS_CONFIG }),
@@ -323,7 +329,6 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
             triggeredEmitted = true;
             return tail;
           },
-          cacheKey: `${input.botId}:delegate`,
         }),
       ],
     })) {
