@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import { ProactiveRunnerService } from '../src/proactive/proactive-runner.service.js';
 import { RunProducerService } from '../src/chat/run-producer.service.js';
@@ -379,27 +380,23 @@ describe('ProactiveRunnerService & RunProducerService proactive delivery (Review
     });
   });
 
-  it('RunProducerService withholds sandbox/delegation tools on proactiveDelivery while keeping present_visual, and commits staged attachments to replyId', async () => {
-    // Tested via RunProducerService instance check of helper filter
-    expect(
-      RunProducerService.filterProactiveDeliveryTools({
-        gmail__list: { description: 'plugin read' },
-        future_connector: { description: 'new integration' },
-        task_update: { description: 'mutation' },
-        shell: { description: 'shell' },
-        browser_navigate: { description: 'nav' },
-        fs_write: { description: 'write' },
-        delegate_task: { description: 'del' },
-        send_message: { description: 'msg' },
-        attach_file: { description: 'attach' },
-        send_email: { description: 'email' },
-        gmail__send: { description: 'plugin' },
-        present_visual: { description: 'vis' },
-        memory_read: { description: 'mem' },
-      }),
-    ).toEqual({
-      present_visual: { description: 'vis' },
-      memory_read: { description: 'mem' },
+  it('excludes plugin and action tools from proactive delivery', () => {
+    const definition = { inputSchema: z.object({}) };
+    const tools = RunProducerService.filterProactiveDeliveryTools({
+      gmail__list: definition,
+      future_connector: definition,
+      task_update: definition,
+      shell: definition,
+      browser_navigate: definition,
+      fs_write: definition,
+      delegate_task: definition,
+      send_message: definition,
+      attach_file: definition,
+      send_email: definition,
+      gmail__send: definition,
+      present_visual: definition,
+      memory_read: definition,
     });
+    expect(Object.keys(tools)).toEqual(['present_visual', 'memory_read']);
   });
 });

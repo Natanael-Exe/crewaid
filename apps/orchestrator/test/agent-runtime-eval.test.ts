@@ -15,10 +15,7 @@ import {
   TanStackExecutionBackend,
   type TanStackExecutionPersistence,
 } from '../src/agent/execution/tanstack-execution-backend.js';
-import type {
-  ExecutionPorts,
-  ExecutionRequest,
-} from '../src/agent/execution/execution-backend.port.js';
+import type { ExecutionPorts } from '../src/agent/execution/execution-backend.port.js';
 import { bindMcpTool } from '../src/mcp/mcp-tool-binding.js';
 import { formatTurnClockNotice } from '../src/agent/execution/prompt-cache.js';
 import { ScriptedAdapter } from './mod-02-tanstack-harness.js';
@@ -85,13 +82,12 @@ class EvalAdapter extends ScriptedAdapter {
       return;
     }
     yield { type: EventType.TEXT_MESSAGE_END, messageId, timestamp: Date.now() };
-    for (const [index, call] of step.calls.entries()) {
+    for (const call of step.calls) {
       yield {
         type: EventType.TOOL_CALL_START,
         toolCallId: call.id,
         toolCallName: call.name,
         parentMessageId: messageId,
-        index,
         timestamp: Date.now(),
       };
       yield {
@@ -178,6 +174,7 @@ async function runEvalCase(input: {
       modelId: 'eval-model',
       connectionId: 'conn',
       connectionName: 'Eval',
+      included: false,
       kind: 'custom',
       upstreamModelId: 'eval',
       label: 'Eval',
@@ -193,6 +190,7 @@ async function runEvalCase(input: {
       return {
         persistence: f.persistence,
         reserve: async () => undefined,
+        withdraw: async () => undefined,
         assertLive: async () => undefined,
         boundary: async (_next, operation) => operation(),
         progress: async () => undefined,

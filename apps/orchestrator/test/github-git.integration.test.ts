@@ -497,8 +497,8 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         const name = 'github__crewaid_git_push';
         const args = { checkoutId: checkout.id, branch: 'fix' };
         const registered = plugins.tools.find((t) => t.name === name);
-        if (!registered) throw new Error('Missing direct tool');
-        const commit = await registered.commitAdapter?.proposal(args);
+        if (!registered?.commitAdapter) throw new Error('Missing direct commit adapter');
+        const commit = await registered.commitAdapter.proposal(args);
         const snapshot = {
           mode,
           rules: [],

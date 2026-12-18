@@ -75,13 +75,12 @@ class MultiStepAdapter extends ScriptedAdapter {
       return;
     }
     yield { type: EventType.TEXT_MESSAGE_END, messageId, timestamp: Date.now() };
-    for (const [index, call] of step.calls.entries()) {
+    for (const call of step.calls) {
       yield {
         type: EventType.TOOL_CALL_START,
         toolCallId: call.id,
         toolCallName: call.name,
         parentMessageId: messageId,
-        index,
         timestamp: Date.now(),
       };
       yield {
@@ -106,7 +105,7 @@ function makeRegisteredTool(
   name: string,
   description: string,
   behavior = OBSERVING_BUILTIN,
-  execute: (args: { input?: string }) => unknown = (args) => ({ ok: true, name, args }),
+  execute: (args: { input?: string | undefined }) => unknown = (args) => ({ ok: true, name, args }),
 ): RegisteredTool {
   return {
     name,
@@ -163,6 +162,7 @@ function setupBotHarness(input: {
     return {
       persistence: f.persistence,
       reserve: async () => undefined,
+      withdraw: async () => undefined,
       assertLive: async () => undefined,
       boundary: async (_next, operation) => operation(),
       progress: async () => undefined,
@@ -178,6 +178,7 @@ function setupBotHarness(input: {
       modelId: 'fixture-model',
       connectionId: 'conn',
       connectionName: 'Owned',
+      included: false,
       kind: 'custom',
       upstreamModelId: 'fixture',
       label: 'Fixture',

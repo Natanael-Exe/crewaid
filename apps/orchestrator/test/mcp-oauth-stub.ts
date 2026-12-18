@@ -371,7 +371,7 @@ const STUB_HOSTS = new Set(['mcp.example.test', 'auth.example.test']);
 
 function stubFetch(
   origin: string,
-  input: RequestInfo | URL,
+  input: Parameters<typeof fetch>[0],
   init?: RequestInit,
 ): Promise<Response> {
   const original = new URL(

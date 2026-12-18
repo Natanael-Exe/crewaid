@@ -227,7 +227,6 @@ describe('PR 1.1 — memory found for this turn leaves the system prompt', () =>
       search: () => Promise.resolve([row('t1', 'Short triggered fact.')]),
       namesFor: () => Promise.resolve(new Map()),
       recordUse: () => Promise.resolve(),
-      recordUse: () => Promise.resolve(),
     };
     const out = await buildMemoryBlock(oversizedReader, 200, {
       userId: 'user_1',

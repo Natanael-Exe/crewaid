@@ -345,8 +345,11 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         await setPlugins(botId, [writes.id, reads.id]).expect(200);
 
         const resolved = await plugins.toolsForBot(ACTOR.userId, botId);
-        const reach = (slug: string) =>
-          toolReach(resolved.tools.find((t) => t.name === `${slug}__tool_000`)?.behavior);
+        const reach = (slug: string) => {
+          const tool = resolved.tools.find((t) => t.name === `${slug}__tool_000`);
+          if (!tool) throw new Error('Missing plugin binding');
+          return toolReach(tool.behavior);
+        };
         expect(reach(writes.slug)).toBe('sensitive');
         expect(reach(reads.slug)).toBe('contained');
       });
