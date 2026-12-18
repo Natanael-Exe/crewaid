@@ -39,7 +39,7 @@ type StubBehavior = {
   holdTokenExchange: Promise<void> | undefined;
   onTokenExchangeStarted: (() => void) | undefined;
 
-  // ── The refresh grant (M6-BE-05) ────────────────────────────────────────
+  // ── The refresh grant ────────────────────────────────────────────────────
   /** Refuse the REFRESH grant (only) with this status. */
   refuseRefreshWith: number | undefined;
   /** How many refresh grants reached the endpoint, answered or refused. */
@@ -187,7 +187,7 @@ export async function startOAuthStub(behavior: StubBehavior): Promise<StubAuthor
         const form = new URLSearchParams(body);
         behavior.lastTokenForm = form;
 
-        // ── THE SECOND GRANT (M6-BE-05) ──────────────────────────────────
+        // ── THE SECOND GRANT ──────────────────────────────────────────────
         // Branching on `grant_type` is what the endpoint really does, and it
         // is also what makes the wire shape falsifiable: a client that sent
         // its `code` or its `code_verifier` on a refresh never reaches the
