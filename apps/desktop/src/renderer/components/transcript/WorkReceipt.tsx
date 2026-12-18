@@ -15,6 +15,7 @@ import {
   type PartRenderContext,
 } from '../PartRenderer';
 import { isFoldedToolPart, type FoldedToolPart } from '../tools/toolParts';
+import { toolPresentation } from '../tools/toolPresentation';
 import { ChatToolGroup } from '../ui';
 
 interface CutResultInfo {
@@ -314,7 +315,7 @@ export function WorkReceipt({
                           .map((call) => {
                             const info = cutByCallId.get(call.toolCallId);
                             if (info === undefined) return undefined;
-                            const label = context?.toolLabels?.get(call.toolName) ?? call.toolName;
+                            const label = toolPresentation(call.toolName, context).title;
                             return { ...info, label };
                           })
                           .filter(

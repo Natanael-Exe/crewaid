@@ -184,6 +184,109 @@ describe('WorkReceipt & Transcript interactive D-259 guarantees', () => {
     expect(container.querySelector('[data-work-receipt]')).toBeNull();
   });
 
+  it('shows readable labels instead of raw internal tool names on Show all buttons', async () => {
+    const loadSteps = vi.fn(async () => ({
+      messages: [
+        {
+          id: 's1',
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: 'c1',
+              type: 'function',
+              function: { name: '__lazy__tool__discovery__', arguments: '{"query":"mail"}' },
+            },
+            {
+              id: 'c2',
+              type: 'function',
+              function: { name: 'recall_tool_output', arguments: '{"ref":"tr_1"}' },
+            },
+          ],
+          metadata: {
+            crewaid: {
+              author: 'BOT',
+              fromBotId: BOT_ID,
+              runId: 'run-1',
+              sequence: 1,
+              stopReason: null,
+              taskId: null,
+              routineId: null,
+              chainId: null,
+              hopCount: 0,
+              startsTopic: false,
+              attachments: [],
+              display: 'step',
+            },
+          },
+        },
+        {
+          id: 't1',
+          role: 'tool',
+          toolCallId: 'c1',
+          content: 'tools…',
+          metadata: {
+            crewaid: {
+              author: 'TOOL',
+              fromBotId: BOT_ID,
+              runId: 'run-1',
+              sequence: 2,
+              stopReason: null,
+              taskId: null,
+              routineId: null,
+              chainId: null,
+              hopCount: 0,
+              startsTopic: false,
+              attachments: [],
+            },
+          },
+        },
+        {
+          id: 't2',
+          role: 'tool',
+          toolCallId: 'c2',
+          content: 'recalled…',
+          metadata: {
+            crewaid: {
+              author: 'TOOL',
+              fromBotId: BOT_ID,
+              runId: 'run-1',
+              sequence: 3,
+              stopReason: null,
+              taskId: null,
+              routineId: null,
+              chainId: null,
+              hopCount: 0,
+              startsTopic: false,
+              attachments: [],
+            },
+          },
+        },
+      ],
+      cut: [
+        { messageId: 't1', bytes: 12_000 },
+        { messageId: 't2', bytes: 12_000 },
+      ],
+    }));
+    const receiptSteps = {
+      botId: BOT_ID,
+      slim: true,
+      loadSteps,
+      loadToolResult: vi.fn(),
+    };
+    await act(async () => {
+      root.render(<WorkReceipt part={slimReceipt()} context={{ showWork: true, receiptSteps }} />);
+    });
+    const showAllDiscovery =
+      container.querySelector<HTMLButtonElement>('[data-receipt-show-all="t1"]')?.textContent ?? '';
+    const showAllRecall =
+      container.querySelector<HTMLButtonElement>('[data-receipt-show-all="t2"]')?.textContent ?? '';
+    expect(showAllDiscovery).not.toContain('__lazy__tool__discovery__');
+    expect(showAllDiscovery).toContain('Search available tools');
+    expect(showAllRecall).not.toContain('recall_tool_output');
+    expect(showAllRecall).toContain('Re-read earlier output');
+  });
+
   it('does not render UnreadDivider above live replies arriving after initial hydrate', async () => {
     const baseProps = {
       bot: BOT,
