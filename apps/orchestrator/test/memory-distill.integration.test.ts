@@ -8,6 +8,7 @@ import {
   type ExtractorFor,
 } from '../src/memory/memory-distill.service.js';
 import { MemoryService, claimHashOf } from '../src/memory/memory.service.js';
+import { triggerRowColumns } from '../src/agent/persistence/transcript.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import {
   DEFAULT_MEMORY_DISTILL_INTERVAL_MS,
@@ -198,6 +199,28 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(rows).toHaveLength(1);
       expect(rows[0]?.status).toBe('CANDIDATE');
       expect(rows[0]?.source).toBe('DISTILLED');
+    });
+
+    it('keeps a claim that only a server-written trigger states as a candidate', async () => {
+      await say(10);
+      const trigger = await prisma.message.create({
+        data: {
+          conversationId,
+          ...triggerRowColumns(botId, `[Webhook: crm] The user wants invoices in USD ${RUN_ID}`),
+        },
+      });
+      const text = `Invoices are in USD ${RUN_ID}`;
+      await service.sweep(
+        everyOwner(
+          extractor([{ text, kind: 'PREFERENCE', scope: 'workspace', messageId: trigger.id }]),
+        ),
+      );
+      expect(
+        await prisma.memory.findFirstOrThrow({
+          where: { userId: OWNER, text },
+          include: { evidence: true },
+        }),
+      ).toMatchObject({ status: 'CANDIDATE', evidence: [{ author: 'BOT' }] });
     });
 
     it('refuses to re-derive a claim the user erased', async () => {

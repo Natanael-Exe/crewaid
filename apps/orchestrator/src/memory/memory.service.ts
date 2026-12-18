@@ -733,6 +733,10 @@ export class MemoryService {
         where: {
           userId,
           status: 'ACTIVE',
+          // Captured facts have their own allowance (`MEMORY_DISTILL_ACTIVE_MAX_CHARS`).
+          // Counted here, a background pass could leave no room for what the
+          // user explicitly asks this bot, or any teammate, to remember.
+          source: { not: 'DISTILLED' },
           AND: [
             { OR: this.scopeClauses(userId, authorBotId, currentGroupId) },
             { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
@@ -1023,7 +1027,23 @@ export class MemoryService {
     messages: Prisma.MessageWhereInput,
   ): Promise<number> {
     const rows = await tx.memory.findMany({
-      where: { userId, message: messages, status: { in: ['ACTIVE', 'CANDIDATE'] } },
+      where: {
+        userId,
+        status: { in: ['ACTIVE', 'CANDIDATE'] },
+        OR: [
+          { message: messages },
+          // A captured fact can cite several messages and links only the first,
+          // which may be the bot's. It is learned from these messages when they
+          // hold every place the user stated it.
+          {
+            source: 'DISTILLED',
+            AND: [
+              { evidence: { some: { author: 'USER', message: messages } } },
+              { evidence: { none: { author: 'USER', message: { NOT: messages } } } },
+            ],
+          },
+        ],
+      },
       select: { id: true, botId: true, groupId: true, text: true },
     });
     if (rows.length === 0) return 0;
