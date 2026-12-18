@@ -25,29 +25,30 @@ Use the installed SDK exports, including the discovery name constant. Run focuse
 
 ### Task 1: Loop backstop
 
-- [ ] Test the boundary and natural finish in loop-strategy.test.ts. Combine maxIterations(maxSteps + 2) with the current tool-call predicate in the main runner. Leave the middleware in charge of cumulative ceilings and closing.
-- [ ] Run loop-strategy, mod-ai05-execution, p0-capping-and-stall and wave-a-subloop-hardening.
+- [x] Test the boundary and natural finish in loop-strategy.test.ts. Combine maxIterations(maxSteps + 2) with the current tool-call predicate in the main runner. Leave the middleware in charge of cumulative ceilings and closing.
+- [x] Run loop-strategy, mod-ai05-execution, p0-capping-and-stall and wave-a-subloop-hardening.
 
 ### Task 2: Built-in discovery
 
-- [ ] Replace the custom controller with lazyToolNames, lazy definitions and search-only configuration. Keep the existing core set eager, default AGENT_DEFERRED_TOOLS to false and support pending approvals. Calculate initial overhead from eager definitions. Gate instructions on actual availability.
-- [ ] Allow only SDK discovery to skip vault resolution and operator policy. Test the reserved name, isolation, same-batch refusal, unknown tools, compaction, closing, approval and eager-only behavior. Remove the old implementation.
-- [ ] Run lazy-tools, agent-runtime-eval, agent-instructions, mod-ai05-execution, mod-ai16-chat-send and p1-tools-and-latency.
+- [x] Replace the custom controller with lazyToolNames, lazy definitions and search-only configuration. Keep the existing core set eager, default AGENT_DEFERRED_TOOLS to false and support pending approvals. Calculate initial overhead from eager definitions. Gate instructions on actual availability.
+- [x] Allow only SDK discovery to skip vault resolution and operator policy. Test the reserved name, isolation, same-batch refusal, unknown tools, compaction, closing, approval and eager-only behavior. Remove the old implementation.
+- [x] Run lazy-tools, agent-runtime-eval, agent-instructions, mod-ai05-execution, mod-ai16-chat-send and p1-tools-and-latency.
 
 ### Task 3: Direct lazy plugin tools
 
-- [ ] Bind namespaced tools once in catalogue order. Send only authorized lazy definitions to standard and delegated chat. Filter prep per tool before search. Name connected servers in instructions without listing definitions. Remove the bridge implementation.
-- [ ] Reuse the existing MCP stub, turn and database suites for search, real schema validation, read/write policy, restart, edits, revocation, large catalogues and failure isolation. Exercise delegated prep through the runner. Keep legacy wire fixtures where they test historical data.
-- [ ] Run m6-mcp-turn, mod-ai09-plugin-tools, bot-plugins, mcp-namespace, mcp-readonly, prep-policy, delegate-prep, github-git, agent-instructions, agent-runtime-eval, p1-prompt-caching, proactive-runner, stall-guard and mod-ai06-restored-plans.
+- [x] Bind namespaced tools once in catalogue order. Send only authorized lazy definitions to standard and delegated chat. Filter prep per tool before search. Name connected servers in instructions without listing definitions. Remove the bridge implementation.
+- [x] Reuse the existing MCP stub, turn and database suites for search, real schema validation, read/write policy, restart, edits, revocation, large catalogues and failure isolation. Exercise delegated prep through the runner. Keep legacy wire fixtures where they test historical data.
+- [x] Run m6-mcp-turn, mod-ai09-plugin-tools, bot-plugins, mcp-namespace, mcp-readonly, prep-policy, delegate-prep, github-git, agent-instructions, agent-runtime-eval, p1-prompt-caching, proactive-runner, stall-guard and mod-ai06-restored-plans.
 
 ### Task 4: Prompt cache routing
 
-- [ ] Set short retention and the existing bot, delegate and coding keys through chat. Remove the tail's modelOptions merge. Preserve manual Anthropic and Gemini breakpoints, custom endpoint compatibility and the ephemeral tail.
-- [ ] Verify serialized requests in mod-ai-01-adapters, p1-prompt-caching, wave-a-prompt-cache and openai-plan-compat. Record whether live cache share was measured.
+- [x] Set short retention and the existing bot, delegate and coding keys through chat. Remove the tail's modelOptions merge. Preserve manual Anthropic and Gemini breakpoints, custom endpoint compatibility and the ephemeral tail.
+- [x] Verify serialized requests in mod-ai-01-adapters, p1-prompt-caching, wave-a-prompt-cache and openai-plan-compat. Record whether live cache share was measured.
 
 ### Task 5: MCP OAuth parity
 
-- [ ] Drive redirect, callback and refresh using guarded fetch, a stub authorization server and an in-memory store. Test the following matrix in mcp-oauth-parity.integration.test.ts.
+- [x] Drive redirect, callback and refresh using guarded fetch, a stub authorization server and an in-memory store. Test the following matrix in mcp-oauth-parity.integration.test.ts.
+
 | Case (from `mcp-oauth.test.ts` / `mcp-oauth.integration.test.ts`) | Crewaid outcome |
 | --- | --- |
 | resource document names a different resource | refused |
@@ -64,12 +65,20 @@ Use the installed SDK exports, including the discovery name constant. Run focuse
 | operator-configured client id/secret (`operatorClientOf`) used instead of registration | used |
 | loopback / private address reached through discovery | refused by guarded fetch |
 
-- [ ] Record every row and a go only on full parity in docs/reviews/evidence/mcp-oauth-parity.md. On no-go, keep the matrix opt-in for the next SDK release. Verify Crewaid's OAuth suites too.
+- [x] Record every row and a go only on full parity in docs/reviews/evidence/mcp-oauth-parity.md. On no-go, keep the matrix opt-in for the next SDK release. Verify Crewaid's OAuth suites too.
 
 ### Task 6: Continuation defaults
 
-- [ ] Make unset, blank and unlimited yield null, keep zero and positive caps, reject invalid values. Exercise settlement beyond four continuations, configured limits and final summaries. Update the example environment, runbook and next decision amending D-047.
-- [ ] Run turn-limits, wave-a-compaction-continuity, run-settlement-summary, run-settlement-retry and mod-ai05-execution.
+- [x] Make unset, blank and unlimited yield null, keep zero and positive caps, reject invalid values. Exercise settlement beyond four continuations, configured limits and final summaries. Update the example environment, runbook and next decision amending D-047.
+- [x] Run turn-limits, wave-a-compaction-continuity, run-settlement-summary, run-settlement-retry and mod-ai05-execution.
+
+## Outcomes
+
+- Direct plugin approvals now resolve the native interrupt ID within the parent run, conversation and owner. A fresh runtime executed an edited write once after both saved copies of the search result were removed. Revoked definitions stayed unavailable. See [D-263](../../DECISIONS.md#d-263--search-for-plugin-tools-and-call-them-directly-2026-12-17).
+- A 300-tool catalogue added no plugin definitions to the first request. Search guidance also disappears for text-only models and when all remaining tools are already available.
+- Wire tests verified the OpenAI key, OpenRouter session ID, custom endpoint omission and manual breakpoints. The included provider rejected the scripted baseline with HTTP 403 before reporting usage. No before-and-after cache hit rate was measured.
+- [OAuth parity](../../reviews/evidence/mcp-oauth-parity.md) was a no-go. Seven cases passed and six failed, including the forged state check. Production continues to use Crewaid's flow.
+- Unset and blank continuation limits now allow long tasks to continue. Set `AGENT_MAX_CONTINUATIONS=4` to keep the previous behavior. See [D-262](../../DECISIONS.md#d-262--long-tasks-continue-unless-the-operator-sets-a-cap-2026-12-17).
 
 ## Final verification
 

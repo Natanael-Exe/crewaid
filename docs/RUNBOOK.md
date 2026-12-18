@@ -220,6 +220,12 @@ stop (files written, tools called) is kept. Only the step in flight was lost.
 part of the conversation it reads (the system message isn't), and whatever it
 did on its computer is still there.
 
+**Pending plugin approvals during an upgrade.** Approvals for a namespaced
+plugin tool can resume if the bot still has access. An older approval for
+`use_plugin_tool` cannot authorize a direct call. If one is still pending,
+check the external service for completed actions before asking the bot to
+retry and reviewing the new proposal.
+
 **If a bot looks busy but nothing is happening** and there was no restart:
 
 - **Stop generating** ends the turn.

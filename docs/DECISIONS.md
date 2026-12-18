@@ -10808,3 +10808,13 @@ Bots are instructed to call `remember` in the same turn for durable preferences 
 The wave-A default of four automatic continuations could end a long task while it was still making progress. We reverse that default. Leaving `AGENT_MAX_CONTINUATIONS` unset or blank has the same effect as setting it to `unlimited`. A positive integer caps automatic continuations per message. Set it to `4` to keep the previous limit or `0` to stop after the first segment.
 
 The step ceiling still splits work into checkpointed runs. The loop backstop bounds each segment and stall detection and cancellation remain active. Each additional run can incur provider charges. Operators who need a fixed limit on unattended runs should configure a cap.
+
+## D-263 — Search for plugin tools and call them directly (2026-12-17)
+
+**Status:** accepted · **Amends:** D-113, D-194, D-244
+
+TanStack AI now handles discovery. On a fresh conversation the model sees a search tool and connected server names and counts. The model can call a discovered tool by its namespaced name on the next step. Its schema and policy apply directly. Only authorized definitions enter the catalogue. Background preparation filters out writes before search. Built-in tools remain eager unless the operator sets `AGENT_DEFERRED_TOOLS=true`, which defers non-core built-ins on standard turns.
+
+An approved call can resume without its discovery result. The current grant and the saved proposal still have to match. Historical bridge calls remain readable, but approvals for the retired wrapper cannot authorize a different definition.
+
+Loading a definition can change the provider's cached prefix. We accept that tradeoff for direct schema validation and approval. The cache key stays stable for each bot and runner. Manual breakpoints still precede the per-turn tail. Wire tests cover the payload, and the live cache hit rate remains unmeasured.
