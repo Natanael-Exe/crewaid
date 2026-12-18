@@ -922,16 +922,23 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     resolvedToolsHolder.current = resolvedTools;
 
     const filteredToolSet: ToolSet = {};
+    const lazyToolNames = new Set<string>();
+    const counts = new Map<string, number>();
     for (const [toolName, definition] of Object.entries(resolvedTools.toolSet)) {
       if (EXCLUDED_DELEGATED_TOOLS.has(toolName)) continue;
       if (
         mode === 'prep' &&
-        toolName !== 'use_plugin_tool' &&
         !isPrepToolAllowed(toolName, resolvedTools.behaviorOf(toolName)).allowed
       ) {
         continue;
       }
       filteredToolSet[toolName] = definition;
+      if (pluginTools.lazyNames.has(toolName)) {
+        lazyToolNames.add(toolName);
+        const origin = resolvedTools.behaviorOf(toolName)?.origin;
+        if (origin?.kind === 'mcp')
+          counts.set(origin.serverId, (counts.get(origin.serverId) ?? 0) + 1);
+      }
     }
 
     const teammates = teammateRows.map((row) => ({
@@ -960,7 +967,11 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
       mainAssistant: specialist.kind === 'MAIN',
       ...(specialist.kind === 'MAIN' && { edition: readEdition(process.env) }),
       ...(group !== undefined && { group }),
-      ...(pluginTools.servers.length > 0 && { plugins: pluginTools.servers }),
+      // A prep turn must not advertise a write-only plugin it cannot search.
+      plugins: pluginTools.servers.flatMap(({ name, serverId }) => {
+        const toolCount = counts.get(serverId);
+        return toolCount === undefined ? [] : [{ name, toolCount }];
+      }),
       workspace: { home: `${MACHINE_HOME}/agents/${specialist.id}` },
       person: {
         ...(preferences.language !== null && { languageName: languageName(preferences.language) }),
@@ -985,6 +996,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         triggeredMemory: memory?.triggered ?? null,
         userPrompt: params.goal,
         toolSet: filteredToolSet,
+        lazyToolNames,
         resolveUtility: () => this.models.resolveUtility(params.userId),
         observationTools: Object.keys(filteredToolSet).filter(
           (name) => resolvedTools.behaviorOf(name)?.effect === 'read',

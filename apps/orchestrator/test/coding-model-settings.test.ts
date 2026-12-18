@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { botTools } from '../src/agent/bot-tools.js';
+import { NO_PLUGIN_TOOLS } from '../src/agent/turn-plugins.js';
 import type { ToolDefinition } from '../src/agent/tool-contract.js';
 import type { ToolContext, ToolRegistry } from '../src/agent/tool-registry.js';
 import {
@@ -254,21 +255,14 @@ describe('assembleTurn codingModelId cascade', () => {
         resolveFor: (ctx: ToolContext) => {
           seenContext = ctx;
           return {
-            tools: {},
-            descriptors: [],
-            byName: new Map(),
+            toolSet: {},
             refusals: [],
             behaviorOf: () => undefined,
           };
         },
       } as unknown as ToolRegistry,
       plugins: {
-        toolsForBot: vi.fn().mockResolvedValue({
-          tools: [],
-          byName: new Map(),
-          refusals: [],
-          catalog: [],
-        }),
+        toolsForBot: vi.fn().mockResolvedValue(NO_PLUGIN_TOOLS),
       },
       computers: {},
       browsers: {},

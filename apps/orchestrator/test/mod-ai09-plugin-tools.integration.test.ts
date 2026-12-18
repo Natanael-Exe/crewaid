@@ -1,10 +1,6 @@
 import { ComposioService } from '../src/integrations/composio/composio.service.js';
 import { FakeComposio, gmailMessageSchema } from './composio-fixture.js';
 /**
- * D-244: plugin tools on a TanStack run, through the bridge — searched, run by
- * `use_plugin_tool`, approved on a resume, refused when unknown or revoked,
- * bounded by D-113's budget, and never changing the tool list mid-run.
- *
  * The real application and the real send route (`POST /bots/:id/chat`), a real
  * MCP server on loopback, and a model that follows a script and records the
  * tools each call was sent.
@@ -13,9 +9,8 @@ import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
-import { EventType, type StreamChunk, type TextOptions, type Tool } from '@tanstack/ai';
-import { BaseTextAdapter } from '@tanstack/ai/adapters';
-import { FIND_PLUGIN_TOOLS, PLUGIN_LISTING_TOKEN_BUDGET, USE_PLUGIN_TOOL } from '@crewaid/shared';
+import { DISCOVERY_TOOL_NAME } from '@tanstack/ai';
+import { PluginPlanAdapter, type Step } from './plugin-plan-adapter.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { ModelResolutionService } from '../src/models/model-resolution.service.js';
 import { McpServersService } from '../src/mcp/mcp-servers.service.js';
@@ -26,90 +21,6 @@ import { FakeProvider } from './sandbox-fakes.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
 const STUB_HOST = 'plugins.mod-ai09.test';
-
-type Step =
-  { readonly call: string; readonly args: Record<string, unknown> } | { readonly text: string };
-type Sent = {
-  readonly tools: readonly string[];
-  readonly descriptions: ReadonlyMap<string, string>;
-};
-
-/** A model that follows a script, one step per call, and records what it was sent. */
-class PlanAdapter extends BaseTextAdapter<'plan', Record<string, never>, readonly ['text'], never> {
-  readonly name = 'plan';
-  readonly sent: Sent[] = [];
-  plan: Step[] = [];
-
-  constructor() {
-    super({}, 'plan');
-  }
-
-  async *chatStream(options: TextOptions<Record<string, never>>): AsyncIterable<StreamChunk> {
-    const tools: readonly Tool[] = options.tools ?? [];
-    this.sent.push({
-      tools: tools.map((tool) => tool.name),
-      descriptions: new Map(tools.map((tool) => [tool.name, tool.description])),
-    });
-    const runId = options.runId ?? randomUUID();
-    const threadId = options.threadId ?? randomUUID();
-    const messageId = `asst-${randomUUID()}`;
-    const now = Date.now();
-    const step = this.plan.shift() ?? { text: 'done' };
-    yield { type: EventType.RUN_STARTED, runId, threadId, timestamp: now } as StreamChunk;
-    if ('text' in step) {
-      yield {
-        type: EventType.TEXT_MESSAGE_START,
-        messageId,
-        role: 'assistant',
-        timestamp: now,
-      } as StreamChunk;
-      yield {
-        type: EventType.TEXT_MESSAGE_CONTENT,
-        messageId,
-        delta: step.text,
-        timestamp: now,
-      } as StreamChunk;
-      yield { type: EventType.TEXT_MESSAGE_END, messageId, timestamp: now } as StreamChunk;
-      yield {
-        type: EventType.RUN_FINISHED,
-        runId,
-        threadId,
-        finishReason: 'stop',
-        usage: { promptTokens: 5, completionTokens: 1, totalTokens: 6 },
-        timestamp: now,
-      } as StreamChunk;
-      return;
-    }
-    const toolCallId = `call-${randomUUID()}`;
-    yield {
-      type: EventType.TOOL_CALL_START,
-      toolCallId,
-      toolCallName: step.call,
-      parentMessageId: messageId,
-      index: 0,
-      timestamp: now,
-    } as StreamChunk;
-    yield {
-      type: EventType.TOOL_CALL_ARGS,
-      toolCallId,
-      delta: JSON.stringify(step.args),
-      timestamp: now,
-    } as StreamChunk;
-    yield { type: EventType.TOOL_CALL_END, toolCallId, timestamp: now } as StreamChunk;
-    yield {
-      type: EventType.RUN_FINISHED,
-      runId,
-      threadId,
-      finishReason: 'tool_calls',
-      usage: { promptTokens: 5, completionTokens: 1, totalTokens: 6 },
-      timestamp: now,
-    } as StreamChunk;
-  }
-
-  structuredOutput(): Promise<never> {
-    return Promise.reject(new Error('the plan adapter has no structured output'));
-  }
-}
 
 const READ_TOOL = {
   name: 'list_invoices',
@@ -124,8 +35,6 @@ const WRITE_TOOL = {
   annotations: { readOnlyHint: false },
 };
 
-const estimate = (text: string) => Math.ceil(text.length / 4);
-
 describe.skipIf(!DATABASE_URL)(
   'MOD-AI-09 plugin tools on a TanStack run (real app, real db)',
   () => {
@@ -134,7 +43,7 @@ describe.skipIf(!DATABASE_URL)(
     let base = '';
     let owner: SignedInUser;
     let stub: StubMcpServer;
-    const adapter = new PlanAdapter();
+    const adapter = new PluginPlanAdapter();
     let seed = 0;
     const composio = new FakeComposio();
 
@@ -320,21 +229,19 @@ describe.skipIf(!DATABASE_URL)(
       return { response, runId };
     }
 
-    /** One step of the script: run `tool` through the bridge. */
-    const use = (tool: string, args: Record<string, unknown>): Step => ({
-      call: USE_PLUGIN_TOOL,
-      args: { tool, arguments: args },
-    });
+    const use = (call: string, args: Record<string, unknown>): Step[] => [
+      { call: DISCOVERY_TOOL_NAME, args: { toolNames: [call] } },
+      { call, args },
+    ];
 
-    it('runs a Composio read through the bridge and executes only the selected account', async () => {
+    it('runs a Composio read and executes only the selected account', async () => {
       const f = await botWithComposio();
       const read = 'gmail__GMAIL_GET_PROFILE';
-      adapter.plan = [use(read, { id: 'me' }), { text: 'read' }];
+      adapter.plan = [...use(read, { id: 'me' }), { text: 'read' }];
       const runId = await say(f.botId, f.threadId, 'read my profile');
-      // The same tools on every call of the run (D-244).
-      expect(adapter.sent[0]?.tools).toContain(USE_PLUGIN_TOOL);
+      expect(adapter.sent[0]?.tools).toContain(DISCOVERY_TOOL_NAME);
       expect(adapter.sent[0]?.tools).not.toContain(read);
-      expect(adapter.sent[1]?.tools).toEqual(adapter.sent[0]?.tools);
+      expect(adapter.sent[1]?.tools).toContain(read);
       expect(await prisma.runInterrupt.count({ where: { runId } })).toBe(0);
       const connection = await prisma.composioConnection.findUniqueOrThrow({
         where: { serverId: f.serverId },
@@ -350,14 +257,14 @@ describe.skipIf(!DATABASE_URL)(
 
     it('routes a Composio write through ASK approval before SDK dispatch', async () => {
       const f = await botWithComposio();
-      // Verify the stored schema through indirect dispatch, the approval
+      // Verify the stored schema through direct dispatch, the approval
       // check and the resumed call, including existing connections.
       await prisma.mcpTool.update({
         where: { serverId_name: { serverId: f.serverId, name: 'GMAIL_SEND_EMAIL' } },
         data: { inputSchema: gmailMessageSchema },
       });
       const message = { recipient_email: 'person@example.com', subject: 'Hello', body: 'test' };
-      adapter.plan = [use('gmail__GMAIL_SEND_EMAIL', message)];
+      adapter.plan = [...use('gmail__GMAIL_SEND_EMAIL', message)];
       const parent = await say(f.botId, f.threadId, 'send this message');
       expect(composio.execute).not.toHaveBeenCalled();
       expect((await prisma.agentTurn.findUniqueOrThrow({ where: { id: parent } })).status).toBe(
@@ -376,7 +283,7 @@ describe.skipIf(!DATABASE_URL)(
         excludedBotIds: [],
       });
       expect(all.status).toBe(200);
-      adapter.plan = [use('gmail__GMAIL_SEND_EMAIL', { id: 'write' })];
+      adapter.plan = [...use('gmail__GMAIL_SEND_EMAIL', { id: 'write' })];
       const parent = await say(f.botId, f.threadId, 'send this message');
       expect(composio.execute).not.toHaveBeenCalled();
       const excluded = await call('PUT', `/mcp/servers/${f.serverId}/access`, {
@@ -391,7 +298,7 @@ describe.skipIf(!DATABASE_URL)(
     it('invalidates a pending Composio approval after reconnecting the account', async () => {
       const f = await botWithComposio();
       const write = 'gmail__GMAIL_SEND_EMAIL';
-      adapter.plan = [use(write, { id: 'draft-2' })];
+      adapter.plan = [...use(write, { id: 'draft-2' })];
       const parent = await say(f.botId, f.threadId, 'send this message');
       expect(composio.execute).not.toHaveBeenCalled();
       expect((await call('POST', `/mcp/servers/${f.serverId}/connect`)).status).toBe(200);
@@ -411,11 +318,9 @@ describe.skipIf(!DATABASE_URL)(
     ])(
       'uses $mode rules with decision $decision for Composio writes',
       async ({ mode, decision }) => {
-        // The rule names the plugin tool, not the door: a bridge call is
-        // matched on the tool it runs.
         const f = await botWithComposio(mode, [{ toolPattern: 'gmail__*', decision }]);
         const write = 'gmail__GMAIL_SEND_EMAIL';
-        adapter.plan = [use(write, { id: '1' }), { text: 'done' }];
+        adapter.plan = [...use(write, { id: '1' }), { text: 'done' }];
         const run = await say(f.botId, f.threadId, 'send');
         expect(composio.execute).toHaveBeenCalledTimes(decision === 'allow' ? 1 : 0);
         expect(await prisma.runInterrupt.count({ where: { runId: run } })).toBe(0);
@@ -427,27 +332,27 @@ describe.skipIf(!DATABASE_URL)(
       expect(response.status).toBe(401);
     });
 
-    it('searches, then runs a plugin tool through the bridge; a read runs without asking', async () => {
+    it('runs a discovered read without asking and sends the real schema', async () => {
       const f = await botWithPlugin();
       const read = `${f.slug}__list_invoices`;
       adapter.sent.length = 0;
       adapter.plan = [
-        { call: FIND_PLUGIN_TOOLS, args: { query: 'invoices' } },
-        use(read, { since: '2026-01-01' }),
+        { call: DISCOVERY_TOOL_NAME, args: { query: 'invoices' } },
+        { call: read, args: { since: '2026-01-01' } },
         { text: 'listed' },
       ];
       const runId = await say(f.botId, f.threadId, 'list my invoices');
 
       const [first, second, third] = adapter.sent;
-      expect(first?.tools).toEqual(expect.arrayContaining([FIND_PLUGIN_TOOLS, USE_PLUGIN_TOOL]));
+      expect(first?.tools).toContain(DISCOVERY_TOOL_NAME);
       expect(first?.tools.filter((name) => name.startsWith(`${f.slug}__`))).toEqual([]);
-      // The listing names it, so the model knows what to run.
-      expect(first?.descriptions.get(FIND_PLUGIN_TOOLS)).toContain(read);
-      // Searching and running change nothing the model is sent: the same
-      // tools and the same definitions on every call, so the cache holds.
-      expect(second?.tools).toEqual(first?.tools);
-      expect(third?.tools).toEqual(first?.tools);
-      expect(second?.descriptions).toEqual(first?.descriptions);
+      expect(first?.descriptions.get(DISCOVERY_TOOL_NAME)).not.toContain(read);
+      expect(first?.prompt).toContain('Invoices ');
+      expect(first?.prompt).toContain('tool search');
+      expect(first?.prompt).not.toContain(read);
+      expect(second?.tools).toContain(read);
+      expect(second?.schemas.get(read)).toMatchObject(READ_TOOL.inputSchema);
+      expect(third?.tools).toEqual(second?.tools);
       expect(stub.calls).toEqual([{ name: 'list_invoices', args: { since: '2026-01-01' } }]);
       // D-197: a read reserves nothing in the dispatch ledger.
       expect(await prisma.toolDispatch.count({ where: { conversationId: f.threadId } })).toBe(0);
@@ -458,7 +363,7 @@ describe.skipIf(!DATABASE_URL)(
 
     it('asks before even a read from a server added by URL (D-244)', async () => {
       const f = await botWithPlugin(undefined, { addedByUrl: true });
-      adapter.plan = [use(`${f.slug}__list_invoices`, {})];
+      adapter.plan = [...use(`${f.slug}__list_invoices`, {})];
       const runId = await say(f.botId, f.threadId, 'list my invoices');
       expect(stub.calls).toEqual([]);
       expect((await prisma.agentTurn.findUniqueOrThrow({ where: { id: runId } })).status).toBe(
@@ -466,10 +371,10 @@ describe.skipIf(!DATABASE_URL)(
       );
     });
 
-    it('asks before a write, and the approved call runs on the resume with its final arguments', async () => {
+    it('resumes an approved plugin call without rediscovery, with its edited arguments', async () => {
       const f = await botWithPlugin();
       const write = `${f.slug}__send_invoice`;
-      adapter.plan = [use(write, { id: 'inv-1' })];
+      adapter.plan = [...use(write, { id: 'inv-1' })];
       const parkedRunId = await say(f.botId, f.threadId, 'send invoice 1');
       expect(
         (await prisma.agentTurn.findUniqueOrThrow({ where: { id: parkedRunId } })).status,
@@ -477,9 +382,26 @@ describe.skipIf(!DATABASE_URL)(
       expect(stub.calls).toEqual([]);
       const proposal = await prisma.runInterrupt.findFirstOrThrow({
         where: { runId: parkedRunId },
-        select: { nativeInterruptId: true },
+        select: { id: true, nativeInterruptId: true, payload: true },
       });
+      expect(proposal.nativeInterruptId).not.toBe(proposal.id);
+      expect(proposal.payload).toMatchObject({ definitionName: write, toolName: write });
 
+      // Compact both the transcript and snapshot copies. A pending write has
+      // a reserved result row with no parts, which must remain untouched.
+      const toolRows = await prisma.message.findMany({
+        where: { conversationId: f.threadId, author: 'TOOL', runId: parkedRunId },
+      });
+      const discoveries = toolRows.filter((row) => row.content.includes(write));
+      expect(discoveries.length).toBeGreaterThan(0);
+      for (const row of discoveries) {
+        if (!row.parts || typeof row.parts !== 'object' || Array.isArray(row.parts))
+          throw new Error('Expected the discovery result');
+        await prisma.message.update({
+          where: { id: row.id },
+          data: { content: 'compacted', parts: { ...row.parts, content: 'compacted' } },
+        });
+      }
       adapter.sent.length = 0;
       adapter.plan = [{ text: 'sent' }];
       const continuation = `run-${randomUUID().replace(/-/g, '').slice(0, 20)}`;
@@ -495,7 +417,6 @@ describe.skipIf(!DATABASE_URL)(
           {
             interruptId: proposal.nativeInterruptId,
             status: 'resolved',
-            // The operator edits the PLUGIN TOOL's arguments, not the door's.
             payload: { approved: true, editedArgs: { id: 'inv-1-edited' } },
           },
         ],
@@ -509,17 +430,19 @@ describe.skipIf(!DATABASE_URL)(
       expect(await prisma.toolDispatch.findMany({ where: { conversationId: f.threadId } })).toEqual(
         [expect.objectContaining({ toolName: write, status: 'COMMITTED', runId: continuation })],
       );
-      expect(adapter.sent[0]?.tools).toContain(USE_PLUGIN_TOOL);
+      expect(adapter.sent).toHaveLength(1);
+      expect(adapter.sent[0]?.tools).toContain(write);
+      expect(adapter.sent[0]?.prompt).toContain('compacted');
       expect(
         (await prisma.agentTurn.findUniqueOrThrow({ where: { id: continuation } })).status,
       ).toBe('completed');
     });
 
-    it('never asks about a tool it was not offered, by name or through the bridge', async () => {
+    it('never asks about a tool it was not offered, whether unknown or unloaded', async () => {
       const f = await botWithPlugin();
       adapter.plan = [
         { call: `${f.slug}__send_invoice`, args: { id: 'inv-2' } },
-        use(`${f.slug}__no_such_tool`, { id: 'inv-2' }),
+        { call: `${f.slug}__no_such_tool`, args: { id: 'inv-2' } },
         { text: 'oh' },
       ];
       const runId = await say(f.botId, f.threadId, 'send invoice 2 without looking');
@@ -533,22 +456,22 @@ describe.skipIf(!DATABASE_URL)(
     it('grants nothing once the plugin is taken away', async () => {
       const f = await botWithPlugin();
       const read = `${f.slug}__list_invoices`;
-      adapter.plan = [use(read, {}), { text: 'listed' }];
+      adapter.plan = [...use(read, {}), { text: 'listed' }];
       await say(f.botId, f.threadId, 'list');
       expect(stub.calls).toHaveLength(1);
 
       expect((await call('PUT', `/bots/${f.botId}/plugins`, { serverIds: [] })).status).toBe(200);
       stub.clear();
       adapter.sent.length = 0;
-      adapter.plan = [use(read, {}), { text: 'gone' }];
+      adapter.plan = [...use(read, {}), { text: 'gone' }];
       const runId = await say(f.botId, f.threadId, 'list once more');
-      expect(adapter.sent[0]?.tools).not.toContain(USE_PLUGIN_TOOL);
-      expect(adapter.sent[0]?.tools).not.toContain(FIND_PLUGIN_TOOLS);
+      expect(adapter.sent[0]?.tools).not.toContain(read);
+      expect(adapter.sent[0]?.tools).not.toContain(DISCOVERY_TOOL_NAME);
       expect(stub.calls).toEqual([]);
       expect(await prisma.runInterrupt.count({ where: { runId } })).toBe(0);
     });
 
-    it('keeps a large catalogue to the listing budget and sends no plugin definitions', async () => {
+    it('offers no plugin tool definitions or listing until one is discovered', async () => {
       const catalogue = Array.from({ length: 300 }, (_, index) => ({
         name: `action_${String(index).padStart(3, '0')}`,
         description: `Perform administrative action number ${String(index)} on the workspace, with care.`,
@@ -561,22 +484,15 @@ describe.skipIf(!DATABASE_URL)(
       const f = await botWithPlugin(catalogue);
       const wanted = `${f.slug}__action_042`;
       adapter.sent.length = 0;
-      adapter.plan = [use(wanted, { target: 'x' }), { text: 'acted' }];
+      adapter.plan = [...use(wanted, { target: 'x' }), { text: 'acted' }];
       await say(f.botId, f.threadId, 'do action 42');
 
       const [first, second] = adapter.sent;
-      const listing = first?.descriptions.get(FIND_PLUGIN_TOOLS) ?? '';
-      // The header sentence plus the D-113 listing, which never exceeds the budget.
-      expect(estimate(listing)).toBeLessThanOrEqual(PLUGIN_LISTING_TOKEN_BUDGET + 100);
-      const direct = catalogue.reduce(
-        (sum, tool) =>
-          sum +
-          estimate(`${f.slug}__${tool.name}${tool.description}${JSON.stringify(tool.inputSchema)}`),
-        0,
-      );
-      expect(direct).toBeGreaterThan(3 * PLUGIN_LISTING_TOKEN_BUDGET);
+      expect(first?.tools).toContain(DISCOVERY_TOOL_NAME);
       expect(first?.tools.filter((name) => name.startsWith(`${f.slug}__`))).toEqual([]);
-      expect(second?.tools).toEqual(first?.tools);
+      expect(first?.prompt).not.toContain('action_');
+      expect(first?.descriptions.get(DISCOVERY_TOOL_NAME)).not.toContain('action_');
+      expect(second?.tools.filter((name) => name.startsWith(`${f.slug}__`))).toEqual([wanted]);
       expect(stub.calls).toEqual([{ name: 'action_042', args: { target: 'x' } }]);
     });
   },

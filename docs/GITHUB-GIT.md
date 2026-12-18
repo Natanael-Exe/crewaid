@@ -32,7 +32,7 @@ ordinary credential-free GitHub URLs. Shell Git does not inherit authentication.
 
 ## Bot workflow
 
-Load these names through `find_plugin_tools`:
+Search for the GitHub operation you need. Call the matching tool by its full name on the next step.
 
 | Tool | Input | Result |
 | --- | --- | --- |

@@ -90,25 +90,12 @@ export const SPECIFIED_MAX_TURN_TOKENS = 150_000;
 export const SPECIFIED_MAX_TURN_MS = 600_000;
 
 /**
- * Token and duration ceilings ship disabled (`0`) by default while accounting
- * remains active; operators can opt in via environment variables. The step
- * ceiling stays enabled at 25 so a runaway loop always terminates.
+ * Each step ceiling checkpoints the work. The next segment starts automatically
+ * unless the user stops the task or AGENT_MAX_CONTINUATIONS caps it. Zero
+ * disables continuation. Stall detection and the per-segment loop backstop
+ * remain active even with no cap (null).
  */
-/** Maximum prior messages seeded into a new turn (40 ≈ 20 exchanges). */
-/**
- * How many times a turn stopped by a ceiling may be continued, or `null` for
- * no bound.
- *
- * §6/M5 ends a turn that hits a limit with a system message and IDLE, and
- * nothing read that message — so a bot with half a task done stopped until a
- * human arrived. This is what lets it carry on, and the reason a 25-step turn
- * that continues is better than a 10,000-step turn: the work is checkpointed
- * per step and cheap to lose.
- *
- * Four automatic continuations bound unattended work per request. Operators
- * can opt into unlimited segments or disable them with zero.
- */
-export const DEFAULT_MAX_CONTINUATIONS = 4;
+export const DEFAULT_MAX_CONTINUATIONS: number | null = null;
 
 export function readMaxContinuations(raw: string | undefined): number | null {
   if (raw === undefined || raw.trim() === '') return DEFAULT_MAX_CONTINUATIONS;
@@ -123,6 +110,7 @@ export function readMaxContinuations(raw: string | undefined): number | null {
   return parsed;
 }
 
+/** Maximum prior messages seeded into a new turn (40 ≈ 20 exchanges). */
 export const DEFAULT_HISTORY_MESSAGES = 40;
 
 /** `AGENT_HISTORY_MESSAGES` — 0 seeds nothing, which is the pre-M5-BE-29 behaviour. */
@@ -361,14 +349,11 @@ export function readCodingMaxTokens(raw: string | undefined): number {
 export const DEFAULT_MAX_RUN_RETRIES = MAX_RUN_RETRIES;
 
 /**
- * Whether standard chat turns defer non-core built-in tools behind
- * `discover_tools`. Off by default: a deferred tool is left out of the call's
- * tool set, so a model that calls one by name — the instructions name several —
- * is refused and spends a step on `discover_tools` before it can try again.
+ * Non-core built-ins can save prompt space, but loading one costs an extra step.
+ * Plugin tools always use search independently of this setting.
  */
 export const DEFAULT_DEFERRED_TOOLS = false;
 
-/** `AGENT_DEFERRED_TOOLS` — `true` defers non-core built-in tools behind `discover_tools`. */
 export function readDeferredToolsEnabled(raw: string | undefined): boolean {
   if (raw === undefined || raw.trim() === '') return DEFAULT_DEFERRED_TOOLS;
   const normalized = raw.trim().toLowerCase();

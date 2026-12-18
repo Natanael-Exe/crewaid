@@ -15,8 +15,7 @@ export type StagedPrepAttachment = {
  *
  * Fail-closed allowlist: everything not listed here (shell, process control,
  * `run_skill`, `code_task`, external messaging, identity switching, interactive
- * click/type browser actions, Work/Memory/Routine/Board/Team mutations, and the
- * unprojected `use_plugin_tool` wrapper) is rejected before `assessPolicy`,
+ * click/type browser actions, Work/Memory/Routine/Board/Team mutations) is rejected before `assessPolicy`,
  * regardless of the target bot's `approvalMode` or `autoReviewRules`.
  */
 const ALLOWED_PREP_BUILTINS: ReadonlySet<string> = new Set([
@@ -35,7 +34,6 @@ const ALLOWED_PREP_BUILTINS: ReadonlySet<string> = new Set([
   'read_email_thread',
   'search_templates',
   'read_template',
-  'find_plugin_tools',
   'list_local_connectors',
   'update_plan',
   // Sandbox read & inspection tools (use_identity stays blocked so shared logins stay untouched)
@@ -59,12 +57,11 @@ const ALLOWED_PREP_BUILTINS: ReadonlySet<string> = new Set([
 ]);
 
 export type PrepToolVerdict =
-  | { readonly allowed: true }
-  | { readonly allowed: false; readonly reason: string };
+  { readonly allowed: true } | { readonly allowed: false; readonly reason: string };
 
 /**
  * Hard prep-only policy ceiling evaluated BEFORE bot approval rules.
- * For wrapped calls (such as `use_plugin_tool`), callers must pass the projected
+ * Callers must pass the projected
  * tool name and behavior from `ResolvedTools.projectCall(name, args)`.
  */
 export function isPrepToolAllowed(

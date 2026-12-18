@@ -29,12 +29,8 @@ export type BotPluginTools = {
    * Passed to `ToolRegistry.resolveFor` as extras, never registered.
    */
   readonly tools: readonly RegisteredTool[];
-  /**
-   * Bound direct plugin tool definitions, kept off the model's normal tool list
-   * (D-244) and consulted only when resuming an in-flight pre-D-244 approval
-   * whose pending call targeted a direct tool name rather than `use_plugin_tool`.
-   */
-  readonly directTools?: readonly RegisteredTool[];
+  /** Search only the subset that survives the turn's registry and policy filters. */
+  readonly lazyNames: ReadonlySet<string>;
   /**
    * Tools a bot has but is not being offered this turn, each with the reason.
    *
@@ -54,16 +50,8 @@ export type BotPluginTools = {
    * Linear, they do not reconnect `linear__create_issue`.
    */
   readonly unavailable: readonly UnavailableServer[];
-  /**
-   * The plugins that DID contribute, for the bot's own instructions.
-   *
-   * Separate from `tools` because the two doors are named for what they do,
-   * not for what is behind them: a turn holding `find_plugin_tools` cannot
-   * say "you have Notion" from the tool list alone. Reported here so
-   * `agent-instructions.ts` can, and so the sentence a bot reads about its
-   * plugins is built from the same resolution that decided which ones work.
-   */
-  readonly servers: readonly ActivePlugin[];
+  /** Server IDs let restricted turns count only the tools they can actually use. */
+  readonly servers: readonly (ActivePlugin & { readonly serverId: string })[];
   /** Closes any pooled per-turn MCP connections opened during tool calls. */
   readonly dispose?: () => Promise<void>;
 };
@@ -87,6 +75,7 @@ export type UnavailableServer = {
 /** Nothing offered, nothing refused. What a turn gets before M6 is wired. */
 export const NO_PLUGIN_TOOLS: BotPluginTools = {
   tools: [],
+  lazyNames: new Set(),
   refusals: [],
   unavailable: [],
   servers: [],

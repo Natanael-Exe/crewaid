@@ -10800,3 +10800,21 @@ Bot or tool evidence alone leaves a claim as a searchable candidate. Automatical
 When the user's words confirm a candidate, capture promotes it. A correction activates its replacement and retires the old claim in the same transaction, including when the user confirms an earlier proposal. The retired row links to its replacement, and a tombstone prevents the old transcript from restoring it. Corrections stay within the original owner and scope. An older window cannot retire a newer memory.
 
 Bots are instructed to call `remember` in the same turn for durable preferences and corrections. Prompt selection still respects scope and ranking. The default budget is 16,000 characters of memory records across standing context and retrieval. Setting `AGENT_MEMORY_BUDGET_CHARS=0` disables both reads.
+
+## D-262 — Long tasks continue unless the operator sets a cap (2026-12-17)
+
+**Status:** accepted · **Amends:** D-047
+
+The wave-A default of four automatic continuations could end a long task while it was still making progress. We reverse that default. Leaving `AGENT_MAX_CONTINUATIONS` unset or blank has the same effect as setting it to `unlimited`. A positive integer caps automatic continuations per message. Set it to `4` to keep the previous limit or `0` to stop after the first segment.
+
+The step ceiling still splits work into checkpointed runs. The loop backstop bounds each segment and stall detection and cancellation remain active. Each additional run can incur provider charges. Operators who need a fixed limit on unattended runs should configure a cap.
+
+## D-263 — Search for plugin tools and call them directly (2026-12-17)
+
+**Status:** accepted · **Amends:** D-113, D-194, D-244
+
+TanStack AI now handles discovery. On a fresh conversation the model sees a search tool and connected server names and counts. The model can call a discovered tool by its namespaced name on the next step. Its schema and policy apply directly. Only authorized definitions enter the catalogue. Background preparation filters out writes before search. Built-in tools remain eager unless the operator sets `AGENT_DEFERRED_TOOLS=true`, which defers non-core built-ins on standard turns.
+
+An approved call can resume without its discovery result. The current grant and the saved proposal still have to match. Historical bridge calls remain readable, but approvals for the retired wrapper cannot authorize a different definition.
+
+Loading a definition can change the provider's cached prefix. We accept that tradeoff for direct schema validation and approval. The cache key stays stable for each bot and runner. Manual breakpoints still precede the per-turn tail. Wire tests cover the payload, and the live cache hit rate remains unmeasured.

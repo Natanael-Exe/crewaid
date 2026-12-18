@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import type { ChatMiddleware, GenericInterruptResolution } from '@tanstack/ai';
+import {
+  DISCOVERY_TOOL_NAME,
+  type ChatMiddleware,
+  type GenericInterruptResolution,
+} from '@tanstack/ai';
 import { JsonSchema, ToolApprovalRequestSchema, type Json } from '@crewaid/shared';
 import type { PendingToolApproval, TurnApprovalPolicy } from '../tool-approval.js';
 import type { PolicyPrompt } from '../policy/runtime.js';
@@ -45,9 +49,8 @@ export function tanstackPolicy(deps: {
           .filter((message) => message.role === 'tool')
           .map((message) => message.toolCallId),
       );
-      // a tool this step was not sent (a deferred tool not yet loaded)
-      // is answered "Unknown tool" by the engine, so it is never assessed and
-      // never put to the operator.
+      // The SDK rejects unloaded calls before dispatch. In mixed batches the
+      // full assistant message still includes them, so never ask for approval.
       const sent = ctx.toolNames === undefined ? undefined : new Set(ctx.toolNames);
       const interrupts = [];
       const calls = assistant?.toolCalls ?? [];
@@ -56,7 +59,11 @@ export function tanstackPolicy(deps: {
       const savingMemory = calls.some((call) => call.function.name === 'remember');
       for (const call of calls) {
         if (completed.has(call.id) || prepared.has(call.id)) continue;
-        if (sent !== undefined && !sent.has(call.function.name)) {
+        if (
+          call.function.name !== DISCOVERY_TOOL_NAME &&
+          sent !== undefined &&
+          !sent.has(call.function.name)
+        ) {
           prepared.set(call.id, { reason: 'POLICY_DENIED: this tool is not offered.' });
           continue;
         }
@@ -68,8 +75,6 @@ export function tanstackPolicy(deps: {
           continue;
         }
         try {
-          const definition = deps.tools[call.function.name];
-          if (definition === undefined) throw new Error('POLICY_DENIED: this tool is not offered.');
           let rawInput: unknown;
           try {
             rawInput = JSON.parse(call.function.arguments);
@@ -79,6 +84,14 @@ export function tanstackPolicy(deps: {
               cause: error,
             });
           }
+          if (call.function.name === DISCOVERY_TOOL_NAME) {
+            // Search only reads the authorized catalogue. Never resolve secrets into a query.
+            prepared.set(call.id, { args: JsonSchema.parse(rawInput) });
+            continue;
+          }
+          const definition = deps.tools[call.function.name];
+          if (definition === undefined || !Object.hasOwn(deps.tools, call.function.name))
+            throw new Error('POLICY_DENIED: this tool is not offered.');
           const maskSecrets = deps.secretMaskedTools?.has(call.function.name) === true;
           const resolvedInput =
             deps.vault === undefined

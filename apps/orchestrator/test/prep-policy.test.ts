@@ -40,10 +40,18 @@ describe('isPrepToolAllowed (Review Focus #2)', () => {
       ['board_add', CONTAINED_BUILTIN],
       ['delegate_task', CONTAINED_BUILTIN],
       ['send_message', CONTAINED_BUILTIN],
-      ['use_plugin_tool', { ...AUTHORITY_BUILTIN, effect: 'unknown', alwaysAsk: true }],
+      ['gmail__read_sensitive', { ...mcpBehavior('read'), alwaysAsk: true }],
       ['gmail__send_email', mcpBehavior('unknown', true)],
       ['gmail__create_draft', mcpBehavior('draft', false)],
-      ['custom_skill_tool', { origin: { kind: 'skill', skillId: 'sk-1' }, failure: { kind: 'isolate' }, effect: 'draft', authority: false }],
+      [
+        'custom_skill_tool',
+        {
+          origin: { kind: 'skill', skillId: 'sk-1' },
+          failure: { kind: 'isolate' },
+          effect: 'draft',
+          authority: false,
+        },
+      ],
       ['unknown_tool', undefined],
     ];
 
@@ -63,7 +71,6 @@ describe('isPrepToolAllowed (Review Focus #2)', () => {
       ['read_skill', OBSERVING_BUILTIN],
       ['list_email_threads', OBSERVING_BUILTIN],
       ['read_email_thread', OBSERVING_BUILTIN],
-      ['find_plugin_tools', OBSERVING_BUILTIN],
       ['gmail__search_threads', mcpBehavior('read', false)],
       ['fs_read', OBSERVING_BUILTIN],
       ['fs_grep', OBSERVING_BUILTIN],

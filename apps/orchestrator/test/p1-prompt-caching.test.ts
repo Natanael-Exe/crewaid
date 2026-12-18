@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
 import { PrivacyVault } from '../src/agent/execution/privacy-vault.js';
 import {
-  cacheProviderOptions,
   formatTurnClockNotice,
   promptCacheTail,
   sendsCacheBreakpoints,
@@ -22,7 +21,7 @@ import {
 } from '../src/agent/turn-assembly.js';
 import { buildMemoryBlock, type MemoryReader } from '../src/agent/turn-memory.js';
 import type { RegisteredTool, ToolRegistry } from '../src/agent/tool-registry.js';
-import { capDescription, listing, type CatalogueEntry } from '../src/mcp/mcp-indirect-tools.js';
+import { bindMcpTool } from '../src/mcp/mcp-tool-binding.js';
 import { isReadOnlyTool } from '../src/mcp/mcp-readonly.js';
 import type { McpToolDescriptor } from '../src/mcp/mcp-tools.js';
 import type { MemorySearchHit } from '../src/memory/memory.service.js';
@@ -148,20 +147,6 @@ describe('PR 1.1 — system prompt breakpoints by provider', () => {
   });
 });
 
-describe('PR 1.1 — OpenAI is told which requests share a prefix', () => {
-  it('keys OpenAI and OpenRouter requests by bot', () => {
-    expect(cacheProviderOptions({ kind: 'openai', upstreamModelId: 'gpt-5' }, 'bot_1')).toEqual({
-      prompt_cache_key: 'bot_1',
-    });
-    expect(cacheProviderOptions({ kind: 'openrouter', upstreamModelId: 'm' }, 'bot_1')).toEqual({
-      sessionId: 'bot_1',
-    });
-    for (const kind of ['anthropic', 'custom'] as const) {
-      expect(cacheProviderOptions({ kind, upstreamModelId: 'm' }, 'bot_1'), kind).toBeUndefined();
-    }
-  });
-});
-
 describe('PR 1.1 — memory found for this turn leaves the system prompt', () => {
   const now = new Date('2026-12-01T12:00:00Z');
   const row = (id: string, text: string, rank = 0.5): MemorySearchHit =>
@@ -241,7 +226,6 @@ describe('PR 1.1 — memory found for this turn leaves the system prompt', () =>
       candidatesForInjection: () => Promise.resolve([row('s1', 'x'.repeat(2_000))]),
       search: () => Promise.resolve([row('t1', 'Short triggered fact.')]),
       namesFor: () => Promise.resolve(new Map()),
-      recordUse: () => Promise.resolve(),
       recordUse: () => Promise.resolve(),
     };
     const out = await buildMemoryBlock(oversizedReader, 200, {
@@ -605,7 +589,7 @@ describe('PR 1.1 — OpenRouter forwards breakpoints on messages', () => {
   });
 });
 
-describe('PR 1.1 — in-flight pre-D-244 direct plugin approvals resume cleanly', () => {
+describe('PR 1.1 — direct plugin approvals resume cleanly', () => {
   const fakeTool = (name: string): RegisteredTool =>
     ({
       name,
@@ -618,17 +602,15 @@ describe('PR 1.1 — in-flight pre-D-244 direct plugin approvals resume cleanly'
       build: () => ({ name, description: name }),
     }) as unknown as RegisteredTool;
 
-  async function extraToolNames(resumeToolNames?: ReadonlySet<string>): Promise<string[]> {
-    let seenExtras: readonly RegisteredTool[] = [];
+  async function deferredNames(resumeToolNames?: ReadonlySet<string>): Promise<string[]> {
     const services = {
       prisma: {
         bot: { findMany: vi.fn().mockResolvedValue([]) },
       },
       tools: {
         resolveFor: (_ctx: unknown, extras: readonly RegisteredTool[] = []) => {
-          seenExtras = extras;
           return {
-            toolSet: {},
+            toolSet: Object.fromEntries(extras.map((t) => [t.name, {}])),
             descriptors: [],
             byName: new Map(),
             refusals: [],
@@ -639,8 +621,8 @@ describe('PR 1.1 — in-flight pre-D-244 direct plugin approvals resume cleanly'
       } as unknown as ToolRegistry,
       plugins: {
         toolsForBot: vi.fn().mockResolvedValue({
-          tools: [fakeTool('find_plugin_tools'), fakeTool('use_plugin_tool')],
-          directTools: [fakeTool('gmail__send_email'), fakeTool('linear__create_issue')],
+          lazyNames: new Set(['gmail__send_email', 'linear__create_issue']),
+          tools: [fakeTool('gmail__send_email'), fakeTool('linear__create_issue')],
           refusals: [],
           unavailable: [],
           servers: [],
@@ -655,7 +637,7 @@ describe('PR 1.1 — in-flight pre-D-244 direct plugin approvals resume cleanly'
       approvalHub: {},
     } as unknown as TurnAssemblyServices;
 
-    await assembleTurn(services, {
+    const turn = await assembleTurn(services, {
       userId: 'user_1',
       bot: {
         id: 'bot_1',
@@ -676,20 +658,16 @@ describe('PR 1.1 — in-flight pre-D-244 direct plugin approvals resume cleanly'
       signal: new AbortController().signal,
       ...(resumeToolNames === undefined ? {} : { resumeToolNames }),
     });
-    return seenExtras.map((entry) => entry.name);
+    return [...turn.lazyToolNames];
   }
 
-  it('offers only the bridge on normal turns, and binds only the pending direct tool on resume', async () => {
-    expect(await extraToolNames()).toEqual(['find_plugin_tools', 'use_plugin_tool']);
-    expect(await extraToolNames(new Set(['use_plugin_tool']))).toEqual([
-      'find_plugin_tools',
-      'use_plugin_tool',
-    ]);
-    expect(await extraToolNames(new Set(['gmail__send_email']))).toEqual([
-      'find_plugin_tools',
-      'use_plugin_tool',
+  it('defers all plugin tools except a pending authorized definition', async () => {
+    expect(await deferredNames()).toEqual(['gmail__send_email', 'linear__create_issue']);
+    expect(await deferredNames(new Set(['unknown']))).toEqual([
       'gmail__send_email',
+      'linear__create_issue',
     ]);
+    expect(await deferredNames(new Set(['gmail__send_email']))).toEqual(['linear__create_issue']);
   });
 });
 
@@ -720,7 +698,7 @@ describe('PR 1.1 — custom MCP servers do not grade their own tools', () => {
   });
 });
 
-describe('PR 1.1 — plugin bridge feedback and listing size', () => {
+describe('PR 1.1 — plugin feedback and description size', () => {
   it('names the fields a plugin call got wrong, without echoing values', async () => {
     const validate = pluginArgumentValidator({
       type: 'object',
@@ -739,14 +717,15 @@ describe('PR 1.1 — plugin bridge feedback and listing size', () => {
 
   it('caps a server-supplied description at 300 characters', () => {
     const long = 'x'.repeat(1_000);
-    expect(capDescription(long).length).toBeLessThanOrEqual(300);
-    expect(capDescription('short')).toBe('short');
-    const entry = {
-      name: 'srv__tool',
-      serverName: 'Server',
-      description: long,
-    } as CatalogueEntry;
-    expect(listing([entry])).not.toContain('x'.repeat(301));
+    const binding = bindMcpTool(
+      { id: 'srv', name: 'Server', slug: 'srv' },
+      { name: 'tool', description: long, readOnly: true, inputSchema: { type: 'object' } },
+      async () => ({ content: [] }),
+    );
+    if (!binding.ok) throw new Error('Missing binding');
+    const description = binding.tool.build({} as never).description;
+    expect(description).toContain('x'.repeat(299));
+    expect(description).not.toContain('x'.repeat(301));
   });
 });
 

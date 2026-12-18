@@ -147,7 +147,7 @@ export class RunProducerService {
       }),
       // Assembly binds resumed tool definitions and carries forward earlier file work.
       Promise.all([
-        this.readResumedDefinitionNames(lease.userId, trigger.resume),
+        this.readResumedDefinitionNames(lease, trigger.parentRunId, trigger.resume),
         this.seedFileTracker(lease, bot, trigger, logger),
       ]).then(([resumeToolNames, fileTracker]) =>
         assembleTurn(
@@ -211,7 +211,10 @@ export class RunProducerService {
       triggerMessageId: trigger.triggerMessageId,
       chain: { chainId: trigger.chainId, hopCount: trigger.hopCount },
       ...(trigger.initiativeId === undefined ? {} : { initiativeId: trigger.initiativeId }),
-      instructions,
+      instructions:
+        trigger.proactiveDelivery || trigger.closing
+          ? { ...instructions, plugins: [] }
+          : instructions,
       tools: toolSet,
       observationTools: Object.keys(toolSet).filter(
         (name) => assembled.resolvedTools.behaviorOf(name)?.effect === 'read',
@@ -235,9 +238,7 @@ export class RunProducerService {
       language: assembled.language,
       bindDelegatedUsage: assembled.bindDelegatedUsage,
       readPlan: assembled.readPlan,
-      ...(deferTools && assembled.toolDiscovery !== null
-        ? { toolDiscovery: assembled.toolDiscovery }
-        : {}),
+      lazyToolNames: assembled.lazyToolNames,
       ...(readTurnClockEnabled(process.env['AGENT_TURN_CLOCK'])
         ? { turnClock: formatTurnClockNotice(assembled.instructions.person?.timezone) }
         : {}),
@@ -543,18 +544,21 @@ export class RunProducerService {
     return stored?.id ?? own;
   }
 
-  /**
-   * Reads tool definition names for resumed interrupts so an in-flight
-   * pre-D-244 direct plugin approval can still execute across the deploy.
-   */
+  /** The SDK resumes by native interrupt ID. The row's ID identifies the private proposal. */
   private async readResumedDefinitionNames(
-    userId: string,
+    lease: RunLease,
+    parentRunId: string | undefined,
     resume: readonly ExecutionResume[] | undefined,
   ): Promise<ReadonlySet<string>> {
-    if (resume === undefined || resume.length === 0) return new Set();
+    if (!parentRunId || resume === undefined || resume.length === 0) return new Set();
     const ids = resume.map((entry) => entry.interruptId);
     const rows = await this.prisma.runInterrupt.findMany({
-      where: { id: { in: ids }, userId },
+      where: {
+        nativeInterruptId: { in: ids },
+        userId: lease.userId,
+        conversationId: lease.threadId,
+        runId: parentRunId,
+      },
       select: { payload: true },
     });
     const names = new Set<string>();

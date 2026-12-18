@@ -288,16 +288,12 @@ describe('stall copy', () => {
   });
 });
 
-it('catches all 5 real production failure loops: browser_click, browser_read random refs, shell exit 1, fs_edit, and use_plugin_tool', () => {
+it('catches all 5 real production failure loops: browser_click, browser_read random refs, shell exit 1, fs_edit, and gmail__send', () => {
   const failureCases: Array<[string, object, string]> = [
     ['browser_click', { ref: 'r1_e2' }, 'click failed: STALE_REFERENCE: element detached'],
     ['shell', { command: 'npm test' }, 'exit 1\nstderr: Error: ENOENT'],
     ['fs_edit', { path: '/app.ts' }, 'fs_edit "/app.ts" failed: old_string not found'],
-    [
-      'use_plugin_tool',
-      { tool: 'gmail__send', arguments: {} },
-      'gmail__send could not be called: offline',
-    ],
+    ['gmail__send', {}, 'gmail__send could not be called: offline'],
   ];
   for (const [name, args, output] of failureCases) {
     const msgs: ModelMessage[] = [user('do task')];

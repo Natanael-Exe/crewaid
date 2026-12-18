@@ -102,30 +102,8 @@ export type McpToolBinding =
   | { readonly ok: true; readonly tool: RegisteredTool }
   | { readonly ok: false; readonly toolName: string; readonly reason: string };
 
-/**
- * How far an MCP tool's effects reach's classification.
- *
- * MCP plugins in two sentences: "Every MCP tool defaults to `ask`. Tools classified
- * `readOnly` default to `allow`." `reach` is where that lands, because it is
- * the field the approval matcher consults when no rule matches — and it is
- * also what `GET /tools` publishes to the operator, where the ratified schema
- * documents `contained` as "does not ask" and `sensitive` as "asks first".
- *
- * `contained` here does NOT mean the tool only touches the bot's own
- * container. A read of the operator's mailbox reaches well outside it. What
- * the two values answer — the question wrote them for — is "would a
- * careful person want to be asked about this before it happens", and MCP plugins
- * answers `no` for a read and `yes` for a write. A third value would say the
- * extra thing precisely, and `ToolInfoSchema.reach` is a ratified two-value
- * enum on the wire (§0 rule 2, ), so saying it would cost a contract
- * revision to record a distinction nothing acts on.
- *
- * Exported because the bridge needs the same answer about the same tool:
- * a call through `use_plugin_tool` is classified by the descriptor of
- * the plugin tool it names, and deriving it twice — once for a direct binding
- * and once for a catalogue entry — is how the two would come to disagree about
- * whether the operator is asked.
- */
+// Search only changes visibility. Each direct definition carries the server's
+// classification through policy checks and dispatch.
 export function mcpToolBehavior(serverId: string, readOnly: boolean): ToolBehavior {
   return {
     origin: { kind: 'mcp', serverId },
@@ -371,7 +349,11 @@ export function bindMcpTool(
  */
 function describeTool(server: McpToolServer, cached: CachedMcpTool): string {
   const from = `(from the "${server.name}" plugin)`;
-  return cached.description === '' ? `${cached.name} ${from}` : `${cached.description} ${from}`;
+  // Search returns the description in history and in subsequent tool definitions.
+  const description = cached.description || cached.name;
+  const bounded =
+    description.length > 300 ? `${description.slice(0, 299).trimEnd()}…` : description;
+  return `${bounded} ${from}`;
 }
 
 function reasonFor(error: unknown): string {

@@ -1,15 +1,15 @@
 import { isCanonicalGitHub } from '../integrations/github-git/descriptors.js';
-import { defaultDraft, draftPullRequests } from '../integrations/github-git/defaults.js';
+import { draftPullRequests } from '../integrations/github-git/defaults.js';
 import { GitHubGitService } from '../integrations/github-git/github-git.service.js';
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { BotPlugin, PluginAccess } from '@crewaid/shared';
 
 import type { RegisteredTool, ToolRefusal } from '../agent/tool-registry.js';
-import type {
-  ActivePlugin,
-  BotPluginTools,
-  TurnPluginSource,
-  UnavailableServer,
+import {
+  NO_PLUGIN_TOOLS,
+  type BotPluginTools,
+  type TurnPluginSource,
+  type UnavailableServer,
 } from '../agent/turn-plugins.js';
 import { enabledPluginWhere, toPluginAccess } from './plugin-access.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -20,55 +20,9 @@ import {
   type McpToolCaller,
   type McpToolServer,
 } from './mcp-tool-binding.js';
-import { indirectPluginTools, type CatalogueEntry } from './mcp-indirect-tools.js';
 
-/**
- * which plugins a bot has, and what they cost it.
- *
- * MCP plugins is explicit that plugins are enabled PER BOT and never globally: "A
- * bot's tool set is its built-ins plus only the servers enabled for it." This
- * service owns both halves of that — the REST routes an operator drives from
- * the plugin modal, and the per-turn answer `ChatSendService` asks for
- * through `TurnPlugins`.
- *
- * There is no longer a number here, and that is the change
- *
- * §7.4 used to read "Resolved tool definitions per bot ≤ 40, hard cap", and
- * implemented it literally: the built-ins were spent out of the same
- * forty, so this build's own tools left room for the small curated servers and
- * not a large one. A thirty-tool GitHub server was refused outright — an
- * operator's reasonable configuration rejected by a number in a design
- * document rather than by anything about the request.
- *
- * MCP plugins own reasoning for that number is about COST — "ninety tool
- * definitions in every single request … degrades tool selection accuracy and
- * burns input tokens on every step of every turn" — and a count of definitions
- * is a poor proxy for it. So the count is gone and what is bounded instead is
- * what the model is actually sent: every plugin tool now reaches a turn
- * through the two-definition bridge (`mcp-indirect-tools.ts`), whose listing
- * is bounded by `PLUGIN_LISTING_TOKEN_BUDGET` and DEGRADES in form as the
- * catalogue grows rather than refusing anything.
- *
- * Nothing in this file counts tools any more, and `PUT /bots/:id/plugins` has
- * no size refusal left to make: a bot with three hundred plugin tools is
- * configured exactly as easily as one with three, and every one of them is
- * reachable. MCP plugins "fails with a clear error naming the overage rather than
- * silently truncating" is satisfied by there being no overage to name — and,
- * as before, by nothing ever being silently dropped.
- */
-/**
- * One plugin tool, bound both ways.
- *
- * The definition is what a DIRECT slot offers; the catalogue entry is what the
- * indirection advertises. Built together so the two can never describe
- * different tools — the name, the schema and the read-only verdict a search
- * answers with are the ones the direct definition would have carried.
- */
-type BoundPluginTool = {
-  readonly tool: RegisteredTool;
-  readonly catalogue: CatalogueEntry;
-};
-
+// Enabling a server has no tool-count limit. Search keeps its schemas off the
+// initial request, even for large catalogues.
 @Injectable()
 export class BotPluginsService implements TurnPluginSource {
   private readonly logger = new Logger(BotPluginsService.name);
@@ -127,14 +81,6 @@ export class BotPluginsService implements TurnPluginSource {
    * server id 404s ( non-leaking shape — the same answer for both), so a
    * rejected submission leaves the bot exactly as it was rather than
    * half-applied.
-   *
-   * AND NOTHING IS CHECKED ABOUT SIZE, which is rather than an
-   * omission. This route used to refuse a set whose tools exceeded forty
-   * resolved definitions, and then a set that left no room for the
-   * doors that carry the overflow. Both numbers are gone: a bot's
-   * plugin tools reach the model through the bridge, whose listing degrades
-   * instead of refusing, so there is no configuration an operator can submit
-   * that this build has to reject for being big.
    */
   async replace(userId: string, botId: string, serverIds: readonly string[]): Promise<BotPlugin[]> {
     await this.findOwnedBot(userId, botId);
@@ -242,7 +188,7 @@ export class BotPluginsService implements TurnPluginSource {
       where: { id: botId, userId },
       select: { id: true },
     });
-    if (owned === null) return { tools: [], refusals: [], unavailable: [], servers: [] };
+    if (owned === null) return NO_PLUGIN_TOOLS;
     // Every ENABLED server, connected or not. The status filter is applied in
     // memory rather than in the query because both halves of the answer are
     // needed: §6/M6 asks for the tools of the ones that work AND a note naming
@@ -273,14 +219,10 @@ export class BotPluginsService implements TurnPluginSource {
       },
     });
 
-    const bound: BoundPluginTool[] = [];
+    const tools: RegisteredTool[] = [];
     const refusals: ToolRefusal[] = [];
     const unavailable: UnavailableServer[] = [];
-    // What the bot is TOLD it has, which the two doors cannot say on
-    // their own: `find_plugin_tools` is named for what it does, not for what
-    // is behind it. Counted from the cached rows, so the number a bot reads
-    // is the number this turn can actually reach.
-    const active: ActivePlugin[] = [];
+    const active: BotPluginTools['servers'][number][] = [];
     const pool = this.servers.createTurnPool();
     const call: McpToolCaller = (request) =>
       this.servers.callTool(
@@ -309,7 +251,7 @@ export class BotPluginsService implements TurnPluginSource {
         });
         continue;
       }
-      active.push({ name: row.name, toolCount: row.tools.length });
+      const start = tools.length;
       const server: McpToolServer = { id: row.id, name: row.name, slug: row.slug };
       const cached = row.tools.map((entry) => ({
         name: entry.name,
@@ -331,10 +273,6 @@ export class BotPluginsService implements TurnPluginSource {
         }
         const source = cached[index];
         if (source === undefined) continue;
-        const normalize =
-          isCanonicalGitHub(row) && source.name === 'create_pull_request'
-            ? defaultDraft
-            : undefined;
         const extended =
           source.source === 'CREWAID_GIT' ||
           (isCanonicalGitHub(row) &&
@@ -345,52 +283,15 @@ export class BotPluginsService implements TurnPluginSource {
                   throw new Error('Git workspace service is unavailable.');
                 })()
             : binding.tool;
-        const resolved = normalize ? draftPullRequests(extended) : extended;
-        bound.push({
-          tool: resolved,
-          catalogue: {
-            name: binding.tool.name,
-            serverName: row.name,
-            serverId: row.id,
-            toolName: source.name,
-            description: source.description,
-            inputSchema: source.inputSchema,
-            readOnly: source.readOnly,
-            // The descriptor comes from the binding rather than a second
-            // derivation here, so the reach a door decides on is the
-            // reach a direct definition would have carried — one ladder,
-            // consulted in one place.
-            behavior: resolved.behavior,
-            ...(resolved.commitAdapter ? { commitAdapter: resolved.commitAdapter } : {}),
-            dispatch: resolved.build,
-            source: source.source,
-            ...(normalize ? { normalize } : {}),
-          },
-        });
+        tools.push(
+          isCanonicalGitHub(row) && source.name === 'create_pull_request'
+            ? draftPullRequests(extended)
+            : extended,
+        );
       }
+      const toolCount = tools.length - start;
+      if (toolCount > 0) active.push({ serverId: row.id, name: row.name, toolCount });
     }
-
-    // The whole catalogue goes behind two definitions
-    //
-    // The order is the one the loop above built — install order, then tool
-    // name — and it matters more than it used to: the listing is generated
-    // from it, and a listing that changes between two turns of one
-    // conversation is a bot whose tools look different for no reason. It is
-    // also what the degradation rungs cut along, so the tools a truncated
-    // listing keeps are the same ones on every turn.
-    //
-    // The bound `tool` is deliberately not offered on its own any more. It is
-    // still what NAMES and CLASSIFIES a plugin tool — the catalogue above is
-    // built from it, and `mcp-namespace.test.ts` still pins its dispatch — but
-    // a turn reaches every plugin tool through the door, which is the property
-    // that makes the surface cost two definitions instead of one per tool.
-    const tools: RegisteredTool[] =
-      bound.length === 0
-        ? []
-        : indirectPluginTools(
-            bound.map((entry) => entry.catalogue),
-            call,
-          );
 
     if (refusals.length > 0) {
       this.logger.warn(
@@ -399,7 +300,7 @@ export class BotPluginsService implements TurnPluginSource {
     }
     return {
       tools,
-      directTools: bound.map((entry) => entry.tool),
+      lazyNames: new Set(tools.map((tool) => tool.name)),
       refusals,
       unavailable,
       servers: active,

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import { ProactiveRunnerService } from '../src/proactive/proactive-runner.service.js';
 import { RunProducerService } from '../src/chat/run-producer.service.js';
@@ -59,7 +60,8 @@ function makeRunnerHarness(overrides?: {
     agentTurn: {
       findFirst: vi.fn(async ({ where }: { where?: Record<string, unknown> }) => {
         if (where?.['triggerMessageId'] !== undefined) {
-          const status = overrides?.triggerTurnStatus === undefined ? 'completed' : overrides.triggerTurnStatus;
+          const status =
+            overrides?.triggerTurnStatus === undefined ? 'completed' : overrides.triggerTurnStatus;
           return status === null ? null : { status };
         }
         return null;
@@ -206,7 +208,11 @@ function makeRunnerHarness(overrides?: {
         await overrides.startStoredBehavior(trigger);
         return;
       }
-      botReplyRow = { id: 'reply-main-1', initiativeId: 'init-1', content: 'Here is what Nova found.' };
+      botReplyRow = {
+        id: 'reply-main-1',
+        initiativeId: 'init-1',
+        content: 'Here is what Nova found.',
+      };
       if (initiativeRow) {
         initiativeRow['mainMessageId'] = 'reply-main-1';
         initiativeRow['deliverableIds'] = ['deliv-1'];
@@ -247,7 +253,9 @@ describe('ProactiveRunnerService & RunProducerService proactive delivery (Review
         throw new ModelAllowanceExhaustedError('monthly quota exceeded');
       },
     });
-    const r1 = await throwing.runner.runForUser('user-1', { now: new Date('2026-12-10T10:00:00Z') });
+    const r1 = await throwing.runner.runForUser('user-1', {
+      now: new Date('2026-12-10T10:00:00Z'),
+    });
     expect(r1).toEqual({ outcome: 'prep_empty' });
     expect(throwing.getInitiative()).toBeNull();
     expect(throwing.getTrigger()).toBeNull();
@@ -372,26 +380,23 @@ describe('ProactiveRunnerService & RunProducerService proactive delivery (Review
     });
   });
 
-  it('RunProducerService withholds sandbox/delegation tools on proactiveDelivery while keeping present_visual, and commits staged attachments to replyId', async () => {
-    // Tested via RunProducerService instance check of helper filter
-    expect(RunProducerService.filterProactiveDeliveryTools({
-      discover_tools: { description: 'discovery' },
-      find_plugin_tools: { description: 'plugin enumeration' },
-      future_connector: { description: 'new integration' },
-      task_update: { description: 'mutation' },
-      shell: { description: 'shell' },
-      browser_navigate: { description: 'nav' },
-      fs_write: { description: 'write' },
-      delegate_task: { description: 'del' },
-      send_message: { description: 'msg' },
-      attach_file: { description: 'attach' },
-      send_email: { description: 'email' },
-      use_plugin_tool: { description: 'plugin' },
-      present_visual: { description: 'vis' },
-      memory_read: { description: 'mem' },
-    })).toEqual({
-      present_visual: { description: 'vis' },
-      memory_read: { description: 'mem' },
+  it('excludes plugin and action tools from proactive delivery', () => {
+    const definition = { inputSchema: z.object({}) };
+    const tools = RunProducerService.filterProactiveDeliveryTools({
+      gmail__list: definition,
+      future_connector: definition,
+      task_update: definition,
+      shell: definition,
+      browser_navigate: definition,
+      fs_write: definition,
+      delegate_task: definition,
+      send_message: definition,
+      attach_file: definition,
+      send_email: definition,
+      gmail__send: definition,
+      present_visual: definition,
+      memory_read: definition,
     });
+    expect(Object.keys(tools)).toEqual(['present_visual', 'memory_read']);
   });
 });

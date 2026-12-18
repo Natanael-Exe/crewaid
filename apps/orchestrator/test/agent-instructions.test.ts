@@ -493,21 +493,21 @@ describe('D-116 a bot is told which plugins it has', () => {
     expect(block).toContain('Linear (1 tool)');
   });
 
-  it('says the two doors are how their tools are reached', () => {
+  it('explains how to discover tools without listing them', () => {
     const block = pluginInstructions([{ name: 'Notion', toolCount: 45 }]);
 
     // D-113 put the tools behind a search. A bot told it "has Notion" and not
     // told how to reach it would look for notion__* in its tool list, not find
     // it, and conclude the prompt was wrong.
-    expect(block).toContain('find_plugin_tools');
-    expect(block).toContain('use_plugin_tool');
+    expect(block).toContain('tool search');
+    expect(block).toContain('call the tool by its name on the next step');
   });
 
   it('tells it to search before answering whether it can reach one', () => {
     // The sentence the reported bug exists for: the bot did not fail to CALL
     // anything, it declined to look, and answered from memory instead.
     expect(pluginInstructions([{ name: 'Notion', toolCount: 45 }])).toContain(
-      'SEARCH it with find_plugin_tools before you answer',
+      'search before you answer',
     );
   });
 
@@ -608,16 +608,17 @@ describe('D-131 a bot is told its group, and what the group shares', () => {
     expect(agentInstructions({ identity })).not.toContain('Your group');
   });
 
-  it('emits discover_tools, board and skills reflexes only when those tools are authorized', () => {
+  it('emits tool search, board and skills reflexes only when those tools are authorized', () => {
     const withAll = agentInstructions({
-      availableTools: new Set(['discover_tools', 'board_read', 'list_skills']),
+      hasLazyTools: true,
+      availableTools: new Set(['board_read', 'list_skills']),
     });
-    expect(withAll).toContain('discover_tools');
+    expect(withAll).toContain('tool search');
     expect(withAll).toContain('board_read / board_write');
     expect(withAll).toContain('list_skills / run_skill');
 
     const withNone = agentInstructions({ availableTools: new Set(['task_list']) });
-    expect(withNone).not.toContain('indexed in discover_tools');
+    expect(withNone).not.toContain('tool search');
     expect(withNone).not.toContain('board_read / board_write');
     expect(withNone).not.toContain('list_skills / run_skill');
   });

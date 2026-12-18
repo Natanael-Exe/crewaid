@@ -1,4 +1,4 @@
-import type { ChatMiddleware, ContentPart, ModelMessage } from '@tanstack/ai';
+import type { ChatMiddleware, ContentPart, ModelMessage, PromptCacheOptions } from '@tanstack/ai';
 import { openRouterTakesBreakpoints } from '../../models/tanstack/cache-aware-openrouter.js';
 import type { BuiltTextAdapter } from '../../models/tanstack/text-adapter.js';
 import type { PrivacyVault } from './privacy-vault.js';
@@ -69,20 +69,9 @@ export function sendsCacheBreakpoints(target: CacheTarget): boolean {
   return target.kind === 'openrouter' && openRouterTakesBreakpoints(target.upstreamModelId);
 }
 
-/**
- * Provider options that keep a provider's automatic prefix cache warm.
- *
- * OpenAI routes a request to a cache shard by a hash of its first bytes plus
- * this key; requests that share a system prompt and tools — one bot's — land
- * on the same shard instead of scattering. Not sent to `custom` endpoints,
- * which may refuse a parameter they do not know.
- */
-export function cacheProviderOptions(
-  target: CacheTarget,
-  cacheKey: string,
-): Record<string, unknown> | undefined {
-  if (target.kind === 'openrouter') return { sessionId: cacheKey.slice(0, 256) };
-  return target.kind === 'openai' ? { prompt_cache_key: cacheKey } : undefined;
+// Route requests sharing a stable prefix together, including across threads.
+export function promptCacheOption(key: string): PromptCacheOptions {
+  return { retention: 'short', key };
 }
 
 /**
@@ -155,20 +144,14 @@ function markLastPart(message: ModelMessage, textOnly: boolean): ModelMessage | 
  * can never shift the token numbers assigned to persisted history on later
  * steps or turns. Nothing here is persisted, so the next turn's history never
  * carries this turn's tail.
- *
- * `cacheKey` names the requests that share a prefix, for a provider that
- * routes its automatic cache by one (see `cacheProviderOptions`).
  */
 export function promptCacheTail(input: {
   readonly target: CacheTarget;
   readonly readTail: () => readonly string[];
   readonly vault?: PrivacyVault | undefined;
-  readonly cacheKey?: string | undefined;
 }): ChatMiddleware {
   const breakpoints = sendsCacheBreakpoints(input.target);
   const textOnly = input.target.kind === 'openrouter';
-  const options =
-    input.cacheKey === undefined ? undefined : cacheProviderOptions(input.target, input.cacheKey);
   return {
     name: 'crewaid-prompt-cache-tail',
     onConfig(ctx, config) {
@@ -183,7 +166,6 @@ export function promptCacheTail(input: {
           ...(breakpoints ? withCacheBreakpoint(history, { textOnly }) : history),
           ...tail,
         ],
-        ...(options === undefined ? {} : { modelOptions: { ...config.modelOptions, ...options } }),
       };
     },
   };

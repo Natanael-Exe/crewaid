@@ -287,9 +287,9 @@ describe('AGENT_MAX_TURN_TOKENS / AGENT_MAX_TURN_MS', () => {
 });
 
 describe('AGENT_MAX_CONTINUATIONS', () => {
-  it('defaults to four continuations and accepts an explicit unlimited opt-in', () => {
-    expect(DEFAULT_MAX_CONTINUATIONS).toBe(4);
-    for (const raw of [undefined, '', '   ']) expect(readMaxContinuations(raw)).toBe(4);
+  it('continues by default and accepts explicit caps', () => {
+    expect(DEFAULT_MAX_CONTINUATIONS).toBeNull();
+    for (const raw of [undefined, '', '   ']) expect(readMaxContinuations(raw)).toBeNull();
     expect(readMaxContinuations(' Unlimited ')).toBeNull();
     expect(readMaxContinuations('0')).toBe(0);
     expect(readMaxContinuations('3')).toBe(3);

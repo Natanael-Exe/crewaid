@@ -151,7 +151,7 @@ as `Authorization: Bearer <token>`.
 |---|---|---|
 | `AGENT_MAX_TURN_TOKENS` | Input tokens accumulated over one turn | `150000` |
 | `AGENT_MAX_TURN_MS` | Working time of one turn (approval waits excluded) | `600000` |
-| `AGENT_MAX_CONTINUATIONS` | How often a turn stopped by a ceiling carries on by itself | `4` by default. Set `0` to stop after the first segment or `unlimited` to remove the cap. |
+| `AGENT_MAX_CONTINUATIONS` | How often a turn stopped by a ceiling carries on by itself | `unlimited` by default. Set a positive integer to cap automatic continuations per message or `0` to stop after the first segment. |
 | `AGENT_MAX_RUN_RETRIES` | Failed runs in a row, after transient provider errors, before the work stops | `5` (shipped, about four minutes of outage); raise it to ride out longer outages, `0` turns automatic retries off |
 
 ---
@@ -219,6 +219,12 @@ stop (files written, tools called) is kept. Only the step in flight was lost.
 **Do this.** Send the bot a message such as _"carry on"_. Its partial reply is
 part of the conversation it reads (the system message isn't), and whatever it
 did on its computer is still there.
+
+**Pending plugin approvals during an upgrade.** Approvals for a namespaced
+plugin tool can resume if the bot still has access. An older approval for
+`use_plugin_tool` cannot authorize a direct call. If one is still pending,
+check the external service for completed actions before asking the bot to
+retry and reviewing the new proposal.
 
 **If a bot looks busy but nothing is happening** and there was no restart:
 

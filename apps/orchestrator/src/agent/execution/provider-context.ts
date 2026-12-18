@@ -29,11 +29,15 @@ export function executionSystemPrompts(
   kind: BuiltTextAdapter['kind'],
   vault?: PrivacyVault,
   upstreamModelId = '',
+  toolNames = Object.keys(request.tools ?? {}),
 ): SystemPrompt[] {
   const redact = (value: string): string => (vault === undefined ? value : vault.redactText(value));
+  const offered = request.closing ? [] : toolNames;
   const instructions = {
     ...request.instructions,
-    availableTools: new Set(request.closing ? [] : Object.keys(request.tools ?? {})),
+    ...(offered.length === 0 && { plugins: [] }),
+    hasLazyTools: offered.some((name) => request.lazyToolNames?.has(name)),
+    availableTools: new Set(offered),
   };
   if (!sendsCacheBreakpoints({ kind, upstreamModelId })) {
     return [redact(agentInstructions(instructions))];

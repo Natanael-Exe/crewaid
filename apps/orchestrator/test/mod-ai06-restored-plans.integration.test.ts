@@ -29,7 +29,7 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-06 restored policy plans (real db)', () =
     await prisma.$disconnect();
   });
 
-  // The bridge's envelope is the definition input; policy sees the inner call.
+  // Historical approvals still carry the wrapper envelope. Exercise projection and rebinding independently of current discovery.
   const project = (name: string, args: unknown) => {
     const envelope = z(args);
     return name === BRIDGE

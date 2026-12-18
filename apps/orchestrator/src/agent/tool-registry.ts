@@ -322,50 +322,16 @@ export type RegisteredTool = {
   readonly validate?: ArgumentValidator;
   readonly resource?: { readonly toolName: string; readonly revision: string };
   /**
-   * What a CALL to this definition is really about, when the definition is a
-   * doorway rather than a tool.
-   *
-   * Absent for every tool that is what it says it is, which is all of them but
-   * the plugin bridge's. Present, the call's identity — the name policy rules
-   * are written in, the arguments the model produced, and the descriptor
-   * classification and failure isolation are read from — is what this returns
-   * instead of the name that was called.
-   *
-   * Why this is a field on the definition
-   *
-   * The alternative is a second lookup beside the registry keyed on the same
-   * names, which is the drift D-105 exists to forbid: a door whose
-   * `behaviorOf` and whose unwrap were written in two files can disagree about
-   * whether the operator is asked, and the disagreement is silent. One
-   * resolution, one map, both answers (`resolveFor`).
-   *
-   * Hermes does the same thing for the same reason — `_unwrap_tool_search_call`
-   * peels its `tool_call` bridge before checkpoints, guardrails, plugins and
-   * approvals run — and states the rule this field keeps: the transcript keeps
-   * the wrapper, everything that DECIDES sees the tool.
-   *
-   * `undefined` means "this call is about the definition that was called", and
-   * that covers a door that cannot read its own arguments: the door's own
-   * classification applies, which for the plugin bridge is the fail-safe one.
-   * A door that read its arguments and found a name it does not know returns
-   * `behavior: undefined` instead, which the approval matcher answers with
-   * `deny` — the same answer any unknown tool gets.
+   * Project any definition-specific defaults before policy hashing. GitHub
+   * pull requests use this to review and execute the same draft setting.
+   * Direct lazy tools otherwise use their own names and descriptors.
    */
   readonly unwrap?: ((args: unknown) => UnwrappedToolCall | undefined) | undefined;
 };
 
-/**
- * The tool a call is really about, when that is not the definition called.
- *
- * `behavior` is `undefined` for a name this turn does not have. That is not an
- * error and not an omission: it is exactly what `behaviorOf` returns for a
- * name nobody registered, and it is what makes a hallucinated call into the
- * bridge fail closed rather than run with the door's blanket classification.
- */
+// A missing descriptor always denies the projected call.
 export type UnwrappedToolCall = {
-  /** The name policy is decided on — for the plugin bridge, `<slug>__<tool>`. */
   readonly name: string;
-  /** The arguments that name's own schema describes, not the door's envelope. */
   readonly args: unknown;
   readonly behavior: ToolBehavior | undefined;
   readonly skillId?: string;
@@ -690,21 +656,7 @@ export type ResolvedTools = {
   readonly toolSet: ToolSet;
   /** The descriptor, or `undefined` for a name this turn does not offer. */
   behaviorOf(name: string): ToolBehavior | undefined;
-  /**
-   * The same question asked about a CALL rather than a name.
-   *
-   * `behaviorOf` answers "what is `use_plugin_tool`", which is the right
-   * question for a directory and the wrong one for a turn: the plugin bridge
-   * is one definition over every plugin tool a bot has, and the tool being run
-   * is named by the call's own arguments. So the approval matcher and the
-   * operator's prompt read this, and the tool it names is what gets classified
-   * (`readOnly` → `contained` → runs without asking), what the rules are
-   * matched against, and what the failure path counts.
-   *
-   * Total, like everything else on this path: a name this turn does not offer,
-   * arguments that will not parse, and a door that cannot read them all have
-   * answers rather than exceptions.
-   */
+  /** Policy and approval prompts must agree on the normalized arguments. */
   projectCall(name: string, args: unknown): ToolCallProjection;
   /** Extras that were not offered, in the order they were given. */
   readonly refusals: readonly ToolRefusal[];
@@ -714,7 +666,7 @@ export type ResolvedTools = {
 export type ToolCallProjection = {
   /** The name rules match and the operator is shown. */
   readonly name: string;
-  /** The arguments that name's policy sees — the door's envelope, unwrapped. */
+  /** The arguments policy evaluates. */
   readonly args: unknown;
   /** The descriptor, or `undefined` for a tool this turn does not have. */
   readonly behavior: ToolBehavior | undefined;
