@@ -2,6 +2,7 @@ import { chat, EventType, type ModelMessage } from '@tanstack/ai';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
 import { reasoningChatOptions } from '../../models/reasoning-policy.js';
+import type { RecallSources } from './recall-sources.js';
 import { isSessionState, MAX_SUMMARY_CHARS, type SessionSummarizer } from './context-compaction.js';
 
 /**
@@ -34,8 +35,8 @@ export const SESSION_STATE_PROMPT = [
 
 /**
  * The most of one message the summarizer is shown. A page or a search result
- * keeps its facts anywhere in it, not in its first lines, and whatever is cut
- * here is lost for good: the agent sees only the summary afterwards.
+ * can have important facts beyond this limit. The source index is built
+ * independently so the agent can still retrieve those details.
  */
 const MESSAGE_CHARS = 12_000;
 
@@ -65,7 +66,7 @@ export function createSessionSummarizer(input: {
   readonly timeoutMs?: number | undefined;
 }): SessionSummarizer {
   const timeoutMs = input.timeoutMs ?? DEFAULT_SUMMARY_TIMEOUT_MS;
-  return async (head, signal, request) => {
+  return async (head, signal, request, sources) => {
     try {
       if (signal?.aborted) {
         throw signal.reason instanceof Error
@@ -91,8 +92,13 @@ export function createSessionSummarizer(input: {
           debug: false,
           // Its own thread: the summary is not a turn of the conversation it summarizes.
           threadId: `${input.threadId}:compaction`,
-          messages: [{ role: 'user', content: renderTranscript(head, request) }],
-          systemPrompts: [SESSION_STATE_PROMPT],
+          messages: [{ role: 'user', content: renderTranscript(head, request, sources) }],
+          systemPrompts: [
+            sources
+              ? SESSION_STATE_PROMPT +
+                '\nFor each finding from a tool result marked [ref: …], end its line with that exact reference. Preserve earlier references. The source list is added separately.'
+              : SESSION_STATE_PROMPT,
+          ],
           abortController: controller,
           ...reasoningChatOptions(model, 'utility'),
         })) {
@@ -125,10 +131,11 @@ export function createSessionSummarizer(input: {
 export function renderTranscript(
   messages: readonly ModelMessage[],
   request?: ModelMessage,
+  sources?: RecallSources,
 ): string {
   const context =
     request === undefined ? '' : `Pinned request: ${renderMessage(request, 0)}\n\nTranscript:\n`;
-  const lines = messages.map(renderMessage);
+  const lines = messages.map((message, index) => renderMessage(message, index, sources));
   let total = context.length;
   let start = lines.length;
   while (start > 0) {
@@ -144,7 +151,7 @@ export function renderTranscript(
 
 const MAX_SESSION_STATE_CHARS = MAX_SUMMARY_CHARS + 160; // Include the handoff envelope.
 
-function renderMessage(message: ModelMessage, index: number): string {
+function renderMessage(message: ModelMessage, index: number, sources?: RecallSources): string {
   const parts: string[] = [];
   const text = contentText(message.content);
   if (text !== '')
@@ -154,7 +161,13 @@ function renderMessage(message: ModelMessage, index: number): string {
   for (const call of message.toolCalls ?? []) {
     parts.push(`call ${call.function.name}(${clip(call.function.arguments, 400)})`);
   }
-  const who = message.role === 'tool' ? 'tool result' : message.role;
+  const source = sources?.get(message.id ?? '');
+  const who =
+    message.role === 'tool'
+      ? source
+        ? `tool result [ref: ${source.ref}]`
+        : 'tool result'
+      : message.role;
   return `${who}: ${parts.join('\n')}`;
 }
 

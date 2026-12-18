@@ -5,6 +5,8 @@ import { pluginArgumentValidator, type ArgumentValidator } from './policy/valida
 export type ToolCallOptions = {
   readonly toolCallId: string;
   readonly messages: readonly unknown[];
+  /** The active run's provider redaction, for tools that must redact before paging. */
+  readonly redactForPaging?: (text: string) => string;
   readonly abortSignal?: AbortSignal;
   /** Best-effort custom event emitter wired to the run's live stream (for progress updates). */
   readonly emit?: (eventName: string, value: Record<string, Json>) => void;

@@ -7,7 +7,10 @@ export const LAZY_TOOLS_CONFIG = { catalog: 'search' } as const satisfies LazyTo
 /** TanStack owns execution framing; dispatch remains inside registry guards. */
 export function tanstackTools(
   definitions: ToolSet,
-  options?: { readonly lazy?: (name: string) => boolean },
+  options?: {
+    readonly lazy?: (name: string) => boolean;
+    readonly redactForPaging?: (text: string) => string;
+  },
 ) {
   return Object.entries(definitions).map(([name, definition]) => {
     // Only the SDK's own search may bypass the approval and vault hooks.
@@ -28,6 +31,7 @@ export function tanstackTools(
       const output = await execute(input, {
         toolCallId: context.toolCallId,
         messages: [],
+        ...(options?.redactForPaging && { redactForPaging: options.redactForPaging }),
         ...(context.abortSignal !== undefined && { abortSignal: context.abortSignal }),
         ...(typeof emit === 'function' && {
           emit: (eventName, value) => {
