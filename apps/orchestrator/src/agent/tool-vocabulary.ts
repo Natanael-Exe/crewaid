@@ -37,6 +37,11 @@ export interface ToolVocabularyEntry {
 }
 
 const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
+  recall_tool_output: {
+    alias: 'recall-output',
+    label: 'Recall tool output',
+    summary: 'Reads an earlier tool result from this topic without repeating the action.',
+  },
   preview_email: {
     alias: 'preview-email',
     label: 'Preview an email',

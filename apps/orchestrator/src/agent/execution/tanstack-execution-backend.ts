@@ -375,6 +375,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         const runTools = resolved.capabilities.tools
           ? tanstackTools(request.tools, {
               lazy: (name) => request.lazyToolNames?.has(name) === true,
+              redactText: (text) => vault?.redactText(text) ?? text,
             })
           : [];
         const eagerTools = runTools.filter((tool) => !tool.lazy);

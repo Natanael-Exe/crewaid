@@ -26,6 +26,7 @@ import {
   type ToolContext,
   type ToolRegistry,
 } from './tool-registry.js';
+import { createRecallTool, RECALL_TOOL_NAME } from './tool-output-recall.js';
 import { SEAT_TOOL_KINDS } from './seat-admission.js';
 import { createTurnFileTracker, type TurnFileTracker } from './turn-file-tracker.js';
 import { createTurnComputer, type TurnComputer } from './turn-computer.js';
@@ -54,6 +55,7 @@ export const EAGER_CORE_TOOLS: ReadonlySet<string> = new Set([
   'delegate_task',
   'send_message',
   'memory_search',
+  RECALL_TOOL_NAME,
   'remember',
   'browser_navigate',
   'browser_read',
@@ -313,7 +315,8 @@ export async function assembleTurn(
       return granted;
     },
   };
-  const resolvedTools = services.tools.resolveFor(toolContext, [
+  const resolvedTools: ResolvedTools = services.tools.resolveFor(toolContext, [
+    createRecallTool({ ...scope, prisma, logger, tools: () => resolvedTools.toolSet }),
     ...pluginTools.tools,
     ...connectorTools.tools,
   ]);

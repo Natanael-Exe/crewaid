@@ -125,6 +125,14 @@ const PHONE_NA_RE = /(?<![\w/.-])((?:\(\d{3}\)\s?|\d{3}[.-])\d{3}[.-]\d{4})(?![\
 
 const MAX_TOKEN_BUFFER = 96;
 
+/** Back up a page boundary that would leave an unresolvable piece of a vault token. */
+export function wholeTokenBoundary(text: string, index: number): number {
+  const open = text.lastIndexOf('[[', index - 1);
+  if (open < 0 || index - open > MAX_TOKEN_BUFFER) return index;
+  const token = text.slice(open, open + MAX_TOKEN_BUFFER).match(EXISTING_TOKEN_RE)?.[0];
+  return token && index < open + token.length ? open : index;
+}
+
 interface MatchSpan {
   readonly start: number;
   readonly end: number;

@@ -34,6 +34,21 @@ function modelContent(projected: ModelToolOutput): string | ContentPart[] {
   }
 }
 
+export async function projectToolResult(
+  content: string,
+  toolCallId: string,
+  input: unknown,
+  project: NonNullable<ToolSet[string]['toModelOutput']>,
+): Promise<string | ContentPart[]> {
+  let output: unknown = content;
+  try {
+    output = JsonSchema.parse(JSON.parse(content));
+  } catch {
+    /* Text tool outputs remain text, including stable dispatch refusals. */
+  }
+  return modelContent(await project({ toolCallId, input, output }));
+}
+
 /** Copy at provider input only. The engine/persistence still hold full tool results. */
 export async function projectToolHistory(
   messages: readonly ModelMessage[],
@@ -63,17 +78,14 @@ export async function projectToolHistory(
           content: capped.type === 'text' ? capped.value : message.content,
         };
       }
-      let output: unknown = message.content;
-      try {
-        output = JsonSchema.parse(JSON.parse(message.content));
-      } catch {
-        /* Text tool outputs remain text, including stable dispatch refusals. */
-      }
       try {
         return {
           ...message,
-          content: modelContent(
-            await project({ toolCallId: message.toolCallId, input: call.input, output }),
+          content: await projectToolResult(
+            message.content,
+            message.toolCallId,
+            call.input,
+            project,
           ),
         };
       } catch {
