@@ -42,9 +42,11 @@ import { ModelResolutionService } from '../models/model-resolution.service.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { processTools } from '../agent/process-tools.js';
 import { machineTools } from '../agent/machine-tools.js';
+import { fileTransferTools } from '../agent/file-transfer-tools.js';
 import { MachineProcessService } from '../sandbox/machine-process.service.js';
 import { botTools } from '../agent/bot-tools.js';
 import { AttachmentsModule } from '../attachments/attachments.module.js';
+import { AttachmentsService } from '../attachments/attachments.service.js';
 import { AgentSessionService } from '../agent/agent-session.service.js';
 import { ModelsModule } from '../models/models.module.js';
 import { LoggingModule } from '../logging/logging.module.js';
@@ -136,6 +138,7 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
         processes: MachineProcessService,
         codingRunner: CodingRunner,
         codingRuns: CodingRunStoreService,
+        conversationFiles: AttachmentsService,
       ): ToolRegistry => {
         const registry = new ToolRegistry();
         for (const entry of previewTools()) registry.register(entry);
@@ -148,6 +151,8 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
           registry.register(entry);
         registry.register(codeTaskTool({ runner: codingRunner, runs: codingRuns, memories }));
         for (const entry of machineTools({ machines: browsers, attachments }))
+          registry.register(entry);
+        for (const entry of fileTransferTools({ files: conversationFiles }))
           registry.register(entry);
         for (const entry of botTools({ bots })) registry.register(entry);
         for (const entry of identityTools()) registry.register(entry);
@@ -164,6 +169,7 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
         MachineProcessService,
         CODING_RUNNER,
         CodingRunStoreService,
+        AttachmentsService,
       ],
     },
     // The holder a turn asks for a bot's plugin tools. Empty until

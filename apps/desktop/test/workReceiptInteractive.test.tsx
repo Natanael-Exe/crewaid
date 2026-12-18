@@ -58,7 +58,7 @@ function slimReceipt(over: Partial<WorkReceiptPart> = {}): WorkReceiptPart {
 }
 
 describe('WorkReceipt & Transcript interactive D-259 guarantees', () => {
-  it('loads slim steps on open, recovers from error on retry, expands cut tool results, and collapses cleanly when showWork turns off', async () => {
+  it('stays hidden with showWork off, loads slim steps when it turns on, recovers on retry, expands cut tool results, and hides again without refetching', async () => {
     let attempt = 0;
     const loadSteps = vi.fn(async () => {
       attempt += 1;
@@ -120,16 +120,16 @@ describe('WorkReceipt & Transcript interactive D-259 guarantees', () => {
 
     const receiptSteps = { botId: BOT_ID, slim: true, loadSteps, loadToolResult };
 
-    // Starts closed in slim view -> zero fetch.
+    // "Show thinking and actions" off: nothing to open, and nothing fetched.
     await act(async () => {
       root.render(<WorkReceipt part={slimReceipt()} context={{ showWork: false, receiptSteps }} />);
     });
+    expect(container.querySelector('[data-work-receipt]')).toBeNull();
     expect(loadSteps).toHaveBeenCalledTimes(0);
 
-    // Clicking trigger opens receipt and triggers fetch #1 (fails -> Retry button).
-    const trigger = container.querySelector<HTMLButtonElement>('[data-work-receipt-trigger]')!;
+    // Turning it on opens the receipt and triggers fetch #1 (fails -> Retry button).
     await act(async () => {
-      trigger.click();
+      root.render(<WorkReceipt part={slimReceipt()} context={{ showWork: true, receiptSteps }} />);
     });
     expect(loadSteps).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-receipt-error]')).not.toBeNull();
@@ -153,7 +153,7 @@ describe('WorkReceipt & Transcript interactive D-259 guarantees', () => {
       'FULL TOOL RESULT TEXT',
     );
 
-    // Toggling showWork ON then OFF collapses cleanly without triggering extra fetches.
+    // Steps already held locally outside slim view need no fetch.
     await act(async () => {
       root.render(
         <WorkReceipt
@@ -174,13 +174,14 @@ describe('WorkReceipt & Transcript interactive D-259 guarantees', () => {
       );
     });
     expect(loadSteps).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Local step');
 
+    // Turning it off hides the receipt without triggering extra fetches.
     await act(async () => {
       root.render(<WorkReceipt part={slimReceipt()} context={{ showWork: false, receiptSteps }} />);
     });
-    // Collapsed when showWork flips false: no thundering-herd fetch.
     expect(loadSteps).toHaveBeenCalledTimes(2);
-    expect(container.querySelector('[data-receipt-steps]')).toBeNull();
+    expect(container.querySelector('[data-work-receipt]')).toBeNull();
   });
 
   it('does not render UnreadDivider above live replies arriving after initial hydrate', async () => {

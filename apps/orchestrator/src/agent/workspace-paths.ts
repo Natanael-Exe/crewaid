@@ -33,6 +33,15 @@
 export const MACHINE_HOME = '/home/bot';
 
 /**
+ * Where `copy_file_to_computer` puts a conversation file: the bot's own area,
+ * in a folder of its own so a copy of the person's file is never mistaken for
+ * work the bot made and published back to them.
+ */
+export function uploadsDirFor(botId: string): string {
+  return `${MACHINE_HOME}/agents/${botId}/uploads`;
+}
+
+/**
  * The machine's own state. Not a bot's to read or write (WORKSPACE §19).
  *
  * `.crewaid-deleted-profiles` is here for a sharper reason than the rest: a

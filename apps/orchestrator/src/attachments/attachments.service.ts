@@ -27,11 +27,12 @@ import { ARTIFACT_STORE, type ArtifactStore } from './artifact-store.js';
 import { UNCLAIMED_TTL_MS } from './attachments.config.js';
 import { DiskArtifactStore } from './disk-artifact-store.js';
 import {
-  extractPdfText,
   isTextAttachment,
   readAttachmentText,
   type AttachmentText,
 } from './model-attachment-text.js';
+import type { PdfReaderSource } from './pdf-page-reader.js';
+import { parseStoredReading, pdfReadingKey, readPdf, serializeReading } from './pdf-reading.js';
 import { AttachmentReaperService } from './reaper.service.js';
 
 /** TTL fence; expired uploads are reaped, and M8 may move the scheduler. */
@@ -51,6 +52,21 @@ export type ModelAttachment = {
   /** True when only metadata was kept to bound context. */
   omitted?: boolean;
 };
+
+/** A conversation file looked up by name for the bot in that conversation. */
+export type BotFileRead =
+  | {
+      readonly kind: 'found';
+      readonly id: string;
+      readonly filename: string;
+      readonly mimeType: string;
+      readonly data: Uint8Array;
+    }
+  | { readonly kind: 'missing'; readonly available: readonly string[] }
+  | { readonly kind: 'gone'; readonly filename: string };
+
+/** How many other names a miss offers back, so the bot can retry with the right one. */
+const MAX_LISTED_FILENAMES = 10;
 
 /** Maximum user-attached image blobs hydrated per model call (newest kept verbatim). */
 export const MAX_HYDRATED_MODEL_IMAGES = 2;
@@ -73,6 +89,12 @@ export class AttachmentsService {
 
   private readonly logger = new Logger(AttachmentsService.name);
   private readonly pdfTextCache = new Map<string, AttachmentText>();
+  /**
+   * One conversion per PDF at a time. Two turns loading the same new PDF
+   * together (two bots, a fast follow-up) share it, so each page is read by a
+   * model once rather than once per turn.
+   */
+  private readonly pdfReadings = new Map<string, Promise<AttachmentText | null>>();
 
   // Explicit token: vitest/esbuild does not emit design:paramtypes, so
   // type-based DI resolution silently fails in the integration suite.
@@ -256,6 +278,46 @@ export class AttachmentsService {
     return new InternalServerErrorException();
   }
 
+  /**
+   * The newest file with this name in this owner's conversation with this bot,
+   * with its bytes, for `copy_file_to_computer`.
+   *
+   * Scoped exactly as the model's own attachment reads are: claimed rows in a
+   * conversation of this bot, owned by this user. An unclaimed upload never
+   * matches (it belongs to no conversation yet), and neither does a voice note,
+   * whose words are the message rather than a file.
+   */
+  async readForBot(userId: string, botId: string, filename: string): Promise<BotFileRead> {
+    const row = await this.prisma.attachment.findFirst({
+      where: {
+        filename,
+        kind: { not: 'VOICE_NOTE' },
+        message: { conversation: { botId, bot: { userId } } },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, filename: true, mimeType: true, storageKey: true },
+    });
+    if (row === null) {
+      const rows = await this.prisma.attachment.findMany({
+        where: {
+          kind: { not: 'VOICE_NOTE' },
+          message: { conversation: { botId, bot: { userId } } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 50,
+        select: { filename: true },
+      });
+      const available = [...new Set(rows.map((other) => other.filename))];
+      return { kind: 'missing', available: available.slice(0, MAX_LISTED_FILENAMES) };
+    }
+    const data = await this.artifacts.get(row.storageKey);
+    if (data === null) {
+      this.logger.warn(`attachment ${row.id} missing at ${row.storageKey}; cannot copy it`);
+      return { kind: 'gone', filename: row.filename };
+    }
+    return { kind: 'found', id: row.id, filename: row.filename, mimeType: row.mimeType, data };
+  }
+
   /** Read only files claimed by this message in this owner's bot conversation. */
   async forModel(
     userId: string,
@@ -307,7 +369,12 @@ export class AttachmentsService {
     userId: string,
     botId: string,
     messageIds: readonly string[],
-    options: { readonly includeImages: boolean; readonly maxImages?: number },
+    options: {
+      readonly includeImages: boolean;
+      readonly maxImages?: number;
+      /** Reads PDF pages that have no text layer; without it they are named as unread. */
+      readonly pdfReader?: PdfReaderSource;
+    },
   ): Promise<ReadonlyMap<string, readonly ModelAttachment[]>> {
     const out = new Map<string, ModelAttachment[]>(messageIds.map((id) => [id, []]));
     if (messageIds.length === 0) return out;
@@ -358,7 +425,7 @@ export class AttachmentsService {
         const messageId = row.messageId ?? '';
         if (isTextAttachment(row.mimeType)) {
           const item = textIds.has(row.id)
-            ? await this.loadTextForModel(row)
+            ? await this.loadTextForModel(row, options.pdfReader)
             : { filename: row.filename, mimeType: row.mimeType, kind: row.kind, omitted: true };
           return { messageId, item };
         }
@@ -405,6 +472,7 @@ export class AttachmentsService {
 
   private async loadTextForModel(
     row: Pick<Attachment, 'id' | 'filename' | 'mimeType' | 'kind' | 'storageKey'>,
+    pdfReader?: PdfReaderSource,
   ): Promise<ModelAttachment> {
     const item: ModelAttachment = {
       filename: row.filename,
@@ -415,11 +483,8 @@ export class AttachmentsService {
       if (row.mimeType === 'application/pdf') {
         const cached = this.readCachedPdfText(row.storageKey);
         if (cached !== undefined) return { ...item, text: cached };
-        const data = await this.artifacts.get(row.storageKey);
-        if (data === null) return { ...item, unavailable: true };
-        const text = await extractPdfText(data);
-        this.cachePdfText(row.storageKey, text);
-        return { ...item, text };
+        const text = await this.readPdfOnce(row.storageKey, pdfReader);
+        return text === null ? { ...item, unavailable: true } : { ...item, text };
       }
       const stream = await this.artifacts.open(row.storageKey);
       return stream === null
@@ -430,6 +495,56 @@ export class AttachmentsService {
       this.logger.warn(`Could not extract text from attachment ${row.id}: ${detail}`);
       return { ...item, textExtractionFailed: true };
     }
+  }
+
+  private readPdfOnce(
+    storageKey: string,
+    pdfReader: PdfReaderSource | undefined,
+  ): Promise<AttachmentText | null> {
+    const inFlight = this.pdfReadings.get(storageKey);
+    if (inFlight !== undefined) return inFlight;
+    const reading = this.convertPdf(storageKey, pdfReader).finally(() => {
+      this.pdfReadings.delete(storageKey);
+    });
+    this.pdfReadings.set(storageKey, reading);
+    return reading;
+  }
+
+  /**
+   * The PDF's kept reading when there is a current one; otherwise converts it
+   * and keeps the result when it is complete. A reading that failed a page is
+   * still returned for this turn, but neither kept nor cached, so the next turn
+   * retries the pages it missed.
+   */
+  private async convertPdf(
+    storageKey: string,
+    pdfReader: PdfReaderSource | undefined,
+  ): Promise<AttachmentText | null> {
+    const kept = await this.artifacts.get(pdfReadingKey(storageKey)).catch((error: unknown) => {
+      this.logger.warn(`could not read the saved reading for ${storageKey}: ${errorReason(error)}`);
+      return null;
+    });
+    const stored = kept === null ? null : parseStoredReading(kept);
+    if (stored !== null) {
+      this.cachePdfText(storageKey, stored);
+      return stored;
+    }
+    const data = await this.artifacts.get(storageKey);
+    if (data === null) return null;
+    const { text, complete } = await readPdf(data, pdfReader);
+    if (complete) {
+      this.cachePdfText(storageKey, text);
+      try {
+        await this.artifacts.put(
+          pdfReadingKey(storageKey),
+          serializeReading(text),
+          'application/json',
+        );
+      } catch (error: unknown) {
+        this.logger.warn(`could not save the reading for ${storageKey}: ${errorReason(error)}`);
+      }
+    }
+    return text;
   }
 
   private readCachedPdfText(storageKey: string): AttachmentText | undefined {
@@ -533,6 +648,7 @@ export class AttachmentsService {
     for (const key of storageKeys) {
       try {
         await this.artifacts.delete(key);
+        await this.artifacts.delete(pdfReadingKey(key));
         this.pdfTextCache.delete(key);
         await this.prisma.artifactDeletion.deleteMany({ where: { storageKey: key } });
         removed += 1;

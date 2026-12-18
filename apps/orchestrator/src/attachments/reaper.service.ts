@@ -16,6 +16,7 @@ import type { ProcessPolicy } from '../common/process-policy.js';
 import { OutboxSweeper } from '../common/outbox-sweeper.js';
 import { ARTIFACT_REAP_ON_QUEUE } from './artifact-reap.queue.js';
 import { ARTIFACT_STORE, type ArtifactStore } from './artifact-store.js';
+import { pdfReadingKey } from './pdf-reading.js';
 import {
   UNCLAIMED_TTL_MS,
   readArtifactMaxTotalBytes,
@@ -264,6 +265,7 @@ export class AttachmentReaperService implements OnApplicationBootstrap, OnModule
       for (const { storageKey } of batch) {
         try {
           await this.artifacts.delete(storageKey);
+          await this.artifacts.delete(pdfReadingKey(storageKey));
           await this.prisma.artifactDeletion.deleteMany({ where: { storageKey } });
         } catch (error) {
           failed++;
@@ -289,6 +291,7 @@ export class AttachmentReaperService implements OnApplicationBootstrap, OnModule
 
       // Absent counts as deleted; anything else throws and keeps the row.
       await this.artifacts.delete(row.storageKey);
+      await this.artifacts.delete(pdfReadingKey(row.storageKey));
 
       const deletion = await tx.attachment.deleteMany({
         where: { id: row.id, messageId: null, deliverable: null, createdAt: { lt: cutoff } },

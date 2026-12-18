@@ -155,6 +155,7 @@ describe('M5-BE-04 the four tools reach a real turn', () => {
       'mouse_click',
       'mouse_scroll',
       'keyboard',
+      'copy_file_to_computer',
       'create_bot',
       'edit_bot',
       'delete_bot',

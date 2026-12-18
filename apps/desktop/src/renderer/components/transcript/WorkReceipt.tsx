@@ -83,9 +83,10 @@ function toolResultContentOf(raw: unknown): string {
  * D-259: one quiet disclosure holding a request's work — step lines in order,
  * never as bubbles, with the tool rows between them.
  *
- * Folded by default ("Worked for 2h 4m · 2 failed") and fetches the request's
- * steps on demand in slim view. With "Show thinking and actions" on, receipts
- * start open and a live receipt shows steps as they arrive.
+ * Shown only with "Show thinking and actions" on: off, the operator asked to
+ * see what a bot said, and a folded "Worked for 2h 4m · 2 failed" still opened
+ * onto every step. On, it starts open, a live receipt shows steps as they
+ * arrive, and once folded it fetches the request's steps on demand in slim view.
  */
 export function WorkReceipt({
   part,
@@ -240,9 +241,8 @@ export function WorkReceipt({
   );
 
   if (receipt === null) return null;
-  // While working with "Show thinking and actions" off, WorkingIndicator is the
-  // single live bubble; the receipt stays hidden until the run ends.
-  if (receipt.live && !startsOpen) return null;
+  // "Show thinking and actions" off hides the receipt itself, live or finished.
+  if (!startsOpen) return null;
 
   const summary = receipt.live
     ? t('receipt.working')

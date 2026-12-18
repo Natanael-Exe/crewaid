@@ -184,6 +184,29 @@ describe.skipIf(!DATABASE_URL)('D-259 steps on demand (real app, real db)', () =
     expect(body.cut).toEqual([{ messageId: `t1_${seeded.first}`, bytes: 20_000 }]);
   });
 
+  it("drops a screen capture's image bytes instead of cutting it", async () => {
+    const t = await thread();
+    const capture = {
+      bytes: 150_000,
+      base64: 'A'.repeat(200_000),
+      mediaType: 'image/jpeg',
+      path: '/home/bot/agents/b1/screenshots/screen-1.jpg',
+      widthPx: 1280,
+      heightPx: 800,
+    };
+    const seeded = await request(t, JSON.stringify(capture));
+    const response = await get(
+      `/bots/${t.botId}/chat/steps?threadId=${t.threadId}&triggerId=${seeded.trigger}`,
+    );
+    const body = ChatStepsResponseSchema.parse(await response.json());
+    const result = (body.messages as WireMessage[]).find(
+      (message) => message.id === `t1_${seeded.first}`,
+    );
+    const { base64: _image, ...rest } = capture;
+    expect(JSON.parse(result?.content as string)).toEqual(rest);
+    expect(body.cut).toEqual([]);
+  });
+
   it('tool-result returns the full content', async () => {
     const t = await thread();
     const seeded = await request(t, 'x'.repeat(20_000));

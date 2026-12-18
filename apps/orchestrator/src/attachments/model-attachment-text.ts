@@ -8,12 +8,50 @@ const PDF_WORKER_URL = new URL(
   import.meta.url,
 );
 
+const PDF_RENDER_TIMEOUT_MS = 30_000;
+const PDF_RENDER_WORKER_URL = new URL(
+  import.meta.url.endsWith('.ts') ? './pdf-render-worker.ts' : './pdf-render-worker.js',
+  import.meta.url,
+);
+/** Rendered page width: legible slide text at a modest JPEG size. */
+export const PDF_RENDER_WIDTH_PX = 1280;
+/** Rendered page height cap; a taller page is scaled down whole. */
+export const PDF_RENDER_MAX_HEIGHT_PX = 4096;
+const PDF_RENDER_JPEG_QUALITY = 80;
+
 const TEXT_MIME_TYPES = new Set(['text/plain', 'text/markdown', 'text/csv', 'application/json']);
 
 export interface AttachmentText {
   readonly text: string;
   readonly truncated: boolean;
   readonly pagesWithoutText?: number;
+  /** Pages without a text layer that a vision model transcribed from an image. */
+  readonly pagesRead?: readonly number[];
+  /** Pages without a text layer past the per-file limit on image reading. */
+  readonly pagesOverLimit?: readonly number[];
+  /** Pages without a text layer whose image could not be read this time. */
+  readonly pagesFailed?: readonly number[];
+  /** Pages without a text layer left unread because no model available can see images. */
+  readonly pagesNoVision?: readonly number[];
+}
+
+/** One PDF page's extracted text. */
+export interface PdfPageText {
+  readonly page: number;
+  readonly text: string;
+}
+
+/** One PDF page rendered to a JPEG. */
+export interface RenderedPdfPage {
+  readonly page: number;
+  readonly jpeg: Uint8Array;
+}
+
+/** A PDF's text pages, the pages with no text layer, and whether reading stopped early. */
+export interface PdfPages {
+  readonly pages: readonly PdfPageText[];
+  readonly textless: readonly number[];
+  readonly truncated: boolean;
 }
 
 export function isTextAttachment(mimeType: string): boolean {
@@ -38,6 +76,43 @@ function limitText(text: string): AttachmentText {
 }
 
 export async function extractPdfText(data: Uint8Array): Promise<AttachmentText> {
+  return assemblePdfMarkdown(await extractPdfPages(data));
+}
+
+/**
+ * The pages as one Markdown document: every text page and every page in
+ * `read`, in page order, each under `## Page N`.
+ *
+ * Cut at MAX_ATTACHMENT_TEXT_CHARS by whole sections; the first section that
+ * does not fit keeps as much of its body as fits, and is dropped entirely when
+ * not even its heading and one character would, so the text never ends on a
+ * heading with nothing under it.
+ */
+export function assemblePdfMarkdown(
+  pages: PdfPages,
+  read: ReadonlyMap<number, string> = new Map(),
+): AttachmentText {
+  const bodies = new Map<number, string>(read);
+  for (const { page, text } of pages.pages) bodies.set(page, text);
+  const order = [...bodies.keys()].sort((a, b) => a - b);
+  let text = '';
+  let truncated = pages.truncated;
+  for (const page of order) {
+    const heading = `${text === '' ? '' : '\n\n'}## Page ${page}\n\n`;
+    const body = bodies.get(page) ?? '';
+    const room = MAX_ATTACHMENT_TEXT_CHARS - text.length - heading.length;
+    if (body.length <= room) {
+      text += heading + body;
+      continue;
+    }
+    if (room > 0) text += heading + body.slice(0, room).replace(/[\uD800-\uDBFF]$/u, '');
+    truncated = true;
+    break;
+  }
+  return { text, truncated, pagesWithoutText: pages.textless.length };
+}
+
+export async function extractPdfPages(data: Uint8Array): Promise<PdfPages> {
   // End parsing on timeout without blocking the orchestrator's event loop.
   const bytes = Uint8Array.from(data);
   const worker = new Worker(PDF_WORKER_URL, {
@@ -48,7 +123,7 @@ export async function extractPdfText(data: Uint8Array): Promise<AttachmentText> 
   });
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await new Promise<AttachmentText>((resolve, reject) => {
+    return await new Promise<PdfPages>((resolve, reject) => {
       timeout = setTimeout(
         () => reject(new Error('PDF text extraction timed out')),
         PDF_EXTRACTION_TIMEOUT_MS,
@@ -57,6 +132,48 @@ export async function extractPdfText(data: Uint8Array): Promise<AttachmentText> 
       // Keep an error listener attached until termination so a late error cannot go uncaught.
       worker.on('error', reject);
       worker.once('exit', () => reject(new Error('PDF worker exited before producing text')));
+    });
+  } finally {
+    clearTimeout(timeout);
+    await worker.terminate();
+  }
+}
+
+/**
+ * JPEGs of the listed pages that exist, in page order.
+ *
+ * Rendering runs in its own worker for the same reason extraction does: a
+ * hostile or huge PDF must not block the event loop, and the worker's heap
+ * limit and timeout bound what one file can cost.
+ */
+export async function renderPdfPages(
+  data: Uint8Array,
+  pages: readonly number[],
+): Promise<RenderedPdfPage[]> {
+  const bytes = Uint8Array.from(data);
+  const worker = new Worker(PDF_RENDER_WORKER_URL, {
+    workerData: {
+      bytes,
+      pages: [...pages],
+      widthPx: PDF_RENDER_WIDTH_PX,
+      maxHeightPx: PDF_RENDER_MAX_HEIGHT_PX,
+      quality: PDF_RENDER_JPEG_QUALITY,
+    },
+    transferList: [bytes.buffer],
+    execArgv: [],
+    resourceLimits: { maxOldGenerationSizeMb: 128 },
+  });
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<RenderedPdfPage[]>((resolve, reject) => {
+      timeout = setTimeout(
+        () => reject(new Error('PDF page rendering timed out')),
+        PDF_RENDER_TIMEOUT_MS,
+      );
+      worker.once('message', resolve);
+      // Keep an error listener attached until termination so a late error cannot go uncaught.
+      worker.on('error', reject);
+      worker.once('exit', () => reject(new Error('PDF worker exited before rendering pages')));
     });
   } finally {
     clearTimeout(timeout);

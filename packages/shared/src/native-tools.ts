@@ -468,6 +468,13 @@ export const NativeToolInputs = {
     taskId: z.string().optional().describe('Task id to file under.'),
     goalId: z.string().optional().describe('Goal id to file under.'),
   }),
+  copy_file_to_computer: z.object({
+    filename: z
+      .string()
+      .min(1)
+      .max(255)
+      .describe('The file’s name exactly as the conversation shows it, e.g. "deck.pdf".'),
+  }),
   screenshot: z.object({}).describe('No arguments.'),
   shell: z.object({
     command: z

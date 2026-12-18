@@ -31,7 +31,15 @@ const COMPUTER = new Set([
   'record_screen_start',
   'record_screen_stop',
 ]);
-const FILE = new Set(['fs_read', 'fs_write', 'fs_edit', 'fs_grep', 'fs_glob', 'attach_file']);
+const FILE = new Set([
+  'fs_read',
+  'fs_write',
+  'fs_edit',
+  'fs_grep',
+  'fs_glob',
+  'attach_file',
+  'copy_file_to_computer',
+]);
 const TITLES: Readonly<Record<string, PlainKey>> = {
   shell: 'tools.title.shell',
   code_task: 'tools.title.codeTask',
@@ -54,6 +62,7 @@ const TITLES: Readonly<Record<string, PlainKey>> = {
   fs_grep: 'tools.title.fsGrep',
   fs_glob: 'tools.title.fsGlob',
   attach_file: 'tools.title.attachFile',
+  copy_file_to_computer: 'tools.title.copyFileToComputer',
   present_visual: 'tools.title.presentVisual',
 };
 

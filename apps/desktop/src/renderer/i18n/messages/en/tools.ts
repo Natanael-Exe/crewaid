@@ -94,6 +94,7 @@ export const tools = {
   'tools.title.fsGrep': 'Search in files',
   'tools.title.fsGlob': 'Find files',
   'tools.title.attachFile': 'Share a file',
+  'tools.title.copyFileToComputer': 'Put a file on the computer',
   'tools.title.presentVisual': 'Present visual',
   'tools.source.connection': 'Connected app',
   'tools.source.computer': 'Computer',

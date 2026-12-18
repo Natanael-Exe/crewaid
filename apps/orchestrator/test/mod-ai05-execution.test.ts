@@ -804,6 +804,7 @@ describe('D-176 canonical TanStack execution backend (real library, controlled m
     expect((await h.start()).status).toBe('completed');
     expect(h.adapter.observed[0]?.[0]?.content).toEqual([
       { type: 'text', content: 'Use fixture_action once and then answer.' },
+      { type: 'text', content: 'Image attachment "screen.png".' },
       { type: 'image', source: { type: 'data', mimeType: 'image/png', value: 'AQID' } },
     ]);
     expect((await h.f.persistence.stores.messages.loadThread(h.f.threadId))[0]?.content).toBe(

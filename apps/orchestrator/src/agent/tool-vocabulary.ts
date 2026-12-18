@@ -140,6 +140,11 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
     label: 'Type or press keys',
     summary: 'Types text or presses key combinations into the focused window.',
   },
+  copy_file_to_computer: {
+    alias: 'to-computer',
+    label: 'Put a file on the computer',
+    summary: 'Copies a file from this conversation onto the computer, to work on it there.',
+  },
 
   // The computer
   shell: {

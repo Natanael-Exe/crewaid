@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { getDocument, VerbosityLevel, type PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { AttachmentText } from './model-attachment-text.js';
+import type { PdfPages, PdfPageText } from './model-attachment-text.js';
 
 const MAX_PDF_PAGES = 100;
 
@@ -62,7 +62,15 @@ async function readPage(
   }
 }
 
-async function extract(bytes: Uint8Array, maxChars: number): Promise<AttachmentText> {
+/**
+ * Each page's text, and the pages that have none.
+ *
+ * The page budget is counted as the assembled `## Page N` sections would use
+ * it, so the parent never receives more text than it can send. Pages without
+ * text are listed rather than skipped: they are the ones a vision model may
+ * still be able to read from a rendered image.
+ */
+async function extract(bytes: Uint8Array, maxChars: number): Promise<PdfPages> {
   const pdfjs = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
   const task = getDocument({
     data: bytes,
@@ -74,9 +82,9 @@ async function extract(bytes: Uint8Array, maxChars: number): Promise<AttachmentT
   });
   try {
     const doc = await task.promise;
-    const pages: string[] = [];
+    const pages: PdfPageText[] = [];
+    const textless: number[] = [];
     let length = 0;
-    let pagesWithoutText = 0;
     let truncated = false;
     const pageLimit = Math.min(doc.numPages, MAX_PDF_PAGES);
     for (let number = 1; number <= pageLimit; number += 1) {
@@ -91,22 +99,17 @@ async function extract(bytes: Uint8Array, maxChars: number): Promise<AttachmentT
       const { text: body, truncated: pageTruncated } = await readPage(page, remaining);
       page.cleanup();
       if (body === '') {
-        pagesWithoutText += 1;
+        textless.push(number);
         continue;
       }
-      const section = `${heading}${body}`;
-      pages.push(section);
-      length += section.length;
+      pages.push({ page: number, text: body });
+      length += heading.length + body.length;
       if (pageTruncated) {
         truncated = true;
         break;
       }
     }
-    return {
-      text: pages.join(''),
-      truncated: truncated || pageLimit < doc.numPages,
-      pagesWithoutText,
-    };
+    return { pages, textless, truncated: truncated || pageLimit < doc.numPages };
   } finally {
     await task.destroy();
   }

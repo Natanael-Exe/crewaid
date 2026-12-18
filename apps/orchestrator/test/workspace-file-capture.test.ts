@@ -17,6 +17,7 @@ const SHARED = '/home/bot/shared';
 const FIRST = `${SHARED}/storyboards.md`;
 const cited = (path: string) => ({ path, mode: 'cited' as const });
 const written = (path: string) => ({ path, mode: 'written' as const });
+const replied = (path: string) => ({ path, mode: 'replied' as const });
 
 function setup({ filed = false, mtime = START, missing = false } = {}) {
   const run = vi.fn(async ({ command }: { command: string }) => {
@@ -195,6 +196,35 @@ describe('workspace file capture', () => {
     expect(unfiled.request.session).toHaveBeenCalledTimes(1);
   });
 
+  it('does not publish a file a reply cites unless the request changed it', async () => {
+    // The stale-deck case: a reply that named an older file on disk published
+    // it as if it were new work.
+    const old = setup({ mtime: START - 1 });
+    expect(
+      await old.service.captureImplicit({ ...old.request, candidates: [replied(FIRST)] }),
+    ).toEqual([]);
+    expect(old.storeFromBot).not.toHaveBeenCalled();
+    const fresh = setup();
+    expect(
+      await fresh.service.captureImplicit({ ...fresh.request, candidates: [replied(FIRST)] }),
+    ).toEqual([{ path: FIRST, filename: 'storyboards.md', deliverableId: 'created' }]);
+  });
+
+  it('never publishes a copy of a conversation file a reply cites, and never wakes the computer for it', async () => {
+    const { service, request, storeFromBot } = setup();
+    const copy = '/home/bot/agents/mine/uploads/deck.pdf';
+    expect(await service.captureImplicit({ ...request, candidates: [replied(copy)] })).toEqual([]);
+    expect(request.session).not.toHaveBeenCalled();
+    expect(storeFromBot).not.toHaveBeenCalled();
+  });
+
+  it('still lets a task note hand over a file made in an earlier turn', async () => {
+    const old = setup({ mtime: START - 1 });
+    expect(
+      await old.service.captureImplicit({ ...old.request, candidates: [cited(FIRST)] }),
+    ).toHaveLength(1);
+  });
+
   it('keeps capturing after one candidate fails, reporting the failure', async () => {
     const { service, request, readBinaryFile } = setup();
     const second = `${SHARED}/press-list.md`;
@@ -357,7 +387,7 @@ describe('captureCandidates', () => {
     tracker.recordWritten('/home/bot/agents/mine/report.md');
 
     expect(captureCandidates('Open /home/bot/shared/brief.md, then report.md.', tracker)).toEqual([
-      cited('/home/bot/shared/brief.md'),
+      replied('/home/bot/shared/brief.md'),
       written('/home/bot/agents/mine/report.md'),
     ]);
   });
