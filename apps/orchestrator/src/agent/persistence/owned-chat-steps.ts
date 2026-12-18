@@ -199,7 +199,8 @@ export async function loadOwnedToolResult(
   if (reservationRole(stored, scope.botId) !== undefined) return null;
   const read = fromTranscriptRowForOperator(stored, scope.botId, attachments);
   if (!read.ok || read.value.role !== 'tool') return null;
-  const { toolCallId, content, error } = read.value;
+  const cleaned = withoutImageBytes(read.value);
+  const { toolCallId, content, error } = cleaned;
   return ChatToolResultResponseSchema.parse({
     message: {
       id: stored.id,

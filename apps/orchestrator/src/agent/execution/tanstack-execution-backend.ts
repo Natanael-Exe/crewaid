@@ -493,9 +493,13 @@ export class TanStackExecutionBackend implements ExecutionBackend {
                       logger: this.deps.logger,
                     }),
                   }),
-              onCheckpoint: (checkpoint) => {
-                pendingCompactionCheckpoint = checkpoint;
-              },
+              ...(request.closing
+                ? {}
+                : {
+                    onCheckpoint: (checkpoint) => {
+                      pendingCompactionCheckpoint = checkpoint;
+                    },
+                  }),
               onCompact: (info) =>
                 this.deps.logger.info?.('turn.context.compacted', {
                   runId: request.runId,

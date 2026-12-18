@@ -87,10 +87,14 @@ export function fileTransferTools(deps: { files: ConversationFilePort }): Regist
               const prepared = await session.run({
                 command:
                   `mkdir -p ${quoteAttachmentPath(dir)} && ` +
-                  `[ "$(realpath -e -- ${quoteAttachmentPath(dir)})" = ${quoteAttachmentPath(dir)} ] && ` +
+                  `[ "$(realpath -e -- ${quoteAttachmentPath(dir)})" = ${quoteAttachmentPath(dir)} ] || exit 1; ` +
+                  `[ ! -d ${quoteAttachmentPath(target)} ] || exit 2; ` +
                   `rm -f -- ${quoteAttachmentPath(target)}`,
                 ...(options?.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
               });
+              if (prepared.exitCode === 2) {
+                return `copy_file_to_computer failed: ${target} already exists as a folder.`;
+              }
               if (prepared.exitCode !== 0) {
                 return `copy_file_to_computer failed: ${dir} is not a plain folder on this computer.`;
               }

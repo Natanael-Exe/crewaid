@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ModelMessage } from '@tanstack/ai';
+import { DISCOVERY_TOOL_NAME, type ModelMessage } from '@tanstack/ai';
 import {
   STALL_REPEAT_BLOCK,
   STALL_REPEAT_WARN,
@@ -325,5 +325,43 @@ it('catches all 5 real production failure loops: browser_click, browser_read ran
     tool: 'browser_read',
     repeats: STALL_REPEAT_BLOCK,
     why: 'same-result',
+  });
+});
+
+it('catches repeated identical and repeatedly failing lazy tool discovery loops', () => {
+  const repeated: ModelMessage[] = [user('find stripe tools')];
+  for (let i = 1; i <= STALL_REPEAT_BLOCK; i++) {
+    repeated.push(
+      ...exchange(
+        i,
+        DISCOVERY_TOOL_NAME,
+        { query: 'stripe' },
+        JSON.stringify({ tools: [], errors: ["Already available: 'stripe__list'"] }),
+      ),
+    );
+  }
+  expect(scanForStall(repeated, undefined, new Set(['browser_read']))).toEqual({
+    worst: 'block',
+    tool: DISCOVERY_TOOL_NAME,
+    repeats: STALL_REPEAT_BLOCK,
+    why: 'same-result',
+  });
+
+  const failing: ModelMessage[] = [user('find nonexistent integration')];
+  for (let i = 1; i <= STALL_TOOL_FAILURE_BLOCK; i++) {
+    failing.push(
+      ...exchange(
+        i,
+        DISCOVERY_TOOL_NAME,
+        { query: `stripe-${i}` },
+        JSON.stringify({ tools: [], errors: [`No tools match 'stripe-${i}'. Try other words.`] }),
+      ),
+    );
+  }
+  expect(scanForStall(failing, undefined, new Set(['browser_read']))).toEqual({
+    worst: 'block',
+    tool: DISCOVERY_TOOL_NAME,
+    repeats: STALL_TOOL_FAILURE_BLOCK,
+    why: 'same-tool-failures',
   });
 });

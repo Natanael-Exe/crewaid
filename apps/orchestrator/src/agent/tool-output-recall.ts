@@ -4,7 +4,7 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 import { wholeTokenBoundary } from './execution/privacy-vault.js';
 import { RECALL_TOOL_NAME, RECALL_REF } from './execution/recall-sources.js';
 import { projectToolResult } from './execution/tool-history-projection.js';
-import { fromTranscriptRow } from './persistence/transcript.js';
+import { fromTranscriptRow, toolResultMessageId } from './persistence/transcript.js';
 import { tool, type ToolSet } from './tool-contract.js';
 import { OBSERVING_BUILTIN, type RegisteredTool } from './tool-registry.js';
 
@@ -61,24 +61,39 @@ async function findToolOutput(scope: RecallScope, ref: string) {
   const { toolCallId, content } = result.value;
   if (!toolCallId) return null;
 
-  // A result stores the provider's call id but only the originating assistant
-  // records the tool and arguments. A missing or mismatched caller is not safe to replay.
-  const caller = await prisma.message.findFirst({
+  // A result stores the provider's call id, but only the originating assistant
+  // records the tool and arguments. On approval resume the tool row carries the
+  // resumed runId while its canonical id still hashes the caller's runId, so
+  // match the originating BOT row by verifying its runId reproduces `row.id`.
+  const callers = await prisma.message.findMany({
     where: {
       conversationId,
       conversation: { botId, bot: { userId } },
       author: 'BOT',
       fromBotId: botId,
-      runId: row.runId,
       sequence: { gt: after, lt: row.sequence },
     },
     orderBy: { sequence: 'desc' },
+    take: 50,
     select: SELECT,
   });
-  if (!caller) return null;
-  const assistant = fromTranscriptRow(caller, botId);
-  if (!assistant.ok || assistant.value?.role !== 'assistant') return null;
-  const call = assistant.value.toolCalls?.find((item) => item.id === toolCallId);
+  let call:
+    | {
+        readonly id: string;
+        readonly function: { readonly name: string; readonly arguments: string };
+      }
+    | undefined;
+  for (const candidate of callers) {
+    if (!candidate.runId) continue;
+    if (toolResultMessageId(conversationId, candidate.runId, toolCallId) !== row.id) continue;
+    const assistant = fromTranscriptRow(candidate, botId);
+    if (!assistant.ok || assistant.value?.role !== 'assistant') continue;
+    const matched = assistant.value.toolCalls?.find((item) => item.id === toolCallId);
+    if (matched) {
+      call = matched;
+      break;
+    }
+  }
   if (!call || call.function.name === RECALL_TOOL_NAME) return null;
   const { name } = call.function;
   const project = scope.tools()[name]?.toModelOutput;

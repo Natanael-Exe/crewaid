@@ -63,6 +63,7 @@ export const EAGER_CORE_TOOLS: ReadonlySet<string> = new Set([
   'fs_read',
   'fs_grep',
   'attach_file',
+  'copy_file_to_computer',
   'list_skills',
 ]);
 

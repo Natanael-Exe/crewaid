@@ -72,6 +72,8 @@ describe('capture at run completion', () => {
     const logger = log();
     const prisma = {
       message: {
+        // No unanswered tool calls: the run starts from its trigger.
+        findMany: vi.fn(async () => []),
         findFirst: vi
           .fn()
           .mockResolvedValueOnce({ id: 'assistant_reply', content: reply })

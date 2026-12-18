@@ -54,7 +54,11 @@ function context(
   };
 }
 
-async function call(files: ConversationFilePort, ctx: ToolContext, input: unknown): Promise<unknown> {
+async function call(
+  files: ConversationFilePort,
+  ctx: ToolContext,
+  input: unknown,
+): Promise<unknown> {
   const entry = fileTransferTools({ files }).find((tool) => tool.name === 'copy_file_to_computer');
   if (entry === undefined) throw new Error('no copy_file_to_computer tool');
   const built = entry.build(ctx) as Tool & {
@@ -74,7 +78,9 @@ const found = (filename: string, data: Uint8Array): BotFileRead => ({
 describe('copy_file_to_computer', () => {
   it('writes the newest conversation file with that name into the bot’s uploads folder', async () => {
     const { ctx, ran, writes } = context();
-    const files = { readForBot: vi.fn(async () => found('deck.pdf', Uint8Array.of(37, 80, 68, 70))) };
+    const files = {
+      readForBot: vi.fn(async () => found('deck.pdf', Uint8Array.of(37, 80, 68, 70))),
+    };
     const out = await call(files, ctx, { filename: 'deck.pdf' });
     expect(files.readForBot).toHaveBeenCalledWith('user-under-test', BOT, 'deck.pdf');
     expect(ran[0]?.command).toContain(`rm -f -- '${DIR}/deck.pdf'`);
@@ -122,6 +128,17 @@ describe('copy_file_to_computer', () => {
       `copy_file_to_computer failed: ${DIR} is not a plain folder on this computer.`,
     );
     expect(ran[0]?.command).toContain(`[ "$(realpath -e -- '${DIR}')" = '${DIR}' ]`);
+    expect(writes).toEqual([]);
+  });
+
+  it('reports clearly when a folder already exists at the upload target path', async () => {
+    const { ctx, writes } = context({ run: () => ({ exitCode: 2, stdout: '', stderr: '' }) });
+    const files: ConversationFilePort = {
+      readForBot: async () => found('deck.pdf', Uint8Array.of(1)),
+    };
+    expect(await call(files, ctx, { filename: 'deck.pdf' })).toBe(
+      `copy_file_to_computer failed: ${DIR}/deck.pdf already exists as a folder.`,
+    );
     expect(writes).toEqual([]);
   });
 

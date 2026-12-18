@@ -208,4 +208,43 @@ describe.skipIf(!process.env['DATABASE_URL'])('recall an earlier tool observatio
       if (value !== '🦜') expect(second).not.toContain(value);
     }
   });
+
+  it('recalls a resumed approval tool result whose row runId differs from the originating caller runId', async () => {
+    const parentRunId = randomUUID();
+    const resumedRunId = randomUUID();
+    for (const id of [parentRunId, resumedRunId]) {
+      await prisma.agentTurn.create({
+        data: {
+          id,
+          botId,
+          conversationId,
+          triggerMessageId: randomUUID(),
+          status: 'completed',
+        },
+      });
+    }
+    const callId = 'call_0';
+    const ref = toolResultMessageId(conversationId, parentRunId, callId);
+    const assistantRow = toTranscriptRow(
+      {
+        role: 'assistant',
+        id: randomUUID(),
+        content: null,
+        toolCalls: [
+          { id: callId, type: 'function', function: { name: 'browser_read', arguments: '{}' } },
+        ],
+      },
+      { threadBotId: botId, runId: parentRunId },
+    );
+    const toolRow = toTranscriptRow(
+      { role: 'tool', id: ref, toolCallId: callId, content: 'Approved command output: 42' },
+      { threadBotId: botId, runId: resumedRunId },
+    );
+    if (!assistantRow.ok || !toolRow.ok) throw new Error('row build failed');
+    await prisma.message.create({ data: { conversationId, ...assistantRow.value } });
+    await prisma.message.create({ data: { conversationId, ...toolRow.value } });
+
+    const recalled = await read(ref);
+    expect(recalled).toContain('Approved command output: 42');
+  });
 });
