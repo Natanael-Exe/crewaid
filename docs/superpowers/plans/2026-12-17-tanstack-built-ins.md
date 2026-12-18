@@ -82,4 +82,8 @@ Use the installed SDK exports, including the discovery name constant. Run focuse
 
 ## Final verification
 
-- [ ] Run pnpm lint, pnpm typecheck, pnpm test, pnpm build, node tools/guard-probes/run-probes.mjs and node scripts/check-pins.mjs. Review the whole branch and record any limitations.
+- [x] Run pnpm lint, pnpm typecheck, pnpm test, pnpm build, node tools/guard-probes/run-probes.mjs and node scripts/check-pins.mjs. Review the whole branch and record any limitations.
+
+All six checks passed against isolated Postgres and Redis. The orchestrator ran 371 test files (4,816 tests passed, 275 skipped) and the other 29 packages passed. The branch review found no blocking issues. The Anthropic and OpenRouter adapters add no automatic cache markers when Crewaid's manual breakpoints are present, OpenAI receives the key only on its own host, and every resume carries the parent run that the approval lookup is scoped to.
+
+Limitations: the live cache hit rate is unmeasured, an approval still pending for the retired wrapper must be retried, and unlimited continuations by default can add provider charges until an operator sets `AGENT_MAX_CONTINUATIONS`.
