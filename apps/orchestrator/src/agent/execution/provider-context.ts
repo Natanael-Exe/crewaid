@@ -31,6 +31,9 @@ export function executionSystemPrompts(
   const redact = (value: string): string => (vault === undefined ? value : vault.redactText(value));
   const instructions = {
     ...request.instructions,
+    hasLazyTools:
+      !request.closing &&
+      Object.keys(request.tools ?? {}).some((name) => request.lazyToolNames?.has(name)),
     availableTools: new Set(request.closing ? [] : Object.keys(request.tools ?? {})),
   };
   if (!sendsCacheBreakpoints({ kind, upstreamModelId })) {

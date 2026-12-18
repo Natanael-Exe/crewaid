@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { EventType, type StreamChunk, type TextOptions } from '@tanstack/ai';
+import { DISCOVERY_TOOL_NAME, EventType, type StreamChunk, type TextOptions } from '@tanstack/ai';
 import { NativeToolInputs, type Json } from '@crewaid/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createToolDiscovery, DISCOVER_TOOLS_NAME } from '../src/agent/tool-discovery.js';
+import { EAGER_CORE_TOOLS } from '../src/agent/turn-assembly.js';
 import { tool } from '../src/agent/tool-contract.js';
 import {
   CONTAINED_BUILTIN,
@@ -146,17 +146,15 @@ async function runEvalCase(input: {
     },
   }));
 
-  const base = toolFixture(wrappedEntries, [], {
+  const f = toolFixture(wrappedEntries, [], {
     mode: input.mode ?? 'AUTO',
     botId: `bot-${input.id}`,
   });
-  const discovery =
-    input.deferTools === false
-      ? null
-      : createToolDiscovery({ authorizedTools: base.resolved.toolSet });
-  const allEntries =
-    discovery === null ? wrappedEntries : [...wrappedEntries, discovery.registeredTool];
-  const f = toolFixture(allEntries, [], { mode: input.mode ?? 'AUTO', botId: `bot-${input.id}` });
+  const lazyToolNames = new Set(
+    wrappedEntries
+      .filter((entry) => input.deferTools !== false && !EAGER_CORE_TOOLS.has(entry.name))
+      .map((entry) => entry.name),
+  );
   const adapter = new EvalAdapter(input.steps);
   const events: Json[] = [];
   const timingEvents: Record<string, unknown>[] = [];
@@ -219,7 +217,9 @@ async function runEvalCase(input: {
       runId: `run-${input.id}`,
       triggerMessageId: `msg-${input.id}`,
       tools: f.resolved.toolSet,
-      observationTools: allEntries.filter((e) => e.behavior.effect === 'read').map((e) => e.name),
+      observationTools: wrappedEntries
+        .filter((e) => e.behavior.effect === 'read')
+        .map((e) => e.name),
       policy: f.policy,
       instructions: {
         identity: { name: 'Avery', role: 'Operations Coordinator' },
@@ -228,7 +228,7 @@ async function runEvalCase(input: {
         person: { languageName: 'English', timezone: 'America/New_York' },
         ...(input.memory === undefined ? {} : { memory: input.memory }),
       },
-      ...(discovery === null ? {} : { toolDiscovery: discovery }),
+      lazyToolNames,
       turnClock: formatTurnClockNotice('America/New_York', new Date('2026-12-15T15:00:00Z')),
       timings: { assemblyMs: 4 },
     },
@@ -236,9 +236,6 @@ async function runEvalCase(input: {
   );
 
   const transcript = await f.persistence.stores.messages.loadThread(f.threadId);
-  const discoveryCalls = transcript.filter(
-    (m) => m.role === 'tool' && m.toolCallId !== undefined && adapter.offeredNames.length > 0,
-  ).length;
   const metrics: EvalMetrics = {
     systemBytes: adapter.systemBytes[0] ?? 0,
     step1ToolBytes: adapter.toolBytes[0] ?? 0,
@@ -246,14 +243,14 @@ async function runEvalCase(input: {
     discoveryCalls: transcript.filter(
       (m) =>
         m.role === 'assistant' &&
-        (m.toolCalls ?? []).some((c) => c.function.name === DISCOVER_TOOLS_NAME),
+        (m.toolCalls ?? []).some((c) => c.function.name === DISCOVERY_TOOL_NAME),
     ).length,
     firstDispatchedTool: dispatched[0]?.name ?? null,
     dispatchedCalls: dispatched,
     completionReason: outcome.finishReason,
     timingEvents,
   };
-  return { outcome, metrics, transcript, events, backend, f, adapter, ports, discoveryCalls };
+  return { outcome, metrics, transcript, events, backend, f, adapter, ports };
 }
 
 function standardCatalog(): RegisteredTool[] {
@@ -447,7 +444,7 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
       steps: [
         {
           kind: 'calls',
-          calls: [{ id: 'd1', name: DISCOVER_TOOLS_NAME, args: { names: ['task_update'] } }],
+          calls: [{ id: 'd1', name: DISCOVERY_TOOL_NAME, args: { toolNames: ['task_update'] } }],
         },
         {
           kind: 'calls',
@@ -602,7 +599,7 @@ describe('B1 reproducible agent runtime baseline (9 frozen fixtures)', () => {
       steps: [
         {
           kind: 'calls',
-          calls: [{ id: 'd1', name: DISCOVER_TOOLS_NAME, args: { names: ['revise_skill'] } }],
+          calls: [{ id: 'd1', name: DISCOVERY_TOOL_NAME, args: { toolNames: ['revise_skill'] } }],
         },
         {
           kind: 'calls',

@@ -19,7 +19,6 @@ import {
   type PolicyRuntime,
   type ToolDispatchPort,
 } from './policy/runtime.js';
-import { createToolDiscovery, type ToolDiscoveryController } from './tool-discovery.js';
 import {
   SEAT_BUILTIN,
   type DelegatedUsageReport,
@@ -46,6 +45,26 @@ import {
   userPreferences,
   type UserPreferencesRow,
 } from '../providers/user-preferences.js';
+
+// Keep high-frequency tools available on the first call, even with deferral enabled.
+export const EAGER_CORE_TOOLS: ReadonlySet<string> = new Set([
+  'task_list',
+  'task_read',
+  'update_plan',
+  'delegate_task',
+  'send_message',
+  'memory_search',
+  'remember',
+  'browser_navigate',
+  'browser_read',
+  'browser_click',
+  'fs_read',
+  'fs_grep',
+  'attach_file',
+  'list_skills',
+  'find_plugin_tools',
+  'use_plugin_tool',
+]);
 
 /** The row a run reads before assembling anything. Selected once, reused whole. */
 export const TURN_BOT_SELECT = {
@@ -120,16 +139,9 @@ export type TurnAssemblyInput = {
   readonly signal: AbortSignal;
   /** The run's lease, when it has one: it fences the dispatch ledger. */
   readonly lease?: { readonly workerId: string; readonly epoch: number };
-  /**
-   * Definition names of pending tool calls being resumed (D-244 transition).
-   * If a run paused on a direct plugin tool name before the bridge switch, only
-   * those exact tools are bound for the resumed run so approval still executes.
-   */
+  /** A pending call must survive a restart even if its discovery result was compacted. */
   readonly resumeToolNames?: ReadonlySet<string>;
-  /**
-   * When true, non-core authorized tools are deferred behind `discover_tools`
-   * on Step 1 and projected onto the provider tool list only after discovery.
-   */
+  /** Defer non-core built-ins on ordinary turns. */
   readonly deferTools?: boolean | undefined;
 };
 
@@ -138,8 +150,7 @@ export type AssembledTurn = {
   /** The account's language, for the words the server writes for the person. */
   readonly language: Locale | null;
   readonly resolvedTools: ResolvedTools;
-  /** Per-run deferred tool projection controller, or `null` when eager. */
-  readonly toolDiscovery: ToolDiscoveryController | null;
+  readonly lazyToolNames: ReadonlySet<string>;
   readonly policy: PolicyRuntime;
   readonly computer: TurnComputer;
   readonly fileTracker: TurnFileTracker;
@@ -312,18 +323,15 @@ export async function assembleTurn(
     },
   };
   const baseExtras = [...pluginTools.tools, ...resumedDirectTools, ...connectorTools.tools];
-  const baseResolved = services.tools.resolveFor(toolContext, baseExtras);
-  const toolDiscovery =
-    input.deferTools === true
-      ? createToolDiscovery({
-          authorizedTools: baseResolved.toolSet,
-          resumeToolNames: input.resumeToolNames,
-        })
-      : null;
-  const resolvedTools =
-    toolDiscovery === null
-      ? baseResolved
-      : services.tools.resolveFor(toolContext, [...baseExtras, toolDiscovery.registeredTool]);
+  const resolvedTools = services.tools.resolveFor(toolContext, baseExtras);
+  const lazyToolNames = new Set(
+    Object.keys(resolvedTools.toolSet).filter(
+      (name) =>
+        input.deferTools === true &&
+        !EAGER_CORE_TOOLS.has(name) &&
+        !input.resumeToolNames?.has(name),
+    ),
+  );
   const policy = createPolicyRuntime({
     stepCache: true,
     project: (name, args) => resolvedTools.projectCall(name, args),
@@ -393,7 +401,7 @@ export async function assembleTurn(
       ...(input.memory !== undefined && { memory: input.memory }),
     },
     resolvedTools,
-    toolDiscovery,
+    lazyToolNames,
     policy,
     computer,
     fileTracker,

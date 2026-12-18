@@ -1,17 +1,21 @@
-import { toolDefinition } from '@tanstack/ai';
+import { DISCOVERY_TOOL_NAME, toolDefinition, type LazyToolsConfig } from '@tanstack/ai';
 import { JsonSchema } from '@crewaid/shared';
-import {
-  inlineJsonSchemaRefs,
-  toolInputJsonSchema,
-  type ToolSet,
-} from '../tool-contract.js';
+import { inlineJsonSchemaRefs, toolInputJsonSchema, type ToolSet } from '../tool-contract.js';
+
+export const LAZY_TOOLS_CONFIG = { catalog: 'search' } as const satisfies LazyToolsConfig;
 
 /** TanStack owns execution framing; dispatch remains inside registry guards. */
-export function tanstackTools(definitions: ToolSet) {
+export function tanstackTools(
+  definitions: ToolSet,
+  options?: { readonly lazy?: (name: string) => boolean },
+) {
   return Object.entries(definitions).map(([name, definition]) => {
+    // Only the SDK's own search may bypass the approval and vault hooks.
+    if (name === DISCOVERY_TOOL_NAME) throw new Error('Reserved tool name: ' + name);
     const execute = definition.execute;
     return toolDefinition({
       name,
+      ...(options?.lazy?.(name) && { lazy: true }),
       description: definition.description ?? name,
       inputSchema: inlineJsonSchemaRefs(toolInputJsonSchema(definition.inputSchema)),
       outputSchema: JsonSchema,

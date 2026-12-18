@@ -484,9 +484,9 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
       '- List existing Work tasks with task_list. For all open tasks across assignees use status "open" and assignee "any". A checklist for this answer is separate from persistent Work.',
     );
   }
-  if (input?.availableTools?.has('discover_tools')) {
+  if (input?.hasLazyTools) {
     parts.push(
-      '- Additional specialized tools are indexed in discover_tools; call discover_tools with exact names to load them before calling them on the next step.',
+      '- More tools are available than are listed. When you need one you do not see, search for it with the tool search, then call it on the next step.',
     );
   }
   if (input?.availableTools?.has('board_read')) {
@@ -551,6 +551,7 @@ export type AgentInstructionsInput = {
    * happened to load the rows. An empty list renders nothing at all.
    */
   readonly team?: readonly TeamMember[];
+  readonly hasLazyTools?: boolean;
   readonly availableTools?: ReadonlySet<string>;
   /** The bot's sidebar group, rendered as the group block. Absent when it has none. */
   readonly group?: GroupContext;

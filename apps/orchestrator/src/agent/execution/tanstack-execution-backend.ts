@@ -2,10 +2,8 @@ import {
   chat,
   EventType,
   RUN_CANCEL_REASON,
-  type ChatMiddleware,
   type ModelMessage,
   type StreamChunk,
-  type Tool,
 } from '@tanstack/ai';
 import {
   createPublicOutputGuard,
@@ -44,7 +42,7 @@ import {
   type TeammateNameLoader,
 } from './provider-context.js';
 import { runLoopStrategy } from './loop-strategy.js';
-import { tanstackTools } from './tanstack-tools.js';
+import { LAZY_TOOLS_CONFIG, tanstackTools } from './tanstack-tools.js';
 import { formatPlanForTail } from '../plan-tool.js';
 import { promptCacheTail } from './prompt-cache.js';
 import { createSessionSummarizer } from './session-summary.js';
@@ -373,15 +371,15 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         };
       } else {
         let continuation = request.continuation;
-        const runTools = resolved.capabilities.tools ? tanstackTools(request.tools) : [];
-        const initialVisibleTools =
-          request.toolDiscovery === undefined
-            ? runTools
-            : runTools.filter((candidate) =>
-                request.toolDiscovery!.visibleNames().has(candidate.name),
-              );
+        const runTools = resolved.capabilities.tools
+          ? tanstackTools(request.tools, {
+              lazy: (name) => request.lazyToolNames?.has(name) === true,
+            })
+          : [];
+        const eagerTools = runTools.filter((tool) => !tool.lazy);
+        const hasLazyTools = eagerTools.length < runTools.length;
         timings.toolCount = runTools.length;
-        timings.visibleToolCount = initialVisibleTools.length;
+        timings.visibleToolCount = eagerTools.length + Number(hasLazyTools);
         const systemPrompts = executionSystemPrompts(
           request,
           resolved.kind,
@@ -391,7 +389,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         const budget = compactionBudget(
           resolved.contextWindow,
           readContextTrimTokens(process.env['AGENT_CONTEXT_TRIM_TOKENS']),
-          estimateFixedOverhead(systemPrompts, initialVisibleTools),
+          estimateFixedOverhead(systemPrompts, eagerTools),
         );
         const streamRehydrators = createStreamRehydratorRegistry(vault);
         for await (const chunk of chat({
@@ -425,6 +423,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           messages: [],
           systemPrompts,
           tools: runTools,
+          ...(hasLazyTools && { lazyToolsConfig: LAZY_TOOLS_CONFIG }),
           ...reasoningChatOptions(resolved, 'standard', request.reasoningEffort),
           interrupts: [toolApproval],
           ...(request.resume === undefined ? {} : { resume: [...request.resume] }),
@@ -434,10 +433,6 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           agentLoopStrategy: runLoopStrategy(maxStepsLimit),
           middleware: [
             persistenceCommit,
-            // Project deferred tools before stall-close so `toolChoice: 'none'` always wins.
-            ...(request.toolDiscovery === undefined
-              ? []
-              : [buildToolDiscoveryMiddleware(request.toolDiscovery, runTools)]),
             // Must precede policy so closing-call tools are refused before approval or transform.
             buildStallCloseMiddleware(state, request.closing === true),
             tanstackPolicy({
@@ -639,20 +634,6 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       }
     }
   }
-}
-
-function buildToolDiscoveryMiddleware(
-  controller: NonNullable<ExecutionRequest['toolDiscovery']>,
-  allSdkTools: readonly Tool[],
-): ChatMiddleware {
-  return {
-    name: 'crewaid-tool-discovery',
-    onConfig(ctx) {
-      if (ctx.phase !== 'beforeModel') return;
-      const visible = controller.visibleNames();
-      return { tools: allSdkTools.filter((candidate) => visible.has(candidate.name)) };
-    },
-  };
 }
 
 function sanitizeAssistantControlTags(messages: readonly ModelMessage[]): ModelMessage[] {

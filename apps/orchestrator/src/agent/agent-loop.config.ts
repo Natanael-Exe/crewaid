@@ -361,14 +361,11 @@ export function readCodingMaxTokens(raw: string | undefined): number {
 export const DEFAULT_MAX_RUN_RETRIES = MAX_RUN_RETRIES;
 
 /**
- * Whether standard chat turns defer non-core built-in tools behind
- * `discover_tools`. Off by default: a deferred tool is left out of the call's
- * tool set, so a model that calls one by name — the instructions name several —
- * is refused and spends a step on `discover_tools` before it can try again.
+ * Non-core built-ins can save prompt space, but loading one costs an extra step.
+ * Plugin tools always use search independently of this setting.
  */
 export const DEFAULT_DEFERRED_TOOLS = false;
 
-/** `AGENT_DEFERRED_TOOLS` — `true` defers non-core built-in tools behind `discover_tools`. */
 export function readDeferredToolsEnabled(raw: string | undefined): boolean {
   if (raw === undefined || raw.trim() === '') return DEFAULT_DEFERRED_TOOLS;
   const normalized = raw.trim().toLowerCase();

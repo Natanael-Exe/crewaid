@@ -600,16 +600,17 @@ describe('D-131 a bot is told its group, and what the group shares', () => {
     expect(agentInstructions({ identity })).not.toContain('Your group');
   });
 
-  it('emits discover_tools, board and skills reflexes only when those tools are authorized', () => {
+  it('emits tool search, board and skills reflexes only when those tools are authorized', () => {
     const withAll = agentInstructions({
-      availableTools: new Set(['discover_tools', 'board_read', 'list_skills']),
+      hasLazyTools: true,
+      availableTools: new Set(['board_read', 'list_skills']),
     });
-    expect(withAll).toContain('discover_tools');
+    expect(withAll).toContain('tool search');
     expect(withAll).toContain('board_read / board_write');
     expect(withAll).toContain('list_skills / run_skill');
 
     const withNone = agentInstructions({ availableTools: new Set(['task_list']) });
-    expect(withNone).not.toContain('indexed in discover_tools');
+    expect(withNone).not.toContain('tool search');
     expect(withNone).not.toContain('board_read / board_write');
     expect(withNone).not.toContain('list_skills / run_skill');
   });

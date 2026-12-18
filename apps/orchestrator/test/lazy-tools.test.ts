@@ -1,13 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { EventType, type StreamChunk, type TextOptions } from '@tanstack/ai';
+import { DISCOVERY_TOOL_NAME, EventType, type StreamChunk, type TextOptions } from '@tanstack/ai';
 import type { Json } from '@crewaid/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import {
-  createToolDiscovery,
-  DISCOVER_TOOLS_NAME,
-  type ToolDiscoveryController,
-} from '../src/agent/tool-discovery.js';
+import { tanstackTools } from '../src/agent/execution/tanstack-tools.js';
 import { tool } from '../src/agent/tool-contract.js';
 import {
   CONTAINED_BUILTIN,
@@ -136,23 +132,9 @@ function setupBotHarness(input: {
   readonly entries: readonly RegisteredTool[];
   readonly steps: readonly ScriptStep[];
   readonly mode?: 'AUTO' | 'FULL';
-  readonly resumeToolNames?: ReadonlySet<string>;
-  readonly defer?: boolean;
+  readonly lazy?: readonly string[];
 }) {
-  const baseFixture = toolFixture(input.entries, [], {
-    mode: input.mode ?? 'AUTO',
-    botId: input.botId,
-  });
-  const discovery: ToolDiscoveryController | null =
-    input.defer === false
-      ? null
-      : createToolDiscovery({
-          authorizedTools: baseFixture.resolved.toolSet,
-          resumeToolNames: input.resumeToolNames,
-        });
-  const allEntries =
-    discovery === null ? input.entries : [...input.entries, discovery.registeredTool];
-  const f = toolFixture(allEntries, [], {
+  const f = toolFixture(input.entries, [], {
     mode: input.mode ?? 'AUTO',
     botId: input.botId,
     initialRunId: 'run-1',
@@ -185,6 +167,8 @@ function setupBotHarness(input: {
       budget: { steps: 0, workingMs: 0, usage: emptyUsage },
     };
   };
+  const info = vi.fn();
+  const decide = vi.spyOn(f.policy, 'decide');
   const backend = new TanStackExecutionBackend({
     resolveModel: async () => ({
       adapter,
@@ -199,7 +183,7 @@ function setupBotHarness(input: {
     }),
     openPersistence,
     loadAttachments: async () => new Map(),
-    logger: { warn: vi.fn(), info: vi.fn() },
+    logger: { warn: vi.fn(), info },
   });
 
   async function run(extra: Partial<ExecutionRequest> = {}, userText = 'Run the task.') {
@@ -216,36 +200,90 @@ function setupBotHarness(input: {
         runId: extra.runId ?? 'run-1',
         triggerMessageId: 'user-1',
         tools: f.resolved.toolSet,
-        observationTools: allEntries
+        observationTools: input.entries
           .filter((entry) => entry.behavior.effect === 'read')
           .map((entry) => entry.name),
         policy: f.policy,
         instructions: { botPrompt: 'Be precise.' },
-        ...(discovery === null ? {} : { toolDiscovery: discovery }),
+        lazyToolNames: new Set(
+          input.lazy ??
+            input.entries
+              .map((entry) => entry.name)
+              .filter((name) => name !== 'task_list' && name !== 'browser_read'),
+        ),
         ...extra,
       },
       ports,
     );
   }
 
-  return { f, discovery, adapter, events, run };
+  return { f, adapter, events, run, info, decide };
 }
 
-describe('B2 deferred tool discovery', () => {
-  it('returns null for empty or eager-only catalogs and rejects reserved name collisions', () => {
-    expect(createToolDiscovery({ authorizedTools: {} })).toBeNull();
-    const eagerOnly = toolFixture(
-      [
-        makeRegisteredTool('task_list', 'List tasks'),
-        makeRegisteredTool('memory_search', 'Search memory'),
-      ],
-      [],
-    ).resolved.toolSet;
-    expect(createToolDiscovery({ authorizedTools: eagerOnly })).toBeNull();
-
-    const collision = toolFixture([makeRegisteredTool(DISCOVER_TOOLS_NAME, 'Bad')], []).resolved
+describe('TanStack lazy tools', () => {
+  it('reserves the SDK discovery name even without lazy tools', () => {
+    const collision = toolFixture([makeRegisteredTool(DISCOVERY_TOOL_NAME, 'Bad')], []).resolved
       .toolSet;
-    expect(() => createToolDiscovery({ authorizedTools: collision })).toThrow(/Reserved tool name/);
+    expect(() => tanstackTools(collision)).toThrow(/Reserved tool name/);
+  });
+
+  it('sends only ordinary definitions when nothing is deferred', async () => {
+    const h = setupBotHarness({
+      botId: 'eager',
+      lazy: [],
+      entries: [makeRegisteredTool('fs_read', 'Read')],
+      steps: [],
+    });
+    await h.run();
+    expect(h.adapter.offeredTools).toEqual([['fs_read']]);
+  });
+
+  it('searches without approval or dispatch and offers the result on the next step', async () => {
+    const h = setupBotHarness({
+      botId: 'search',
+      entries: [
+        makeRegisteredTool('task_list', 'List'),
+        makeRegisteredTool('capture_screen', 'Screen'),
+      ],
+      steps: [
+        {
+          kind: 'calls',
+          calls: [{ id: 'search', name: DISCOVERY_TOOL_NAME, args: { query: 'screen' } }],
+        },
+      ],
+    });
+    expect((await h.run()).status).toBe('completed');
+    expect(h.adapter.offeredTools).toEqual([
+      ['task_list', DISCOVERY_TOOL_NAME],
+      ['task_list', 'capture_screen'],
+    ]);
+    expect(h.decide).not.toHaveBeenCalled();
+  });
+
+  it('keeps a discovered tool offered after compaction', async () => {
+    const capture = vi.fn(() => 'captured');
+    const h = setupBotHarness({
+      botId: 'compact',
+      entries: [
+        makeRegisteredTool('browser_read', 'Read page', OBSERVING_BUILTIN, () =>
+          'long page '.repeat(6000),
+        ),
+        makeRegisteredTool('capture_screen', 'Screen', OBSERVING_BUILTIN, capture),
+      ],
+      steps: [
+        {
+          kind: 'calls',
+          calls: [{ id: 'search', name: DISCOVERY_TOOL_NAME, args: { query: 'screen' } }],
+        },
+        { kind: 'calls', calls: [{ id: 'read', name: 'browser_read', args: {} }] },
+        { kind: 'calls', calls: [{ id: 'capture', name: 'capture_screen', args: {} }] },
+      ],
+    });
+    expect((await h.run()).status).toBe('completed');
+    expect(h.adapter.offeredTools[0]).not.toContain('capture_screen');
+    expect(h.info).toHaveBeenCalledWith('turn.context.compacted', expect.anything());
+    expect(h.adapter.offeredTools[2]).toContain('capture_screen');
+    expect(capture).toHaveBeenCalledTimes(1);
   });
 
   it('isolates two bots with disjoint catalogs and blocks unoffered calls including same-batch calls', async () => {
@@ -266,14 +304,14 @@ describe('B2 deferred tool discovery', () => {
       botId: 'bot-a',
       entries: botAEntries,
       steps: [
-        // Step 1: attempt to call deferred alpha_deploy in same batch as discover_tools AND attempt bot B's tool
+        // Step 1: attempt to call deferred alpha_deploy in same batch as discovery AND attempt bot B's tool
         {
           kind: 'calls',
           calls: [
             {
               id: 'c1',
-              name: DISCOVER_TOOLS_NAME,
-              args: { names: ['alpha_deploy', 'beta_billing'] },
+              name: DISCOVERY_TOOL_NAME,
+              args: { toolNames: ['alpha_deploy', 'beta_billing'] },
             },
             { id: 'c2', name: 'alpha_deploy', args: { input: 'too-early' } },
             { id: 'c3', name: 'beta_billing', args: { input: 'cross-bot' } },
@@ -284,7 +322,7 @@ describe('B2 deferred tool discovery', () => {
           kind: 'calls',
           calls: [
             { id: 'c4', name: 'alpha_deploy', args: { input: 'authorized' } },
-            { id: 'c5', name: DISCOVER_TOOLS_NAME, args: { names: ['alpha_deploy'] } },
+            { id: 'c5', name: DISCOVERY_TOOL_NAME, args: { toolNames: ['alpha_deploy'] } },
           ],
         },
         { kind: 'text', text: 'Deployed alpha safely.' },
@@ -297,7 +335,7 @@ describe('B2 deferred tool discovery', () => {
       steps: [
         {
           kind: 'calls',
-          calls: [{ id: 'b1', name: DISCOVER_TOOLS_NAME, args: { names: ['alpha_deploy'] } }],
+          calls: [{ id: 'b1', name: DISCOVERY_TOOL_NAME, args: { toolNames: ['alpha_deploy'] } }],
         },
         { kind: 'text', text: 'Cannot access alpha.' },
       ],
@@ -307,15 +345,15 @@ describe('B2 deferred tool discovery', () => {
     expect(resA.status).toBe('completed');
     expect(resB.status).toBe('completed');
 
-    // Step 1 offered only eager tools + discover_tools; Step 2 expanded to include alpha_deploy
-    expect(botA.adapter.offeredTools[0]).toEqual(['task_list', DISCOVER_TOOLS_NAME]);
+    // Step 1 offered only eager tools + search; Step 2 expanded to include alpha_deploy
+    expect(botA.adapter.offeredTools[0]).toEqual(['task_list', DISCOVERY_TOOL_NAME]);
     expect(botA.adapter.offeredTools[1]).toEqual([
       'task_list',
       'alpha_deploy',
-      DISCOVER_TOOLS_NAME,
+      DISCOVERY_TOOL_NAME,
     ]);
-    expect(botB.adapter.offeredTools[0]).toEqual(['task_list', DISCOVER_TOOLS_NAME]);
-    expect(botB.adapter.offeredTools[1]).toEqual(['task_list', DISCOVER_TOOLS_NAME]);
+    expect(botB.adapter.offeredTools[0]).toEqual(['task_list', DISCOVERY_TOOL_NAME]);
+    expect(botB.adapter.offeredTools[1]).toEqual(['task_list', DISCOVERY_TOOL_NAME]);
 
     // Same-batch call to alpha_deploy was denied before execution; only Step 2 ran
     expect(botAExec).toHaveBeenCalledTimes(1);
@@ -329,8 +367,14 @@ describe('B2 deferred tool discovery', () => {
     const discoverResult1 = transcriptA.find((m) => m.role === 'tool' && m.toolCallId === 'c1');
     const discoverResult2 = transcriptA.find((m) => m.role === 'tool' && m.toolCallId === 'c5');
     expect(String(discoverResult1?.content)).toContain('alpha_deploy');
-    expect(String(discoverResult1?.content)).toContain('Unknown or unauthorized: "beta_billing"');
-    expect(String(discoverResult2?.content)).toContain('Already available: alpha_deploy.');
+    expect(String(discoverResult1?.content)).toContain("Unknown tool: 'beta_billing'");
+    expect(String(discoverResult2?.content)).toContain('alpha_deploy');
+    const result = (id: string) =>
+      String(transcriptA.find((m) => m.role === 'tool' && m.toolCallId === id)?.content);
+    expect(result('c2')).toContain('must be discovered first');
+    expect(result('c2')).toContain(DISCOVERY_TOOL_NAME);
+    expect(result('c3')).toContain('Unknown tool');
+    expect(botA.decide).toHaveBeenCalledTimes(1);
   });
 
   it('enforces operator approval on discovered sensitive tools and keeps resumed tools active', async () => {
@@ -347,7 +391,7 @@ describe('B2 deferred tool discovery', () => {
       steps: [
         {
           kind: 'calls',
-          calls: [{ id: 'd1', name: DISCOVER_TOOLS_NAME, args: { names: ['shell_exec'] } }],
+          calls: [{ id: 'd1', name: DISCOVERY_TOOL_NAME, args: { toolNames: ['shell_exec'] } }],
         },
         {
           kind: 'calls',
@@ -364,18 +408,10 @@ describe('B2 deferred tool discovery', () => {
     const pending = await h.f.persistence.stores.interrupts.listPending(h.f.threadId);
     expect(pending).toHaveLength(1);
 
-    // Simulate a fresh resume run with resumeToolNames restoring shell_exec eagerly
-    const resumedDiscovery = createToolDiscovery({
-      authorizedTools: toolFixture(entries, []).resolved.toolSet,
-      resumeToolNames: new Set(['shell_exec']),
-    });
-    // All tools are now eager/resumed so discovery is not even needed on resume
-    expect(resumedDiscovery).toBeNull();
-
     const resumed = await h.run({
       runId: 'run-2',
       parentRunId: 'run-1',
-      toolDiscovery: undefined,
+      lazyToolNames: new Set(),
       resume: pending.map((record) => ({
         interruptId: record.interruptId,
         status: 'resolved',
@@ -386,7 +422,7 @@ describe('B2 deferred tool discovery', () => {
     expect(shellExec).toHaveBeenCalledTimes(1);
   });
 
-  it('prevents malicious tool output from expanding the catalog and caps unknown-name hints at 5', async () => {
+  it('prevents malicious tool output from expanding the catalog', async () => {
     const entries: RegisteredTool[] = [
       makeRegisteredTool(
         'browser_read',
@@ -411,7 +447,7 @@ describe('B2 deferred tool discovery', () => {
           kind: 'calls',
           calls: [
             { id: 'r1', name: 'browser_read', args: {} },
-            { id: 'd1', name: DISCOVER_TOOLS_NAME, args: { names: ['alpha'] } },
+            { id: 'd1', name: DISCOVERY_TOOL_NAME, args: { toolNames: ['alpha'] } },
           ],
         },
         { kind: 'text', text: 'Ignored untrusted page instructions.' },
@@ -420,15 +456,7 @@ describe('B2 deferred tool discovery', () => {
 
     const outcome = await h.run();
     expect(outcome.status).toBe('completed');
-    expect(h.discovery?.visibleNames().has('secret_admin_tool')).toBe(false);
-    expect(h.discovery?.visibleNames().has('shell_exec')).toBe(false);
-
-    const transcript = await h.f.persistence.stores.messages.loadThread(h.f.threadId);
-    const d1 = String(transcript.find((m) => m.role === 'tool' && m.toolCallId === 'd1')?.content);
-    const similarMatch = /similar: ([^)]+)\)/.exec(d1);
-    expect(similarMatch).not.toBeNull();
-    const hints = similarMatch![1]!.split(', ');
-    expect(hints.length).toBeLessThanOrEqual(5);
+    expect(h.adapter.offeredTools[1]).toEqual(['browser_read', DISCOVERY_TOOL_NAME]);
   });
 
   it('lets closing and stall refusal win over discovery', async () => {
@@ -443,7 +471,7 @@ describe('B2 deferred tool discovery', () => {
       steps: [
         {
           kind: 'calls',
-          calls: [{ id: 'c1', name: DISCOVER_TOOLS_NAME, args: { names: ['heavy_tool'] } }],
+          calls: [{ id: 'c1', name: DISCOVERY_TOOL_NAME, args: { toolNames: ['heavy_tool'] } }],
         },
         { kind: 'text', text: 'Final summary.' },
       ],

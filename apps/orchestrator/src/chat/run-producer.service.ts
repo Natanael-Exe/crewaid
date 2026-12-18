@@ -235,9 +235,7 @@ export class RunProducerService {
       language: assembled.language,
       bindDelegatedUsage: assembled.bindDelegatedUsage,
       readPlan: assembled.readPlan,
-      ...(deferTools && assembled.toolDiscovery !== null
-        ? { toolDiscovery: assembled.toolDiscovery }
-        : {}),
+      lazyToolNames: assembled.lazyToolNames,
       ...(readTurnClockEnabled(process.env['AGENT_TURN_CLOCK'])
         ? { turnClock: formatTurnClockNotice(assembled.instructions.person?.timezone) }
         : {}),
