@@ -298,9 +298,10 @@ describe('Wave A Task 5 — compaction #2, screenshot hysteresis, checkpoint dur
     expect(onComplete).toHaveBeenCalledTimes(2);
   });
 
-  it('bounds DEFAULT_MAX_CONTINUATIONS to 4 while allowing explicit unlimited opt-in', () => {
-    expect(DEFAULT_MAX_CONTINUATIONS).toBe(4);
-    expect(readMaxContinuations(undefined)).toBe(4);
+  it('continues without a cap by default and honours an explicit one', () => {
+    expect(DEFAULT_MAX_CONTINUATIONS).toBeNull();
+    expect(readMaxContinuations(undefined)).toBeNull();
+    expect(readMaxContinuations('4')).toBe(4);
     expect(readMaxContinuations('0')).toBe(0);
     expect(readMaxContinuations('unlimited')).toBeNull();
   });
