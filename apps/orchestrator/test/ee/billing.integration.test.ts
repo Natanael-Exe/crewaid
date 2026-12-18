@@ -419,7 +419,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       configureApp(app);
       await app.init();
       prisma = app.get(PrismaService);
-    });
+      // A cold import and compile of the whole cloud app takes several seconds
+      // on CI runners, close to Vitest's 10s default on a slow one.
+    }, 60_000);
 
     afterAll(async () => {
       for (const user of users) {
