@@ -385,6 +385,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           resolved.kind,
           vault,
           resolved.upstreamModelId,
+          runTools.map((tool) => tool.name),
         );
         const budget = compactionBudget(
           resolved.contextWindow,

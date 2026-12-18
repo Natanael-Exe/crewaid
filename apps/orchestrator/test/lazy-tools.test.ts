@@ -28,6 +28,7 @@ type ScriptStep =
 
 class MultiStepAdapter extends ScriptedAdapter {
   readonly offeredTools: string[][] = [];
+  readonly prompts: string[] = [];
   readonly offeredToolBytes: number[] = [];
   readonly toolChoices: unknown[] = [];
   private cursor = 0;
@@ -40,6 +41,7 @@ class MultiStepAdapter extends ScriptedAdapter {
     options: TextOptions<Record<string, never>>,
   ): AsyncIterable<StreamChunk> {
     const tools = options.tools ?? [];
+    this.prompts.push(JSON.stringify(options.systemPrompts));
     this.offeredTools.push(tools.map((t) => t.name));
     this.offeredToolBytes.push(Buffer.byteLength(JSON.stringify(tools), 'utf8'));
     this.toolChoices.push(options.toolChoice);
@@ -133,6 +135,7 @@ function setupBotHarness(input: {
   readonly steps: readonly ScriptStep[];
   readonly mode?: 'AUTO' | 'FULL';
   readonly lazy?: readonly string[];
+  readonly supportsTools?: boolean;
 }) {
   const f = toolFixture(input.entries, [], {
     mode: input.mode ?? 'AUTO',
@@ -179,7 +182,7 @@ function setupBotHarness(input: {
       upstreamModelId: 'fixture',
       label: 'Fixture',
       contextWindow: 16000,
-      capabilities: { tools: true, vision: false, reasoning: false },
+      capabilities: { tools: input.supportsTools ?? true, vision: false, reasoning: false },
     }),
     openPersistence,
     loadAttachments: async () => new Map(),
@@ -236,6 +239,31 @@ describe('TanStack lazy tools', () => {
     });
     await h.run();
     expect(h.adapter.offeredTools).toEqual([['fs_read']]);
+  });
+
+  it('omits search and plugin instructions when the model cannot use tools', async () => {
+    const h = setupBotHarness({
+      botId: 'text-only',
+      supportsTools: false,
+      entries: [makeRegisteredTool('example__read', 'Read')],
+      steps: [],
+    });
+    await h.run({ instructions: { plugins: [{ name: 'Example Plugin', toolCount: 1 }] } });
+    expect(h.adapter.offeredTools).toEqual([[]]);
+    expect(h.adapter.prompts[0]).not.toMatch(/tool search|Example Plugin/);
+  });
+
+  it('describes a resumed eager plugin without directing the model to an absent search', async () => {
+    const h = setupBotHarness({
+      botId: 'eager-plugin',
+      lazy: [],
+      entries: [makeRegisteredTool('example__read', 'Read')],
+      steps: [],
+    });
+    await h.run({ instructions: { plugins: [{ name: 'Example Plugin', toolCount: 1 }] } });
+    expect(h.adapter.offeredTools).toEqual([['example__read']]);
+    expect(h.adapter.prompts[0]).toContain('Example Plugin');
+    expect(h.adapter.prompts[0]).not.toContain('tool search');
   });
 
   it('searches without approval or dispatch and offers the result on the next step', async () => {

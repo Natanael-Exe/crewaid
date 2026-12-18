@@ -266,7 +266,7 @@ export type PersonContext = {
  * their tools by searching for the operation it needs.
  * Returns empty when no plugins are enabled.
  */
-export function pluginInstructions(plugins: readonly ActivePlugin[]): string {
+export function pluginInstructions(plugins: readonly ActivePlugin[], hasSearch = true): string {
   const named = plugins.filter((plugin) => promptLine(plugin.name) !== '');
   if (named.length === 0) return '';
 
@@ -279,8 +279,10 @@ export function pluginInstructions(plugins: readonly ActivePlugin[]): string {
     )
     .join(', ');
 
+  const connected = `- You can use the tools from these connected plugins. ${list}.`;
+  if (!hasSearch) return connected;
   return [
-    `- You have plugins connected, and their tools are yours to use: ${list}. Search for what you need with the tool search, then call the tool by its name on the next step.`,
+    `${connected} Search for what you need with the tool search, then call the tool by its name on the next step.`,
     `- When you are asked whether you can reach one of these, or what it can do, search before you answer. Do not say you have no integration for something in that list.`,
   ].join('\n');
 }
@@ -476,7 +478,7 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
   // changes only when the operator changes something, so it is fixed for the
   // life of a conversation and the cached prefix survives.
   if (plugins !== undefined) {
-    const pluginBlock = pluginInstructions(plugins);
+    const pluginBlock = pluginInstructions(plugins, input?.hasLazyTools);
     if (pluginBlock !== '') parts.push(pluginBlock);
   }
   if (input?.availableTools?.has('task_list')) {
