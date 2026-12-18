@@ -21,18 +21,18 @@ Reuse the conversation's sealed transcript. No new database schema, sandbox file
 
 ### 1. Scoped retrieval and paging
 
-- [ ] Add realistic sealed transcript tests for repeated call IDs, ownership, topic changes, deleted rows, screenshot JSON, plugin projection, revoked tools, paging and split secrets.
-- [ ] Implement the tool in `agent/tool-output-recall.ts`. Use indexed lookup by message ID and bounded caller lookup. Audit Prisma calls in `test/prisma-allowlist.test.ts`. No filters on sealed columns.
-- [ ] Register the tool in `agent/turn-assembly.ts` and bind the active redactor at execution. Verify deferred discovery and ASK mode.
+- [x] Add realistic sealed transcript tests for repeated call IDs, ownership, topic changes, deleted rows, screenshot JSON, plugin projection, revoked tools, paging and split secrets.
+- [x] Implement the tool in `agent/tool-output-recall.ts`. Use indexed lookup by message ID and bounded caller lookup. Audit Prisma calls in `test/prisma-allowlist.test.ts`. No filters on sealed columns.
+- [x] Register the tool in `agent/turn-assembly.ts` and bind the active redactor at execution. Verify deferred discovery and ASK mode.
 
 ### 2. Compaction and summaries
 
-- [ ] Test the production browser fallback, both file stub paths, screenshots, failure tails, repeated compaction, determinism and budget accounting. A compacted recall page points to the original result and offset.
-- [ ] Build hints as part of stub creation before token accounting. Keep canonical messages untouched. Gate on actual tool availability in the execution backend.
-- [ ] Mark eligible results for the utility model and request exact citations only when recall is enabled. Include a deterministic, bounded list of recent sources in the handoff independent of the utility model's wording and input clipping. Deduplicate across successive checkpoints and count it inside the summary budget.
+- [x] Test the production browser fallback, both file stub paths, screenshots, failure tails, repeated compaction, determinism and budget accounting. A compacted recall page points to the original result and offset.
+- [x] Build hints as part of stub creation before token accounting. Keep canonical messages untouched. Gate on actual tool availability in the execution backend.
+- [x] Mark eligible results for the utility model and request exact citations only when recall is enabled. Include a deterministic, bounded list of recent sources in the handoff independent of the utility model's wording and input clipping. Deduplicate across successive checkpoints and count it inside the summary budget.
 
 ### 3. End-to-end verification and delivery
 
-- [ ] Exercise the chat route with a scripted provider, real persistence and a fact beyond the summary input limit. Resume in a later turn, follow a reference from the saved handoff and recover the fact without repeating the original action.
-- [ ] Run targeted Vitest suites and the repository lint, typecheck, tests, build, guard probes and dependency pin checks. Use an isolated PostgreSQL database.
-- [ ] Review the diff, commit only the plan and recall changes, push the feature branch and open a PR against main.
+- [x] Exercise the chat route with a scripted provider, real persistence and a fact beyond the summary input limit. Resume in a later turn, follow a reference from the saved handoff and recover the fact without repeating the original action.
+- [x] Run targeted Vitest suites and the repository lint, typecheck, tests, build, guard probes and dependency pin checks. Use an isolated PostgreSQL database.
+- [x] Review the diff, commit only the plan and recall changes, push the feature branch and open a PR against main.

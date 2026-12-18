@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { computerTools } from '../src/agent/computer-tools.js';
+import { machineTools } from '../src/agent/machine-tools.js';
 import { PrivacyVault } from '../src/agent/execution/privacy-vault.js';
 import { toolResultMessageId, toTranscriptRow } from '../src/agent/persistence/transcript.js';
 import { createRecallTool, RECALL_TOOL_NAME } from '../src/agent/tool-output-recall.js';
@@ -27,7 +29,12 @@ describe.skipIf(!process.env['DATABASE_URL'])('recall an earlier tool observatio
   const tools = withCappedOutputs({
     browser_read: { inputSchema: z.object({}) },
     [plugin.tool.name]: plugin.tool.build({} as never),
-    screenshot: { inputSchema: z.object({}) },
+    screenshot: computerTools({} as never)
+      .find((t) => t.name === 'screenshot')!
+      .build({} as never),
+    capture_screen: machineTools({} as never)
+      .find((t) => t.name === 'capture_screen')!
+      .build({} as never),
   });
 
   beforeAll(async () => {
@@ -88,7 +95,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('recall an earlier tool observatio
       {
         toolCallId: 'call_recall',
         messages: [],
-        redactText: (text) => vault.redactText(text),
+        redactForPaging: (text) => vault.redactForPaging(text),
       },
     );
   }
@@ -168,17 +175,36 @@ describe.skipIf(!process.env['DATABASE_URL'])('recall an earlier tool observatio
     );
     expect(await read(ref)).toMatch(/^.*image.*$/);
     expect(await read(ref)).not.toContain('FAKE');
+    const failure = 'capture_screen failed: no display';
+    expect(await read(await store(failure, 'capture_screen'))).toContain(failure);
+    expect(await read(await store('invalid', 'screenshot', '{'))).toBe(await read('missing'));
+  });
+
+  it('keeps sensitive values private when a later page loses the identifying context on reload', async () => {
+    for (const [prefix, secret] of [
+      ['Bearer ', 'A'.repeat(32)],
+      ['OTP: ', '245178'],
+      ['', 'sk-' + 'B'.repeat(32)],
+    ] as const) {
+      const vault = new PrivacyVault();
+      const ref = await store(' '.repeat(1000 - prefix.length) + prefix + secret + ' end');
+      const second = await read(ref, { offset: 1000 }, { userId, botId, conversationId }, vault);
+      expect(second).toContain(' end');
+      const saved = vault.resolveMessages([
+        { role: 'tool', toolCallId: 'page', content: String(second) },
+      ]);
+      expect(new PrivacyVault().redactMessages(saved)[0]?.content).not.toContain(secret);
+    }
   });
 
   it('redacts the whole observation before slicing and keeps tokens and emoji intact', async () => {
-    const secret = 'sk-' + 'K'.repeat(32);
-    for (const value of ['reviewer@example.org', secret, '🦜']) {
+    for (const value of ['reviewer@example.org', '🦜']) {
       const vault = new PrivacyVault();
       const ref = await store(' '.repeat(999) + value + ' end');
       const first = await read(ref, { maxChars: 1000 }, { userId, botId, conversationId }, vault);
       expect(first).toContain('offset 999');
       const second = await read(ref, { offset: 999 }, { userId, botId, conversationId }, vault);
-      expect(second).toContain(vault.redactText(value) + ' end');
+      expect(second).toContain(vault.redactForPaging(value) + ' end');
       if (value !== '🦜') expect(second).not.toContain(value);
     }
   });

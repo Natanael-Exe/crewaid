@@ -2,13 +2,14 @@ import { z } from 'zod';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { wholeTokenBoundary } from './execution/privacy-vault.js';
+import { RECALL_TOOL_NAME, RECALL_REF } from './execution/recall-sources.js';
 import { projectToolResult } from './execution/tool-history-projection.js';
 import { fromTranscriptRow } from './persistence/transcript.js';
 import { tool, type ToolSet } from './tool-contract.js';
 import { OBSERVING_BUILTIN, type RegisteredTool } from './tool-registry.js';
 
-export const RECALL_TOOL_NAME = 'recall_tool_output';
-export const RECALL_REF = /^tr_[a-f0-9]{40}$/;
+export { RECALL_TOOL_NAME };
+
 const RECALL_INPUT = z.object({
   ref: z.string().min(1).max(200),
   offset: z.number().int().nonnegative().optional(),
@@ -80,7 +81,6 @@ async function findToolOutput(scope: RecallScope, ref: string) {
   const call = assistant.value.toolCalls?.find((item) => item.id === toolCallId);
   if (!call || call.function.name === RECALL_TOOL_NAME) return null;
   const { name } = call.function;
-  if (name === 'screenshot' || name === 'capture_screen') return { image: true } as const;
   const project = scope.tools()[name]?.toModelOutput;
   if (!project) return null;
   try {
@@ -91,10 +91,11 @@ async function findToolOutput(scope: RecallScope, ref: string) {
       project,
     );
     if (typeof projected === 'string') return { text: projected };
+    if (projected.some((part) => part.type === 'image')) return { image: true } as const;
     const text = projected
       .flatMap((part) => (part.type === 'text' ? [part.content] : []))
       .join('\n');
-    return text ? { text } : ({ image: true } as const);
+    return text ? { text } : null;
   } catch {
     return null;
   }
@@ -118,7 +119,7 @@ export function createRecallTool(scope: RecallScope): RegisteredTool {
         description:
           'Read a past observation without repeating the action. Copy ref from a cleared result or [ref: …] in session notes. For long results, pass the next offset. Refresh live state before acting.',
         inputSchema: RECALL_INPUT,
-        execute: async ({ ref, offset = 0, maxChars = 12_000 }, { redactText }) => {
+        execute: async ({ ref, offset = 0, maxChars = 12_000 }, { redactForPaging }) => {
           const reply = (outcome: string, text: string) => {
             scope.logger.info('turn.tool_output.recall', {
               outcome,
@@ -127,7 +128,7 @@ export function createRecallTool(scope: RecallScope): RegisteredTool {
             return text;
           };
           const output = await findToolOutput(scope, ref);
-          if (!output || !redactText)
+          if (!output || !redactForPaging)
             return reply(
               'missing',
               'No earlier tool output with that reference in this topic. Check the reference in the cleared note.',
@@ -135,7 +136,7 @@ export function createRecallTool(scope: RecallScope): RegisteredTool {
           if ('image' in output)
             return reply('image', 'This result was an image. Take a new screenshot if needed.');
           // Slicing first can split a credential into two unrecognizable halves.
-          const text = redactText(output.text);
+          const text = redactForPaging(output.text);
           const total = count(text.length);
           if (offset >= text.length)
             return reply('end', `Nothing after character ${total} of ${total}.`);

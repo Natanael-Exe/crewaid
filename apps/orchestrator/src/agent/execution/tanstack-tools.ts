@@ -9,7 +9,7 @@ export function tanstackTools(
   definitions: ToolSet,
   options?: {
     readonly lazy?: (name: string) => boolean;
-    readonly redactText?: (text: string) => string;
+    readonly redactForPaging?: (text: string) => string;
   },
 ) {
   return Object.entries(definitions).map(([name, definition]) => {
@@ -31,7 +31,7 @@ export function tanstackTools(
       const output = await execute(input, {
         toolCallId: context.toolCallId,
         messages: [],
-        ...(options?.redactText && { redactText: options.redactText }),
+        ...(options?.redactForPaging && { redactForPaging: options.redactForPaging }),
         ...(context.abortSignal !== undefined && { abortSignal: context.abortSignal }),
         ...(typeof emit === 'function' && {
           emit: (eventName, value) => {

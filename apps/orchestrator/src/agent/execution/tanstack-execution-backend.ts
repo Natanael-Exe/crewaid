@@ -50,6 +50,7 @@ import { withModelCallRetry } from './model-call-retry.js';
 import { pickPdfReader } from '../../models/pdf-page-model.js';
 import { reasoningChatOptions } from '../../models/reasoning-policy.js';
 import { resolveCoveredMessageId, resolveCoveredMessageIds } from './compaction-state.js';
+import { RECALL_TOOL_NAME } from './recall-sources.js';
 import { providerCompaction } from './context-compaction.js';
 import { publicEventWriter } from './ag-ui-events.js';
 import { PrivacyVault, type StreamTokenRehydrator } from './privacy-vault.js';
@@ -375,7 +376,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         const runTools = resolved.capabilities.tools
           ? tanstackTools(request.tools, {
               lazy: (name) => request.lazyToolNames?.has(name) === true,
-              redactText: (text) => vault?.redactText(text) ?? text,
+              redactForPaging: (text) => vault?.redactForPaging(text) ?? text,
             })
           : [];
         const eagerTools = runTools.filter((tool) => !tool.lazy);
@@ -476,6 +477,13 @@ export class TanStackExecutionBackend implements ExecutionBackend {
               targetTokens: budget.targetTokens,
               // The request this run answers stays verbatim, never paraphrased.
               pinMessageId: request.triggerMessageId,
+              ...(!request.closing &&
+                eagerTools.some((tool) => tool.name === RECALL_TOOL_NAME) && {
+                  recall: {
+                    runId: request.runId,
+                    tools: new Set(runTools.map((tool) => tool.name)),
+                  },
+                }),
               ...(resolveUtility === undefined
                 ? {}
                 : {

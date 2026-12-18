@@ -130,7 +130,7 @@ export function wholeTokenBoundary(text: string, index: number): number {
   const open = text.lastIndexOf('[[', index - 1);
   if (open < 0 || index - open > MAX_TOKEN_BUFFER) return index;
   const token = text.slice(open, open + MAX_TOKEN_BUFFER).match(EXISTING_TOKEN_RE)?.[0];
-  return token && index < open + token.length ? open : index;
+  return token && text.startsWith(token, open) && index < open + token.length ? open : index;
 }
 
 interface MatchSpan {
@@ -444,6 +444,15 @@ export class PrivacyVault {
     }
     out += text.slice(cursor);
     return out;
+  }
+
+  // A page can start after “Bearer” or “OTP”. Restoring the original secret
+  // to that page for storage would leave the next run unable to detect it.
+  redactForPaging(text: string): string {
+    return this.redactText(text).replace(RESOLVE_TOKEN_RE, (token: string, id: string) => {
+      const entry = this.byId.get(id);
+      return entry && SENSITIVE_MASK_KINDS.has(entry.kind) ? entry.masked : token;
+    });
   }
 
   redactText(text: string): string {

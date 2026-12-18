@@ -13,6 +13,15 @@ import {
   stubOlderScreenshots,
 } from './tool-history-projection.js';
 
+import {
+  nameToolResults,
+  recallSources,
+  recallStub,
+  sourceIndex,
+  type RecallContext,
+  type RecallSources,
+} from './recall-sources.js';
+
 export const MAX_SCREENSHOTS_BEFORE_COMPACT = 6;
 
 /**
@@ -449,9 +458,12 @@ function tryReplaceMessage(
   index: number,
   replacementContent: string,
   estimate: CompactionContext['estimate'],
+  sources?: RecallSources,
 ): number {
   const current = next[index];
   if (current === undefined) return 0;
+  const source = sources?.get(current.id ?? '');
+  if (source) replacementContent = recallStub(replacementContent, source);
   if (current.content === replacementContent) return 0;
   const candidate: ModelMessage = { ...current, content: replacementContent };
   const saved = estimate(current) - estimate(candidate);
@@ -558,7 +570,7 @@ function dedupeSupersededReads(): CompactionStrategy {
  * `fs_write`, `process_stop`) verbatim and keeping error tails on failed
  * `shell` / `process_output` runs.
  */
-function clearOlderToolResults(): CompactionStrategy {
+function clearOlderToolResults(sources?: RecallSources): CompactionStrategy {
   return (messages, ctx) => {
     const toolIndices = collectToolResultIndices(messages);
     if (toolIndices.length <= KEEP_RECENT_TOOL_RESULTS) return null;
@@ -586,7 +598,7 @@ function clearOlderToolResults(): CompactionStrategy {
       }
 
       const stub = buildSemanticStub(meta, message.content, { includeFailureTail: true });
-      const saved = tryReplaceMessage(next, index, stub, ctx.estimate);
+      const saved = tryReplaceMessage(next, index, stub, ctx.estimate, sources);
       if (saved > 0) {
         runningTokens -= saved;
         changed = true;
@@ -603,7 +615,7 @@ function clearOlderToolResults(): CompactionStrategy {
  * over budget collapse retained failure tails and old edit receipts into
  * one-line stubs before falling back to `evictOldest`.
  */
-function escalateToolClearing(): CompactionStrategy {
+function escalateToolClearing(sources?: RecallSources): CompactionStrategy {
   return (messages, ctx) => {
     const toolIndices = collectToolResultIndices(messages);
     if (toolIndices.length <= ESCALATE_KEEP_TOOL_RESULTS) return null;
@@ -632,7 +644,7 @@ function escalateToolClearing(): CompactionStrategy {
       }
 
       const stub = buildSemanticStub(meta, message.content, { includeFailureTail: true });
-      const saved = tryReplaceMessage(next, index, stub, ctx.estimate);
+      const saved = tryReplaceMessage(next, index, stub, ctx.estimate, sources);
       if (saved > 0) {
         runningTokens -= saved;
         changed = true;
@@ -649,7 +661,7 @@ function escalateToolClearing(): CompactionStrategy {
         if (typeof message.content === 'string' && isClearedStub(message.content)) {
           const collapsed = collapseFailureTail(message.content);
           if (collapsed === null) continue;
-          const saved = tryReplaceMessage(next, index, collapsed, ctx.estimate);
+          const saved = tryReplaceMessage(next, index, collapsed, ctx.estimate, sources);
           if (saved > 0) {
             runningTokens -= saved;
             changed = true;
@@ -660,7 +672,7 @@ function escalateToolClearing(): CompactionStrategy {
         const meta =
           message.toolCallId === undefined ? undefined : callsById.get(message.toolCallId);
         const stub = buildSemanticStub(meta, message.content, { includeFailureTail: false });
-        const saved = tryReplaceMessage(next, index, stub, ctx.estimate);
+        const saved = tryReplaceMessage(next, index, stub, ctx.estimate, sources);
         if (saved > 0) {
           runningTokens -= saved;
           changed = true;
@@ -680,7 +692,7 @@ function escalateToolClearing(): CompactionStrategy {
  * references are already stale. Failed reads are left alone — the error is
  * the record of why the agent tried again.
  */
-function dedupeBrowserSnapshots(): CompactionStrategy {
+function dedupeBrowserSnapshots(sources?: RecallSources): CompactionStrategy {
   return (messages, ctx) => {
     const callsById = indexToolCalls(messages);
     const snapshots: number[] = [];
@@ -710,6 +722,7 @@ function dedupeBrowserSnapshots(): CompactionStrategy {
         index,
         `[earlier browser_read cleared: superseded by a later page snapshot — call browser_read for the page as it is now]`,
         ctx.estimate,
+        sources,
       );
       if (saved > 0) {
         running -= saved;
@@ -731,6 +744,7 @@ export type SessionSummarizer = (
   signal?: AbortSignal,
   /** Still visible to the agent, provided only to scope the findings. */
   request?: ModelMessage,
+  sources?: RecallSources,
 ) => Promise<string>;
 
 /**
@@ -762,13 +776,6 @@ const evictWithMarker = evictOldest({
   marker: (count) => `[${String(count)} earlier message(s) omitted to save context.]`,
 });
 
-const clearToolOutput = composeStrategies(
-  dedupeSupersededReads(),
-  dedupeBrowserSnapshots(),
-  clearOlderToolResults(),
-  escalateToolClearing(),
-);
-
 /**
  * Compaction for one run's provider copy.
  *
@@ -791,6 +798,7 @@ export function providerCompaction(input: {
   /** Keep this message verbatim, wherever it is in the history. */
   readonly pinMessageId?: string;
   readonly summarize?: SessionSummarizer;
+  readonly recall?: RecallContext;
   readonly onCompact?: (info: CompactionReport) => void;
   /** Called whenever a new compacted rendition is produced, with the covered canonical messages. */
   readonly onCheckpoint?: (checkpoint: {
@@ -817,7 +825,14 @@ export function providerCompaction(input: {
         return reused === undefined ? undefined : { providerMessages: working };
       }
 
-      const trimmed = screenshots > 1 ? stubOlderScreenshots(working, calls) : working;
+      const visible = screenshots > 1 ? stubOlderScreenshots(working, calls) : working;
+      const recall = config.toolChoice === 'none' ? undefined : input.recall;
+      const trimmed = recall
+        ? nameToolResults(visible, config.messages, ctx.threadId, recall.runId)
+        : visible;
+      const sources = recall
+        ? recallSources(trimmed, indexToolCalls(trimmed), recall.tools)
+        : undefined;
       const pinIndex =
         input.pinMessageId !== undefined
           ? trimmed.findIndex((message) => message.id === input.pinMessageId)
@@ -836,9 +851,10 @@ export function providerCompaction(input: {
       const result = await compactTo(
         rest,
         pinned ? Math.max(1, target - estimateTokens(pinned)) : target,
-        request && summarize ? (head, signal) => summarize(head, signal, request) : summarize,
+        summarize ? (head, signal) => summarize(head, signal, request, sources) : undefined,
         ctx.signal,
         ctx.threadId,
+        sources,
       );
       const messages = [...result.messages];
       if (pinned !== undefined) {
@@ -912,6 +928,7 @@ async function compactTo(
   summarize: SessionSummarizer | undefined,
   signal: AbortSignal | undefined,
   threadId: string,
+  sources?: RecallSources,
 ): Promise<Compacted> {
   // Replacing old screenshots alone may have brought the history under
   // target. Keep all the remaining text and avoid a utility call in that case.
@@ -928,14 +945,21 @@ async function compactTo(
     threadId,
   };
 
+  const clearToolOutput = composeStrategies(
+    dedupeSupersededReads(),
+    dedupeBrowserSnapshots(sources),
+    clearOlderToolResults(sources),
+    escalateToolClearing(sources),
+  );
+
   if (summarize !== undefined) {
-    const summarized = await summarizeHead(messages, target, summarize, signal);
+    const summarized = await summarizeHead(messages, target, summarize, signal, sources);
     if (summarized !== null) {
       const { state, tail } = summarized;
       if (totalTokens([state, ...tail], estimateTokens) <= target) {
         return { messages: [state, ...tail], summarized: true, retained: tail.length };
       }
-      return { ...(await fitAfterState(state, tail, ctx)), summarized: true };
+      return { ...(await fitAfterState(state, tail, ctx, clearToolOutput)), summarized: true };
     }
   }
 
@@ -945,7 +969,10 @@ async function compactTo(
   }
   const state = cleared[0];
   if (state && isSessionState(state)) {
-    return { ...(await fitAfterState(state, cleared.slice(1), ctx)), summarized: false };
+    return {
+      ...(await fitAfterState(state, cleared.slice(1), ctx, clearToolOutput)),
+      summarized: false,
+    };
   }
   const kept = await evictWithMarker(cleared, ctx);
   return kept === null
@@ -958,6 +985,7 @@ async function fitAfterState(
   state: ModelMessage,
   tail: readonly ModelMessage[],
   ctx: CompactionContext,
+  clearToolOutput: CompactionStrategy,
 ): Promise<{ readonly messages: ModelMessage[]; readonly retained: number }> {
   const room = { ...ctx, maxTokens: Math.max(1, ctx.maxTokens - estimateTokens(state)) };
   const cleared = (await clearToolOutput(tail, room)) ?? [...tail];
@@ -991,6 +1019,7 @@ async function summarizeHead(
   target: number,
   summarize: SessionSummarizer,
   signal: AbortSignal | undefined,
+  sources?: RecallSources,
 ): Promise<{ readonly state: ModelMessage; readonly tail: ModelMessage[] } | null> {
   const cut = keepFrom(messages, Math.floor(target / 2));
   if (cut <= 0) return null;
@@ -1007,9 +1036,17 @@ async function summarizeHead(
   }
   if (summary === '') return null;
   const maxChars = Math.min(MAX_SUMMARY_CHARS, Math.max(1_000, target * 2));
-  if (summary.length > maxChars) {
-    summary = `${summary.slice(0, maxChars - 1).trimEnd()}…`;
+  const previous = head[0];
+  const prior =
+    previous && isSessionState(previous) && typeof previous.content === 'string'
+      ? previous.content
+      : undefined;
+  const index = sources ? sourceIndex(head, prior, sources, maxChars) : '';
+  const room = maxChars - index.length;
+  if (summary.length > room) {
+    summary = `${summary.slice(0, room - 1).trimEnd()}…`;
   }
+  summary += index;
   return {
     state: {
       role: 'user',

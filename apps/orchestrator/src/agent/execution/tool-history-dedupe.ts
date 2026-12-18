@@ -23,14 +23,24 @@ export type ToolHistoryDedupe = {
  *
  * A repeated result keeps the first one's place, right after its call, and
  * takes the last one's content: a later result replaces a placeholder, never
- * the other way round. A repeated call is dropped from the later assistant
- * message, and that message goes when nothing else is left in it.
+ * the other way round. Call ids can repeat across runs. Keep the call that
+ * produced the retained result in the first slot too, so a later observation
+ * cannot inherit an earlier tool's name, arguments or recall reference.
  */
 export function dedupeToolHistory(messages: readonly ModelMessage[]): ToolHistoryDedupe {
   const lastResult = new Map<string, ModelMessage>();
-  for (const message of messages) {
+  const paired = new Map<string, NonNullable<ModelMessage['toolCalls']>[number]>();
+  // Walk backwards to find the closest preceding call to each last result.
+  // An unanswered repeat after a result must not change that result's caller.
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (!message) continue;
     if (message.role === 'tool' && message.toolCallId !== undefined) {
-      lastResult.set(message.toolCallId, message);
+      if (!lastResult.has(message.toolCallId)) lastResult.set(message.toolCallId, message);
+    } else if (message.role === 'assistant') {
+      for (const call of message.toolCalls ?? []) {
+        if (lastResult.has(call.id) && !paired.has(call.id)) paired.set(call.id, call);
+      }
     }
   }
 
@@ -51,9 +61,15 @@ export function dedupeToolHistory(messages: readonly ModelMessage[]): ToolHistor
       continue;
     }
     if (message.role === 'assistant' && message.toolCalls !== undefined) {
-      const fresh = message.toolCalls.filter((call) => !seenCalls.has(call.id));
-      for (const call of fresh) seenCalls.add(call.id);
-      if (fresh.length === message.toolCalls.length) {
+      const fresh = message.toolCalls.flatMap((call) => {
+        if (seenCalls.has(call.id)) return [];
+        seenCalls.add(call.id);
+        return [paired.get(call.id) ?? call];
+      });
+      if (
+        fresh.length === message.toolCalls.length &&
+        fresh.every((call, i) => call === message.toolCalls?.[i])
+      ) {
         out.push(message);
         continue;
       }
