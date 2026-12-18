@@ -43,6 +43,7 @@ import {
   type ClaimedAttachmentLoader,
   type TeammateNameLoader,
 } from './provider-context.js';
+import { runLoopStrategy } from './loop-strategy.js';
 import { tanstackTools } from './tanstack-tools.js';
 import { formatPlanForTail } from '../plan-tool.js';
 import { promptCacheTail } from './prompt-cache.js';
@@ -429,8 +430,8 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           ...(request.resume === undefined ? {} : { resume: [...request.resume] }),
           ...(request.parentRunId === undefined ? {} : { parentRunId: request.parentRunId }),
           abortController: controller,
-          // Natural model finish ends the loop; middleware enforces cumulative ceilings.
-          agentLoopStrategy: ({ lastTurnToolCallCount }) => lastTurnToolCallCount > 0,
+          // Middleware enforces cumulative ceilings. The backstop leaves room for its closing call.
+          agentLoopStrategy: runLoopStrategy(maxStepsLimit),
           middleware: [
             persistenceCommit,
             // Project deferred tools before stall-close so `toolChoice: 'none'` always wins.
