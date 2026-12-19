@@ -83,14 +83,19 @@ export async function persistReasoningEffort(params: {
   readonly onOptimistic: (effort: ReasoningEffort | null) => void;
   readonly onSaved?: (() => void) | undefined;
   readonly onError?: ((reason: string) => void) | undefined;
+  /** Returns false once a newer selection or bot change has superseded this request. */
+  readonly isLatest?: (() => boolean) | undefined;
 }): Promise<boolean> {
   if (params.next === params.previous) return false;
+  const isLatest = params.isLatest ?? (() => true);
   params.onOptimistic(params.next);
   try {
     await params.save(params.botId, params.next);
+    if (!isLatest()) return false;
     params.onSaved?.();
     return true;
   } catch (error: unknown) {
+    if (!isLatest()) return false;
     params.onOptimistic(params.previous);
     params.onError?.(failureOf(error).message);
     return false;

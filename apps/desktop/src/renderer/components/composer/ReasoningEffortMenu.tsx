@@ -1,7 +1,7 @@
 import type { ReasoningEffort } from '@crewaid/shared';
 import { Dropdown, Tooltip } from '@heroui/react';
 import { IconBrain, IconCheck, IconChevronDown } from '@tabler/icons-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApiClient } from '../../api';
 import { useT } from '../../i18n/i18n';
 import {
@@ -41,11 +41,22 @@ export function ReasoningEffortMenu({
   const client = useApiClient();
   const [current, setCurrent] = useState<ReasoningEffort | null>(effort);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
+    // Invalidate any in-flight PATCH when the authoritative bot prop updates.
+    requestSeqRef.current += 1;
     setCurrent(effort);
     setSaveError(null);
   }, [effort]);
+
+  useEffect(
+    () => () => {
+      // Prevent a settled PATCH after unmount from updating state or refreshing the bot.
+      requestSeqRef.current += 1;
+    },
+    [],
+  );
 
   const save = useMemo(
     () => saveEffort ?? ((id: string, next: ReasoningEffort | null) => saveBotReasoningEffort(client, id, next)),
@@ -60,6 +71,8 @@ export function ReasoningEffortMenu({
   const selectedKeys = selectedKey === null ? new Set<string>() : new Set<string>([selectedKey]);
 
   const choose = (next: ReasoningEffort | null) => {
+    if (next === current) return;
+    const requestId = ++requestSeqRef.current;
     setSaveError(null);
     void persistReasoningEffort({
       botId,
@@ -69,6 +82,7 @@ export function ReasoningEffortMenu({
       onOptimistic: setCurrent,
       onSaved: onEffortChange,
       onError: setSaveError,
+      isLatest: () => requestSeqRef.current === requestId,
     });
   };
 

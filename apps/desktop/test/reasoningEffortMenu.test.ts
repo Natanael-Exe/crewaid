@@ -338,4 +338,104 @@ describe('reasoning effort persistence', () => {
     expect(updates).toEqual([]);
     expect(onSaved).not.toHaveBeenCalled();
   });
+
+  it('ignores an out-of-order rejection after a newer save succeeds', async () => {
+    let rejectFirst!: (reason: unknown) => void;
+    let resolveSecond!: () => void;
+    const first = new Promise<void>((_, reject) => {
+      rejectFirst = reject;
+    });
+    const second = new Promise<void>((resolve) => {
+      resolveSecond = resolve;
+    });
+
+    let latest = 0;
+    const updates: Array<ReasoningEffort | null> = [];
+    const onSaved = vi.fn();
+    const onError = vi.fn();
+
+    const firstId = ++latest;
+    const firstAttempt = persistReasoningEffort({
+      botId: BOT_ID,
+      previous: 'low',
+      next: 'high',
+      save: () => first,
+      onOptimistic: (value) => updates.push(value),
+      onSaved,
+      onError,
+      isLatest: () => latest === firstId,
+    });
+
+    const secondId = ++latest;
+    const secondAttempt = persistReasoningEffort({
+      botId: BOT_ID,
+      previous: 'high',
+      next: 'medium',
+      save: () => second,
+      onOptimistic: (value) => updates.push(value),
+      onSaved,
+      onError,
+      isLatest: () => latest === secondId,
+    });
+
+    resolveSecond();
+    expect(await secondAttempt).toBe(true);
+
+    rejectFirst(new Error('Stale failure'));
+    expect(await firstAttempt).toBe(false);
+
+    expect(updates).toEqual(['high', 'medium']);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('ignores an out-of-order success after a newer save starts', async () => {
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    const first = new Promise<void>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const second = new Promise<void>((resolve) => {
+      resolveSecond = resolve;
+    });
+
+    let latest = 0;
+    const updates: Array<ReasoningEffort | null> = [];
+    const onSaved = vi.fn();
+    const onError = vi.fn();
+
+    const firstId = ++latest;
+    const firstAttempt = persistReasoningEffort({
+      botId: BOT_ID,
+      previous: 'low',
+      next: 'high',
+      save: () => first,
+      onOptimistic: (value) => updates.push(value),
+      onSaved,
+      onError,
+      isLatest: () => latest === firstId,
+    });
+
+    const secondId = ++latest;
+    const secondAttempt = persistReasoningEffort({
+      botId: BOT_ID,
+      previous: 'high',
+      next: 'medium',
+      save: () => second,
+      onOptimistic: (value) => updates.push(value),
+      onSaved,
+      onError,
+      isLatest: () => latest === secondId,
+    });
+
+    resolveFirst();
+    expect(await firstAttempt).toBe(false);
+    expect(onSaved).not.toHaveBeenCalled();
+
+    resolveSecond();
+    expect(await secondAttempt).toBe(true);
+    expect(updates).toEqual(['high', 'medium']);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
 });

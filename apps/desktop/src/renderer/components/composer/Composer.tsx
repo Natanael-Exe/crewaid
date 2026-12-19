@@ -649,7 +649,7 @@ export function Composer({
               className="flex min-w-0 items-center gap-1"
             >
               <ModelPicker
-                key={botId}
+                key={`model:${botId}`}
                 botId={botId}
                 botModelId={botModelId}
                 catalogVersion={catalogVersion}
@@ -659,7 +659,7 @@ export function Composer({
               />
               {reasoningOptions === null ? null : (
                 <ReasoningEffortMenu
-                  key={botId}
+                  key={`reasoning:${botId}`}
                   botId={botId}
                   effort={botReasoningEffort ?? null}
                   options={reasoningOptions}
