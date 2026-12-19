@@ -591,7 +591,9 @@ export class SkillRunService {
       );
     } catch (error: unknown) {
       if (error instanceof SandboxResponseError) {
-        throw new Error(`the sandbox could not run the skill (${error.code}: ${error.message})`);
+        throw new Error(`the sandbox could not run the skill (${error.code}: ${error.message})`, {
+          cause: error,
+        });
       }
       throw error;
     }

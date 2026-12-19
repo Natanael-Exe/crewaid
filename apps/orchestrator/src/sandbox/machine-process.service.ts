@@ -708,9 +708,7 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     const rawText = response.text();
     const value = response.json();
     const parsed: BridgeResponse | undefined =
-      typeof value === 'object' && value !== null && !Array.isArray(value)
-        ? (value as BridgeResponse)
-        : undefined;
+      typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
 
     if (response.status === 404) {
       if (parsed?.code === 'NO_SUCH_PROCESS' && options.allowNoSuchProcess === true) {
