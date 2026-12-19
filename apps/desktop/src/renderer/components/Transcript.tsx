@@ -639,6 +639,8 @@ export function Transcript({
             botModelId={bot.modelId}
             botApprovalMode={bot.approvalMode}
             onApprovalModeChanged={onModelChanged}
+            botReasoningEffort={bot.reasoningEffort ?? null}
+            onReasoningEffortChanged={onModelChanged}
             botName={bot.name}
             // Queue whenever a turn is active, even during quiet tool stretches with no streaming text.
             streaming={writing || activity !== undefined}

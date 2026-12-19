@@ -1,4 +1,4 @@
-import type { ApprovalMode } from '@crewaid/shared';
+import type { ApprovalMode, ModelOption, ReasoningEffort } from '@crewaid/shared';
 import { IconArrowUp, IconSquareFilled } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ToolInfo } from '@crewaid/shared';
@@ -26,6 +26,8 @@ import {
 } from './composerState';
 import { ApprovalModeMenu } from './ApprovalModeMenu';
 import { ModelPicker } from './ModelPicker';
+import { ReasoningEffortMenu } from './ReasoningEffortMenu';
+import { reasoningOptionsForModel } from './reasoningEffortState';
 import { QueuedMessageList } from './QueuedMessageRow';
 import type { QueuedMessage } from '../../state/messageQueue';
 import { ToolPalette, TOOL_PALETTE_LIST_ID, toolPaletteOptionId } from './ToolPalette';
@@ -87,6 +89,8 @@ export function Composer({
   botModelId,
   botApprovalMode,
   onApprovalModeChanged,
+  botReasoningEffort,
+  onReasoningEffortChanged,
   botName,
   streaming,
   queued,
@@ -123,6 +127,10 @@ export function Composer({
   botApprovalMode: ApprovalMode;
   /** After a new mode is saved, so the shell can re-read the bot. */
   onApprovalModeChanged?: (() => void) | undefined;
+  /** Saved reasoning effort override for this bot (`null` or omitted = Auto). */
+  botReasoningEffort?: ReasoningEffort | null | undefined;
+  /** After a new reasoning effort is saved, so the shell can re-read the bot. */
+  onReasoningEffortChanged?: (() => void) | undefined;
   botName: string;
   streaming: boolean;
   /**
@@ -378,6 +386,18 @@ export function Composer({
   const handleModelChange = useCallback(() => {
     onModelChanged?.();
   }, [onModelChanged]);
+  const [resolvedEntry, setResolvedEntry] = useState<{
+    readonly botId: string;
+    readonly model: ModelOption;
+  } | null>(null);
+  const handleResolvedModelChange = useCallback(
+    (model: ModelOption | null) => {
+      setResolvedEntry(model === null ? null : { botId, model });
+    },
+    [botId],
+  );
+  const resolvedModel = resolvedEntry?.botId === botId ? resolvedEntry.model : null;
+  const reasoningOptions = reasoningOptionsForModel(resolvedModel);
 
   // Keep the machine honest if the parent-driven streaming flag changes
   // (bot switch, completed turn). Done during render so the composer never
@@ -634,8 +654,18 @@ export function Composer({
                 botModelId={botModelId}
                 catalogVersion={catalogVersion}
                 onModelChange={handleModelChange}
+                onResolvedModelChange={handleResolvedModelChange}
                 onOpenModels={onOpenModels}
               />
+              {reasoningOptions === null ? null : (
+                <ReasoningEffortMenu
+                  key={botId}
+                  botId={botId}
+                  effort={botReasoningEffort ?? null}
+                  options={reasoningOptions}
+                  onEffortChange={onReasoningEffortChanged}
+                />
+              )}
               <DictationButton voice={voice} capture={capture} />
               {recordingMessage ? (
                 <VoiceMessageButton voice={voice} capture={capture} />
