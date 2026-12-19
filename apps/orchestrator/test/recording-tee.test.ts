@@ -37,7 +37,7 @@ interface UpdateManyCall {
     readonly recordingId: string;
     readonly layer: string;
     readonly type: string;
-    readonly tsOffsetMs: { readonly gte: number };
+    readonly tsOffsetMs: { readonly in: number[] };
   };
   readonly data: { readonly payload: unknown };
 }
@@ -75,7 +75,7 @@ function fakePrisma() {
               row.recordingId === args.where.recordingId &&
               row.layer === args.where.layer &&
               row.type === args.where.type &&
-              row.tsOffsetMs >= args.where.tsOffsetMs.gte
+              args.where.tsOffsetMs.in.includes(row.tsOffsetMs)
             ) {
               row.payload = args.data.payload;
               count += 1;
@@ -658,8 +658,61 @@ describe('RecordingTeeService — the keystroke coalescer (M3-BE-03)', () => {
     expect(typedRows(batches)).toEqual([expect.objectContaining({ payload: { text: 'hello' } })]);
   });
 
-  it('treats a subframe password marker as a signal, not a trace step', async () => {
+  it('uses the last keystroke for the lookback while preserving the original trace offset', async () => {
     const { tee, batches } = build();
+    typeWord(tee, 'hunter');
+    await vi.advanceTimersByTimeAsync(2_500);
+    typeWord(tee, '22');
+    tee.tee('bot-1', pointer(10, 10, 1));
+    await tee.settle('bot-1');
+    tee.teeCdp('bot-1', passwordInput());
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([
+      expect.objectContaining({
+        tsOffsetMs: 0,
+        payload: { text: SECRET_TYPING_TEXT, secret: true },
+      }),
+    ]);
+  });
+
+  it('redacts a pending insert once even when many subframe reports arrive', async () => {
+    const { tee, batches, updateManyCalls, control, releaseAll } = build();
+    control.holdFirst = 1;
+    typeWord(tee, 'hunter22');
+    tee.tee('bot-1', pointer(10, 10));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(control.holdFirst).toBe(0);
+    const marker = { type: 'input', payload: { inputType: 'password', subframe: true } } as const;
+    for (let i = 0; i < 50; i++) tee.teeCdp('bot-1', marker);
+    releaseAll();
+    await tee.end('bot-1');
+    expect(JSON.stringify(batches)).not.toContain('hunter22');
+    expect(updateManyCalls).toHaveLength(1);
+  });
+
+  it('does not redact later typing when an earlier flush is queued behind a held insert', async () => {
+    const { tee, batches, control, releaseAll } = build();
+    control.holdFirst = 1;
+    typeWord(tee, 'hunter22');
+    tee.tee('bot-1', pointer(10, 10));
+    await vi.advanceTimersByTimeAsync(250);
+    const queued = tee.settle('bot-1');
+    tee.teeCdp('bot-1', passwordInput());
+    typeWord(tee, 'public');
+    tee.tee('bot-1', pointer(12, 12));
+    releaseAll();
+    await queued;
+    await tee.end('bot-1');
+
+    expect(typedRows(batches).map((row) => row.payload)).toEqual([
+      { text: SECRET_TYPING_TEXT, secret: true },
+      { text: 'public' },
+    ]);
+  });
+
+  it('treats a subframe password marker as a signal, not a trace step', async () => {
+    const { tee, batches, updateManyCalls } = build();
     const marker = parseCaptureReport(
       JSON.stringify({ type: 'input', inputType: 'password', subframe: true }),
     );
@@ -676,6 +729,7 @@ describe('RecordingTeeService — the keystroke coalescer (M3-BE-03)', () => {
       expect.objectContaining({ payload: { text: SECRET_TYPING_TEXT, secret: true } }),
     ]);
     expect(batches.flat().filter((row) => row.layer === 'CDP')).toEqual([]);
+    expect(updateManyCalls).toEqual([]);
     expect(JSON.stringify(batches)).not.toContain('hunter22');
   });
 });

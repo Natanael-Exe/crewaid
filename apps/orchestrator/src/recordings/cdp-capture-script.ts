@@ -32,7 +32,7 @@ import { generateSelectorCandidates, type SelectorTarget } from './cdp-selectors
  * doubling it — tracked by a function on `window` rather than by any shared
  * state here.
  *
- * WHY ONLY THE MAIN FRAME REPORTS ( fix wave)
+ * WHY ONLY THE MAIN FRAME REPORTS INTERACTIONS
  *
  * `Page.addScriptToEvaluateOnNewDocument` has no frame filter — this script
  * runs in every frame's document — so the one place that can tell a main
@@ -43,10 +43,9 @@ import { generateSelectorCandidates, type SelectorTarget } from './cdp-selectors
  * report compiles into a step that can never run — or, when its chosen rung
  * is a bare tag, one that silently clicks a DIFFERENT element in the main
  * frame and reports success. A frame-relative report is worse than no
- * report: only a window that IS its own `top` installs anything. A subframe
- * leaves the declined marker and stays silent; what happened there is still
- * recorded — at the X11 layer, which nothing here can reach — and compiles
- * to the coordinate click that replays correctly regardless of frames.
+ * report. A subframe leaves the declined marker and only signals password
+ * input, so the recorder can redact X11 keystrokes. Clicks in the frame are
+ * still recorded at the X11 layer and replayed by coordinate.
  *
  * Why the options are injected rather than inlined
  *
@@ -87,7 +86,7 @@ export const CAPTURE_TEARDOWN_KEY = '__crewaidCaptureTeardown';
 
 /**
  * The marker a SUBFRAME window carries once the script ran there and declined
- * to install (M4-BE-06 fix wave).
+ * to install ordinary interaction capture.
  *
  * The fence itself is the `top` check in `installCaptureScript`; this marker
  * exists so the fact "the script reached this frame and chose not to capture
@@ -194,7 +193,7 @@ export function installCaptureScript(
   buildCandidates: SelectorGenerator,
 ): void {
   // The main-frame fence (see the section above): only the frame whose own
-  // `top` is itself reports. Identity comparison on the WindowProxy needs no
+  // `top` is itself reports interactions. Identity comparison on the WindowProxy needs no
   // privilege and works the same for same-process, out-of-process and
   // sandboxed frames — where `top` is unreachable ANY OTHER way, comparing it
   // is still allowed. A window that cannot prove it is a top frame is
