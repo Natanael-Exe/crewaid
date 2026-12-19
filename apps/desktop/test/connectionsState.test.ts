@@ -274,12 +274,14 @@ describe('V1-12 — defining a model', () => {
         tools: true,
         vision: true,
         reasoning: false,
+        reasoningEfforts: [],
       }),
     ).toEqual({
       upstreamModelId: 'gpt-5.1',
       label: 'GPT-5.1',
       contextWindow: 400_000,
       capabilities: { tools: true, vision: true, reasoning: false },
+      reasoningEfforts: [],
     });
   });
 });
