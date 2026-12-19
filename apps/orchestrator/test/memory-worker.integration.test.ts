@@ -351,7 +351,7 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
       data: {
         conversationId: localConvId,
         author: 'USER',
-        content: `Calling the API with ${key} failed with 401.`,
+        content: `Calling the API with ${key} and OTP 743821 failed with 401.`,
         createdAt: new Date('2026-12-14T11:00:00Z'),
       },
     });
@@ -375,7 +375,25 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
           const joined = messages.map((m) => m.text).join('\n');
           const token = joined.match(/\[\[SECRET_\d+\]\]/)?.[0];
           expect(token).toBeTruthy();
+          const otp = joined.match(/\[\[OTP_\d+\]\]/)?.[0];
+          expect(otp).toBeTruthy();
           return [
+            {
+              op: 'ADD_LESSON',
+              domain: 'api',
+              triggerPattern: `Rejected ${otp}`,
+              failureClass: 'AUTH_ERROR',
+              suggestedAlternative: 'Request another code.',
+              sourceIds: [msg.id],
+            },
+            {
+              op: 'ADD_LESSON',
+              domain: 'api',
+              triggerPattern: 'Authentication failed',
+              failureClass: 'AUTH_ERROR',
+              suggestedAlternative: `Retry with ${otp}`,
+              sourceIds: [msg.id],
+            },
             {
               op: 'ADD_LESSON',
               toolName: 'http_fetch',
