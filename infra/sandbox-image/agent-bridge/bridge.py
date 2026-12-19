@@ -90,9 +90,6 @@ class SkillCancelled(RuntimeError):
 # bound on stopping a cancelled run, not a cost.
 SKILL_CANCEL_POLL_S = 0.25
 
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
-
-
 class SkillRunTokens:
     """D-252: one bearer token per live skill run, bound to the run's seat.
 
@@ -105,9 +102,10 @@ class SkillRunTokens:
     ends. In memory only; a bridge restart ends every run anyway.
 
     The run's process session is recorded too, because a token proves the
-    runner, not the request: the script shares the runner's process, so a
-    loopback request from inside a live run's session that does NOT carry the
-    token is the script, and is refused (see `peer_skill_session`).
+    runner, not the request: the script shares the runner's process, so any
+    request from inside a live run's session that does NOT carry the token is
+    the script, and is refused regardless of which local address it connected
+    to (see `peer_skill_session`).
     """
 
     def __init__(self) -> None:
@@ -160,7 +158,7 @@ SKILL_TOKENS = SkillRunTokens()
 
 
 def _tcp_inode(client_port: int, server_port: int, proc_root: str) -> int | None:
-    """The inode of the CLIENT's end of a loopback connection to `server_port`."""
+    """The inode of the CLIENT's end of a local connection to `server_port`."""
     for table in ("net/tcp", "net/tcp6"):
         try:
             with open(os.path.join(proc_root, table), encoding="ascii") as handle:
@@ -884,10 +882,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         A request bearing a skill-run token is the runner: it may start its own
         seat's browser and nothing else (`_start_seat_browser` checks the bot).
-        A loopback request WITHOUT one, from a process inside a live run's
-        session, is the script — which never holds the token — and is refused
-        outright. Everyone else is served exactly as before; the lookup only
-        happens while a run is live.
+        A request WITHOUT one, from a process inside a live run's session, is
+        the script — which never holds the token — and is refused outright on
+        every local address the container holds. Everyone else is served
+        exactly as before; the lookup only happens while a run is live.
         """
         self._skill_grant = None
         authorization = self.headers.get("Authorization")
@@ -909,7 +907,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._skill_grant = grant
             return False
         sessions = SKILL_TOKENS.sessions()
-        if not sessions or str(self.client_address[0]) not in LOOPBACK_HOSTS:
+        if not sessions:
             return False
         if peer_skill_session(int(self.client_address[1]), int(self.server.server_address[1]), sessions) is None:
             return False

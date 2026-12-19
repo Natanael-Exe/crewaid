@@ -163,6 +163,23 @@ class PeerFenceTests(unittest.TestCase):
             status, _ = server.request("GET", "/screenshot")
         self.assertEqual(status, 200)
 
+    def test_a_process_inside_a_live_run_is_refused_on_the_containers_own_address(self):
+        token = bridge.SKILL_TOKENS.mint(SEAT)
+        bridge.SKILL_TOKENS.bind_session(token, 4242)
+        try:
+            # An empty loopback set makes 127.0.0.1 look like the container's eth0 address.
+            with Server() as server, mock.patch.object(bridge, "LOOPBACK_HOSTS", frozenset(), create=True), \
+                    mock.patch.object(bridge, "peer_skill_session", return_value=4242), \
+                    mock.patch.object(bridge.SEATS, "ensure_browser") as ensure:
+                status, body = server.request(
+                    "POST", "/seats/browser", json.dumps({"botId": "bot-a"}),
+                    {"Content-Type": "application/json"},
+                )
+            self.assertEqual((status, body["code"]), (403, "SKILL_RUN_REFUSED"))
+            ensure.assert_not_called()
+        finally:
+            bridge.SKILL_TOKENS.revoke(token)
+
     def test_a_page_navigation_is_refused_by_its_fetch_metadata(self):
         with Server() as server:
             status, body = server.request("GET", "/seats", None, {"Sec-Fetch-Site": "none"})
@@ -173,12 +190,12 @@ class PeerFenceTests(unittest.TestCase):
 class PeerSessionLookupTests(unittest.TestCase):
     """`peer_skill_session` reads /proc: the client's socket, then who holds it."""
 
-    def proc(self, *, client_port, server_port, inode, pid, session, fd_target):
+    def proc(self, *, client_port, server_port, inode, pid, session, fd_target, addr_hex="0100007F"):
         root = pathlib.Path(tempfile.mkdtemp(prefix="crewaid-proc-"))
         (root / "net").mkdir()
         header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
-        server_side = f"   0: 0100007F:{server_port:04X} 0100007F:{client_port:04X} 01 00000000:00000000 00:00000000 00000000  1000        0 9999 1\n"
-        client_side = f"   1: 0100007F:{client_port:04X} 0100007F:{server_port:04X} 01 00000000:00000000 00:00000000 00000000  1000        0 {inode} 1\n"
+        server_side = f"   0: {addr_hex}:{server_port:04X} {addr_hex}:{client_port:04X} 01 00000000:00000000 00:00000000 00000000  1000        0 9999 1\n"
+        client_side = f"   1: {addr_hex}:{client_port:04X} {addr_hex}:{server_port:04X} 01 00000000:00000000 00:00000000 00000000  1000        0 {inode} 1\n"
         (root / "net" / "tcp").write_text(header + server_side + client_side)
         (root / "net" / "tcp6").write_text(header)
         process = root / str(pid)
@@ -205,6 +222,18 @@ class PeerSessionLookupTests(unittest.TestCase):
 
     def test_answers_none_when_proc_is_unreadable(self):
         self.assertIsNone(bridge.peer_skill_session(1, 7070, {300}, proc_root="/nonexistent-proc"))
+
+    def test_finds_the_client_socket_when_it_is_not_on_loopback(self):
+        root = self.proc(
+            client_port=50123,
+            server_port=7070,
+            inode=4242,
+            pid=321,
+            session=300,
+            fd_target="socket:[4242]",
+            addr_hex="0F00000A",
+        )
+        self.assertEqual(bridge.peer_skill_session(50123, 7070, {300}, proc_root=root), 300)
 
 
 class RunnerHandoffTests(unittest.TestCase):
