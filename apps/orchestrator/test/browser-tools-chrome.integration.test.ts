@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import type { Browser, BrowserContext } from 'playwright-core';
+import { connectPlaywright } from '../src/agent/agent-browser.service.js';
 import { playwrightBrowserPage, type BrowserPage } from '../src/agent/browser-page.js';
 
 // Owner: MOD-BR-03. The live suite runs whenever Chrome is installed (including CI).
@@ -68,7 +69,11 @@ describe.skipIf(CHROME === undefined)(
             .trim()
             .split('\n');
           endpoint = `ws://127.0.0.1:${port}${path}`;
-          browser = await chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: 2_000 });
+          browser = await connectPlaywright(endpoint, {
+            headers: {},
+            noDefaults: true,
+            timeout: 2_000,
+          });
           break;
         } catch {
           await new Promise((resolve) => setTimeout(resolve, 100));
@@ -254,7 +259,11 @@ describe.skipIf(CHROME === undefined)(
       await driver.stopLoading();
       await browser.close();
       expect(chrome.exitCode).toBeNull();
-      browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+      browser = await connectPlaywright(endpoint, {
+        headers: {},
+        noDefaults: true,
+        timeout: 10_000,
+      });
       context = browser.contexts()[0]!;
       driver = playwrightBrowserPage(browser, context, () => ({ ...state }), {
         seatId: 'local-chrome',

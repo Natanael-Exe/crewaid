@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AgentBrowserService } from '../src/agent/agent-browser.service.js';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { AgentBrowserService, connectPlaywright } from '../src/agent/agent-browser.service.js';
 
 const BOT = 'clx1a2b3c4d5e6f7g8h9i0j1';
 function fixture() {
@@ -120,6 +122,49 @@ describe('Playwright attaches only to this bot’s existing private browser', ()
     );
     await f.service.connect(BOT);
     expect(f.connect.mock.calls[0]?.[0]).toBe('wss://relay.test:31000/devtools/browser/owned');
+  });
+  it('keeps the relay default port and drops credentials from discovery', async () => {
+    const f = fixture();
+    f.getPortEndpoint.mockResolvedValueOnce({
+      url: 'https://relay.test',
+      headers: { 'x-relay-auth': 'test-only' },
+    });
+    f.fetch.mockResolvedValueOnce(
+      Response.json({
+        webSocketDebuggerUrl: 'ws://user:pass@chrome:9222/devtools/browser/owned?q=1',
+      }),
+    );
+    await f.service.connect(BOT);
+    expect(f.connect.mock.calls[0]?.[0]).toBe('wss://relay.test/devtools/browser/owned?q=1');
+  });
+  it('refuses redirects on the WebSocket upgrade as well as discovery', async () => {
+    const requests: string[] = [];
+    const server = createServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('expected a local port');
+      const origin = `ws://127.0.0.1:${address.port}`;
+      server.on('upgrade', (request, socket) => {
+        requests.push(request.url ?? '');
+        socket.end(
+          request.url === '/cdp'
+            ? `HTTP/1.1 307 Temporary Redirect\r\nLocation: ${origin}/elsewhere\r\n\r\n`
+            : 'HTTP/1.1 403 Forbidden\r\n\r\n',
+        );
+      });
+      await expect(
+        connectPlaywright(`${origin}/cdp`, {
+          headers: { 'x-relay-auth': 'test-only' },
+          timeout: 2_000,
+          noDefaults: true,
+        }),
+      ).rejects.toThrow();
+      expect(requests).toEqual(['/cdp']);
+    } finally {
+      server.close();
+    }
   });
   it('invalid discovery and an empty browser refuse rather than creating a page', async () => {
     const f = fixture();

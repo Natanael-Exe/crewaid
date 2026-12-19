@@ -238,7 +238,7 @@ describe('CdpAttachService — attaching for a recording', () => {
     // would fail — and with endpoint-scoped headers pointed at a host the
     // endpoint never issued them for.
     const chrome = await startedChrome({
-      reportDebuggerUrl: 'ws://127.0.0.1:1/devtools/browser/fake',
+      reportDebuggerUrl: 'wss://127.0.0.1:1/devtools/browser/fake',
     });
     const { service } = setup({ url: chrome.url });
 

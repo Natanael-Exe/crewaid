@@ -1,9 +1,11 @@
+import { once } from 'node:events';
+import { chromium, type Browser, type ConnectOverCDPTransport } from 'playwright-core';
+import { WebSocket } from 'ws';
 import { Inject, Injectable } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox.provider.js';
-import { SANDBOX_JSON_MAX_BYTES, sandboxFetch } from '../sandbox/sandbox-fetch.js';
-import { chromium, type Browser } from 'playwright-core';
+import { discoverCdpUrl } from '../sandbox/cdp-discovery.js';
 import {
   BrowserInvalidatedError,
   playwrightBrowserPage,
@@ -19,8 +21,50 @@ export type PlaywrightConnect = (
   url: string,
   options: { headers: Record<string, string>; timeout: number; noDefaults: true },
 ) => Promise<Browser>;
-export const connectPlaywright: PlaywrightConnect = (url, options) =>
-  chromium.connectOverCDP(url, options);
+
+// Playwright follows redirects on a URL-based CDP upgrade. Supply the
+// transport ourselves so relay headers stay on the discovered endpoint.
+export const connectPlaywright: PlaywrightConnect = async (url, options) => {
+  const deadline = Date.now() + options.timeout;
+  const socket = new WebSocket(url, {
+    headers: options.headers,
+    handshakeTimeout: options.timeout,
+    followRedirects: false,
+    perMessageDeflate: false,
+  });
+  socket.on('error', () => socket.terminate());
+  try {
+    await once(socket, 'open');
+    const transport: ConnectOverCDPTransport = {
+      send: (message) => socket.send(JSON.stringify(message)),
+      close: () => socket.terminate(),
+    };
+    socket.on('message', (data, binary) => {
+      if (binary || !Buffer.isBuffer(data)) {
+        socket.terminate();
+        return;
+      }
+      try {
+        const message: unknown = JSON.parse(data.toString('utf8'));
+        if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+          socket.terminate();
+          return;
+        }
+        transport.onmessage?.(message);
+      } catch {
+        socket.terminate();
+      }
+    });
+    socket.once('close', () => transport.onclose?.());
+    return await chromium.connectOverCDP(transport, {
+      noDefaults: options.noDefaults,
+      timeout: Math.max(1, deadline - Date.now()),
+    });
+  } catch (error) {
+    socket.terminate();
+    throw error;
+  }
+};
 
 @Injectable()
 export class AgentBrowserService {
@@ -103,25 +147,14 @@ export class AgentBrowserService {
     const endpoint = await session.getPortEndpoint({ port: ready.cdpPort });
     const headers = { ...endpoint.headers };
 
-    const response = await sandboxFetch(`${endpoint.url}/json/version`, {
-      // Chrome restart replaces the relay at the same port. Discovery must
-      // not reuse a socket to the previous relay from an earlier turn.
-      headers: { ...headers, connection: 'close' },
-      signal: AbortSignal.timeout(AgentBrowserService.TIMEOUT_MS),
-      maxBytes: SANDBOX_JSON_MAX_BYTES,
-    });
-    if (!response.ok) throw new Error(`/json/version answered ${response.status}`);
-    const reported = readDebuggerUrl(response.json());
-    if (reported === null) throw new Error('/json/version named no webSocketDebuggerUrl');
-    const target = new URL(reported);
-    if (target.protocol !== 'ws:' && target.protocol !== 'wss:') {
-      throw new Error(`/json/version named ${target.protocol} where a WebSocket URL was expected`);
-    }
-    const relay = new URL(endpoint.url);
-    target.host = relay.host;
-    target.protocol = relay.protocol === 'https:' ? 'wss:' : 'ws:';
-
-    const browser = await this.open(target.toString(), {
+    // Chrome restart replaces the relay at the same port. Discovery must
+    // not reuse a socket to the previous relay from an earlier turn.
+    const target = await discoverCdpUrl(
+      endpoint.url,
+      { ...headers, connection: 'close' },
+      AbortSignal.timeout(AgentBrowserService.TIMEOUT_MS),
+    );
+    const browser = await this.open(target, {
       headers,
       timeout: AgentBrowserService.TIMEOUT_MS,
       noDefaults: true,
@@ -205,15 +238,4 @@ export class AgentBrowserService {
       throw error;
     }
   }
-}
-
-/**
- * Pull `webSocketDebuggerUrl` out of a `/json/version` body. The sandbox is
- * the untrusted side of this connection, so the body is a value to
- * inspect, not a shape to assume.
- */
-function readDebuggerUrl(body: unknown): string | null {
-  if (typeof body !== 'object' || body === null) return null;
-  const value = (body as Record<string, unknown>)['webSocketDebuggerUrl'];
-  return typeof value === 'string' && value.length > 0 ? value : null;
 }
