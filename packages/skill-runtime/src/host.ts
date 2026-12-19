@@ -113,28 +113,51 @@ function execFileCommand(
   timeoutMs: number,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile(
-      program,
-      [...args],
-      { timeout: timeoutMs, maxBuffer: 1024 * 1024 },
-      (error, _stdout, stderr) => {
-        if (error === null) {
-          resolve();
-          return;
-        }
-        reject(new Error(describeExecFailure(program, timeoutMs, error, stderr)));
-      },
-    );
+    try {
+      execFile(
+        program,
+        [...args],
+        { timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+        (error, _stdout, stderr) => {
+          if (error === null) {
+            resolve();
+            return;
+          }
+          reject(new Error(describeExecFailure(program, args, timeoutMs, error, stderr)));
+        },
+      );
+    } catch {
+      reject(new Error(`${program} could not start: an argument was refused`));
+    }
   });
 }
 
-function describeExecFailure(
+export function describeExecFailure(
   program: string,
+  args: readonly string[],
   timeoutMs: number,
-  error: Error & { killed?: boolean },
+  error: Error & {
+    killed?: boolean | undefined;
+    code?: number | string | null | undefined;
+    signal?: NodeJS.Signals | null | undefined;
+  },
   stderr: string,
 ): string {
   if (error.killed === true) return `${program} timed out after ${timeoutMs}ms`;
-  const detail = stderr.trim().slice(0, 300);
-  return detail === '' ? `${program} failed: ${error.message}` : `${program} failed: ${detail}`;
+  const trimmed = stderr.trim();
+  if (trimmed !== '') {
+    const redactable = [...new Set(args.filter((arg) => arg.length >= 4))].sort(
+      (a, b) => b.length - a.length,
+    );
+    let detail = trimmed;
+    for (const arg of redactable) {
+      detail = detail.replaceAll(arg, '[argument]');
+    }
+    return `${program} failed: ${detail.slice(0, 300)}`;
+  }
+  if (typeof error.code === 'number') return `${program} exited with code ${error.code}`;
+  if (typeof error.signal === 'string') {
+    return `${program} was stopped by ${error.signal}`;
+  }
+  return `${program} failed`;
 }

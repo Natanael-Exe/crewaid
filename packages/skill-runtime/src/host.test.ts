@@ -68,4 +68,25 @@ describe('createDesktopHost', () => {
     });
     await expect(host.captureScreenshot()).rejects.toThrow('scrot timed out after 10000ms');
   });
+
+  it('never puts a command’s arguments in its failure when stderr is empty', async () => {
+    await expect(createDesktopHost().runCommand('false', ['hunter22-secret'])).rejects.toThrow(
+      /^false exited with code 1$/,
+    );
+  });
+
+  it('refuses an argument with a NUL byte without echoing it', async () => {
+    const err = await createDesktopHost()
+      .runCommand('true', ['pass\u0000word'])
+      .catch((e: Error) => e);
+    expect(String(err)).not.toContain('pass');
+  });
+
+  it('replaces an argument that a failing command printed to stderr', async () => {
+    const err = await createDesktopHost()
+      .runCommand('sh', ['-c', 'echo "bad $0" >&2; exit 3', 'hunter22-secret'])
+      .catch((e: Error) => e);
+    expect(String(err)).toContain('bad [argument]');
+    expect(String(err)).not.toContain('hunter22-secret');
+  });
 });
