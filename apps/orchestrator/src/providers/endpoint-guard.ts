@@ -267,17 +267,20 @@ export function createGuardedFetch(
   return async function guardedFetch(input, init) {
     const requested = typeof input === 'string' || input instanceof URL ? input : input.url;
     const url = parseEndpoint(String(requested));
+    // A caller can mutate a URL while DNS is pending. Dispatch our snapshot.
+    const target = input instanceof URL ? url : input;
     await assertPublicHost(bareHostname(url), resolve);
 
     const response =
       underlying === undefined
-        ? await undiciDispatch(input, init, dispatcher)
-        : await (underlying as DispatchingFetch)(input, {
+        ? await undiciDispatch(target, init, dispatcher)
+        : await (underlying as DispatchingFetch)(target, {
             ...init,
             redirect: 'manual',
             dispatcher,
           });
     if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
       const location = response.headers.get('location');
       throw new EndpointRefusedError(
         `endpoint answered ${response.status} with a redirect${

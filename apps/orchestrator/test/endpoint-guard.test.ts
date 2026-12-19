@@ -275,6 +275,27 @@ describe('the guarded fetch', () => {
     );
   });
 
+  it('cancels the response body when refusing a redirect', async () => {
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), { status: 307 });
+    const guarded = createGuardedFetch(
+      async () => ['93.184.216.34'],
+      async () => response,
+    );
+    await expect(guarded('https://api.example.com')).rejects.toThrow(EndpointRefusedError);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('dispatches the URL that was checked even if the caller reuses the URL object', async () => {
+    const url = new URL('https://api.example.com/v1');
+    const underlying = vi.fn<typeof fetch>(async () => ok());
+    const guarded = createGuardedFetch(async () => ['93.184.216.34'], underlying);
+    const pending = guarded(url);
+    url.hostname = 'localhost';
+    await pending;
+    expect(String(underlying.mock.calls[0]?.[0])).toBe('https://api.example.com/v1');
+  });
+
   it('asks the underlying fetch not to follow redirects itself', async () => {
     // Without `redirect: 'manual'` the platform follows it before this code
     // ever sees a status, and the refusal above never fires.
