@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { COMMAND_TIMEOUT_MS, createDesktopHost, SCREENSHOT_TIMEOUT_MS } from './host.js';
+import {
+  COMMAND_TIMEOUT_MS,
+  createDesktopHost,
+  describeExecFailure,
+  SCREENSHOT_TIMEOUT_MS,
+} from './host.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03]);
 
@@ -88,5 +93,21 @@ describe('createDesktopHost', () => {
       .catch((e: Error) => e);
     expect(String(err)).toContain('bad [argument]');
     expect(String(err)).not.toContain('hunter22-secret');
+  });
+
+  it('redacts an echoed argument before trimming whitespace from stderr', () => {
+    const failure = describeExecFailure('cmd', ['secret\n'], 100, new Error(), 'bad secret\n');
+    expect(failure).toBe('cmd failed: bad [argument]');
+  });
+
+  it.each(['type', 'key'])('does not trust partial or short xdotool %s diagnostics', (command) => {
+    const failure = describeExecFailure(
+      'xdotool',
+      [command, '--', '456'],
+      100,
+      Object.assign(new Error(), { code: 1 }),
+      'bad character in 456',
+    );
+    expect(failure).toBe('xdotool exited with code 1');
   });
 });

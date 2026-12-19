@@ -144,16 +144,18 @@ export function describeExecFailure(
   stderr: string,
 ): string {
   if (error.killed === true) return `${program} timed out after ${timeoutMs}ms`;
-  const trimmed = stderr.trim();
-  if (trimmed !== '') {
+  // Keystroke diagnostics can echo a single character, a short PIN, or
+  // only part of the text. No substring replacement can cover those cases.
+  const sendsKeys = program === 'xdotool' && (args[0] === 'type' || args[0] === 'key');
+  if (!sendsKeys && stderr.trim() !== '') {
     const redactable = [...new Set(args.filter((arg) => arg.length >= 4))].sort(
       (a, b) => b.length - a.length,
     );
-    let detail = trimmed;
+    let detail = stderr;
     for (const arg of redactable) {
       detail = detail.replaceAll(arg, '[argument]');
     }
-    return `${program} failed: ${detail.slice(0, 300)}`;
+    return `${program} failed: ${detail.trim().slice(0, 300)}`;
   }
   if (typeof error.code === 'number') return `${program} exited with code ${error.code}`;
   if (typeof error.signal === 'string') {
