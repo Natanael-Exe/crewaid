@@ -23,7 +23,10 @@ import {
   sendsCacheBreakpoints,
 } from '../src/agent/execution/prompt-cache.js';
 import { normalizeRunError } from '../src/models/normalize-error.js';
-import { reasoningChatOptions } from '../src/models/reasoning-policy.js';
+import {
+  reasoningChatOptions,
+  type ReasoningConstraints,
+} from '../src/models/reasoning-policy.js';
 import { buildTextAdapter, type TextAdapterDeps } from '../src/models/tanstack/text-adapter.js';
 import { normalizeUsage, type NormalizedUsage } from '../src/models/tanstack/usage.js';
 import type { ProviderBinding } from '../src/models/provider-factory.js';
@@ -540,7 +543,8 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
   async function requestBody(
     c: Case,
     turnKind: 'standard' | 'coding' | 'utility',
-    override?: 'off' | 'low' | 'medium' | 'high',
+    override?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max',
+    reasoningConstraints?: ReasoningConstraints,
   ): Promise<Record<string, unknown>> {
     stub.answer({ kind: 'sse', frames: c.wire.text(['ok'], USAGE) });
     const built = build(c);
@@ -549,7 +553,11 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
       messages: ask('Think, then answer.'),
       threadId: 'thread',
       ...reasoningChatOptions(
-        { kind: built.kind, upstreamModelId: c.model, capabilities: thinking },
+        {
+          kind: built.kind,
+          capabilities: thinking,
+          ...(reasoningConstraints === undefined ? {} : { reasoningConstraints }),
+        },
         turnKind,
         override,
       ),
@@ -598,9 +606,12 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
       ],
     ).toEqual({ effort: 'none' });
     expect(
-      (await requestBody({ ...openrouter, model: 'meta/muse-ember-1.1:free' }, 'utility'))[
-        'reasoning'
-      ],
+      (
+        await requestBody(openrouter, 'utility', undefined, {
+          mandatory: true,
+          supportedEfforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+        })
+      )['reasoning'],
     ).toEqual({ effort: 'minimal' });
     expect((await requestBody(openrouter, 'standard', 'off'))['reasoning']).toEqual({
       effort: 'none',
@@ -616,6 +627,21 @@ describe('MOD-AI-01 reasoning reaches the provider', () => {
     const body = await requestBody(byKind('custom'), 'coding');
     expect(body['reasoning']).toBeUndefined();
     expect(body['reasoning_effort']).toBeUndefined();
+  });
+
+  it('sends a custom endpoint reasoning_effort when supportedEfforts are declared', async () => {
+    const custom = byKind('custom');
+    const constraints: ReasoningConstraints = {
+      mandatory: true,
+      supportedEfforts: ['low', 'medium', 'high'],
+    };
+    const codingBody = await requestBody(custom, 'coding', undefined, constraints);
+    expect(codingBody['reasoning']).toBeUndefined();
+    expect(codingBody['reasoning_effort']).toBe('high');
+
+    const utilityBody = await requestBody(custom, 'utility', undefined, constraints);
+    expect(utilityBody['reasoning']).toBeUndefined();
+    expect(utilityBody['reasoning_effort']).toBe('low');
   });
 });
 
