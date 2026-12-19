@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SeatService } from '../sandbox/seat.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox.provider.js';
+import { SANDBOX_JSON_MAX_BYTES, sandboxFetch } from '../sandbox/sandbox-fetch.js';
 import { openCdpConnection, type CdpConnection } from './cdp-connection.js';
 import { computerOfBot } from '../sandbox/attached-computer.js';
 
@@ -330,12 +331,13 @@ export class CdpAttachService implements OnModuleDestroy {
    * reach, and the one the headers were issued for.
    */
   private async debuggerUrl(endpoint: CdpEndpoint): Promise<string> {
-    const response = await fetch(`${endpoint.url}/json/version`, {
-      headers: endpoint.headers,
+    const response = await sandboxFetch(`${endpoint.url}/json/version`, {
+      ...(endpoint.headers === undefined ? {} : { headers: endpoint.headers }),
       signal: AbortSignal.timeout(CdpAttachService.TIMEOUT_MS),
+      maxBytes: SANDBOX_JSON_MAX_BYTES,
     });
     if (!response.ok) throw new Error(`/json/version answered ${response.status}`);
-    const reported = readDebuggerUrl(await response.json());
+    const reported = readDebuggerUrl(response.json());
     if (reported === null) throw new Error('/json/version named no webSocketDebuggerUrl');
     const target = new URL(reported);
     if (target.protocol !== 'ws:' && target.protocol !== 'wss:') {

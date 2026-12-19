@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox.provider.js';
+import { SANDBOX_JSON_MAX_BYTES, sandboxFetch } from '../sandbox/sandbox-fetch.js';
 import { chromium, type Browser } from 'playwright-core';
 import {
   BrowserInvalidatedError,
@@ -102,14 +103,15 @@ export class AgentBrowserService {
     const endpoint = await session.getPortEndpoint({ port: ready.cdpPort });
     const headers = { ...endpoint.headers };
 
-    const response = await fetch(`${endpoint.url}/json/version`, {
+    const response = await sandboxFetch(`${endpoint.url}/json/version`, {
       // Chrome restart replaces the relay at the same port. Discovery must
       // not reuse a socket to the previous relay from an earlier turn.
       headers: { ...headers, connection: 'close' },
       signal: AbortSignal.timeout(AgentBrowserService.TIMEOUT_MS),
+      maxBytes: SANDBOX_JSON_MAX_BYTES,
     });
     if (!response.ok) throw new Error(`/json/version answered ${response.status}`);
-    const reported = readDebuggerUrl(await response.json());
+    const reported = readDebuggerUrl(response.json());
     if (reported === null) throw new Error('/json/version named no webSocketDebuggerUrl');
     const target = new URL(reported);
     if (target.protocol !== 'ws:' && target.protocol !== 'wss:') {

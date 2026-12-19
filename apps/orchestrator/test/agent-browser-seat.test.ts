@@ -130,4 +130,27 @@ describe('Playwright attaches only to this bot’s existing private browser', ()
     await expect(f.service.connect(BOT)).rejects.toThrow('no page');
     expect(f.browser.close).toHaveBeenCalledTimes(1);
   });
+  it('refuses a /json/version redirect and opens no browser connection', async () => {
+    const f = fixture();
+    const seen: string[] = [];
+    const redirectFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      seen.push(url);
+      if (url === 'http://169.254.169.254/latest/meta-data/') {
+        return Response.json({
+          webSocketDebuggerUrl: 'wss://wrong-host.test:9222/devtools/browser/owned',
+        });
+      }
+      const location = 'http://169.254.169.254/latest/meta-data/';
+      if (init?.redirect === 'manual') {
+        return new Response(null, { status: 302, headers: { location } });
+      }
+      return redirectFetch(location, init);
+    });
+    vi.stubGlobal('fetch', redirectFetch);
+
+    await expect(f.service.connect(BOT)).rejects.toThrow();
+    expect(seen).toEqual(['https://relay.test:31000/json/version']);
+    expect(f.connect).not.toHaveBeenCalled();
+  });
 });
