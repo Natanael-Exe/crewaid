@@ -1153,9 +1153,9 @@ const pairs: Record<string, Pair> = {
   ReasoningEffortSchema: {
     schema: shared.ReasoningEffortSchema,
     valid: 'medium',
-    validEach: ['off', 'low', 'high'],
+    validEach: ['off', 'minimal', 'low', 'high', 'xhigh', 'max'],
     invalid: 'maximum',
-    invalidEach: ['MEDIUM', ''],
+    invalidEach: ['MEDIUM', '', 'ultra'],
   },
   AutoReviewRulesSchema: {
     schema: shared.AutoReviewRulesSchema,
@@ -1221,7 +1221,12 @@ const pairs: Record<string, Pair> = {
   ProviderModelSchema: {
     schema: shared.ProviderModelSchema,
     valid: providerModelFixture,
+    validEach: [
+      { ...providerModelFixture, reasoningEfforts: ['minimal', 'low', 'max'] },
+      { ...providerModelFixture, reasoningEfforts: [] },
+    ],
     invalid: { ...providerModelFixture, contextWindow: 0 },
+    invalidEach: [{ ...providerModelFixture, reasoningEfforts: ['ultra'] }],
   },
   ProviderConnectionSchema: {
     schema: shared.ProviderConnectionSchema,
@@ -1256,8 +1261,11 @@ const pairs: Record<string, Pair> = {
     validEach: [
       // D-086: a model whose connection lost its key is LISTED, unavailable.
       { ...modelOptionFixture, available: false, connectionState: 'NEEDS_CREDENTIAL' },
+      { ...modelOptionFixture, reasoningEfforts: ['minimal', 'low', 'max'] },
+      { ...modelOptionFixture, reasoningEfforts: [] },
     ],
     invalid: { ...modelOptionFixture, available: 'yes' },
+    invalidEach: [{ ...modelOptionFixture, reasoningEfforts: ['ultra'] }],
   },
   ListModelOptionsResponseSchema: {
     schema: shared.ListModelOptionsResponseSchema,
@@ -1333,17 +1341,44 @@ const pairs: Record<string, Pair> = {
       contextWindow: 400_000,
       capabilities: { tools: true, vision: true, reasoning: true },
     },
+    validEach: [
+      {
+        upstreamModelId: 'gpt-5.1',
+        label: 'GPT-5.1',
+        contextWindow: 400_000,
+        capabilities: { tools: true, vision: true, reasoning: true },
+        reasoningEfforts: ['minimal', 'low', 'max'],
+      },
+      {
+        upstreamModelId: 'gpt-5.1',
+        label: 'GPT-5.1',
+        contextWindow: 400_000,
+        capabilities: { tools: true, vision: true, reasoning: true },
+        reasoningEfforts: [],
+      },
+    ],
     invalid: {
       upstreamModelId: 'gpt-5.1',
       label: 'GPT-5.1',
       contextWindow: 0,
       capabilities: { tools: true, vision: true, reasoning: true },
     },
+    invalidEach: [
+      {
+        upstreamModelId: 'gpt-5.1',
+        label: 'GPT-5.1',
+        contextWindow: 400_000,
+        capabilities: { tools: true, vision: true, reasoning: true },
+        reasoningEfforts: ['ultra'],
+      },
+    ],
   },
   UpdateProviderModelBodySchema: {
     schema: shared.UpdateProviderModelBodySchema,
     valid: { label: 'GPT-5.1 (fast)' },
+    validEach: [{ reasoningEfforts: ['minimal', 'low', 'max'] }, { reasoningEfforts: [] }],
     invalid: {},
+    invalidEach: [{ reasoningEfforts: ['ultra'] }],
   },
   ListProviderConnectionsResponseSchema: {
     schema: shared.ListProviderConnectionsResponseSchema,
@@ -2476,7 +2511,7 @@ const pairs: Record<string, Pair> = {
       // Null returns the bot to the default for each kind of turn.
       { reasoningEffort: null },
     ],
-    invalidEach: [{ groupId: '' }, { reasoningEffort: 'max' }],
+    invalidEach: [{ groupId: '' }, { reasoningEffort: 'ultra' }],
     invalid: {},
   },
   MarkBotReadBodySchema: {
@@ -4726,5 +4761,53 @@ describe('proactive chief of staff contracts', () => {
       respond: 'POST /proactive/initiatives/:id/respond',
       handoff: 'POST /proactive/initiatives/:id/handoff',
     });
+  });
+});
+
+describe('reasoning effort contracts', () => {
+  it('exports REASONING_EFFORT_ORDER in ascending order', () => {
+    expect(shared.REASONING_EFFORT_ORDER).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ]);
+  });
+
+  it('preserves reasoningEfforts instead of stripping it on model schemas', () => {
+    const efforts = ['minimal', 'low', 'max'] as const;
+    expect(
+      shared.ProviderModelSchema.parse({ ...providerModelFixture, reasoningEfforts: efforts })
+        .reasoningEfforts,
+    ).toEqual(efforts);
+    expect(shared.ProviderModelSchema.parse(providerModelFixture).reasoningEfforts).toBeUndefined();
+
+    expect(
+      shared.ModelOptionSchema.parse({ ...modelOptionFixture, reasoningEfforts: efforts })
+        .reasoningEfforts,
+    ).toEqual(efforts);
+    expect(shared.ModelOptionSchema.parse(modelOptionFixture).reasoningEfforts).toBeUndefined();
+
+    const createBody = {
+      upstreamModelId: 'gpt-5.1',
+      label: 'GPT-5.1',
+      contextWindow: 400_000,
+      capabilities: { tools: true, vision: true, reasoning: true },
+    };
+    expect(
+      shared.CreateProviderModelBodySchema.parse({ ...createBody, reasoningEfforts: efforts })
+        .reasoningEfforts,
+    ).toEqual(efforts);
+    expect(shared.CreateProviderModelBodySchema.parse(createBody).reasoningEfforts).toBeUndefined();
+
+    expect(
+      shared.UpdateProviderModelBodySchema.parse({ reasoningEfforts: efforts }).reasoningEfforts,
+    ).toEqual(efforts);
+    expect(
+      shared.UpdateProviderModelBodySchema.parse({ label: 'GPT-5.1 (fast)' }).reasoningEfforts,
+    ).toBeUndefined();
   });
 });

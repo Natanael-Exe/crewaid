@@ -1,5 +1,9 @@
 import type { ReasoningEffort } from '@crewaid/shared';
-import { reasoningChatOptions, type TurnKind } from './reasoning-policy.js';
+import {
+  reasoningChatOptions,
+  type ReasoningConstraints,
+  type TurnKind,
+} from './reasoning-policy.js';
 import { randomUUID } from 'node:crypto';
 import { chat, type ChatMiddleware, type ContentPart, type SystemPrompt } from '@tanstack/ai';
 import type { ResolvedTextModel } from './model-resolution.service.js';
@@ -15,7 +19,10 @@ export type TextCallImage = { readonly data: Uint8Array; readonly mimeType: stri
  * a caller that wants neither may pass the adapter alone.
  */
 export type TextCallModel = Pick<ResolvedTextModel, 'adapter'> &
-  Partial<Pick<ResolvedTextModel, 'kind' | 'upstreamModelId' | 'capabilities'>>;
+  Partial<Pick<ResolvedTextModel, 'kind' | 'upstreamModelId' | 'capabilities' | 'included'>> & {
+    readonly forcedReasoningEffort?: ReasoningEffort | null | undefined;
+    readonly reasoningConstraints?: ReasoningConstraints | undefined;
+  };
 
 /**
  * One background model call that answers in text: a skill compile or
@@ -113,12 +120,17 @@ export async function askModelText(
             {
               kind: model.kind,
               capabilities: model.capabilities,
-              ...(model.upstreamModelId === undefined
+              ...(model.included === undefined ? {} : { included: model.included }),
+              ...(model.forcedReasoningEffort === undefined
                 ? {}
-                : { upstreamModelId: model.upstreamModelId }),
+                : { forcedReasoningEffort: model.forcedReasoningEffort }),
+              ...(model.reasoningConstraints === undefined
+                ? {}
+                : { reasoningConstraints: model.reasoningConstraints }),
             },
             input.turnKind ?? 'utility',
             input.reasoningEffort,
+            { overrideSource: 'internal' },
           )
         : {}),
       // The default library error logger prints unredacted provider transport objects.

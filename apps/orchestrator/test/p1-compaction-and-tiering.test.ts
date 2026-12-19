@@ -373,6 +373,31 @@ describe('PR 1.2 — reasoning effort by turn', () => {
       reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'standard', 'off'),
     ).toEqual({});
   });
+
+  it('ignores user overrides on included models without a forced effort and sends custom reasoning_effort when declared', () => {
+    expect(
+      reasoningChatOptions(
+        {
+          kind: 'openrouter',
+          capabilities: thinking,
+          included: true,
+          forcedReasoningEffort: null,
+        },
+        'standard',
+        'high',
+      ),
+    ).toEqual({ modelOptions: { reasoning: { effort: 'medium' } } });
+    expect(
+      reasoningChatOptions(
+        {
+          kind: 'custom',
+          capabilities: thinking,
+          reasoningConstraints: { supportedEfforts: ['low', 'medium', 'high'] },
+        },
+        'coding',
+      ),
+    ).toEqual({ modelOptions: { reasoning_effort: 'high' } });
+  });
 });
 
 describe('PR 1.2 — the session summary call', () => {

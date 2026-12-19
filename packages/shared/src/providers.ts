@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CuidSchema, DateTimeSchema, TimezoneSchema } from './primitives.js';
 import { LocaleSchema } from './locale.js';
-import { ModelCapabilitiesSchema } from './agent.js';
+import { ModelCapabilitiesSchema, ReasoningEffortSchema } from './agent.js';
 
 /**
  * Provider connections and the models they expose.
@@ -147,6 +147,8 @@ export const ProviderModelSchema = z.object({
    * owns its own loop may refuse tools this model supports.
    */
   capabilities: ModelCapabilitiesSchema,
+  /** Supported reasoning effort levels, ordered by the provider or UI; omitted when unknown. */
+  reasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   createdAt: DateTimeSchema,
 });
 export type ProviderModel = z.infer<typeof ProviderModelSchema>;
@@ -222,6 +224,8 @@ export const ModelOptionSchema = z.object({
   label: z.string().min(1).max(128),
   contextWindow: z.number().int().positive(),
   capabilities: ModelCapabilitiesSchema,
+  /** Supported reasoning effort levels; omitted when unknown. */
+  reasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   /** False when the owning connection cannot currently serve a turn. */
   available: z.boolean(),
   connectionState: ConnectionStateSchema,

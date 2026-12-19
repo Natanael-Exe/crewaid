@@ -1,4 +1,6 @@
 import type { AnyTextAdapter } from '@tanstack/ai';
+import type { ReasoningEffort } from '@crewaid/shared';
+import type { ReasoningConstraints } from './reasoning-policy.js';
 import { ModelSetupError } from './model-setup-error.js';
 
 /**
@@ -14,6 +16,9 @@ export type IncludedTextResolution = {
   readonly adapter: AnyTextAdapter;
   readonly upstreamModelId: string;
   readonly vision?: boolean;
+  readonly reasoning?: boolean;
+  readonly reasoningEffort?: ReasoningEffort | null;
+  readonly reasoningConstraints?: ReasoningConstraints;
 };
 
 export interface IncludedModels {

@@ -10,6 +10,13 @@ export const composer = {
   'composer.approval.label': 'Approvals: {mode}',
   'composer.approval.question': 'How should this bot’s actions be approved?',
   'composer.approval.applies': 'Applies from the bot’s next message.',
+  'composer.reasoning.label': 'Reasoning effort: {effort}',
+  'composer.reasoning.question': 'How hard should this model think?',
+  'composer.reasoning.autoHint': 'Use the default level for each turn.',
+  'composer.reasoning.unsupported':
+    '{effort} isn’t listed for this model — pick Auto or another level.',
+  'composer.reasoning.applies': 'Applies from the bot’s next message.',
+  'composer.reasoning.saveFailed': 'That reasoning level could not be saved. {reason}',
   'composer.command.newTopic': 'New topic',
   'composer.command.newTopic.hint':
     'Start fresh. Earlier messages stay here but are no longer sent to the bot.',

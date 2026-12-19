@@ -1,6 +1,7 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { TurnEventsModule } from '../../agent/turn-events.module.js';
 import { INCLUDED_MODELS } from '../../models/included-models.port.js';
+import { OpenRouterCatalogModule } from '../../models/openrouter-catalog.module.js';
 import { HOSTED_VOICE } from '../../models/voice/hosted-voice.port.js';
 import { PrismaModule } from '../../prisma/prisma.module.js';
 import { COMPUTE_POLICY } from '../../sandbox/compute-policy.js';
@@ -51,7 +52,7 @@ export class WorkerBillingModule {
     return {
       module: WorkerBillingModule,
       global: true,
-      imports: [PrismaModule, TurnEventsModule],
+      imports: [PrismaModule, TurnEventsModule, OpenRouterCatalogModule],
       providers: [{ provide: WORKER_BILLING_CONFIG, useValue: config }, ...metering.providers],
       exports: [EntitlementLedgerService, ...metering.exports],
     };

@@ -6,17 +6,20 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import type {
-  CreateProviderConnectionBody,
-  CreateProviderModelBody,
-  ProviderConnection as WireConnection,
-  ProviderConnectionWithModels,
-  ProviderKind,
-  ProviderModel as WireModel,
-  UpdateProviderConnectionBody,
-  UpdateProviderModelBody,
-  UpdateUserSettingsBody,
-  UserSettings as WireUserSettings,
+import {
+  REASONING_EFFORT_ORDER,
+  ReasoningEffortSchema,
+  type CreateProviderConnectionBody,
+  type CreateProviderModelBody,
+  type ProviderConnection as WireConnection,
+  type ProviderConnectionWithModels,
+  type ProviderKind,
+  type ProviderModel as WireModel,
+  type ReasoningEffort,
+  type UpdateProviderConnectionBody,
+  type UpdateProviderModelBody,
+  type UpdateUserSettingsBody,
+  type UserSettings as WireUserSettings,
 } from '@crewaid/shared';
 import type {
   ProviderConnection,
@@ -221,6 +224,9 @@ export class ProviderConnectionsService {
       throw new ConflictException(`this connection already defines "${input.upstreamModelId}"`);
     }
 
+    const reasoningEfforts = input.capabilities.reasoning
+      ? canonicalizeReasoningEfforts(input.reasoningEfforts ?? [])
+      : [];
     const created = await this.prisma.providerModel.create({
       data: {
         connectionId,
@@ -230,6 +236,7 @@ export class ProviderConnectionsService {
         supportsTools: input.capabilities.tools,
         supportsVision: input.capabilities.vision,
         supportsReasoning: input.capabilities.reasoning,
+        reasoningEfforts,
       },
     });
     return modelToWire(created);
@@ -240,7 +247,8 @@ export class ProviderConnectionsService {
     modelId: string,
     input: UpdateProviderModelBody,
   ): Promise<WireModel> {
-    await this.findUserManagedModel(userId, modelId);
+    const existing = await this.findUserManagedModel(userId, modelId);
+    const nextReasoning = input.capabilities?.reasoning ?? existing.supportsReasoning;
     const updated = await this.prisma.providerModel.update({
       where: { id: modelId },
       data: {
@@ -252,6 +260,11 @@ export class ProviderConnectionsService {
           supportsVision: input.capabilities.vision,
           supportsReasoning: input.capabilities.reasoning,
         }),
+        ...(nextReasoning === false
+          ? { reasoningEfforts: [] }
+          : input.reasoningEfforts !== undefined
+            ? { reasoningEfforts: canonicalizeReasoningEfforts(input.reasoningEfforts) }
+            : {}),
       },
     });
     return modelToWire(updated);
@@ -478,7 +491,22 @@ function toWire(row: ProviderConnection): WireConnection {
   };
 }
 
+function canonicalizeReasoningEfforts(efforts: readonly ReasoningEffort[]): ReasoningEffort[] {
+  const present = new Set<ReasoningEffort>(efforts);
+  return REASONING_EFFORT_ORDER.filter((effort) => present.has(effort));
+}
+
+function parseReasoningEfforts(raw: readonly string[]): ReasoningEffort[] {
+  const valid: ReasoningEffort[] = [];
+  for (const value of raw) {
+    const parsed = ReasoningEffortSchema.safeParse(value);
+    if (parsed.success) valid.push(parsed.data);
+  }
+  return canonicalizeReasoningEfforts(valid);
+}
+
 function modelToWire(row: ProviderModel): WireModel {
+  const reasoningEfforts = parseReasoningEfforts(row.reasoningEfforts);
   return {
     id: row.id,
     connectionId: row.connectionId,
@@ -490,6 +518,7 @@ function modelToWire(row: ProviderModel): WireModel {
       vision: row.supportsVision,
       reasoning: row.supportsReasoning,
     },
+    ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
     createdAt: row.createdAt,
   };
 }

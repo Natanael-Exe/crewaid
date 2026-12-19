@@ -1,6 +1,7 @@
 import {
   BUILT_IN_PROVIDER_KINDS,
   ProviderEndpointSchema,
+  REASONING_EFFORT_ORDER,
   UpstreamModelIdSchema,
   type CreateProviderConnectionBody,
   type CreateProviderModelBody,
@@ -9,6 +10,7 @@ import {
   type CreatableProviderKind,
   type ProviderKind,
   type ProviderModel,
+  type ReasoningEffort,
   type UpdateProviderModelBody,
   type VoiceProvider,
 } from '@crewaid/shared';
@@ -237,6 +239,7 @@ export type ModelDraft = {
   readonly tools: boolean;
   readonly vision: boolean;
   readonly reasoning: boolean;
+  readonly reasoningEfforts: readonly ReasoningEffort[];
 };
 
 export const EMPTY_MODEL_DRAFT: ModelDraft = {
@@ -246,7 +249,27 @@ export const EMPTY_MODEL_DRAFT: ModelDraft = {
   tools: true,
   vision: true,
   reasoning: true,
+  reasoningEfforts: [],
 };
+
+function canonicalizeReasoningEfforts(efforts: readonly ReasoningEffort[]): ReasoningEffort[] {
+  const present = new Set<ReasoningEffort>(efforts);
+  return REASONING_EFFORT_ORDER.filter((level) => present.has(level));
+}
+
+/** Toggle a reasoning effort level while preserving canonical `REASONING_EFFORT_ORDER`. */
+export function toggleReasoningEffort(
+  current: readonly ReasoningEffort[],
+  effort: ReasoningEffort,
+): ReasoningEffort[] {
+  const present = new Set<ReasoningEffort>(current);
+  if (present.has(effort)) {
+    present.delete(effort);
+  } else {
+    present.add(effort);
+  }
+  return REASONING_EFFORT_ORDER.filter((level) => present.has(level));
+}
 
 /**
  * Parse the context window the way a person types it.
@@ -287,6 +310,7 @@ export function modelDraftFrom(model: ProviderModel): ModelDraft {
     tools: model.capabilities.tools,
     vision: model.capabilities.vision,
     reasoning: model.capabilities.reasoning,
+    reasoningEfforts: canonicalizeReasoningEfforts(model.reasoningEfforts ?? []),
   };
 }
 
@@ -314,6 +338,7 @@ export function toCreateModelBody(draft: ModelDraft): CreateProviderModelBody {
       vision: draft.vision,
       reasoning: draft.reasoning,
     },
+    reasoningEfforts: draft.reasoning ? canonicalizeReasoningEfforts(draft.reasoningEfforts) : [],
   };
 }
 

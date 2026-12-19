@@ -28,7 +28,8 @@ function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<boolean> {
 export type PdfReaderModel = Pick<
   ResolvedTextModel,
   'adapter' | 'kind' | 'capabilities' | 'upstreamModelId'
->;
+> &
+  Partial<Pick<ResolvedTextModel, 'included' | 'forcedReasoningEffort' | 'reasoningConstraints'>>;
 
 export const PDF_PAGE_PROMPT =
   'You are given one page of a PDF as an image. Transcribe everything written on it into ' +
