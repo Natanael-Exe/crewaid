@@ -308,6 +308,28 @@ class HttpContractTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(encoded), outcome)
 
+    def test_unicode_skill_logs_fit_the_orchestrator_response_limit(self):
+        # The runner allows 500 log lines of 2,000 characters apiece.
+        outcome = {"ok": True, "result": None, "logs": ["界" * 2000] * 500}
+        raw = json.dumps(outcome, ensure_ascii=False).encode()
+        self.assertLess(len(raw), bridge.MAX_SKILL_OUTCOME_BYTES)
+
+        def fake_runner(cmd, **_kwargs):
+            pathlib.Path(cmd[2]).write_bytes(raw)
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        seat = {"seatId": "http-test", "botId": "bot", "display": ":10", "cdpPort": 9301}
+        with mock.patch.object(bridge, "_run_skill_process", fake_runner), mock.patch.object(
+            bridge.SEATS, "find", return_value=seat
+        ):
+            status, _, encoded = self.request(
+                "POST", "/skill/run?botId=bot", json.dumps({"script": "x", "params": {}}),
+                {"Content-Type": "application/json"},
+            )
+        self.assertEqual(status, 200)
+        self.assertLessEqual(len(encoded), 5 * 1024 * 1024)
+        self.assertEqual(json.loads(encoded), outcome)
+
     def test_malformed_skill_request_is_rejected_before_the_runtime_boundary(self):
         body = json.dumps({"script": "", "params": []})
         status, _headers, encoded = self.request(

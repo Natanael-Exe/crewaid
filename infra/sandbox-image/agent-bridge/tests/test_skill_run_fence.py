@@ -7,7 +7,7 @@ can reach 127.0.0.1:7070 like anything else here. The fence has three parts:
 * a bearer token minted per run, bound to the run's seat, handed to the
   runner on stdin and accepted for exactly one call — starting its own seat's
   browser;
-* a peer check: a loopback request from a process inside a live run's
+* a peer check: a local request from a process inside a live run's
   session must carry that token, so the script itself (which never holds it)
   cannot call the bridge at all;
 * a page in a seat's Chrome is refused by its `Sec-Fetch-Site` header too, so
@@ -163,19 +163,28 @@ class PeerFenceTests(unittest.TestCase):
             status, _ = server.request("GET", "/screenshot")
         self.assertEqual(status, 200)
 
-    def test_a_process_inside_a_live_run_is_refused_on_the_containers_own_address(self):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the bridge uses Linux /proc")
+    def test_a_local_client_on_a_different_address_is_fenced_by_its_live_session(self):
         token = bridge.SKILL_TOKENS.mint(SEAT)
-        bridge.SKILL_TOKENS.bind_session(token, 4242)
+        bridge.SKILL_TOKENS.bind_session(token, os.getsid(0))
         try:
-            # An empty loopback set makes 127.0.0.1 look like the container's eth0 address.
-            with Server() as server, mock.patch.object(bridge, "LOOPBACK_HOSTS", frozenset(), create=True), \
-                    mock.patch.object(bridge, "peer_skill_session", return_value=4242), \
-                    mock.patch.object(bridge.SEATS, "ensure_browser") as ensure:
-                status, body = server.request(
-                    "POST", "/seats/browser", json.dumps({"botId": "bot-a"}),
-                    {"Content-Type": "application/json"},
+            # Exercise the actual accepted socket and /proc lookup, with a
+            # source address outside the old loopback allowlist.
+            with Server() as server, mock.patch.object(bridge.SEATS, "ensure_browser") as ensure:
+                connection = HTTPConnection(
+                    "127.0.0.1", server.server.server_port, timeout=5,
+                    source_address=("127.0.0.2", 0),
                 )
-            self.assertEqual((status, body["code"]), (403, "SKILL_RUN_REFUSED"))
+                try:
+                    connection.request(
+                        "POST", "/seats/browser", json.dumps({"botId": "bot-a"}),
+                        {"Content-Type": "application/json"},
+                    )
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 403)
+                    self.assertEqual(json.loads(response.read())["code"], "SKILL_RUN_REFUSED")
+                finally:
+                    connection.close()
             ensure.assert_not_called()
         finally:
             bridge.SKILL_TOKENS.revoke(token)
@@ -189,6 +198,9 @@ class PeerFenceTests(unittest.TestCase):
 
 class PeerSessionLookupTests(unittest.TestCase):
     """`peer_skill_session` reads /proc: the client's socket, then who holds it."""
+
+    CLIENT = ("127.0.0.1", 50123)
+    SERVER = ("127.0.0.1", 7070)
 
     def proc(self, *, client_port, server_port, inode, pid, session, fd_target, addr_hex="0100007F"):
         root = pathlib.Path(tempfile.mkdtemp(prefix="crewaid-proc-"))
@@ -208,20 +220,45 @@ class PeerSessionLookupTests(unittest.TestCase):
     def test_finds_the_run_session_holding_the_clients_socket(self):
         root = self.proc(client_port=50123, server_port=7070, inode=4242, pid=321, session=300,
                          fd_target="socket:[4242]")
-        self.assertEqual(bridge.peer_skill_session(50123, 7070, {300}, proc_root=root), 300)
+        self.assertEqual(bridge.peer_skill_session(self.CLIENT, self.SERVER, {300}, proc_root=root), 300)
 
     def test_answers_none_for_a_socket_held_outside_every_run(self):
         root = self.proc(client_port=50123, server_port=7070, inode=4242, pid=321, session=300,
                          fd_target="socket:[4242]")
-        self.assertIsNone(bridge.peer_skill_session(50123, 7070, {999}, proc_root=root))
+        self.assertIsNone(bridge.peer_skill_session(self.CLIENT, self.SERVER, {999}, proc_root=root))
 
     def test_answers_none_when_the_socket_is_not_found(self):
         root = self.proc(client_port=50123, server_port=7070, inode=4242, pid=321, session=300,
                          fd_target="socket:[1]")
-        self.assertIsNone(bridge.peer_skill_session(50123, 7070, {300}, proc_root=root))
+        self.assertIsNone(bridge.peer_skill_session(self.CLIENT, self.SERVER, {300}, proc_root=root))
 
     def test_answers_none_when_proc_is_unreadable(self):
-        self.assertIsNone(bridge.peer_skill_session(1, 7070, {300}, proc_root="/nonexistent-proc"))
+        self.assertIsNone(bridge.peer_skill_session(self.CLIENT, self.SERVER, {300}, proc_root="/nonexistent-proc"))
+
+    def test_reused_ports_are_matched_by_both_addresses(self):
+        root = self.proc(client_port=50123, server_port=7070, inode=4242, pid=321, session=300,
+                         fd_target="socket:[4242]", addr_hex="0F00000A")
+        table = pathlib.Path(root) / "net" / "tcp"
+        header, server, client = table.read_text().splitlines()
+        # A separate loopback connection with the same ports appears first.
+        other = client.replace("0F00000A", "0100007F").replace("4242", "1234")
+        table.write_text("\n".join([header, other, server, client]))
+        self.assertEqual(bridge.peer_skill_session(
+            ("10.0.0.15", 50123), ("10.0.0.15", 7070), {300}, proc_root=root
+        ), 300)
+        for peer, local in [("10.0.0.16", "10.0.0.15"), ("10.0.0.15", "127.0.0.1")]:
+            self.assertIsNone(bridge.peer_skill_session(
+                (peer, 50123), (local, 7070), {300}, proc_root=root
+            ))
+
+    def test_finds_ipv4_client_using_a_dual_stack_socket(self):
+        root = self.proc(client_port=50123, server_port=7070, inode=4242, pid=321, session=300,
+                         fd_target="socket:[4242]", addr_hex="0000000000000000FFFF00000100007F")
+        net = pathlib.Path(root) / "net"
+        (net / "tcp").replace(net / "tcp6")
+        self.assertEqual(bridge.peer_skill_session(
+            self.CLIENT, self.SERVER, {300}, proc_root=root
+        ), 300)
 
     def test_finds_the_client_socket_when_it_is_not_on_loopback(self):
         root = self.proc(
@@ -233,7 +270,9 @@ class PeerSessionLookupTests(unittest.TestCase):
             fd_target="socket:[4242]",
             addr_hex="0F00000A",
         )
-        self.assertEqual(bridge.peer_skill_session(50123, 7070, {300}, proc_root=root), 300)
+        self.assertEqual(bridge.peer_skill_session(
+            ("10.0.0.15", 50123), ("10.0.0.15", 7070), {300}, proc_root=root
+        ), 300)
 
 
 class RunnerHandoffTests(unittest.TestCase):
