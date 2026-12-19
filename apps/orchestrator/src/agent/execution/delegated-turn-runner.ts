@@ -48,7 +48,7 @@ import {
 export const DEFAULT_DELEGATE_MAX_STEPS = 8;
 export const MAX_DELEGATE_STEPS = 20;
 export const DEFAULT_DELEGATE_MAX_DURATION_MS = 120_000;
-const MAX_HANDOFF_SUMMARY_CHARS = 4_000;
+export const MAX_HANDOFF_SUMMARY_CHARS = 32_000;
 export const STEP_LIMIT_HANDOFF_NOTICE =
   "You have reached this task's step limit. Write your handoff now, without tools: what you found (keep the exact facts, figures and names from your tool results), what is still open, and where you stopped.";
 const EVIDENCE_DIGEST_CHARS = 4_000;
@@ -476,7 +476,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
   const summary =
     combined.length <= MAX_HANDOFF_SUMMARY_CHARS
       ? combined
-      : `${combined.slice(0, MAX_HANDOFF_SUMMARY_CHARS - 1)}…`;
+      : `${combined.slice(0, MAX_HANDOFF_SUMMARY_CHARS)}\n[handoff cut at ${MAX_HANDOFF_SUMMARY_CHARS.toLocaleString('en-US')} characters]`;
 
   if (failed) {
     return {

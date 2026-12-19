@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import {
+  MAX_HANDOFF_SUMMARY_CHARS,
   runDelegatedTurn,
   STEP_LIMIT_HANDOFF_NOTICE,
   type DelegatedTurnInput,
@@ -123,5 +124,51 @@ describe('delegated turn handoff', () => {
 
     expect(res.status).toBe('failed');
     expect(res.summary).toContain('FACT board deadline Thursday');
+  });
+
+  function distinctProse(targetChars: number): string {
+    const parts: string[] = [];
+    let len = 0;
+    for (let i = 0; len < targetChars; i += 1) {
+      const piece = `Finding ${i}: revenue=${i * 13 + 7}, owner=team-${i % 97}. `;
+      parts.push(piece);
+      len += piece.length;
+    }
+    return parts.join('').slice(0, targetChars).trimEnd().padEnd(targetChars, 'x');
+  }
+
+  it('returns a 6,000-character handoff whole, tail included', async () => {
+    const report = `${distinctProse(6_000)} TAIL_NUMBER 42`;
+    const { toolSet } = makeReads();
+    const { resolved } = scriptedTextModel([{ text: report }]);
+
+    const res = await runDelegatedTurn({ ...base, resolved, toolSet, maxSteps: 2 });
+
+    expect(res.status).toBe('completed');
+    expect(res.summary).toBe(report);
+  });
+
+  it('marks a handoff cut at the limit, and only past it', async () => {
+    const { toolSet } = makeReads();
+    const atLimit = distinctProse(MAX_HANDOFF_SUMMARY_CHARS);
+    const overLimit = `${atLimit}Z`;
+
+    const exact = await runDelegatedTurn({
+      ...base,
+      resolved: scriptedTextModel([{ text: atLimit }]).resolved,
+      toolSet,
+      maxSteps: 2,
+    });
+    expect(exact.summary).toBe(atLimit);
+    expect(exact.summary).not.toContain('[handoff cut at');
+
+    const cut = await runDelegatedTurn({
+      ...base,
+      resolved: scriptedTextModel([{ text: overLimit }]).resolved,
+      toolSet,
+      maxSteps: 2,
+    });
+    expect(cut.summary.startsWith(atLimit)).toBe(true);
+    expect(cut.summary.endsWith('\n[handoff cut at 32,000 characters]')).toBe(true);
   });
 });
