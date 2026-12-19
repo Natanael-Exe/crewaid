@@ -30,6 +30,7 @@ import {
   sendsCacheBreakpoints,
 } from './prompt-cache.js';
 import { LAZY_TOOLS_CONFIG, tanstackTools } from './tanstack-tools.js';
+import { PrivacyVault } from './privacy-vault.js';
 import { providerCompaction } from './context-compaction.js';
 import { readContextTrimTokens } from '../agent-loop.config.js';
 import { compactionBudget, estimateFixedOverhead } from '../../models/context-budget.js';
@@ -108,6 +109,21 @@ function buildDelegatedSystemPrompts(
   return prompts;
 }
 
+function withResolvedInputs(tools: ToolSet, vault: PrivacyVault): ToolSet {
+  const wrapped: ToolSet = {};
+  for (const [name, definition] of Object.entries(tools)) {
+    const execute = definition.execute;
+    wrapped[name] =
+      execute === undefined
+        ? definition
+        : {
+            ...definition,
+            execute: (rawInput, options) => execute(vault.resolveValue(rawInput), options),
+          };
+  }
+  return wrapped;
+}
+
 /**
  * Isolated ephemeral specialist turn loop backing `delegate_task` (D-250).
  *
@@ -118,6 +134,7 @@ function buildDelegatedSystemPrompts(
  * the parent coordinator turn can charge usage to its turn/chain budget.
  */
 export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<DelegatedTurnResult> {
+  const vault = process.env['AGENT_PRIVACY_VAULT'] === 'false' ? undefined : new PrivacyVault();
   const maxSteps = Math.max(
     1,
     Math.min(MAX_DELEGATE_STEPS, input.maxSteps ?? DEFAULT_DELEGATE_MAX_STEPS),
@@ -214,8 +231,9 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       callStarts.set(ctx.iteration, Date.now());
       const baseMessages = config.providerMessages ?? config.messages;
       const projected = await projectToolHistory(baseMessages, input.toolSet);
+      const placed = placeToolImages(projected, placement);
       return {
-        providerMessages: placeToolImages(projected, placement),
+        providerMessages: vault === undefined ? placed : vault.redactMessages(placed),
         ...(closing ? { toolChoice: 'none' as const } : {}),
       };
     },
@@ -270,19 +288,29 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
 
   try {
     controller.signal.throwIfAborted();
-    const sdkTools = tanstackTools(input.toolSet, {
+    const effectiveTools = vault === undefined ? input.toolSet : withResolvedInputs(input.toolSet, vault);
+    const sdkTools = tanstackTools(effectiveTools, {
       lazy: (name) => input.lazyToolNames?.has(name) === true,
+      ...(vault !== undefined && { redactForPaging: (text) => vault.redactForPaging(text) }),
     });
     const eagerTools = sdkTools.filter((tool) => !tool.lazy);
     const initialUserMessage: ModelMessage = {
       role: 'user',
       content: input.userPrompt,
     };
+    const systemMemory =
+      vault === undefined || input.systemMemory === null || input.systemMemory === undefined
+        ? input.systemMemory
+        : vault.redactText(input.systemMemory);
+    const sharedPrefix =
+      vault === undefined || input.sharedPrefix === undefined
+        ? input.sharedPrefix
+        : vault.redactText(input.sharedPrefix);
     const systemPrompts = buildDelegatedSystemPrompts(
       input.resolved,
       input.systemPrefix,
-      input.systemMemory,
-      input.sharedPrefix,
+      systemMemory,
+      sharedPrefix,
     );
 
     const threadId = `delegated:${randomUUID()}`;
@@ -327,7 +355,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
             const tail = pendingNotices.splice(0);
             if (!triggeredEmitted && input.triggeredMemory) tail.unshift(input.triggeredMemory);
             triggeredEmitted = true;
-            return tail;
+            return vault === undefined ? tail : tail.map((item) => vault.redactText(item));
           },
         }),
       ],
@@ -373,7 +401,9 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     input.signal?.removeEventListener('abort', onParentAbort);
   }
 
-  const cleaned = projectPublicSpeech(lastStreamedText).trim();
+  const cleaned = projectPublicSpeech(
+    vault === undefined ? lastStreamedText : vault.resolveText(lastStreamedText),
+  ).trim();
   const summary =
     cleaned.length <= MAX_HANDOFF_SUMMARY_CHARS
       ? cleaned
