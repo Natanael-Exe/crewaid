@@ -54,7 +54,17 @@ export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
  * conversation, high for a coding task — and a bot may override it. `off`
  * asks the provider not to reason where it can be told so.
  */
-export const ReasoningEffortSchema = z.enum(['off', 'low', 'medium', 'high']);
+export const REASONING_EFFORT_ORDER = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const;
+
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORT_ORDER);
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 export type AutoReviewRules = z.infer<typeof AutoReviewRulesSchema>;
 

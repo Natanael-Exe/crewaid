@@ -1255,6 +1255,7 @@ export const CreateProviderModelBodySchema = z.object({
   label: z.string().min(1).max(128),
   contextWindow: z.number().int().positive().max(100_000_000),
   capabilities: ModelCapabilitiesSchema,
+  reasoningEfforts: z.array(ReasoningEffortSchema).optional(),
 });
 export type CreateProviderModelBody = z.infer<typeof CreateProviderModelBodySchema>;
 
@@ -1271,6 +1272,7 @@ export const UpdateProviderModelBodySchema = z
     label: z.string().min(1).max(128),
     contextWindow: z.number().int().positive().max(100_000_000),
     capabilities: ModelCapabilitiesSchema,
+    reasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   })
   .partial()
   .refine((body) => Object.keys(body).length > 0, 'at least one field must be provided');
