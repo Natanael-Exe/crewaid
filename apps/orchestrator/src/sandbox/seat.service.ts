@@ -5,6 +5,7 @@ import { SeatControlService } from '../screen/seat-control.service.js';
 import { SANDBOX_PORTS } from '@crewaid/sandbox-core';
 import { StructuredLogger } from '../logging/structured-logger.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox.provider.js';
+import { SANDBOX_JSON_MAX_BYTES, SandboxResponseError, sandboxFetch, type SandboxResponse } from './sandbox-fetch.js';
 import { IdentityService } from './identity.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { computerOfBot } from './attached-computer.js';
@@ -513,39 +514,48 @@ export class SeatService {
     // the request settles. Retrying after a timeout is safe: the bridge's
     // create is idempotent on the bot's label, so a retry that races a request
     // which did land returns the same seat rather than opening a second window.
-    const response = await fetch(new URL(path, endpoint.url), {
-      headers,
-      signal: AbortSignal.timeout(options.timeoutMs ?? BRIDGE_TIMEOUT_MS),
-      ...(options.body === undefined
-        ? { method: 'GET' }
-        : { method: 'POST', body: JSON.stringify(options.body) }),
-    });
+    let response: SandboxResponse;
+    try {
+      response = await sandboxFetch(new URL(path, endpoint.url), {
+        headers,
+        signal: AbortSignal.timeout(options.timeoutMs ?? BRIDGE_TIMEOUT_MS),
+        maxBytes: SANDBOX_JSON_MAX_BYTES,
+        ...(options.body === undefined
+          ? { method: 'GET' as const }
+          : { method: 'POST' as const, body: JSON.stringify(options.body) }),
+      });
+    } catch (error: unknown) {
+      if (error instanceof SandboxResponseError) {
+        throw new SeatError(`the machine refused ${path} (${error.code}): ${error.message}`);
+      }
+      throw error;
+    }
     if (response.status === 404 && options.allow404 === true) return null;
     if (!response.ok) {
       // The bridge's own detail, which names what it could not do — a machine
       // out of seat ports says so, and that is the difference between "this
       // bot has no screen" and "this machine is full".
-      const detail = await response.text().catch(() => '');
+      const detail = response.text();
       let holderBotId: string | undefined;
-      try {
-        const body: unknown = JSON.parse(detail);
-        if (
-          typeof body === 'object' &&
-          body !== null &&
-          'holderBotId' in body &&
-          typeof body.holderBotId === 'string' &&
-          body.holderBotId.length <= 64
-        ) {
-          holderBotId = body.holderBotId;
-        }
-      } catch {
-        /* A non-JSON refusal still remains a refusal. */
+      const body = response.json();
+      if (
+        typeof body === 'object' &&
+        body !== null &&
+        'holderBotId' in body &&
+        typeof body.holderBotId === 'string' &&
+        body.holderBotId.length <= 64
+      ) {
+        holderBotId = body.holderBotId;
       }
       throw new SeatError(
         `the machine refused ${path} with ${response.status}: ${detail.slice(0, 200)}`,
         holderBotId,
       );
     }
-    return (await response.json()) as T;
+    const parsed = response.json();
+    if (parsed === undefined) {
+      throw new SeatError(`the machine returned invalid JSON for ${path}`);
+    }
+    return parsed as T;
   }
 }

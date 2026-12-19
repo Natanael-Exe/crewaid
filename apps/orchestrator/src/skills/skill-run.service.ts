@@ -20,6 +20,7 @@ import type { RunStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SandboxReadinessService } from '../sandbox/sandbox-readiness.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox.provider.js';
+import { SandboxResponseError, sandboxFetch, type SandboxResponse } from '../sandbox/sandbox-fetch.js';
 import { SeatService } from '../sandbox/seat.service.js';
 import { SKILL_SCRIPT_FAILURE, SkillReviseService } from './skill-revise.service.js';
 import { computerOfBot } from '../sandbox/attached-computer.js';
@@ -75,6 +76,8 @@ import { computerOfBot } from '../sandbox/attached-computer.js';
 function runFence(userId: string, ownerScoped: boolean): Record<string, unknown> {
   return ownerScoped ? { skill: { bot: { userId } } } : { skill: { botId: null } };
 }
+
+export const SKILL_OUTCOME_MAX_BYTES = 5 * 1024 * 1024;
 
 @Injectable()
 export class SkillRunService {
@@ -571,17 +574,29 @@ export class SkillRunService {
     signal?: AbortSignal,
   ): Promise<BridgeRunOutcome> {
     const timeout = AbortSignal.timeout(SkillRunService.BRIDGE_TIMEOUT_MS);
-    const response = await fetch(`${bridge.url}/skill/run?botId=${encodeURIComponent(botId)}`, {
-      method: 'POST',
-      headers: { ...bridge.headers, 'content-type': 'application/json' },
-      body: JSON.stringify({ script, params }),
-      // The caller's cancel closes this connection, and the bridge stops the
-      // runner when its caller goes away (D-252) — so a cancelled turn does
-      // not leave a skill driving the seat for the rest of its 600 s.
-      signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
-    });
+    let response: SandboxResponse;
+    try {
+      response = await sandboxFetch(
+        `${bridge.url}/skill/run?botId=${encodeURIComponent(botId)}`,
+        {
+          method: 'POST',
+          headers: { ...bridge.headers, 'content-type': 'application/json' },
+          body: JSON.stringify({ script, params }),
+          // The caller's cancel closes this connection, and the bridge stops the
+          // runner when its caller goes away (D-252) — so a cancelled turn does
+          // not leave a skill driving the seat for the rest of its 600 s.
+          signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
+          maxBytes: SKILL_OUTCOME_MAX_BYTES,
+        },
+      );
+    } catch (error: unknown) {
+      if (error instanceof SandboxResponseError) {
+        throw new Error(`the sandbox could not run the skill (${error.code}: ${error.message})`);
+      }
+      throw error;
+    }
 
-    const body: unknown = await response.json().catch(() => undefined);
+    const body: unknown = response.json();
     if (!response.ok) {
       // The bridge's own refusal — a runner that could not start, a run past
       // its timeout, a request it did not accept. It is infrastructure, so

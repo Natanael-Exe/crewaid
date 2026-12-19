@@ -395,4 +395,35 @@ describe('SeatService.ensureBrowser', () => {
       'insufficient pids headroom',
     );
   });
+
+  it('refuses a bridge redirect instead of allocating from the redirected answer', async () => {
+    const { service } = machine(() => ({ status: 200, body: {} }));
+    const seen: string[] = [];
+    const redirectFetch = vi.fn(
+      async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        const url = String(input);
+        seen.push(url);
+        const location = 'http://169.254.169.254/latest/meta-data/';
+        if (url === location) {
+          return new Response(JSON.stringify({ ok: true, seat: seatJson('bot-1') }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (init?.redirect === 'manual') {
+          return new Response(null, { status: 302, headers: { location } });
+        }
+        return redirectFetch(location, init);
+      },
+    );
+    vi.stubGlobal('fetch', redirectFetch);
+    try {
+      await expect(service.ensureSeat('session-1', 'bot-1', GEOMETRY)).rejects.toBeInstanceOf(
+        SeatError,
+      );
+      expect(seen).toEqual(['http://127.0.0.1:31000/seats?botId=bot-1']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
