@@ -107,6 +107,11 @@ export const MEMORY_DISTILL_DEADLINE_MS = 60_000;
  */
 const SENSITIVE_TOKEN = /\[\[(?:SECRET|OTP|CARD|SSN)_T?\d+(?::[^\]\s]{1,80})?\]\]/;
 
+function lessonFieldIsSafe(value: string): boolean {
+  if (containsVaultPlaceholder(value)) return false;
+  return !SENSITIVE_TOKEN.test(new PrivacyVault().redactText(value));
+}
+
 const claimFields = {
   id: true,
   botId: true,
@@ -677,8 +682,9 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
           if (
             cleanAlt === '' ||
             cleanTrigger === '' ||
-            containsVaultPlaceholder(cleanAlt) ||
-            SENSITIVE_TOKEN.test(new PrivacyVault().redactText(cleanAlt))
+            ![cleanTrigger, cleanAlt, op.domain, op.failureClass, op.toolName ?? ''].every(
+              lessonFieldIsSafe,
+            )
           ) {
             continue;
           }
