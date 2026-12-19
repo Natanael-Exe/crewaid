@@ -4,7 +4,7 @@ import type { RecordingWarning } from '@crewaid/shared';
 import { RecordingTeeService, totalEvents } from '../src/recordings/recording-tee.service.js';
 import { MAX_RECORDING_EVENTS, MAX_RECORDING_MS } from '../src/recordings/recording-limits.js';
 import { SECRET_TYPING_TEXT } from '../src/recordings/recording-events.js';
-import type { CapturedCdpEvent } from '../src/recordings/cdp-events.js';
+import { parseCaptureReport, type CapturedCdpEvent } from '../src/recordings/cdp-events.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import type { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import type { RfbInputEvent } from '../src/screen/rfb-input.js';
@@ -656,6 +656,27 @@ describe('RecordingTeeService — the keystroke coalescer (M3-BE-03)', () => {
     await tee.end('bot-1');
 
     expect(typedRows(batches)).toEqual([expect.objectContaining({ payload: { text: 'hello' } })]);
+  });
+
+  it('treats a subframe password marker as a signal, not a trace step', async () => {
+    const { tee, batches } = build();
+    const marker = parseCaptureReport(
+      JSON.stringify({ type: 'input', inputType: 'password', subframe: true }),
+    );
+    expect(marker).toEqual({
+      type: 'input',
+      payload: { inputType: 'password', subframe: true },
+    });
+
+    typeWord(tee, 'hunter22');
+    tee.teeCdp('bot-1', marker!);
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([
+      expect.objectContaining({ payload: { text: SECRET_TYPING_TEXT, secret: true } }),
+    ]);
+    expect(batches.flat().filter((row) => row.layer === 'CDP')).toEqual([]);
+    expect(JSON.stringify(batches)).not.toContain('hunter22');
   });
 });
 

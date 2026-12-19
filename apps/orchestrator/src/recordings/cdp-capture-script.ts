@@ -102,6 +102,7 @@ export const CAPTURE_DECLINED_KEY = '__crewaidCaptureDeclined';
 /** A DOM event, as much of one as this script reads. */
 export interface CaptureScriptEvent {
   readonly target?: unknown;
+  composedPath?(): unknown[];
   readonly clientX?: unknown;
   readonly clientY?: unknown;
   readonly pageX?: unknown;
@@ -199,15 +200,14 @@ export function installCaptureScript(
   // is still allowed. A window that cannot prove it is a top frame is
   // treated as a subframe: declining costs capture for that frame only, and
   // a wrong candidate never leaves the page.
-  const top = w['top'];
-  if (top !== w) {
+  const isSubframe = w['top'] !== w;
+  if (isSubframe) {
     try {
       w['__crewaidCaptureDeclined'] = true;
     } catch {
-      // A window that refuses the write still must not be captured from a
-      // subframe; declining is the whole answer either way.
+      // A window that refuses the write still must not be captured as a
+      // main frame; declining stays the answer either way.
     }
-    return;
   }
 
   // Snapshot the binding now rather than looking it up per event. The binding
@@ -260,11 +260,39 @@ export function installCaptureScript(
   const isPasswordType = (value: string | null): boolean =>
     value !== null && value.toLowerCase() === 'password';
 
+  const realTarget = (event: CaptureScriptEvent): unknown => {
+    if (typeof event.composedPath === 'function') {
+      const path = event.composedPath();
+      if (Array.isArray(path) && path.length > 0 && path[0] !== undefined) return path[0];
+    }
+    return event.target;
+  };
+
   const elementOf = (target: unknown): CaptureScriptElement | null => {
     if (typeof target !== 'object' || target === null) return null;
     const node = target as CaptureScriptElement;
     return typeof node.tagName === 'string' && node.tagName.length > 0 ? node : null;
   };
+
+  // Subframes stay excluded from normal capture, except for one bare signal
+  // when a password field receives input so X11 keystrokes are redacted.
+  if (isSubframe) {
+    if (typeof w.addEventListener !== 'function') return;
+    const listener = (event: CaptureScriptEvent): void => {
+      try {
+        const el = elementOf(realTarget(event));
+        if (el === null || !isPasswordType(attribute(el, 'type'))) return;
+        report(JSON.stringify({ type: 'input', inputType: 'password', subframe: true }));
+      } catch {
+        // Nothing this script does may throw into the page.
+      }
+    };
+    w['__crewaidCaptureTeardown'] = (): void => {
+      w.removeEventListener?.('input', listener, true);
+    };
+    w.addEventListener('input', listener, true);
+    return;
+  }
 
   /**
    * The raw facts the selector generator and the correlator
@@ -349,7 +377,7 @@ export function installCaptureScript(
       const url = bounded(w.location?.href, options.limits.url);
       if (url !== null) body['url'] = url;
 
-      const el = elementOf(event.target);
+      const el = elementOf(realTarget(event));
       let inputType: string | null = null;
       if (el !== null) {
         const facts = describe(el);

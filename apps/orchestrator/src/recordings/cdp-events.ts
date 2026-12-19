@@ -190,7 +190,7 @@ const INTEGER_FIELDS = [
 ] as const;
 
 /** Boolean facts. `checked` is the one a checkbox/radio's `change` carries. */
-const BOOLEAN_FIELDS = ['checked'] as const;
+const BOOLEAN_FIELDS = ['checked', 'subframe'] as const;
 
 /**
  * Parse one `Runtime.bindingCalled` payload into an event, or null.

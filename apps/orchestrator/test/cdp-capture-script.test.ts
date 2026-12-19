@@ -302,6 +302,27 @@ describe('installCaptureScript — reading interactions', () => {
     }
   });
 
+  it('judges the real target of an event retargeted out of a shadow root', () => {
+    const { window, reports, fire } = fakeWindow();
+    installCaptureScript(window, options(), generateSelectorCandidates);
+
+    const host = element({ id: 'login-box' }, { tag: 'div', text: '' });
+    const innerPassword = element(
+      { id: 'shadow-pw', type: 'password' },
+      { tag: 'input', text: '', value: 'hunter22', checked: false },
+    );
+    fire('input', {
+      target: host,
+      composedPath: () => [innerPassword, host],
+    });
+
+    expect(reports).toHaveLength(1);
+    const report = JSON.parse(reports[0]!) as Record<string, unknown>;
+    expect(report).toMatchObject({ type: 'input', inputType: 'password' });
+    expect(report).not.toHaveProperty('value');
+    expect(report).not.toHaveProperty('checked');
+  });
+
   it('reads text only for leaves, where text-matching happens', () => {
     const { window, reports, fire } = fakeWindow();
     installCaptureScript(window, options(), generateSelectorCandidates);
@@ -392,22 +413,40 @@ describe('installCaptureScript — reading interactions', () => {
 });
 
 describe('installCaptureScript — the main-frame fence (M4-BE-06 fix wave)', () => {
-  it('installs nothing in a subframe, and leaves the declined marker', () => {
+  it('in a subframe, reports only that a password field received input', () => {
     const { window, listeners, reports, fire } = fakeWindow({ subframe: true });
 
     installCaptureScript(window, options(), generateSelectorCandidates);
 
-    // The registration that carries the script into a page has no frame
-    // filter — every frame runs it — and every frame that is not its own
-    // `top` must decline. No listeners, no teardown, no reports: what
-    // happened in a subframe is still recorded at the X11 layer, while a
-    // frame-relative report (candidates the main-frame resolver can never
-    // execute) must never be produced at all.
-    expect(listeners).toEqual([]);
-    expect(window[CAPTURE_TEARDOWN_KEY]).toBeUndefined();
     expect(window[CAPTURE_DECLINED_KEY]).toBe(true);
+    expect(listeners).toHaveLength(1);
+    expect(listeners[0]?.type).toBe('input');
+    expect(listeners[0]?.capture).toBe(true);
+    expect(window[CAPTURE_TEARDOWN_KEY]).toBeTypeOf('function');
+
     fire('click', { target: element({ id: 'inner' }) });
+    fire('input', {
+      target: element({ id: 'user', type: 'text' }, { tag: 'input', value: 'alice' }),
+    });
     expect(reports).toEqual([]);
+
+    fire('input', {
+      target: element({ id: 'pw', type: 'password' }, { tag: 'input', value: 'hunter22' }),
+    });
+    expect(reports).toHaveLength(1);
+    expect(JSON.parse(reports[0]!)).toEqual({
+      type: 'input',
+      inputType: 'password',
+      subframe: true,
+    });
+
+    // Reinstalling in the same subframe replaces the listener instead of doubling it.
+    installCaptureScript(window, options(), generateSelectorCandidates);
+    expect(listeners).toHaveLength(1);
+    fire('input', {
+      target: element({ id: 'pw', type: 'password' }, { tag: 'input', value: 'hunter22' }),
+    });
+    expect(reports).toHaveLength(2);
   });
 
   it('still installs in the main frame — the window whose top is itself', () => {

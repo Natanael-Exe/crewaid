@@ -391,6 +391,10 @@ export class RecordingTeeService implements OnModuleDestroy {
 
     const elapsedMs = Date.now() - entry.startedAtMs;
     if (this.enforceLimit(entry, elapsedMs)) return;
+    if (event.payload['subframe'] === true) {
+      if (isPasswordInput(event)) this.keepTypingSecret(entry, elapsedMs);
+      return;
+    }
     if (isPasswordInput(event)) this.keepTypingSecret(entry, elapsedMs);
     this.append(entry, 'CDP', event, elapsedMs);
     this.schedule(entry);
