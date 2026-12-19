@@ -363,6 +363,7 @@ describe('V1-20 — the live wiring, not a fake of it', () => {
       label: MODEL.label,
       contextWindow: MODEL.contextWindow,
       capabilities: MODEL.capabilities,
+      reasoningEfforts: [],
     });
   });
 });

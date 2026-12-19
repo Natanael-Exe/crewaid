@@ -559,6 +559,7 @@ export function ConnectionCard({
                 editing === definition.id ? (
                   <div key={definition.id} className="border-t border-separator px-4 py-3">
                     <ModelForm
+                      connectionKind={connection.kind}
                       initial={modelDraftFrom(definition)}
                       busy={busy}
                       submitLabel={t('settings.connection.saveModel')}
@@ -632,6 +633,7 @@ export function ConnectionCard({
               {editing === 'new' ? (
                 <div className="border-t border-separator px-4 py-3">
                   <ModelForm
+                    connectionKind={connection.kind}
                     busy={busy}
                     submitLabel={t('settings.connection.addModel')}
                     onSubmit={(draft) => {

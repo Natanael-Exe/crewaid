@@ -45,13 +45,51 @@ describe('cloud worker billing', () => {
     ).toEqual({
       openrouterKey: 'sk-test',
       includedModel: 'vendor/main',
+      includedReasoningEffort: null,
       utilityModel: 'vendor/background',
+      utilityReasoningEffort: null,
       elevenlabsKey: null,
       fishKey: 'fish-key',
+    });
+    expect(
+      readWorkerBillingConfig('cloud', {
+        ...env,
+        CREWAID_INCLUDED_MODEL: 'meta/muse-ember-1.1:max',
+        CREWAID_UTILITY_MODEL: 'meta/muse-ember-1.1:minimal',
+      }),
+    ).toMatchObject({
+      includedModel: 'meta/muse-ember-1.1',
+      includedReasoningEffort: 'max',
+      utilityModel: 'meta/muse-ember-1.1',
+      utilityReasoningEffort: 'minimal',
+    });
+    expect(
+      readWorkerBillingConfig('cloud', {
+        ...env,
+        CREWAID_INCLUDED_MODEL: 'meta/muse-ember-1.1:free:max',
+      }),
+    ).toMatchObject({
+      includedModel: 'meta/muse-ember-1.1:free',
+      includedReasoningEffort: 'max',
+    });
+    expect(
+      readWorkerBillingConfig('cloud', {
+        ...env,
+        CREWAID_INCLUDED_MODEL: 'meta/muse-ember-1.1:free',
+      }),
+    ).toMatchObject({
+      includedModel: 'meta/muse-ember-1.1:free',
+      includedReasoningEffort: null,
     });
     expect(() => readWorkerBillingConfig('cloud', { CREWAID_INCLUDED_MODEL: 'bad model' })).toThrow(
       'CREWAID_INCLUDED_MODEL',
     );
+    expect(() => readWorkerBillingConfig('cloud', { CREWAID_INCLUDED_MODEL: ':max' })).toThrow(
+      'CREWAID_INCLUDED_MODEL',
+    );
+    expect(() =>
+      readWorkerBillingConfig('cloud', { CREWAID_INCLUDED_MODEL: '"meta/muse-ember-1.1:max"' }),
+    ).toThrow('CREWAID_INCLUDED_MODEL');
   });
 
   it('boots global metering ports without controllers, SandboxModule, Stripe or timers', async () => {

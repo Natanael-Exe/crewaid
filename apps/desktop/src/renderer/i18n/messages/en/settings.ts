@@ -312,6 +312,9 @@ export const settings = {
   'settings.model.vision.hint': 'The model accepts images. Shown as a chip in the picker.',
   'settings.model.reasoning': 'Reasoning',
   'settings.model.reasoning.hint': 'The model exposes a thinking budget.',
+  'settings.model.reasoningEfforts': 'Supported reasoning levels',
+  'settings.model.reasoningEfforts.hint':
+    'Selected levels appear in the composer and are sent as reasoning_effort. Leave all unselected to send no reasoning parameter.',
   'settings.model.upstreamId': 'Provider model id',
   'settings.model.upstreamId.placeholder': 'e.g. gpt-5.1',
   'settings.model.upstreamId.hint': 'Exactly as the provider names it.',

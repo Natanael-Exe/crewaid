@@ -8,7 +8,7 @@ import {
   Spinner,
   useFilter,
 } from '@heroui/react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ModelOption as ModelOptionData } from '@crewaid/shared';
 import { ApiRequestError, failureOf, fetchModelCatalog, updateBot, useApiClient } from '../../api';
 import {
@@ -27,6 +27,8 @@ export type ModelPickerProps = {
   botId: string;
   botModelId?: string | null;
   onModelChange?: (modelId: string) => void;
+  /** Notifies the composer whenever the resolved active model option changes. */
+  onResolvedModelChange?: ((model: ModelOptionData | null) => void) | undefined;
   onOpenModels?: (() => void) | undefined;
   /** Dependency injection for focused tests; production uses M1-BE-10. */
   models?: readonly ModelOptionData[];
@@ -174,6 +176,7 @@ export function ModelPicker({
   botId,
   botModelId,
   onModelChange,
+  onResolvedModelChange,
   onOpenModels,
   models,
   defaultModelId,
@@ -279,6 +282,26 @@ export function ModelPicker({
   );
   const selectedId = selectedOptionId(selection);
   const summary = selectionSummary(selection, catalog.models);
+  const resolvedModel = useMemo<ModelOptionData | null>(() => {
+    if (catalog.status !== 'ready' || selection.kind !== 'model') return null;
+    return catalog.models.find((candidate) => candidate.id === selection.modelId) ?? null;
+  }, [catalog.status, catalog.models, selection]);
+
+  const onResolvedModelChangeRef = useRef(onResolvedModelChange);
+  useEffect(() => {
+    onResolvedModelChangeRef.current = onResolvedModelChange;
+  }, [onResolvedModelChange]);
+
+  useEffect(() => {
+    onResolvedModelChangeRef.current?.(resolvedModel);
+  }, [botId, resolvedModel]);
+
+  useEffect(
+    () => () => {
+      onResolvedModelChangeRef.current?.(null);
+    },
+    [],
+  );
 
   /**
    * Choosing a model writes `Bot.modelId`.

@@ -1,5 +1,10 @@
 import { Logger } from '@nestjs/common';
-import { UpstreamModelIdSchema, type Edition } from '@crewaid/shared';
+import {
+  ReasoningEffortSchema,
+  UpstreamModelIdSchema,
+  type Edition,
+  type ReasoningEffort,
+} from '@crewaid/shared';
 import type { VoiceProviderId } from '../../models/voice/voice-provider.js';
 import {
   DEFAULT_INCLUDED_UPSTREAM_MODEL,
@@ -30,8 +35,12 @@ export type BillingConfig = {
   readonly openrouterKey: string | null;
   /** OpenRouter model backing the hidden built-in Crewaid model. */
   readonly includedModel: string;
+  /** Optional inline `:<effort>` override parsed from `CREWAID_INCLUDED_MODEL`. */
+  readonly includedReasoningEffort: ReasoningEffort | null;
   /** OpenRouter model backing hidden background utility calls (compaction, distillation). */
   readonly utilityModel: string;
+  /** Optional inline `:<effort>` override parsed from `CREWAID_UTILITY_MODEL`. */
+  readonly utilityReasoningEffort: ReasoningEffort | null;
   /**
    * Crewaid's own ElevenLabs key, which dictation, voice messages and
    * spoken replies run on when speech is on ElevenLabs, metered like the
@@ -58,7 +67,13 @@ export type BillingConfig = {
 
 export type WorkerBillingConfig = Pick<
   BillingConfig,
-  'openrouterKey' | 'includedModel' | 'utilityModel' | 'elevenlabsKey' | 'fishKey'
+  | 'openrouterKey'
+  | 'includedModel'
+  | 'includedReasoningEffort'
+  | 'utilityModel'
+  | 'utilityReasoningEffort'
+  | 'elevenlabsKey'
+  | 'fishKey'
 >;
 
 const DEFAULT_RETURN_URL = 'https://crewaid.io/billing/done';
@@ -68,21 +83,55 @@ const PRICE_VARS = {
   pro: 'STRIPE_PRICE_PRO',
 } as const;
 
-function readModelId(value: (name: string) => string, envVar: string, fallback: string): string {
+type ConfiguredModel = {
+  readonly model: string;
+  readonly reasoningEffort: ReasoningEffort | null;
+};
+
+function readConfiguredModel(
+  value: (name: string) => string,
+  envVar: string,
+  fallback: string,
+): ConfiguredModel {
   const raw = value(envVar);
-  if (raw === '') return fallback;
-  const parsed = UpstreamModelIdSchema.safeParse(raw);
+  if (raw === '') return { model: fallback, reasoningEffort: null };
+
+  let model = raw;
+  let reasoningEffort: ReasoningEffort | null = null;
+  const lastColon = raw.lastIndexOf(':');
+  if (lastColon !== -1) {
+    const suffix = raw.slice(lastColon + 1);
+    const parsedEffort = ReasoningEffortSchema.safeParse(suffix);
+    if (parsedEffort.success) {
+      model = raw.slice(0, lastColon);
+      reasoningEffort = parsedEffort.data;
+    }
+  }
+
+  const parsed = UpstreamModelIdSchema.safeParse(model);
   if (!parsed.success) {
     throw new Error(`${envVar} is not a valid model id: ${JSON.stringify(raw)}`);
   }
-  return parsed.data;
+  return { model: parsed.data, reasoningEffort };
 }
 
 function meteringConfig(value: (name: string) => string): WorkerBillingConfig {
+  const included = readConfiguredModel(
+    value,
+    'CREWAID_INCLUDED_MODEL',
+    DEFAULT_INCLUDED_UPSTREAM_MODEL,
+  );
+  const utility = readConfiguredModel(
+    value,
+    'CREWAID_UTILITY_MODEL',
+    DEFAULT_UTILITY_UPSTREAM_MODEL,
+  );
   return {
     openrouterKey: value('CREWAID_OPENROUTER_API_KEY') || null,
-    includedModel: readModelId(value, 'CREWAID_INCLUDED_MODEL', DEFAULT_INCLUDED_UPSTREAM_MODEL),
-    utilityModel: readModelId(value, 'CREWAID_UTILITY_MODEL', DEFAULT_UTILITY_UPSTREAM_MODEL),
+    includedModel: included.model,
+    includedReasoningEffort: included.reasoningEffort,
+    utilityModel: utility.model,
+    utilityReasoningEffort: utility.reasoningEffort,
     elevenlabsKey: value('CREWAID_ELEVENLABS_API_KEY') || null,
     fishKey: value('CREWAID_FISH_API_KEY') || null,
   };

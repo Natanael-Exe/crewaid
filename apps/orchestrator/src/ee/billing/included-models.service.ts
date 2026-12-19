@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   EventType,
   fromSpecTokenUsage,
@@ -14,9 +14,15 @@ import {
   type IncludedTextResolution,
 } from '../../models/included-models.port.js';
 import {
+  OpenRouterCatalogService,
+  type OpenRouterModelMeta,
+} from '../../models/openrouter-catalog.service.js';
+import type { ReasoningConstraints } from '../../models/reasoning-policy.js';
+import {
   catalogPriceForModel,
   modelKeyOf,
   usdForTokenCounters,
+  type ModelPriceRates,
 } from '../../telemetry/ai-telemetry.js';
 import type { WorkerBillingConfig } from './billing.config.js';
 import { EntitlementLedgerService } from './entitlement-ledger.service.js';
@@ -64,6 +70,9 @@ export class IncludedModelsService implements IncludedModels {
     @Inject(WORKER_BILLING_CONFIG) private readonly config: WorkerBillingConfig,
     @Inject(EntitlementLedgerService) private readonly ledger: EntitlementLedgerService,
     @Inject(TurnEventBus) private readonly events: TurnEventBus,
+    @Optional()
+    @Inject(OpenRouterCatalogService)
+    private readonly catalog?: OpenRouterCatalogService,
   ) {}
 
   async ensureFor(userId: string): Promise<void> {
@@ -96,19 +105,30 @@ export class IncludedModelsService implements IncludedModels {
   async textAdapter(userId: string, modelId: string): Promise<IncludedTextResolution> {
     await this.assertAllowance(userId);
     const upstreamModelId = this.resolveUpstreamModelId(modelId);
+    const meta = (await this.catalog?.lookup(upstreamModelId)) ?? null;
+    const reasoningConstraints = reasoningConstraintsOf(meta);
     return {
       adapter: this.meterAdapter(userId, upstreamModelId, this.upstreamText(upstreamModelId)),
       upstreamModelId,
+      ...(meta !== null ? { reasoning: meta.reasoning !== null } : {}),
+      reasoningEffort: this.config.includedReasoningEffort,
+      ...(reasoningConstraints !== undefined ? { reasoningConstraints } : {}),
     };
   }
 
   async utilityAdapter(userId: string): Promise<IncludedTextResolution> {
     await this.assertAllowance(userId);
     const upstreamModelId = this.config.utilityModel;
+    const meta = (await this.catalog?.lookup(upstreamModelId)) ?? null;
+    const reasoningConstraints = reasoningConstraintsOf(meta);
     return {
       adapter: this.meterAdapter(userId, upstreamModelId, this.upstreamText(upstreamModelId)),
       upstreamModelId,
-      vision: upstreamModelId === DEFAULT_UTILITY_UPSTREAM_MODEL,
+      vision: meta?.vision ?? upstreamModelId === DEFAULT_UTILITY_UPSTREAM_MODEL,
+      reasoning:
+        meta !== null ? meta.reasoning !== null : this.config.utilityReasoningEffort !== null,
+      reasoningEffort: this.config.utilityReasoningEffort,
+      ...(reasoningConstraints !== undefined ? { reasoningConstraints } : {}),
     };
   }
 
@@ -163,10 +183,13 @@ export class IncludedModelsService implements IncludedModels {
       this.reserve(userId, upstreamModelId, {
         prompt: [options.systemPrompts ?? null, options.messages ?? null],
       });
+    const fallbackPrice = () => this.catalog?.peek(upstreamModelId)?.pricing ?? undefined;
     const settle = (hold: Hold, cost: number) => this.settle(userId, hold, cost);
     const charged = (hold: Hold, usage: FinishUsage) => {
       const library = usage !== undefined && isSpecUsage(usage) ? fromSpecTokenUsage(usage) : usage;
-      return library === undefined ? hold.reserved : tanstackCostMicroUsd(upstreamModelId, library);
+      return library === undefined
+        ? hold.reserved
+        : tanstackCostMicroUsd(upstreamModelId, library, fallbackPrice());
     };
     const metered = (
       options: { systemPrompts?: unknown; messages?: unknown },
@@ -183,7 +206,12 @@ export class IncludedModelsService implements IncludedModels {
         };
         const partial = () =>
           hold.promptEstimate +
-          estimateMicroUsd(upstreamModelId, 0, Math.ceil(produced / CHARS_PER_TOKEN));
+          estimateMicroUsd(
+            upstreamModelId,
+            0,
+            Math.ceil(produced / CHARS_PER_TOKEN),
+            fallbackPrice(),
+          );
         try {
           for await (const chunk of source()) {
             produced += deltaLength(chunk);
@@ -240,9 +268,11 @@ export class IncludedModelsService implements IncludedModels {
     const entitlement = await this.ledger.entitlementFor(userId);
     if (entitlement.period === null) throw new ModelAllowanceExhaustedError();
     const promptTokens = estimatePromptTokens(params.prompt);
-    const promptEstimate = estimateMicroUsd(upstreamModelId, promptTokens, 0);
+    const fallbackPrice = this.catalog?.peek(upstreamModelId)?.pricing ?? undefined;
+    const promptEstimate = estimateMicroUsd(upstreamModelId, promptTokens, 0, fallbackPrice);
     const outputTokens = params.maxOutputTokens ?? RESERVED_OUTPUT_TOKENS;
-    const reserved = promptEstimate + estimateMicroUsd(upstreamModelId, 0, outputTokens);
+    const reserved =
+      promptEstimate + estimateMicroUsd(upstreamModelId, 0, outputTokens, fallbackPrice);
     const chargeId = await this.ledger.reserveModelCharge(
       userId,
       entitlement.period,
@@ -438,15 +468,28 @@ type CallUsage = {
   readonly outputTokens: { readonly total?: number | undefined };
 };
 
+function reasoningConstraintsOf(meta: OpenRouterModelMeta | null): ReasoningConstraints | undefined {
+  if (meta?.reasoning == null) return undefined;
+  return {
+    mandatory: meta.reasoning.mandatory,
+    supportedEfforts: meta.reasoning.supportedEfforts,
+  };
+}
+
 /**
  * What one call cost, in micro-dollars: OpenRouter's own figure when it sends
- * one, and the price table's estimate from the call's tokens otherwise.
- * Exported for the unit tests.
+ * one, and the price table's (or catalog fallback's) estimate from the call's
+ * tokens otherwise. Exported for the unit tests.
  */
-export function costMicroUsd(upstreamModelId: string, usage: CallUsage, metadata: unknown): number {
+export function costMicroUsd(
+  upstreamModelId: string,
+  usage: CallUsage,
+  metadata: unknown,
+  fallbackPrice?: ModelPriceRates,
+): number {
   const reported = reportedCostUsd(metadata);
   if (reported !== null) return Math.ceil(reported * 1_000_000);
-  const price = catalogPriceForModel(modelKeyOf('openrouter', upstreamModelId));
+  const price = catalogPriceForModel(modelKeyOf('openrouter', upstreamModelId)) ?? fallbackPrice;
   if (price === undefined) return 0;
   const usd = usdForTokenCounters(price, {
     inputTokens: usage.inputTokens.total ?? 0,
@@ -462,11 +505,13 @@ export function estimateMicroUsd(
   upstreamModelId: string,
   inputTokens: number,
   outputTokens: number,
+  fallbackPrice?: ModelPriceRates,
 ): number {
   return costMicroUsd(
     upstreamModelId,
     { inputTokens: { total: inputTokens }, outputTokens: { total: outputTokens } },
     undefined,
+    fallbackPrice,
   );
 }
 
@@ -481,8 +526,12 @@ function reportedCostUsd(metadata: unknown): number | null {
   return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null;
 }
 
-/** A TanStack call's cost: OpenRouter's reported figure, else the price table's. */
-export function tanstackCostMicroUsd(upstreamModelId: string, usage: TokenUsage): number {
+/** A TanStack call's cost: OpenRouter's reported figure, else the price table's (or catalog fallback's). */
+export function tanstackCostMicroUsd(
+  upstreamModelId: string,
+  usage: TokenUsage,
+  fallbackPrice?: ModelPriceRates,
+): number {
   const reported = usage.cost;
   if (typeof reported === 'number' && Number.isFinite(reported) && reported >= 0)
     return Math.ceil(reported * 1_000_000);
@@ -498,6 +547,7 @@ export function tanstackCostMicroUsd(upstreamModelId: string, usage: TokenUsage)
       outputTokens: { total: counters?.outputTokens },
     },
     undefined,
+    fallbackPrice,
   );
 }
 

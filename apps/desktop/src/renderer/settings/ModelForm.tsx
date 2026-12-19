@@ -1,7 +1,13 @@
 import { Button, Input, Switch } from '@heroui/react';
 import { IconAlertTriangle } from '@tabler/icons-react';
-import { useState } from 'react';
-import { EMPTY_MODEL_DRAFT, modelDraftIssue, type ModelDraft } from './connectionsState';
+import { useId, useState } from 'react';
+import { REASONING_EFFORT_ORDER, type ProviderKind } from '@crewaid/shared';
+import {
+  EMPTY_MODEL_DRAFT,
+  modelDraftIssue,
+  toggleReasoningEffort,
+  type ModelDraft,
+} from './connectionsState';
 import { useT } from '../i18n/i18n';
 
 /**
@@ -38,6 +44,8 @@ import { useT } from '../i18n/i18n';
  */
 
 export type ModelFormProps = {
+  /** Provider kind for the owning connection; enables custom-only reasoning level controls. */
+  readonly connectionKind?: ProviderKind;
   /** Populated for an edit; absent when adding. */
   readonly initial?: ModelDraft;
   readonly busy: boolean;
@@ -50,8 +58,16 @@ const CAPABILITIES = ['tools', 'vision', 'reasoning'] as const satisfies Readonl
   keyof Pick<ModelDraft, 'tools' | 'vision' | 'reasoning'>
 >;
 
-export function ModelForm({ initial, busy, submitLabel, onSubmit, onCancel }: ModelFormProps) {
+export function ModelForm({
+  connectionKind,
+  initial,
+  busy,
+  submitLabel,
+  onSubmit,
+  onCancel,
+}: ModelFormProps) {
   const t = useT();
+  const reasoningEffortsHeadingId = useId();
   const [draft, setDraft] = useState<ModelDraft>(initial ?? EMPTY_MODEL_DRAFT);
   const problem = modelDraftIssue(draft);
 
@@ -162,6 +178,48 @@ export function ModelForm({ initial, busy, submitLabel, onSubmit, onCancel }: Mo
           {t('settings.model.capabilities.hint')}
         </p>
       </div>
+
+      {connectionKind === 'custom' && draft.reasoning ? (
+        <div className="space-y-1.5">
+          <span
+            id={reasoningEffortsHeadingId}
+            className="block text-caption font-medium text-foreground"
+          >
+            {t('settings.model.reasoningEfforts')}
+          </span>
+          <div
+            role="group"
+            aria-labelledby={reasoningEffortsHeadingId}
+            className="flex flex-wrap gap-1.5"
+          >
+            {REASONING_EFFORT_ORDER.map((effort) => {
+              const selected = draft.reasoningEfforts.includes(effort);
+              return (
+                <Button
+                  key={effort}
+                  type="button"
+                  variant={selected ? 'primary' : 'tertiary'}
+                  size="sm"
+                  aria-pressed={selected}
+                  isDisabled={busy}
+                  onPress={() =>
+                    setDraft({
+                      ...draft,
+                      reasoningEfforts: toggleReasoningEffort(draft.reasoningEfforts, effort),
+                    })
+                  }
+                  className="h-8 rounded-[10px] px-3 text-caption font-medium"
+                >
+                  {t(`reasoning.effort.${effort}`)}
+                </Button>
+              );
+            })}
+          </div>
+          <p className="text-caption leading-[17px] text-muted">
+            {t('settings.model.reasoningEfforts.hint')}
+          </p>
+        </div>
+      ) : null}
 
       <div className="flex items-center gap-2">
         <Button

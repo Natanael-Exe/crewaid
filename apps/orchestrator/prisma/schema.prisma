@@ -1748,9 +1748,10 @@ model ProviderModel {
   /// D-087: what the MODEL can do. Says nothing about what an execution
   /// backend can do with it — a future runtime may refuse tools this model
   /// supports, and that is a separate question with a separate answer.
-  supportsTools     Boolean @default(true)
-  supportsVision    Boolean @default(false)
-  supportsReasoning Boolean @default(false)
+  supportsTools     Boolean  @default(true)
+  supportsVision    Boolean  @default(false)
+  supportsReasoning Boolean  @default(false)
+  reasoningEfforts  String[] @default([])
 
   createdAt DateTime @default(now())
 

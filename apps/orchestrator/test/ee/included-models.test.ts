@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { AnyTextAdapter } from '@tanstack/ai';
 import {
   CREWAID_DEFAULT_MODEL_ID,
   DEFAULT_INCLUDED_MODEL,
@@ -7,13 +8,18 @@ import {
   INCLUDED_MODEL_LIST,
 } from '../../src/ee/billing/included-models.js';
 import {
+  IncludedModelsService,
   costMicroUsd,
   estimatePromptTokens,
 } from '../../src/ee/billing/included-models.service.js';
 import { crossedLevel } from '../../src/ee/billing/usage-notice.js';
 import { ModelAllowanceExhaustedError } from '../../src/models/included-models.port.js';
 import { normalizeModelError } from '../../src/models/normalize-error.js';
+import type { OpenRouterCatalogService } from '../../src/models/openrouter-catalog.service.js';
 import { catalogPriceForModel, modelKeyOf } from '../../src/telemetry/ai-telemetry.js';
+import type { PrismaService } from '../../src/prisma/prisma.service.js';
+import type { EntitlementLedgerService } from '../../src/ee/billing/entitlement-ledger.service.js';
+import type { TurnEventBus } from '../../src/agent/turn-event.bus.js';
 
 /** D-157 — the included models' list, their charge, and the notices. */
 const usage = (input: number, output: number) => ({
@@ -72,6 +78,15 @@ describe('D-157 — what one call costs', () => {
     ).toBe(6000);
     // 1000 in at $0.10/M + 1000 out at $0.50/M = $0.0006 (Luna).
     expect(costMicroUsd('openai/gpt-6-luna', usage(1000, 1000), undefined)).toBe(600);
+  });
+
+  it('falls back to OpenRouter catalog pricing when absent from the static price table', () => {
+    expect(
+      costMicroUsd('meta/muse-ember-1.1', usage(1_000_000, 1_000_000), undefined, {
+        input: 0.07,
+        output: 0.35,
+      }),
+    ).toBe(420_000);
   });
 
   it('ignores a reported cost that is not a real amount', () => {
@@ -140,5 +155,113 @@ describe('D-157 — the allowance refusal reaches the transcript as ours', () =>
   it('is recognised when the SDK wraps it', () => {
     const wrapped = new Error('stream failed', { cause: new ModelAllowanceExhaustedError() });
     expect(normalizeModelError(wrapped).code).toBe('ALLOWANCE_EXHAUSTED');
+  });
+});
+
+describe('IncludedModelsService — OpenRouter catalog metadata integration', () => {
+  const makeService = (catalog: Partial<OpenRouterCatalogService> | undefined) => {
+    const ledger = {
+      entitlementFor: vi.fn().mockResolvedValue({
+        period: { start: new Date('2026-10-01T00:00:00Z'), end: new Date('2026-11-01T00:00:00Z') },
+        modelAllowanceMicroUsd: 1_000_000,
+      }),
+      modelMicroUsdUsed: vi.fn().mockResolvedValue(0),
+    } as unknown as EntitlementLedgerService;
+    const service = new IncludedModelsService(
+      {} as PrismaService,
+      {
+        openrouterKey: 'sk-or-test',
+        includedModel: 'meta/muse-ember-1.1',
+        includedReasoningEffort: 'max',
+        utilityModel: 'meta/muse-ember-1.1',
+        utilityReasoningEffort: 'minimal',
+        elevenlabsKey: null,
+        fishKey: null,
+      },
+      ledger,
+      {} as TurnEventBus,
+      catalog as OpenRouterCatalogService | undefined,
+    );
+    vi.spyOn(service, 'upstreamText').mockReturnValue({} as AnyTextAdapter);
+    return service;
+  };
+
+  it('populates reasoning, vision, reasoningEffort, and reasoningConstraints from catalog metadata', async () => {
+    const lookup = vi.fn().mockResolvedValue({
+      id: 'meta/muse-ember-1.1',
+      reasoning: {
+        mandatory: true,
+        supportedEfforts: ['minimal', 'low', 'medium', 'high', 'max'],
+        defaultEffort: 'medium',
+      },
+      vision: true,
+      contextWindow: 128_000,
+      pricing: { input: 0.07, output: 0.35 },
+    });
+    const service = makeService({ lookup });
+
+    const text = await service.textAdapter('user-1', CREWAID_DEFAULT_MODEL_ID);
+    expect(text).toMatchObject({
+      upstreamModelId: 'meta/muse-ember-1.1',
+      reasoning: true,
+      reasoningEffort: 'max',
+      reasoningConstraints: {
+        mandatory: true,
+        supportedEfforts: ['minimal', 'low', 'medium', 'high', 'max'],
+      },
+    });
+
+    const utility = await service.utilityAdapter('user-1');
+    expect(utility).toMatchObject({
+      upstreamModelId: 'meta/muse-ember-1.1',
+      vision: true,
+      reasoning: true,
+      reasoningEffort: 'minimal',
+      reasoningConstraints: {
+        mandatory: true,
+        supportedEfforts: ['minimal', 'low', 'medium', 'high', 'max'],
+      },
+    });
+    expect(lookup).toHaveBeenCalledWith('meta/muse-ember-1.1');
+  });
+
+  it('falls back cleanly when catalog returns null', async () => {
+    const lookup = vi.fn().mockResolvedValue(null);
+    const service = makeService({ lookup });
+
+    const text = await service.textAdapter('user-1', CREWAID_DEFAULT_MODEL_ID);
+    expect(text.upstreamModelId).toBe('meta/muse-ember-1.1');
+    expect(text.reasoning).toBeUndefined();
+    expect(text.reasoningEffort).toBe('max');
+    expect(text.reasoningConstraints).toBeUndefined();
+
+    const utility = await service.utilityAdapter('user-1');
+    expect(utility.upstreamModelId).toBe('meta/muse-ember-1.1');
+    expect(utility.vision).toBe(false);
+    expect(utility.reasoning).toBe(true);
+    expect(utility.reasoningEffort).toBe('minimal');
+    expect(utility.reasoningConstraints).toBeUndefined();
+  });
+
+  it('reports reasoning: false and omits reasoningConstraints when catalog says model does not reason', async () => {
+    const lookup = vi.fn().mockResolvedValue({
+      id: 'meta/muse-ember-1.1',
+      reasoning: null,
+      vision: false,
+      contextWindow: 128_000,
+      pricing: { input: 0.07, output: 0.35 },
+    });
+    const service = makeService({ lookup });
+
+    const text = await service.textAdapter('user-1', CREWAID_DEFAULT_MODEL_ID);
+    expect(text.reasoning).toBe(false);
+    expect(text.reasoningEffort).toBe('max');
+    expect(text.reasoningConstraints).toBeUndefined();
+
+    const utility = await service.utilityAdapter('user-1');
+    expect(utility.vision).toBe(false);
+    expect(utility.reasoning).toBe(false);
+    expect(utility.reasoningEffort).toBe('minimal');
+    expect(utility.reasoningConstraints).toBeUndefined();
   });
 });

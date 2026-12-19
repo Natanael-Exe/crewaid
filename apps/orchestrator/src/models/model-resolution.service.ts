@@ -2,9 +2,11 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { ProviderKind as DbProviderKind } from '@prisma/client';
 import {
   MODEL_REF_DEFAULT,
+  REASONING_EFFORT_ORDER,
   type ModelCapabilities,
   type ModelOption,
   type ProviderKind,
+  type ReasoningEffort,
 } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CredentialService } from '../credentials/credential.service.js';
@@ -19,6 +21,8 @@ import {
   type IncludedModels,
 } from './included-models.port.js';
 import { ModelSetupError } from './model-setup-error.js';
+import { OpenRouterCatalogService } from './openrouter-catalog.service.js';
+import { readReasoningEffort, type ReasoningConstraints } from './reasoning-policy.js';
 
 /**
  * Owner-scoped model resolution.
@@ -91,7 +95,18 @@ export type ResolvedTextModel = Omit<ResolvedModelRow, 'kind'> &
      * on, and is not quoted to them.
      */
     readonly included: boolean;
+    readonly reasoningConstraints?: ReasoningConstraints;
+    readonly forcedReasoningEffort?: ReasoningEffort | null;
   };
+
+function parseReasoningEfforts(raw: readonly string[]): ReasoningEffort[] {
+  const valid = new Set<ReasoningEffort>();
+  for (const value of raw) {
+    const parsed = readReasoningEffort(value);
+    if (parsed !== null) valid.add(parsed);
+  }
+  return REASONING_EFFORT_ORDER.filter((effort) => valid.has(effort));
+}
 
 /**
  * Conservative context window for hidden plan utility calls (`CREWAID_UTILITY_MODEL`),
@@ -106,6 +121,9 @@ export class ModelResolutionService {
     @Inject(CredentialService) private readonly credentials: CredentialService,
     // Present only on a cloud server that bills.
     @Optional() @Inject(INCLUDED_MODELS) private readonly included?: IncludedModels,
+    @Optional()
+    @Inject(OpenRouterCatalogService)
+    private readonly openRouterCatalog?: OpenRouterCatalogService,
   ) {}
 
   private resolver: AddressResolver | undefined;
@@ -128,6 +146,9 @@ export class ModelResolutionService {
     const row = await this.rowFor(userId, modelRef);
     let built: BuiltTextAdapter;
     let upstreamModelId = row.upstreamModelId;
+    let reasoning = row.supportsReasoning;
+    let reasoningConstraints: ReasoningConstraints | undefined;
+    let forcedReasoningEffort: ReasoningEffort | null | undefined;
     if (row.connection.kind === 'CREWAID') {
       if (this.included === undefined) throw new IncludedModelsUnavailableError();
       const resolved = await this.included.textAdapter(userId, row.upstreamModelId);
@@ -136,11 +157,33 @@ export class ModelResolutionService {
         adapter: resolved.adapter,
       };
       upstreamModelId = resolved.upstreamModelId;
+      if (resolved.reasoning !== undefined) {
+        reasoning = resolved.reasoning;
+      }
+      reasoningConstraints = resolved.reasoningConstraints;
+      forcedReasoningEffort = resolved.reasoningEffort;
     } else {
       built = buildTextAdapter(
         await this.bindingFor(userId, row.connection, row.upstreamModelId),
         this.resolver === undefined ? {} : { resolve: this.resolver },
       );
+      if (row.connection.kind === 'OPENROUTER' && row.supportsReasoning) {
+        const meta = await this.openRouterCatalog?.lookup(row.upstreamModelId);
+        if (meta?.reasoning !== null && meta?.reasoning !== undefined) {
+          reasoningConstraints = {
+            mandatory: meta.reasoning.mandatory,
+            supportedEfforts: meta.reasoning.supportedEfforts,
+          };
+        }
+      } else if (row.connection.kind === 'CUSTOM' && row.supportsReasoning) {
+        const efforts = parseReasoningEfforts(row.reasoningEfforts);
+        if (efforts.length > 0) {
+          reasoningConstraints = {
+            mandatory: !efforts.includes('off'),
+            supportedEfforts: efforts,
+          };
+        }
+      }
     }
     return {
       modelId: row.id,
@@ -152,10 +195,12 @@ export class ModelResolutionService {
       capabilities: {
         tools: row.supportsTools,
         vision: row.supportsVision,
-        reasoning: row.supportsReasoning,
+        reasoning,
       },
       ...built,
       included: row.connection.kind === 'CREWAID',
+      ...(reasoningConstraints !== undefined ? { reasoningConstraints } : {}),
+      ...(forcedReasoningEffort !== undefined ? { forcedReasoningEffort } : {}),
     };
   }
 
@@ -198,11 +243,17 @@ export class ModelResolutionService {
             capabilities: {
               tools: false,
               vision: resolved.vision ?? false,
-              reasoning: false,
+              reasoning: resolved.reasoning ?? false,
             },
             kind: 'openrouter',
             adapter: resolved.adapter,
             included: true,
+            ...(resolved.reasoningConstraints !== undefined
+              ? { reasoningConstraints: resolved.reasoningConstraints }
+              : {}),
+            ...(resolved.reasoningEffort !== undefined
+              ? { forcedReasoningEffort: resolved.reasoningEffort }
+              : {}),
           };
         }
       } catch (error) {
@@ -269,25 +320,42 @@ export class ModelResolutionService {
       orderBy: [{ connection: { kind: 'asc' } }, { label: 'asc' }],
     });
 
-    const models = rows.map((row) => ({
-      id: row.id,
-      connectionId: row.connection.id,
-      connectionName: row.connection.name,
-      kind: fromDbKind(row.connection.kind),
-      upstreamModelId: row.upstreamModelId,
-      label: row.label,
-      contextWindow: row.contextWindow,
-      capabilities: {
-        tools: row.supportsTools,
-        vision: row.supportsVision,
-        reasoning: row.supportsReasoning,
-      },
-      // An included model on a server that no longer bills cannot run.
-      available:
-        row.connection.state === 'ACTIVE' &&
-        (row.connection.kind !== 'CREWAID' || this.included !== undefined),
-      connectionState: row.connection.state,
-    }));
+    const models: ModelOption[] = rows.map((row) => {
+      let reasoningEfforts: ReasoningEffort[] | undefined;
+      if (row.supportsReasoning) {
+        if (row.connection.kind === 'OPENROUTER') {
+          const meta = this.openRouterCatalog?.peek(row.upstreamModelId);
+          if (meta?.reasoning && meta.reasoning.supportedEfforts.length > 0) {
+            reasoningEfforts = [...meta.reasoning.supportedEfforts];
+          }
+        } else if (row.connection.kind === 'CUSTOM') {
+          const parsed = parseReasoningEfforts(row.reasoningEfforts);
+          if (parsed.length > 0) {
+            reasoningEfforts = parsed;
+          }
+        }
+      }
+      return {
+        id: row.id,
+        connectionId: row.connection.id,
+        connectionName: row.connection.name,
+        kind: fromDbKind(row.connection.kind),
+        upstreamModelId: row.upstreamModelId,
+        label: row.label,
+        contextWindow: row.contextWindow,
+        capabilities: {
+          tools: row.supportsTools,
+          vision: row.supportsVision,
+          reasoning: row.supportsReasoning,
+        },
+        ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+        // An included model on a server that no longer bills cannot run.
+        available:
+          row.connection.state === 'ACTIVE' &&
+          (row.connection.kind !== 'CREWAID' || this.included !== undefined),
+        connectionState: row.connection.state,
+      };
+    });
 
     return { models, defaultModelId: await this.effectiveDefaultIdFor(userId) };
   }
