@@ -98,7 +98,8 @@ const RESOLVE_TOKEN_RE = /\[\[((?:EMAIL|PHONE|CARD|SSN|OTP|SECRET)_T?\d+)(?::[^\
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b/g,
-  /\b(?:pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
+  /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
+  /\bwhsec_[A-Za-z0-9]{24,}\b/g,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
   /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g,
