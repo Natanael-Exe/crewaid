@@ -28,6 +28,21 @@ const NO_CROP: Promise<StoredCrop | null> = Promise.resolve(null);
 /** How late a page's password-field report can be and still be about a run of typing. */
 const SECRET_LOOKBACK_MS = 2_000;
 
+function redactRecentTyping(rows: PendingEvent[], elapsedMs: number): void {
+  const cutoff = elapsedMs - SECRET_LOOKBACK_MS;
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (
+      row.layer === 'X11' &&
+      row.type === 'type' &&
+      row.payload['secret'] !== true &&
+      row.tsOffsetMs >= cutoff
+    ) {
+      rows[i] = { ...row, payload: { text: SECRET_TYPING_TEXT, secret: true } };
+    }
+  }
+}
+
 /**
  * A page's report of input into a password field. HTML attribute values are
  * ASCII case-insensitive, so `Password` is one too.
@@ -107,6 +122,8 @@ interface ActiveRecording {
   /** Per-recording, so one bot's suppressed moves cannot leak into another's. */
   readonly coalescer: InputCoalescer;
   pending: PendingEvent[];
+  /** The batch `drain` has detached and not yet finished writing. */
+  inFlight: PendingEvent[] | null;
   /** The tail of the write chain, so batches land in the order they were teed. */
   flushing: Promise<void>;
   timer: NodeJS.Timeout | null;
@@ -225,6 +242,7 @@ export class RecordingTeeService implements OnModuleDestroy {
       counts: { x11: 0, cdp: 0, atspi: 0 },
       coalescer: createInputCoalescer(),
       pending: [],
+      inFlight: null,
       flushing: Promise.resolve(),
       timer: null,
       deadline: null,
@@ -393,14 +411,32 @@ export class RecordingTeeService implements OnModuleDestroy {
    */
   private keepTypingSecret(entry: ActiveRecording, elapsedMs: number): void {
     markTypingSecret(entry.coalescer);
-    entry.pending = entry.pending.map((row) =>
-      row.layer === 'X11' &&
-      row.type === 'type' &&
-      row.payload['secret'] !== true &&
-      row.tsOffsetMs >= elapsedMs - SECRET_LOOKBACK_MS
-        ? { ...row, payload: { text: SECRET_TYPING_TEXT, secret: true } }
-        : row,
-    );
+    redactRecentTyping(entry.pending, elapsedMs);
+    if (entry.inFlight !== null) redactRecentTyping(entry.inFlight, elapsedMs);
+    if (entry.recordingId !== null) {
+      entry.flushing = entry.flushing.then(() => this.redactWrittenTyping(entry, elapsedMs));
+    }
+  }
+
+  private async redactWrittenTyping(entry: ActiveRecording, elapsedMs: number): Promise<void> {
+    const recordingId = entry.recordingId;
+    if (recordingId === null) return;
+    try {
+      await this.prisma.recordingEvent.updateMany({
+        where: {
+          recordingId,
+          layer: 'X11',
+          type: 'type',
+          tsOffsetMs: { gte: elapsedMs - SECRET_LOOKBACK_MS },
+        },
+        data: { payload: { text: SECRET_TYPING_TEXT, secret: true } },
+      });
+    } catch (error: unknown) {
+      this.logger.error(
+        `recording ${recordingId} failed to redact written typing: ` +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    }
   }
 
   /**
@@ -604,6 +640,7 @@ export class RecordingTeeService implements OnModuleDestroy {
     if (recordingId === null || entry.pending.length === 0) return;
     const batch = entry.pending;
     entry.pending = [];
+    entry.inFlight = batch;
 
     try {
       // The one place this pipeline waits on anything but Postgres. A row's
@@ -640,6 +677,8 @@ export class RecordingTeeService implements OnModuleDestroy {
         `recording ${recordingId} lost ${batch.length} events (${entry.lostEvents} total): ` +
           (error instanceof Error ? error.message : String(error)),
       );
+    } finally {
+      entry.inFlight = null;
     }
   }
 

@@ -32,8 +32,19 @@ interface Batch {
   screenshotKey: string | null;
 }
 
+interface UpdateManyCall {
+  readonly where: {
+    readonly recordingId: string;
+    readonly layer: string;
+    readonly type: string;
+    readonly tsOffsetMs: { readonly gte: number };
+  };
+  readonly data: { readonly payload: unknown };
+}
+
 function fakePrisma() {
   const batches: Batch[][] = [];
+  const updateManyCalls: UpdateManyCall[] = [];
   const held: (() => void)[] = [];
   const control = { holdFirst: 0, fail: null as Error | null };
 
@@ -54,13 +65,32 @@ function fakePrisma() {
         batches.push(data);
         return { count: data.length };
       },
+      updateMany: async (args: UpdateManyCall) => {
+        if (control.fail !== null) throw control.fail;
+        updateManyCalls.push(args);
+        let count = 0;
+        for (const batch of batches) {
+          for (const row of batch) {
+            if (
+              row.recordingId === args.where.recordingId &&
+              row.layer === args.where.layer &&
+              row.type === args.where.type &&
+              row.tsOffsetMs >= args.where.tsOffsetMs.gte
+            ) {
+              row.payload = args.data.payload;
+              count += 1;
+            }
+          }
+        }
+        return { count };
+      },
     },
   } as unknown as PrismaService;
 
   const releaseAll = () => {
     for (const resolve of held.splice(0)) resolve();
   };
-  return { prisma, batches, control, releaseAll };
+  return { prisma, batches, updateManyCalls, control, releaseAll };
 }
 
 function fakeEvents() {
@@ -126,13 +156,13 @@ const settle = async (): Promise<void> => {
 };
 
 function build() {
-  const { prisma, batches, control, releaseAll } = fakePrisma();
+  const { prisma, batches, updateManyCalls, control, releaseAll } = fakePrisma();
   const { events, emitRecordingEvent } = fakeEvents();
   const shots = fakeScreenshots();
   const tee = new RecordingTeeService(prisma, events, shots.screenshots);
   expect(tee.reserve('bot-1')).toBe(true);
   tee.begin('bot-1', 'rec-1', new Date(Date.now()));
-  return { tee, batches, control, releaseAll, emitRecordingEvent, shots };
+  return { tee, batches, updateManyCalls, control, releaseAll, emitRecordingEvent, shots };
 }
 
 beforeEach(() => {
@@ -574,6 +604,55 @@ describe('RecordingTeeService — the keystroke coalescer (M3-BE-03)', () => {
 
     typeWord(tee, 'hello');
     tee.teeCdp('bot-1', passwordInput('text'));
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([expect.objectContaining({ payload: { text: 'hello' } })]);
+  });
+
+  it('redacts a run whose batch is being written when the page reports the password field', async () => {
+    const { tee, batches, shots } = build();
+    shots.control.hold = true;
+    typeWord(tee, 'hunter22');
+    tee.tee('bot-1', pointer(640, 400, 1));
+    await vi.advanceTimersByTimeAsync(250);
+    tee.teeCdp('bot-1', passwordInput());
+    shots.release();
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([
+      expect.objectContaining({ payload: { text: SECRET_TYPING_TEXT, secret: true } }),
+    ]);
+    expect(JSON.stringify(batches)).not.toContain('hunter22');
+  });
+
+  it('rewrites a run that was already written when the report arrives within the lookback', async () => {
+    const { tee, batches, updateManyCalls } = build();
+    typeWord(tee, 'hunter22');
+    tee.tee('bot-1', pointer(640, 400, 1));
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    await vi.advanceTimersByTimeAsync(300);
+    tee.teeCdp('bot-1', passwordInput());
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([
+      expect.objectContaining({ payload: { text: SECRET_TYPING_TEXT, secret: true } }),
+    ]);
+    expect(JSON.stringify(batches)).not.toContain('hunter22');
+    expect(updateManyCalls).toHaveLength(1);
+    expect(updateManyCalls[0]?.where).toMatchObject({
+      recordingId: 'rec-1',
+      layer: 'X11',
+      type: 'type',
+    });
+  });
+
+  it('leaves typing older than the lookback alone', async () => {
+    const { tee, batches } = build();
+    typeWord(tee, 'hello');
+    tee.tee('bot-1', pointer(640, 400, 1));
+    await vi.advanceTimersByTimeAsync(3_000);
+    tee.teeCdp('bot-1', passwordInput());
     await tee.end('bot-1');
 
     expect(typedRows(batches)).toEqual([expect.objectContaining({ payload: { text: 'hello' } })]);
