@@ -1,6 +1,7 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module.js';
 import { TurnEventsModule } from '../../agent/turn-events.module.js';
+import { OpenRouterCatalogModule } from '../../models/openrouter-catalog.module.js';
 import { SandboxModule } from '../../sandbox/sandbox.module.js';
 import { hostedCallAgent, type BillingConfig } from './billing.config.js';
 import { BillingController } from './billing.controller.js';
@@ -49,7 +50,7 @@ export class BillingModule {
       // SandboxModule for the meter, which stops a computer whose owner is out
       // of hours. No cycle: the sandbox lifecycle asks for COMPUTE_POLICY only
       // optionally, through this module being global.
-      imports: [PrismaModule, TurnEventsModule, SandboxModule],
+      imports: [PrismaModule, TurnEventsModule, SandboxModule, OpenRouterCatalogModule],
       // Calls, only with the active call provider's key and voice agent.
       controllers: [BillingController, ...(callsActive ? [VoiceCallsController] : [])],
       providers: [

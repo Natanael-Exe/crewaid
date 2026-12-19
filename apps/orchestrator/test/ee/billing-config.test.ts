@@ -42,7 +42,9 @@ describe('D-156 — readBillingConfig', () => {
       returnUrl: 'https://crewaid.io/billing/done',
       openrouterKey: null,
       includedModel: 'openai/gpt-6.1-terra',
+      includedReasoningEffort: null,
       utilityModel: 'openai/gpt-6-luna',
+      utilityReasoningEffort: null,
       elevenlabsKey: null,
       elevenlabsAgentId: null,
       fishKey: null,
@@ -159,7 +161,39 @@ describe('D-156 — readBillingConfig', () => {
       }),
     ).toMatchObject({
       includedModel: 'openai/gpt-6.2-sol',
+      includedReasoningEffort: null,
       utilityModel: 'anthropic/claude-haiku-5.5',
+      utilityReasoningEffort: null,
+    });
+    expect(
+      readBillingConfig('cloud', {
+        ...STRIPE,
+        CREWAID_INCLUDED_MODEL: 'meta/muse-ember-1.1:max',
+        CREWAID_UTILITY_MODEL: 'meta/muse-ember-1.1:minimal',
+      }),
+    ).toMatchObject({
+      includedModel: 'meta/muse-ember-1.1',
+      includedReasoningEffort: 'max',
+      utilityModel: 'meta/muse-ember-1.1',
+      utilityReasoningEffort: 'minimal',
+    });
+    expect(
+      readBillingConfig('cloud', {
+        ...STRIPE,
+        CREWAID_INCLUDED_MODEL: 'meta/muse-ember-1.1:free:max',
+      }),
+    ).toMatchObject({
+      includedModel: 'meta/muse-ember-1.1:free',
+      includedReasoningEffort: 'max',
+    });
+    expect(
+      readBillingConfig('cloud', {
+        ...STRIPE,
+        CREWAID_INCLUDED_MODEL: 'meta/muse-ember-1.1:free',
+      }),
+    ).toMatchObject({
+      includedModel: 'meta/muse-ember-1.1:free',
+      includedReasoningEffort: null,
     });
     expect(
       readBillingConfig('cloud', {
@@ -169,7 +203,9 @@ describe('D-156 — readBillingConfig', () => {
       }),
     ).toMatchObject({
       includedModel: 'openai/gpt-6.1-terra',
+      includedReasoningEffort: null,
       utilityModel: 'openai/gpt-6-luna',
+      utilityReasoningEffort: null,
     });
   });
 
@@ -178,7 +214,19 @@ describe('D-156 — readBillingConfig', () => {
       readBillingConfig('cloud', { ...STRIPE, CREWAID_INCLUDED_MODEL: 'bad model id' }),
     ).toThrow(/CREWAID_INCLUDED_MODEL/);
     expect(() =>
+      readBillingConfig('cloud', { ...STRIPE, CREWAID_INCLUDED_MODEL: ':max' }),
+    ).toThrow(/CREWAID_INCLUDED_MODEL/);
+    expect(() =>
+      readBillingConfig('cloud', {
+        ...STRIPE,
+        CREWAID_INCLUDED_MODEL: '"meta/muse-ember-1.1:max"',
+      }),
+    ).toThrow(/CREWAID_INCLUDED_MODEL/);
+    expect(() =>
       readBillingConfig('cloud', { ...STRIPE, CREWAID_UTILITY_MODEL: 'has space' }),
+    ).toThrow(/CREWAID_UTILITY_MODEL/);
+    expect(() =>
+      readBillingConfig('cloud', { ...STRIPE, CREWAID_UTILITY_MODEL: ':minimal' }),
     ).toThrow(/CREWAID_UTILITY_MODEL/);
   });
 
