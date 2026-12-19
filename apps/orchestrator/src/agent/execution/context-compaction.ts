@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ChatMiddleware, ModelMessage } from '@tanstack/ai';
+import { toolResultFailed } from '@crewaid/shared';
 import {
   composeStrategies,
   evictOldest,
@@ -244,17 +245,11 @@ function rangeCovers(later: LineRange, earlier: LineRange): boolean {
 }
 
 /**
- * Whether a built-in's result is a refusal or a failure. Three spellings
- * reach the model: `tool refused: …`, `tool failed: …`, and — when the tool
- * caught a thrown error — `tool "<target>" failed: …`. Missing the last one
- * would count a failed re-read as a fresh read and clear the good one before it.
+ * Whether a tool result reports a refusal, cancellation or failure, so a
+ * rejected re-read or edit is never mistaken for a fresh read or mutation.
  */
 function isRefusalOrFailure(toolName: string, text: string): boolean {
-  if (text.startsWith(`${toolName} refused:`) || text.startsWith(`${toolName} failed:`)) {
-    return true;
-  }
-  const firstLine = text.split('\n', 1)[0] ?? '';
-  return firstLine.startsWith(`${toolName} "`) && firstLine.includes('" failed: ');
+  return toolResultFailed(toolName, text);
 }
 
 function isSuccessfulFsRead(text: string): boolean {

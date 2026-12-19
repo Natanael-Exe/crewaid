@@ -714,3 +714,53 @@ describe('PR 1.2 — the session summary call', () => {
     expect(reasoningChatOptions(resolved, 'utility')).toEqual({});
   });
 });
+
+describe('refused or cancelled edits never clear an earlier read', () => {
+  it.each([
+    'INVALID_ARGUMENTS: path: Required',
+    'POLICY_DENIED: this tool is not offered.',
+    'APPROVAL_REQUIRED: waiting for the owner',
+    'TOOL_CANCELLED: write the final answer without tools.',
+  ])('keeps an earlier read when the later edit came back %s', async (refusal) => {
+    const history: ModelMessage[] = [
+      ...exchange(0, 'shell', words(300, 'old_')),
+      { role: 'user', content: 'Inspect and update src/queue.ts' },
+      {
+        role: 'assistant',
+        content: null,
+        toolCalls: [
+          {
+            id: 'read_1',
+            type: 'function',
+            function: { name: 'fs_read', arguments: JSON.stringify({ path: 'src/queue.ts' }) },
+          },
+        ],
+      },
+      { role: 'tool', toolCallId: 'read_1', content: words(500, 'queue_') },
+      {
+        role: 'assistant',
+        content: null,
+        toolCalls: [
+          {
+            id: 'edit_1',
+            type: 'function',
+            function: { name: 'fs_edit', arguments: JSON.stringify({ path: 'src/queue.ts' }) },
+          },
+        ],
+      },
+      { role: 'tool', toolCallId: 'edit_1', content: refusal },
+      ...exchange(1, 'shell', 'ok'),
+      ...exchange(2, 'shell', 'ok'),
+    ];
+    const budget = total(history) - 100;
+    const out = await step(providerCompaction({ maxTokens: budget, targetTokens: budget }), history);
+    const readResult = out.find(
+      (message) => message.role === 'tool' && message.toolCallId === 'read_1',
+    );
+    expect(readResult).toBeDefined();
+    expect(String(readResult?.content)).not.toBe(
+      '[earlier fs_read of src/queue.ts cleared (re-read or edited later)]',
+    );
+    expect(String(readResult?.content)).toContain('queue_499');
+  });
+});
