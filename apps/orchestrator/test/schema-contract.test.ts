@@ -840,6 +840,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'supportsTools',
     'supportsVision',
     'supportsReasoning',
+    'reasoningEfforts',
     'createdAt',
   ],
   // D-086: replaces the DEFAULT_MODEL_ID environment variable. The alias is
