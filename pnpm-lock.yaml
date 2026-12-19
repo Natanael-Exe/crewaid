@@ -348,6 +348,9 @@ importers:
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+      undici:
+        specifier: 7.30.5
+        version: 7.30.5
       ws:
         specifier: 8.23.0
         version: 8.23.0
