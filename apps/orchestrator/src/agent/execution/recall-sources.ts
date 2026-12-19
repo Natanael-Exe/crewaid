@@ -1,5 +1,6 @@
 import type { ModelMessage } from '@tanstack/ai';
 import { assignTranscriptIds } from '../persistence/transcript.js';
+import { disambiguateReusedCallIds } from './tool-history-dedupe.js';
 
 export const RECALL_TOOL_NAME = 'recall_tool_output';
 export const RECALL_REF = /^tr_[a-f0-9]{40}$/;
@@ -24,13 +25,18 @@ export function nameToolResults(
   const named = assignTranscriptIds(canonical, { threadId, runId });
   if (!named.ok) return projected;
   const ids = new Map<string, string>();
-  // Like dedupeToolHistory, the last result for an overlapping call wins.
+  const rawIds = new Map<string, string>();
+  // Like dedupeToolHistory, disambiguate reused call ids before matching so
+  // renamed live results still receive their persisted row id.
   for (const m of named.value) {
+    if (m.role === 'tool' && m.toolCallId && m.id) rawIds.set(m.toolCallId, m.id);
+  }
+  for (const m of disambiguateReusedCallIds(named.value)) {
     if (m.role === 'tool' && m.toolCallId && m.id) ids.set(m.toolCallId, m.id);
   }
   return projected.map((m) => {
     if (m.role !== 'tool' || m.id || !m.toolCallId) return m;
-    const id = ids.get(m.toolCallId);
+    const id = ids.get(m.toolCallId) ?? rawIds.get(m.toolCallId.replace(/_r\d+$/, ''));
     return id ? { ...m, id } : m;
   });
 }

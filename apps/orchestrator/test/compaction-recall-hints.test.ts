@@ -116,7 +116,7 @@ describe('compaction recall references', () => {
   });
 
   it.each([true, false])(
-    'pairs a reused call ID with the latest result when recall came first = %s',
+    'keeps both observations paired with their own caller when a call ID is reused (recall first = %s)',
     async (recallFirst) => {
       const page = history(0, 1, RECALL_TOOL_NAME, { ref: ref(123) });
       const observation = history(0, 1);
@@ -124,9 +124,13 @@ describe('compaction recall references', () => {
       older[1]!.id = ref(0, 'previous');
       const messages = [request, ...older, ...newer, ...history(1, 16)];
       const sent = await compact(messages, async () => 'Earlier work.');
-      expect(sent[0]?.content).toContain(recallFirst ? ref(0) : ref(123));
-      expect(sent[0]?.content).not.toContain(recallFirst ? ref(123) : ref(0));
-      expect(sent[0]?.content).not.toContain(ref(0, 'previous'));
+      const note = String(sent[0]?.content);
+      expect(note).toContain(`${RECALL_TOOL_NAME} [ref: ${ref(123)}]`);
+      expect(note).toContain(
+        `browser_read [ref: ${recallFirst ? ref(0) : ref(0, 'previous')}]`,
+      );
+      // A recall_tool_output row points at its original ref, never its own row id.
+      expect(note).not.toContain(recallFirst ? ref(0, 'previous') : ref(0));
     },
   );
 
