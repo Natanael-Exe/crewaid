@@ -392,7 +392,9 @@ export function Composer({
   } | null>(null);
   const handleResolvedModelChange = useCallback(
     (model: ModelOption | null) => {
-      setResolvedEntry(model === null ? null : { botId, model });
+      setResolvedEntry((prev) =>
+        model === null ? (prev?.botId === botId ? null : prev) : { botId, model },
+      );
     },
     [botId],
   );

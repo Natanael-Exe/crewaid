@@ -43,12 +43,18 @@ export function ReasoningEffortMenu({
   const [saveError, setSaveError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
 
+  const optionsKey = options.join(',');
+
   useEffect(() => {
     // Invalidate any in-flight PATCH when the authoritative bot prop updates.
     requestSeqRef.current += 1;
     setCurrent(effort);
     setSaveError(null);
   }, [effort]);
+
+  useEffect(() => {
+    setSaveError(null);
+  }, [optionsKey]);
 
   useEffect(
     () => () => {
@@ -93,9 +99,9 @@ export function ReasoningEffortMenu({
           <Dropdown.Trigger
             aria-label={t('composer.reasoning.label', { effort: currentLabel })}
             data-reasoning-effort={current ?? AUTO_REASONING_KEY}
-            data-reasoning-effort-options={options.join(',')}
+            data-reasoning-effort-options={optionsKey}
             data-reasoning-effort-unsupported={isUnsupported ? 'true' : undefined}
-            className={`group flex h-7 shrink-0 cursor-[var(--cursor-interactive)] items-center gap-1 rounded-2xl border border-transparent bg-transparent px-1.5 py-1 text-caption outline-none transition-colors hover:text-foreground data-[hovered]:bg-default data-[pressed]:bg-default aria-expanded:bg-default data-[focus-visible]:ring-2 data-[focus-visible]:ring-focus/40 ${
+            className={`flex h-7 shrink-0 cursor-[var(--cursor-interactive)] items-center gap-1 rounded-2xl border border-transparent bg-transparent px-1.5 py-1 text-caption outline-none transition-colors hover:text-foreground data-[hovered]:bg-default data-[pressed]:bg-default aria-expanded:bg-default data-[focus-visible]:ring-2 data-[focus-visible]:ring-focus/40 ${
               isUnsupported ? 'text-warning' : 'text-muted'
             }`}
           >

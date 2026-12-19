@@ -257,7 +257,7 @@ describe('ModelResolutionService reasoning metadata and utility wiring', () => {
     });
   });
 
-  it('omits reasoningConstraints on BYOK OPENROUTER when catalog metadata has no reasoning', async () => {
+  it('skips OpenRouterCatalogService.lookup() on non-reasoning BYOK OPENROUTER models', async () => {
     const openRouterRow: MockRow = {
       id: 'pm_or_plain',
       upstreamModelId: 'openai/gpt-4o-mini',
@@ -266,6 +266,39 @@ describe('ModelResolutionService reasoning metadata and utility wiring', () => {
       supportsTools: true,
       supportsVision: true,
       supportsReasoning: false,
+      reasoningEfforts: [],
+      connection: {
+        id: 'conn_or',
+        name: 'OpenRouter',
+        kind: 'OPENROUTER',
+        state: 'ACTIVE',
+        endpoint: null,
+      },
+    };
+    const lookup = vi.fn().mockResolvedValue(openRouterMetaMandatory);
+    const service = new ModelResolutionService(
+      makePrisma({ findFirstRow: openRouterRow }),
+      makeCredentials('sk-or-key'),
+      undefined,
+      makeCatalog({ lookup }),
+    );
+
+    const resolved = await service.resolveText('user_1', 'pm_or_plain');
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(resolved.reasoningConstraints).toBeUndefined();
+    expect('reasoningConstraints' in resolved).toBe(false);
+  });
+
+  it('omits reasoningConstraints on BYOK OPENROUTER when catalog metadata has no reasoning', async () => {
+    const openRouterRow: MockRow = {
+      id: 'pm_or_no_meta',
+      upstreamModelId: 'openai/gpt-4o-mini',
+      label: 'GPT-4o mini',
+      contextWindow: 128_000,
+      supportsTools: true,
+      supportsVision: true,
+      supportsReasoning: true,
       reasoningEfforts: [],
       connection: {
         id: 'conn_or',
@@ -287,8 +320,9 @@ describe('ModelResolutionService reasoning metadata and utility wiring', () => {
       makeCatalog({ lookup }),
     );
 
-    const resolved = await service.resolveText('user_1', 'pm_or_plain');
+    const resolved = await service.resolveText('user_1', 'pm_or_no_meta');
 
+    expect(lookup).toHaveBeenCalledWith('openai/gpt-4o-mini');
     expect(resolved.reasoningConstraints).toBeUndefined();
     expect('reasoningConstraints' in resolved).toBe(false);
   });

@@ -167,7 +167,7 @@ export class ModelResolutionService {
         await this.bindingFor(userId, row.connection, row.upstreamModelId),
         this.resolver === undefined ? {} : { resolve: this.resolver },
       );
-      if (row.connection.kind === 'OPENROUTER') {
+      if (row.connection.kind === 'OPENROUTER' && row.supportsReasoning) {
         const meta = await this.openRouterCatalog?.lookup(row.upstreamModelId);
         if (meta?.reasoning !== null && meta?.reasoning !== undefined) {
           reasoningConstraints = {

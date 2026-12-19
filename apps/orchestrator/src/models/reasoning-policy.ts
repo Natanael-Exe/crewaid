@@ -86,8 +86,8 @@ const ANTHROPIC_THINKING_BUDGET: Readonly<Record<Exclude<ReasoningEffort, 'off'>
   max: 32_768,
 };
 
-/** Maps expanded efforts onto the `low | medium | high` levels sent to Anthropic. */
-const ANTHROPIC_REASONING_LEVEL: Readonly<
+/** Maps expanded efforts onto the `low | medium | high` levels sent to Anthropic and OpenAI. */
+const STANDARD_REASONING_LEVEL: Readonly<
   Record<Exclude<ReasoningEffort, 'off'>, 'low' | 'medium' | 'high'>
 > = {
   minimal: 'low',
@@ -124,7 +124,8 @@ export type ReasoningChatOptions = {
  * 'none'`, and custom endpoints with declared `supportedEfforts` take
  * `reasoning_effort: 'none'` when `'off'` is allowed; Claude is off unless
  * thinking is enabled; OpenAI models before gpt-5.1 refuse `none`, so OpenAI
- * keeps its own default instead and clamps `max` to `high`.
+ * keeps its own default instead and clamps `minimal` to `low` and `xhigh`/`max`
+ * to `high`.
  *
  * On included models, `forcedReasoningEffort` overrides both user and
  * internal overrides; without one, user overrides (`overrideSource: 'user'`,
@@ -169,7 +170,7 @@ export function reasoningChatOptions(
         ? {}
         : {
             reasoning: {
-              level: ANTHROPIC_REASONING_LEVEL[effective],
+              level: STANDARD_REASONING_LEVEL[effective],
               // The adapter uses the budget on a model that takes one, and
               // adaptive thinking at this level on one that does not.
               budgetTokens: ANTHROPIC_THINKING_BUDGET[effective],
@@ -179,8 +180,7 @@ export function reasoningChatOptions(
           };
     case 'openai': {
       if (effective === 'off') return {};
-      const openaiEffort = effective === 'max' ? 'high' : effective;
-      return { modelOptions: { reasoning: { effort: openaiEffort } } };
+      return { modelOptions: { reasoning: { effort: STANDARD_REASONING_LEVEL[effective] } } };
     }
     case 'openrouter':
       return {

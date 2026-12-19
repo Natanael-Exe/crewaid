@@ -141,7 +141,7 @@ describe('Wave A Task 2 — reasoning policy & askModelText', () => {
     ).toEqual({ modelOptions: { reasoning: { effort: 'low' } } });
   });
 
-  it('maps Anthropic minimal/xhigh/max budgets, clamps OpenAI max -> high, and handles custom supportedEfforts', () => {
+  it('maps Anthropic minimal/xhigh/max budgets, clamps OpenAI minimal/xhigh/max, and handles custom supportedEfforts', () => {
     expect(reasoningChatOptions({ kind: 'anthropic', capabilities: thinking }, 'coding')).toEqual({
       reasoning: { level: 'high', budgetTokens: 16_384, summary: false },
     });
@@ -161,6 +161,16 @@ describe('Wave A Task 2 — reasoning policy & askModelText', () => {
       reasoning: { level: 'high', budgetTokens: 32_768, summary: false },
     });
 
+    expect(
+      reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'standard', 'minimal'),
+    ).toEqual({
+      modelOptions: { reasoning: { effort: 'low' } },
+    });
+    expect(
+      reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'coding', 'xhigh'),
+    ).toEqual({
+      modelOptions: { reasoning: { effort: 'high' } },
+    });
     expect(
       reasoningChatOptions({ kind: 'openai', capabilities: thinking }, 'coding', 'max'),
     ).toEqual({
