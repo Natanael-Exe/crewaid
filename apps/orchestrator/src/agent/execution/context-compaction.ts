@@ -729,6 +729,49 @@ function dedupeBrowserSnapshots(sources?: RecallSources): CompactionStrategy {
 }
 
 /**
+ * Last pass before eviction: when earlier clearing still leaves the history
+ * over `ctx.maxTokens`, shorten any string tool result larger than half the
+ * budget to a leading preview with a notice (and recall reference when
+ * available). Array/image results are left to screenshot handling.
+ */
+function boundOversizedToolResults(sources?: RecallSources): CompactionStrategy {
+  return (messages, ctx) => {
+    let runningTokens = totalTokens(messages, ctx.estimate);
+    if (runningTokens <= ctx.maxTokens) return null;
+
+    const toolIndices = collectToolResultIndices(messages);
+    if (toolIndices.length === 0) return null;
+
+    const callsById = indexToolCalls(messages);
+    const halfBudget = ctx.maxTokens / 2;
+    const previewChars = Math.min(8_000, Math.floor(ctx.maxTokens * 4 * 0.25));
+    const next = [...messages];
+    let changed = false;
+
+    for (const index of toolIndices) {
+      if (runningTokens <= ctx.maxTokens) break;
+      const message = next[index];
+      if (message === undefined || typeof message.content !== 'string') continue;
+      if (ctx.estimate(message) <= halfBudget) continue;
+      const total = message.content.length;
+      if (total <= previewChars) continue;
+
+      const toolName =
+        (message.toolCallId === undefined ? undefined : callsById.get(message.toolCallId)?.name) ??
+        'tool';
+      const shortened = `${message.content.slice(0, previewChars)}\n[${toolName} output shortened: showing ${String(previewChars)} of ${String(total)} characters]`;
+      const saved = tryReplaceMessage(next, index, shortened, ctx.estimate, sources);
+      if (saved > 0) {
+        runningTokens -= saved;
+        changed = true;
+      }
+    }
+
+    return changed ? next : null;
+  };
+}
+
+/**
  * Writes the head of a history down as a handoff note. It is shown the head
  * as it was, tool output included, because what the bot read is usually what
  * the rest of the work needs. Returns the summary text; an empty answer or a
@@ -949,6 +992,7 @@ async function compactTo(
     dedupeBrowserSnapshots(sources),
     clearOlderToolResults(sources),
     escalateToolClearing(sources),
+    boundOversizedToolResults(sources),
   );
 
   if (summarize !== undefined) {
