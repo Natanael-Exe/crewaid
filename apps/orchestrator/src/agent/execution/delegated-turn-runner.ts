@@ -93,35 +93,37 @@ export interface DelegatedTurnResult {
 }
 
 function buildDelegatedSystemPrompts(
-  resolved: ResolvedTextModel,
-  prefix: string,
-  memory: string | null | undefined,
-  sharedPrefix?: string,
+  { resolved, systemPrefix, sharedPrefix, systemMemory }: DelegatedTurnInput,
+  vault: PrivacyVault | undefined,
 ): SystemPrompt[] {
   const target = { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId };
-  const prefixes = sharedPrefix ? [sharedPrefix, prefix] : [prefix];
+  const redact = (text: string) => vault?.redactText(text) ?? text;
+  const prefixes = (sharedPrefix ? [sharedPrefix, systemPrefix] : [systemPrefix]).map(redact);
   const prompts: SystemPrompt[] = sendsCacheBreakpoints(target)
     ? prefixes.map((content) => ({ content, metadata: { cache_control: EPHEMERAL_CACHE } }))
     : [{ content: prefixes.join('\n\n') }];
-  if (memory !== null && memory !== undefined && memory.trim() !== '') {
-    prompts.push({ content: memory });
+  if (systemMemory?.trim()) {
+    prompts.push({ content: redact(systemMemory) });
   }
   return prompts;
 }
 
-function withResolvedInputs(tools: ToolSet, vault: PrivacyVault): ToolSet {
-  const wrapped: ToolSet = {};
-  for (const [name, definition] of Object.entries(tools)) {
-    const execute = definition.execute;
-    wrapped[name] =
-      execute === undefined
-        ? definition
-        : {
-            ...definition,
-            execute: (rawInput, options) => execute(vault.resolveValue(rawInput), options),
-          };
-  }
-  return wrapped;
+function handoffSpeech(text: string, vault: PrivacyVault | undefined): string {
+  const speech = projectPublicSpeech(text).trim();
+  if (!vault) return speech;
+  const redacted = vault.redactText(speech);
+  const masked = vault.resolveText(redacted, { maskSecrets: true });
+  if (process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true') return masked;
+  const resolved = vault.resolveText(redacted);
+  if (resolved === masked) return resolved;
+  // The coordinator has a separate vault. A bare OTP or bearer credential
+  // can lose its identifying context, and truncation can split a key. Only
+  // restore secrets when the coordinator can independently mask them again.
+  if (resolved.length > MAX_HANDOFF_SUMMARY_CHARS) return masked;
+  const parent = new PrivacyVault();
+  const wire = JSON.stringify(resolved);
+  const remasked = parent.resolveText(parent.redactText(wire), { maskSecrets: true });
+  return remasked === JSON.stringify(masked) ? resolved : masked;
 }
 
 /**
@@ -230,7 +232,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       if (ctx.phase !== 'beforeModel') return;
       callStarts.set(ctx.iteration, Date.now());
       const baseMessages = config.providerMessages ?? config.messages;
-      const projected = await projectToolHistory(baseMessages, input.toolSet);
+      const projected = await projectToolHistory(baseMessages, input.toolSet, vault);
       const placed = placeToolImages(projected, placement);
       return {
         providerMessages: vault === undefined ? placed : vault.redactMessages(placed),
@@ -246,11 +248,16 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       usageTotals.cachedInputTokens += normalized.cachedInputTokens;
       usageTotals.cacheCreationTokens += normalized.cacheCreationTokens;
     },
-    onBeforeToolCall(ctx) {
+    onBeforeToolCall(ctx, hook) {
       if (closing)
         return { type: 'skip', result: 'TOOL_CANCELLED: write the final answer without tools.' };
       if (ctx.signal?.aborted || controller.signal.aborted) {
         return { type: 'skip', result: 'TOOL_CANCELLED: delegation aborted.' };
+      }
+      // TanStack validates before it invokes execute. A placeholder may
+      // fail the schema even when the real argument is valid.
+      if (vault && Object.hasOwn(input.toolSet, hook.toolName)) {
+        return { type: 'transformArgs', args: vault.resolveValue(hook.args) };
       }
       return undefined;
     },
@@ -288,30 +295,16 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
 
   try {
     controller.signal.throwIfAborted();
-    const effectiveTools = vault === undefined ? input.toolSet : withResolvedInputs(input.toolSet, vault);
-    const sdkTools = tanstackTools(effectiveTools, {
+    const sdkTools = tanstackTools(input.toolSet, {
       lazy: (name) => input.lazyToolNames?.has(name) === true,
-      ...(vault !== undefined && { redactForPaging: (text) => vault.redactForPaging(text) }),
+      redactForPaging: (text) => vault?.redactForPaging(text) ?? text,
     });
     const eagerTools = sdkTools.filter((tool) => !tool.lazy);
     const initialUserMessage: ModelMessage = {
       role: 'user',
       content: input.userPrompt,
     };
-    const systemMemory =
-      vault === undefined || input.systemMemory === null || input.systemMemory === undefined
-        ? input.systemMemory
-        : vault.redactText(input.systemMemory);
-    const sharedPrefix =
-      vault === undefined || input.sharedPrefix === undefined
-        ? input.sharedPrefix
-        : vault.redactText(input.sharedPrefix);
-    const systemPrompts = buildDelegatedSystemPrompts(
-      input.resolved,
-      input.systemPrefix,
-      systemMemory,
-      sharedPrefix,
-    );
+    const systemPrompts = buildDelegatedSystemPrompts(input, vault);
 
     const threadId = `delegated:${randomUUID()}`;
     const budget = compactionBudget(
@@ -351,11 +344,12 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
         }),
         promptCacheTail({
           target: { kind: input.resolved.kind, upstreamModelId: input.resolved.upstreamModelId },
+          vault,
           readTail: () => {
             const tail = pendingNotices.splice(0);
             if (!triggeredEmitted && input.triggeredMemory) tail.unshift(input.triggeredMemory);
             triggeredEmitted = true;
-            return vault === undefined ? tail : tail.map((item) => vault.redactText(item));
+            return tail;
           },
         }),
       ],
@@ -401,9 +395,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     input.signal?.removeEventListener('abort', onParentAbort);
   }
 
-  const cleaned = projectPublicSpeech(
-    vault === undefined ? lastStreamedText : vault.resolveText(lastStreamedText),
-  ).trim();
+  const cleaned = handoffSpeech(lastStreamedText, vault);
   const summary =
     cleaned.length <= MAX_HANDOFF_SUMMARY_CHARS
       ? cleaned

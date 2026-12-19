@@ -578,6 +578,7 @@ export class PrivacyVault {
       return {
         ...message,
         content,
+        ...(message.error === undefined ? {} : { error: this.redactText(message.error) }),
         ...(toolCalls === undefined ? {} : { toolCalls }),
       };
     });

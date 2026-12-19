@@ -133,6 +133,7 @@ describe('PrivacyVault', () => {
         role: 'tool',
         toolCallId: 'tc-1',
         content: JSON.stringify({ to: 'blackexe9@gmail.com', status: 'sent' }),
+        error: 'Delivery failed for blackexe9@gmail.com',
       },
     ];
 
