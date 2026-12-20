@@ -140,6 +140,32 @@ describe('duplicate tool outputs', () => {
     expect(JSON.stringify(deduped.messages)).toContain('FILE B');
   });
 
+  it('keeps new observations from the same command in separate turns', () => {
+    const history = [
+      user('Check the status'),
+      assistant('a1', 'call_0'),
+      result('call_0', 'pending'),
+      user('Check again'),
+      assistant('a2', 'call_0'),
+      result('call_0', 'ready'),
+    ];
+    const { messages } = dedupeToolHistory(history);
+    expect(outputsFor(messages, 'call_0')[0]?.content).toBe('pending');
+    expect(outputsFor(messages, 'call_0_r1')[0]?.content).toBe('ready');
+  });
+
+  it.each(['before', 'after'])('drops an unanswered reuse %s a complete pair', (position) => {
+    const complete = [assistant('a1', 'call_0'), result('call_0', 'ready')];
+    const orphan = assistantCalls([{ id: 'call_0', name: 'fs_read', args: { path: 'report' } }]);
+    const history = position === 'before' ? [orphan, ...complete] : [...complete, orphan];
+    const { messages, droppedCalls } = dedupeToolHistory(history);
+    expect(droppedCalls).toBe(1);
+    expect(messages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+    expect(messages[0]?.toolCalls?.[0]?.function.name).toBe('shell');
+    expect(messages[1]?.toolCallId).toBe(messages[0]?.toolCalls?.[0]?.id);
+    expect(messages[1]?.content).toBe('ready');
+  });
+
   it('still folds a true repeat of the same call across an overlap', () => {
     const deduped = dedupeToolHistory([
       user('u1'),

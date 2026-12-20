@@ -126,13 +126,22 @@ describe('compaction recall references', () => {
       const sent = await compact(messages, async () => 'Earlier work.');
       const note = String(sent[0]?.content);
       expect(note).toContain(`${RECALL_TOOL_NAME} [ref: ${ref(123)}]`);
-      expect(note).toContain(
-        `browser_read [ref: ${recallFirst ? ref(0) : ref(0, 'previous')}]`,
-      );
+      expect(note).toContain(`browser_read [ref: ${recallFirst ? ref(0) : ref(0, 'previous')}]`);
       // A recall_tool_output row points at its original ref, never its own row id.
       expect(note).not.toContain(recallFirst ? ref(0, 'previous') : ref(0));
     },
   );
+
+  it('keeps separate recall references for the same command in consecutive runs', async () => {
+    const older = history(0, 1, 'shell');
+    const newer = history(0, 1, 'shell');
+    older[0]!.metadata = { tanstack: { run: { id: 'previous' } } };
+    older[1]!.id = ref(0, 'previous');
+    newer[0]!.metadata = { tanstack: { run: { id: 'run' } } };
+    const sent = await compact([request, ...older, ...newer, ...history(1, 16, 'shell')]);
+    expect(output(sent, 0)).toContain(ref(0, 'previous'));
+    expect(sent.find((m) => m.toolCallId === 'call_0_r1')?.content).toContain(ref(0));
+  });
 
   it('distinguishes pages by host and carries the last offset for one reference through two summaries', async () => {
     const original = ref(0);

@@ -11,7 +11,10 @@ export type ToolHistoryDedupe = {
 interface CallIdState {
   effectiveId: string;
   name: string;
-  normalizedArgs: string;
+  args: string;
+  turn: string | number;
+  runId: string | undefined;
+  assistantId: string | undefined;
   reuses: number;
 }
 
@@ -19,11 +22,11 @@ function canonicalizeJsonValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalizeJsonValue);
   if (typeof value === 'object' && value !== null) {
     const record = value as Record<string, unknown>;
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(record).sort()) {
-      sorted[key] = canonicalizeJsonValue(record[key]);
-    }
-    return sorted;
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((key) => [key, canonicalizeJsonValue(record[key])]),
+    );
   }
   return value;
 }
@@ -39,14 +42,14 @@ function normalizeCallArguments(raw: string): string {
 
 /**
  * Rename reused tool call ids on the provider copy when a provider resets its
- * per-turn counter (for example `call_0`, `call_1`) across turns for different
- * calls, while keeping identical repeated calls on the same effective id so
- * `dedupeToolHistory` still folds true overlap repeats.
+ * per-turn counter (for example `call_0`, `call_1`). The same command in
+ * a new turn is a fresh observation. Within a turn, or when the same
+ * assistant row is replayed, identical calls can still be folded.
  *
  * Walks forward deterministically: the first call with an id keeps it; a later
  * assistant call with the same raw id keeps the current effective id when its
  * tool name and key-order-independent JSON arguments (or raw string if
- * unparseable) match the previous occurrence, and otherwise takes
+ * unparseable) match a repeat in that turn, and otherwise takes
  * `${id}_r${n}` (`n = 1, 2, …`). Each subsequent `tool` message with that raw
  * id takes the current effective id until the next assistant call reuses it.
  */
@@ -63,21 +66,50 @@ export function disambiguateReusedCallIds(messages: readonly ModelMessage[]): Mo
   const stateByRawId = new Map<string, CallIdState>();
   const out: ModelMessage[] = [];
 
-  for (const message of messages) {
+  let turn: string | number = -1;
+  for (const [index, message] of messages.entries()) {
+    // Synthetic screenshot follow-ups have no row id and carry image parts.
+    if (message.role === 'user' && (message.id || typeof message.content === 'string')) {
+      turn = message.id ?? index;
+    }
     if (message.role === 'assistant' && message.toolCalls !== undefined) {
+      // An automatic continuation can start a new run without a user row.
+      const tag: unknown = message.metadata?.['tanstack'];
+      const run = typeof tag === 'object' && tag !== null && 'run' in tag ? tag.run : undefined;
+      const runId =
+        typeof run === 'object' && run !== null && 'id' in run && typeof run.id === 'string'
+          ? run.id
+          : undefined;
       let changed = false;
       const rewritten = message.toolCalls.map((call) => {
         const rawId = call.id;
         const name = call.function.name;
-        const normalizedArgs = normalizeCallArguments(call.function.arguments);
+        const args = call.function.arguments;
         const previous = stateByRawId.get(rawId);
 
         if (previous === undefined) {
-          stateByRawId.set(rawId, { effectiveId: rawId, name, normalizedArgs, reuses: 0 });
+          stateByRawId.set(rawId, {
+            effectiveId: rawId,
+            name,
+            args,
+            turn,
+            runId,
+            assistantId: message.id,
+            reuses: 0,
+          });
           return call;
         }
 
-        if (previous.name === name && previous.normalizedArgs === normalizedArgs) {
+        const sameRow = message.id !== undefined && message.id === previous.assistantId;
+        const sameTurn =
+          previous.turn === turn &&
+          (runId === undefined || previous.runId === undefined || previous.runId === runId);
+        if (
+          (sameTurn || sameRow) &&
+          previous.name === name &&
+          (previous.args === args ||
+            normalizeCallArguments(previous.args) === normalizeCallArguments(args))
+        ) {
           if (previous.effectiveId === rawId) return call;
           changed = true;
           return { ...call, id: previous.effectiveId };
@@ -92,7 +124,10 @@ export function disambiguateReusedCallIds(messages: readonly ModelMessage[]): Mo
         reservedIds.add(candidate);
         previous.effectiveId = candidate;
         previous.name = name;
-        previous.normalizedArgs = normalizedArgs;
+        previous.args = args;
+        previous.turn = turn;
+        previous.runId = runId;
+        previous.assistantId = message.id;
         previous.reuses = nextReuse;
         changed = true;
         return { ...call, id: candidate };
@@ -135,6 +170,7 @@ export function disambiguateReusedCallIds(messages: readonly ModelMessage[]): Mo
 export function dedupeToolHistory(messages: readonly ModelMessage[]): ToolHistoryDedupe {
   const disambiguated = disambiguateReusedCallIds(messages);
   const lastResult = new Map<string, ModelMessage>();
+  const answeredRawIds = new Set<string>();
   const paired = new Map<string, NonNullable<ModelMessage['toolCalls']>[number]>();
   // Walk backwards to find the closest preceding call to each last result.
   // An unanswered repeat after a result must not change that result's caller.
@@ -142,6 +178,8 @@ export function dedupeToolHistory(messages: readonly ModelMessage[]): ToolHistor
     const message = disambiguated[index];
     if (!message) continue;
     if (message.role === 'tool' && message.toolCallId !== undefined) {
+      const rawId = messages[index]?.toolCallId;
+      if (rawId !== undefined) answeredRawIds.add(rawId);
       if (!lastResult.has(message.toolCallId)) lastResult.set(message.toolCallId, message);
     } else if (message.role === 'assistant') {
       for (const call of message.toolCalls ?? []) {
@@ -155,7 +193,7 @@ export function dedupeToolHistory(messages: readonly ModelMessage[]): ToolHistor
   const out: ModelMessage[] = [];
   let droppedCalls = 0;
   let droppedResults = 0;
-  for (const message of disambiguated) {
+  for (const [index, message] of disambiguated.entries()) {
     if (message.role === 'tool' && message.toolCallId !== undefined) {
       if (seenResults.has(message.toolCallId)) {
         droppedResults += 1;
@@ -167,8 +205,12 @@ export function dedupeToolHistory(messages: readonly ModelMessage[]): ToolHistor
       continue;
     }
     if (message.role === 'assistant' && message.toolCalls !== undefined) {
-      const fresh = message.toolCalls.flatMap((call) => {
+      const fresh = message.toolCalls.flatMap((call, slot) => {
         if (seenCalls.has(call.id)) return [];
+        // Renaming must not resurrect an unanswered repeat. A provider needs
+        // a result for each call, and only the other occurrence has one.
+        const rawId = messages[index]?.toolCalls?.[slot]?.id ?? call.id;
+        if (!paired.has(call.id) && answeredRawIds.has(rawId)) return [];
         seenCalls.add(call.id);
         return [paired.get(call.id) ?? call];
       });
