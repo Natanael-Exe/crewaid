@@ -22,6 +22,7 @@ import {
   type AiTelemetryEvent,
   type AiTelemetrySink,
 } from '../../telemetry/ai-telemetry.js';
+import { safePreviewSlice } from '../safe-preview-slice.js';
 import type { ToolSet } from '../tool-contract.js';
 import {
   EPHEMERAL_CACHE,
@@ -49,7 +50,78 @@ import {
 export const DEFAULT_DELEGATE_MAX_STEPS = 8;
 export const MAX_DELEGATE_STEPS = 20;
 export const DEFAULT_DELEGATE_MAX_DURATION_MS = 120_000;
-const MAX_HANDOFF_SUMMARY_CHARS = 4_000;
+export const MAX_HANDOFF_SUMMARY_CHARS = 32_000;
+export const STEP_LIMIT_HANDOFF_NOTICE =
+  "You have reached this task's step limit. Write your handoff now, without tools: what you found (keep the exact facts, figures and names from your tool results), what is still open, and where you stopped.";
+const EVIDENCE_DIGEST_CHARS = 4_000;
+const EVIDENCE_DIGEST_MAX_ENTRIES = 8;
+const EVIDENCE_ENTRY_MAX_CHARS = 400;
+
+function extractToolMessageText(content: ModelMessage['content']): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  const parts: string[] = [];
+  for (const part of content) {
+    if (part.type === 'text' && typeof part.content === 'string') {
+      parts.push(part.content);
+    }
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Deterministic digest of the last 8 tool results gathered by a delegated
+ * specialist, newest last, capped at `maxChars`. Used as a fallback whenever a
+ * specialist hits its step or wall-clock limit without writing a real handoff
+ * so the parent still receives the facts gathered so far.
+ */
+export function evidenceDigest(messages: readonly ModelMessage[], maxChars: number): string {
+  if (maxChars <= 0) return '';
+  const namesById = new Map<string, string>();
+  const lines: string[] = [];
+
+  for (const message of messages) {
+    if (message.role === 'assistant' && Array.isArray(message.toolCalls)) {
+      for (const call of message.toolCalls) {
+        if (typeof call.id === 'string' && typeof call.function?.name === 'string') {
+          namesById.set(call.id, call.function.name);
+        }
+      }
+      continue;
+    }
+    if (message.role !== 'tool') continue;
+    const collapsed = extractToolMessageText(message.content)
+      .replace(/[\r\n]+/g, ' ')
+      .trim();
+    if (collapsed === '') continue;
+    const toolName =
+      typeof message.toolCallId === 'string'
+        ? (namesById.get(message.toolCallId) ?? 'tool')
+        : 'tool';
+    lines.push(`- ${toolName}: ${safePreviewSlice(collapsed, EVIDENCE_ENTRY_MAX_CHARS)}`);
+  }
+
+  const tail = lines.slice(-EVIDENCE_DIGEST_MAX_ENTRIES);
+  if (tail.length === 0) return '';
+
+  const kept: string[] = [];
+  let total = 0;
+  for (let i = tail.length - 1; i >= 0; i -= 1) {
+    const line = tail[i];
+    if (line === undefined) continue;
+    const sep = kept.length > 0 ? 1 : 0;
+    if (total + sep + line.length <= maxChars) {
+      kept.unshift(line);
+      total += sep + line.length;
+    } else if (kept.length === 0) {
+      kept.push(safePreviewSlice(line, maxChars));
+      break;
+    } else {
+      break;
+    }
+  }
+  return kept.join('\n');
+}
 
 export interface DelegatedTurnInput {
   readonly userId: string;
@@ -87,6 +159,8 @@ export interface DelegatedTurnUsage {
 export interface DelegatedTurnResult {
   readonly status: 'completed' | 'max_steps' | 'failed';
   readonly summary: string;
+  /** Progress and tool excerpts are evidence, not a specialist's publication decision. */
+  readonly usedFallback?: boolean;
   readonly steps: number;
   readonly usage: DelegatedTurnUsage;
   readonly error?: string | undefined;
@@ -108,10 +182,13 @@ function buildDelegatedSystemPrompts(
   return prompts;
 }
 
-function handoffSpeech(text: string, vault: PrivacyVault | undefined): string {
-  const speech = projectPublicSpeech(text).trim();
-  if (!vault) return speech;
-  const redacted = vault.redactText(speech);
+function handoffText(
+  text: string,
+  vault: PrivacyVault | undefined,
+  maxChars: number,
+): string {
+  if (!vault || text === '') return text;
+  const redacted = vault.redactText(text);
   const masked = vault.resolveText(redacted, { maskSecrets: true });
   if (process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true') return masked;
   const resolved = vault.resolveText(redacted);
@@ -119,7 +196,7 @@ function handoffSpeech(text: string, vault: PrivacyVault | undefined): string {
   // The coordinator has a separate vault. A bare OTP or bearer credential
   // can lose its identifying context, and truncation can split a key. Only
   // restore secrets when the coordinator can independently mask them again.
-  if (resolved.length > MAX_HANDOFF_SUMMARY_CHARS) return masked;
+  if (resolved.length > maxChars) return masked;
   const parent = new PrivacyVault();
   const wire = JSON.stringify(resolved);
   const remasked = parent.resolveText(parent.redactText(wire), { maskSecrets: true });
@@ -161,7 +238,9 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     cacheCreationTokens: 0,
   };
   let stepsDone = 0;
-  let lastStreamedText = '';
+  let currentStreamedText = '';
+  let progress = '';
+  let lastMessages: readonly ModelMessage[] = [];
   let runError: string | undefined;
   let streamError: unknown;
   let hitMaxSteps = false;
@@ -225,12 +304,19 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
   const observationTools = new Set(input.observationTools ?? ['capture_screen']);
   const warned = new Set<string>();
   let closing = false;
+  let closingStarted = false;
   const placement = toolImagePlacement(input.resolved.kind, input.resolved.capabilities.vision);
   const lifecycle: ChatMiddleware = {
     name: 'crewaid-delegated-lifecycle',
     async onConfig(ctx, config) {
       if (ctx.phase !== 'beforeModel') return;
       callStarts.set(ctx.iteration, Date.now());
+      // Project each response once. A streaming prefix can look like public
+      // speech until its reasoning tag or repeated text arrives in full.
+      progress = projectPublicSpeech(currentStreamedText).trim() || progress;
+      currentStreamedText = '';
+      lastMessages = config.messages;
+      if (closing) closingStarted = true;
       const baseMessages = config.providerMessages ?? config.messages;
       const projected = await projectToolHistory(baseMessages, input.toolSet, vault);
       const placed = placeToolImages(projected, placement);
@@ -263,14 +349,19 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     },
     onShouldContinue(ctx, loopState) {
       recordTelemetry(ctx.iteration, 'success', null);
+      lastMessages = ctx.messages;
       stepsDone += 1;
       if (loopState.finishReason != null && loopState.finishReason !== 'tool_calls') {
         return false;
       }
       if (closing) return false;
       if (stepsDone >= maxSteps) {
+        // Give the specialist one tool-free closing call to summarize what it
+        // gathered rather than discarding tool results that never made it into prose.
         hitMaxSteps = true;
-        return false;
+        closing = true;
+        pendingNotices.push(STEP_LIMIT_HANDOFF_NOTICE);
+        return !controller.signal.aborted;
       }
       const found = scanForStall(ctx.messages, undefined, observationTools);
       if (found.worst === 'block') {
@@ -325,7 +416,9 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       ...reasoningChatOptions(input.resolved, 'standard', input.reasoningEffort),
       abortController: controller,
       agentLoopStrategy: ({ lastTurnToolCallCount }) =>
-        lastTurnToolCallCount > 0 && stepsDone < maxSteps && !controller.signal.aborted,
+        lastTurnToolCallCount > 0 &&
+        (stepsDone < maxSteps || (closing && !closingStarted)) &&
+        !controller.signal.aborted,
       middleware: [
         lifecycle,
         providerCompaction({
@@ -354,10 +447,10 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
         }),
       ],
     })) {
-      if (chunk.type === EventType.TEXT_MESSAGE_START) {
-        lastStreamedText = '';
+      if (chunk.type === EventType.TEXT_MESSAGE_START && currentStreamedText !== '') {
+        currentStreamedText += '\n\n';
       } else if (chunk.type === EventType.TEXT_MESSAGE_CONTENT) {
-        lastStreamedText += chunk.delta;
+        currentStreamedText += chunk.delta;
       } else if (chunk.type === EventType.RUN_ERROR) {
         const normalized = normalizeRunError(chunk, {
           modelId: input.resolved.modelId,
@@ -395,13 +488,31 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     input.signal?.removeEventListener('abort', onParentAbort);
   }
 
-  const cleaned = handoffSpeech(lastStreamedText, vault);
+  const finalText = projectPublicSpeech(currentStreamedText).trim();
+  const failed = runError !== undefined || streamError !== undefined;
+  const usedFallback = finalText === '' || failed;
+  // Canonical results can include raw media and fields omitted by toModelOutput.
+  const projectedEvidence = usedFallback
+    ? await projectToolHistory(lastMessages, input.toolSet, vault)
+    : [];
+  const rawDigest = usedFallback
+    ? evidenceDigest(
+        vault === undefined ? projectedEvidence : vault.redactMessages(projectedEvidence),
+        EVIDENCE_DIGEST_CHARS,
+      )
+    : '';
+  const digest = handoffText(rawDigest, vault, MAX_HANDOFF_SUMMARY_CHARS);
+  const rawProse = finalText || progress;
+  const evidence =
+    digest === '' ? '' : `${rawProse === '' ? '' : '\n\n'}Tool results so far:\n${digest}`;
+  const room = Math.max(0, MAX_HANDOFF_SUMMARY_CHARS - evidence.length);
+  const prose = handoffText(rawProse, vault, room);
   const summary =
-    cleaned.length <= MAX_HANDOFF_SUMMARY_CHARS
-      ? cleaned
-      : `${cleaned.slice(0, MAX_HANDOFF_SUMMARY_CHARS - 1)}…`;
+    prose.length <= room
+      ? prose + evidence
+      : `${safePreviewSlice(prose, room)}\n[handoff cut at ${room.toLocaleString('en-US')} characters]${evidence}`;
 
-  if (runError !== undefined || streamError !== undefined) {
+  if (failed) {
     return {
       status: 'failed',
       summary,
@@ -413,6 +524,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
   return {
     status: hitMaxSteps ? 'max_steps' : 'completed',
     summary,
+    ...(usedFallback && { usedFallback }),
     steps: stepsDone,
     usage: usageTotals,
   };

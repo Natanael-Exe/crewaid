@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { runDelegatedTurn } from '../src/agent/execution/delegated-turn-runner.js';
+import {
+  MAX_HANDOFF_SUMMARY_CHARS,
+  runDelegatedTurn,
+} from '../src/agent/execution/delegated-turn-runner.js';
 import { tool } from '../src/agent/tool-contract.js';
 import { scriptedTextModel } from './scripted-text-adapter.js';
 
@@ -136,6 +139,83 @@ describe('runDelegatedTurn — privacy vault', () => {
     });
     expect(execute).toHaveBeenCalledWith({ key }, expect.anything());
     expect(res.summary).toBe('Checked sk_l••••.');
+  });
+
+  it('masks secrets in fallback progress and projected evidence when the closing call writes nothing', async () => {
+    vi.stubEnv('AGENT_PRIVACY_MASK_SECRETS', 'true');
+    const key = `sk_${'live'}_${'a'.repeat(24)}`;
+    const lookup = vi.fn(async () => 'ok');
+    const { resolved } = scriptedTextModel([
+      {
+        text: 'Checking [[SECRET_1]] now.',
+        toolCalls: [{ id: 'check', name: 'lookup', input: { key: '[[SECRET_1]]' } }],
+      },
+      { text: '' },
+    ]);
+
+    const res = await runDelegatedTurn({
+      userId: 'u1',
+      botId: 'b1',
+      botName: 'Spec',
+      resolved,
+      systemPrefix: 'Specialist',
+      userPrompt: `Check ${key}`,
+      maxSteps: 1,
+      toolSet: {
+        lookup: tool({
+          inputSchema: z.object({ key: z.string().min(20) }),
+          execute: lookup,
+          toModelOutput: ({ input }) => ({ type: 'text', value: `Verified ${input.key}` }),
+        }),
+      },
+    });
+
+    expect(lookup).toHaveBeenCalledWith({ key }, expect.anything());
+    expect(res.status).toBe('max_steps');
+    expect(res.usedFallback).toBe(true);
+    expect(res.summary).toContain('Checking sk_l•••• now.');
+    expect(res.summary).toContain('- lookup: Verified sk_l••••');
+    expect(res.summary).not.toContain(key);
+    expect(res.summary).not.toContain('[[SECRET_1]]');
+  });
+
+  it('does not split a secret across fallback evidence slicing or room-bounded handoff cuts', async () => {
+    const promptKey = `sk_${'test'}_${'p'.repeat(24)}`;
+    const toolKey = `sk_${'live'}_${'t'.repeat(24)}`;
+    const paddedResult = `${'a'.repeat(392)} ${toolKey}`;
+    // Fits within MAX_HANDOFF_SUMMARY_CHARS on its own, but reserving room for
+    // the fallback evidence forces a cut right where the secret sits.
+    const progressWithBoundaryKey = `${'x'.repeat(MAX_HANDOFF_SUMMARY_CHARS - 120)} [[SECRET_1]] tail`;
+    const { resolved } = scriptedTextModel([
+      {
+        text: progressWithBoundaryKey,
+        toolCalls: [{ id: 'read', name: 'fs_read', input: { path: 'secret.txt' } }],
+      },
+      { text: '' },
+    ]);
+
+    const res = await runDelegatedTurn({
+      userId: 'u1',
+      botId: 'b1',
+      botName: 'Spec',
+      resolved,
+      systemPrefix: 'Specialist',
+      userPrompt: `Inspect with ${promptKey}`,
+      maxSteps: 1,
+      toolSet: {
+        fs_read: {
+          description: 'r',
+          inputSchema: z.object({ path: z.string() }),
+          execute: async () => paddedResult,
+        },
+      },
+    });
+
+    expect(res.status).toBe('max_steps');
+    expect(res.usedFallback).toBe(true);
+    expect(res.summary).toContain('[handoff cut at');
+    expect(res.summary).not.toContain('sk_test_');
+    expect(res.summary).not.toContain('sk_live_');
   });
 
   it('sends raw values when AGENT_PRIVACY_VAULT is false', async () => {

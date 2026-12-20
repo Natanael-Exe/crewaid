@@ -1008,7 +1008,12 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
       });
 
       const capture = this.fileCapture;
-      if (outcome.status === 'completed' && computer.wasRequested() && capture !== undefined) {
+      if (
+        outcome.status === 'completed' &&
+        !outcome.usedFallback &&
+        computer.wasRequested() &&
+        capture !== undefined
+      ) {
         try {
           const workspace = { botId: specialist.id, groupId: specialist.group?.id ?? null };
           const candidates = captureCandidates(outcome.summary, fileTracker);
@@ -1063,7 +1068,8 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
       const status: DelegateTaskHandoff['status'] =
         outcome.status === 'failed'
           ? 'failed'
-          : blockedOnlyPrep || (blockedActions.length > 0 && outcome.summary === '')
+          : blockedOnlyPrep ||
+              (blockedActions.length > 0 && (outcome.usedFallback || outcome.summary === ''))
             ? 'blocked'
             : outcome.status;
 

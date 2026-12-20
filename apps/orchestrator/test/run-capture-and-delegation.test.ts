@@ -172,7 +172,7 @@ describe('capture at run completion', () => {
   });
 });
 
-it('claims the outer delegate result for the files a specialist names, before disposal', async () => {
+async function runSpecialist(usedFallback: boolean) {
   const order: string[] = [];
   let delegated: ToolContext | undefined;
   const specialist = { ...bot, id: 'specialist', name: 'Specialist' };
@@ -186,7 +186,15 @@ it('claims the outer delegate result for the files a specialist names, before di
     });
     await delegated.session();
     delegated.fileTracker?.recordWritten(path);
-    return { status: 'completed', summary: 'Finished the report: report.md.', steps: 1, usage };
+    return {
+      status: 'completed',
+      summary: usedFallback
+        ? 'Tool results so far:\n- shell: report.md'
+        : 'Finished the report: report.md.',
+      usedFallback,
+      steps: 1,
+      usage,
+    };
   };
   const captureImplicit = vi.fn(
     async (input: Parameters<WorkspaceFileCaptureService['captureImplicit']>[0]) => {
@@ -272,6 +280,22 @@ it('claims the outer delegate result for the files a specialist names, before di
       { botId: specialist.id, goal: 'Draft the report', taskId: 'task', goalId: 'goal' },
       { toolCallId: 'parent_call', messages: [] },
     );
+  return { attachmentHost, order, captureImplicit, result, coordinatorTracker, specialist };
+}
+
+it('does not publish files mentioned only in fallback evidence', async () => {
+  const { captureImplicit, result } = await runSpecialist(true);
+  expect(captureImplicit).not.toHaveBeenCalled();
+  expect(JSON.parse(String(result))).toMatchObject({
+    files: [],
+    deliverableIds: [],
+    summary: expect.stringContaining('report.md'),
+  });
+});
+
+it('claims the outer delegate result for the files a specialist names, before disposal', async () => {
+  const { attachmentHost, order, captureImplicit, result, coordinatorTracker, specialist } =
+    await runSpecialist(false);
   expect(attachmentHost.mock.calls).toEqual([['parent_call'], ['parent_call']]);
   expect(order).toEqual(['coordinator_result', 'disposed']);
   expect(captureImplicit).toHaveBeenCalledExactlyOnceWith(

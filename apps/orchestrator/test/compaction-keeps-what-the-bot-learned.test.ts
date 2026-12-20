@@ -85,15 +85,16 @@ function proseHeavyTurn(): ModelMessage[] {
 /** The production budget for the included 1.05M-window model. */
 const BUDGET = compactionBudget(1_050_000, 60_000, 15_000);
 
-async function compact(
+async function compactWith(
   messages: ModelMessage[],
-  options: { summarize?: SessionSummarizer; pinMessageId?: string },
+  options: {
+    maxTokens: number;
+    targetTokens?: number;
+    summarize?: SessionSummarizer;
+    pinMessageId?: string;
+  },
 ): Promise<ModelMessage[]> {
-  const middleware = providerCompaction({
-    maxTokens: BUDGET.maxTokens,
-    targetTokens: BUDGET.targetTokens,
-    ...options,
-  });
+  const middleware = providerCompaction(options);
   const result = await middleware.onConfig?.(
     { phase: 'beforeModel', threadId: 't' } as never,
     { messages } as never,
@@ -101,6 +102,17 @@ async function compact(
   return (
     (result as { providerMessages?: ModelMessage[] } | undefined)?.providerMessages ?? messages
   );
+}
+
+async function compact(
+  messages: ModelMessage[],
+  options: { summarize?: SessionSummarizer; pinMessageId?: string },
+): Promise<ModelMessage[]> {
+  return compactWith(messages, {
+    maxTokens: BUDGET.maxTokens,
+    targetTokens: BUDGET.targetTokens,
+    ...options,
+  });
 }
 
 function textOf(messages: readonly ModelMessage[]): string {
@@ -237,5 +249,113 @@ describe('compaction keeps what the bot learned', () => {
       { role: 'tool', toolCallId: 'c1', content: page },
     ]);
     expect(rendered).toContain('PRICING: deep fact €99');
+  });
+
+  it('bounds one recent result larger than the trigger instead of sending it whole', async () => {
+    const page = `Page: https://example.com\n${'row of data. '.repeat(1_700)}`;
+    const messages: ModelMessage[] = [
+      { role: 'user', id: 'q', content: 'Summarise the page.' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 'b1', type: 'function', function: { name: 'browser_read', arguments: '{}' } },
+        ],
+      },
+      { role: 'tool', toolCallId: 'b1', content: page },
+    ];
+    const out = await compactWith(messages, {
+      maxTokens: 4_000,
+      targetTokens: 3_000,
+      pinMessageId: 'q',
+    });
+    const tool = out.find((m) => m.role === 'tool');
+    expect(String(tool?.content)).toMatch(/^Page: https:\/\/example\.com/);
+    expect(String(tool?.content)).toMatch(
+      /browser_read output shortened: showing \d+ of \d+ characters/,
+    );
+    expect(out.reduce((n, m) => n + estimateTokens(m), 0)).toBeLessThanOrEqual(4_000);
+    expect(out.some((m) => m.id === 'q')).toBe(true);
+  });
+
+  it('previews text parts without cutting a Unicode character in half', async () => {
+    const prefix = 'x'.repeat(3_999);
+    const messages: ModelMessage[] = [
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 's', type: 'function', function: { name: 'shell', arguments: '{}' } }],
+      },
+      {
+        role: 'tool',
+        toolCallId: 's',
+        content: [
+          { type: 'text', content: prefix + '🟢' },
+          { type: 'text', content: 'y'.repeat(15_000) },
+        ],
+      },
+    ];
+    const out = await compactWith(messages, { maxTokens: 4_000 });
+    expect(out.at(-1)?.content).toContain(prefix + '\n[shell output shortened: showing 3999');
+    expect(messages.at(-1)?.content).toHaveLength(2);
+  });
+
+  it('fits a parallel batch even when each result alone is below half the budget', async () => {
+    const toolCalls = ['a', 'b', 'c'].map((id) => ({
+      id,
+      type: 'function' as const,
+      function: { name: 'shell', arguments: '{}' },
+    }));
+    const messages: ModelMessage[] = [
+      { role: 'assistant', content: '', toolCalls },
+      ...toolCalls.map(({ id }) => ({
+        role: 'tool' as const,
+        toolCallId: id,
+        content: id.repeat(7_500),
+      })),
+    ];
+    const out = await compactWith(messages, { maxTokens: 4_000 });
+    expect(out.reduce((n, m) => n + estimateTokens(m), 0)).toBeLessThanOrEqual(4_000);
+    expect(out.filter((m) => m.role === 'tool').map((m) => m.toolCallId)).toEqual(['a', 'b', 'c']);
+    expect(textOf(out)).toContain('output shortened');
+  });
+
+  it('bounds two oversized results and keeps them in order', async () => {
+    const firstOutput = `Header A\n${'alpha line. '.repeat(1_800)}`;
+    const secondOutput = `Header B\n${'beta line. '.repeat(1_800)}`;
+    const messages: ModelMessage[] = [
+      { role: 'user', id: 'q', content: 'Compare both outputs.' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 't1', type: 'function', function: { name: 'shell', arguments: '{}' } }],
+      },
+      { role: 'tool', toolCallId: 't1', content: firstOutput },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 't2', type: 'function', function: { name: 'browser_read', arguments: '{}' } },
+        ],
+      },
+      { role: 'tool', toolCallId: 't2', content: secondOutput },
+    ];
+    const out = await compactWith(messages, {
+      maxTokens: 4_000,
+      targetTokens: 3_000,
+      pinMessageId: 'q',
+    });
+    const tools = out.filter((m) => m.role === 'tool');
+    expect(tools.map((m) => m.toolCallId)).toEqual(['t1', 't2']);
+    expect(String(tools[0]?.content)).toMatch(/^Header A\n/);
+    expect(String(tools[0]?.content)).toMatch(
+      /shell output shortened: showing \d+ of \d+ characters/,
+    );
+    expect(String(tools[1]?.content)).toMatch(/^Header B\n/);
+    expect(String(tools[1]?.content)).toMatch(
+      /browser_read output shortened: showing \d+ of \d+ characters/,
+    );
+    expect(out.reduce((n, m) => n + estimateTokens(m), 0)).toBeLessThanOrEqual(4_000);
+    expect(out.some((m) => m.id === 'q')).toBe(true);
   });
 });

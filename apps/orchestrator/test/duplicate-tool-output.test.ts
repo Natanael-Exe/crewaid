@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { resolveCoveredMessageIds } from '../src/agent/execution/compaction-state.js';
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
 import { providerContext } from '../src/agent/execution/provider-context.js';
-import { dedupeToolHistory } from '../src/agent/execution/tool-history-dedupe.js';
+import {
+  dedupeToolHistory,
+  disambiguateReusedCallIds,
+} from '../src/agent/execution/tool-history-dedupe.js';
 import { createPrismaMessageStore } from '../src/agent/persistence/prisma-message-store.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 
@@ -21,16 +24,40 @@ async function sendThrough(
   return (result as { providerMessages?: ModelMessage[] } | undefined)?.providerMessages ?? [];
 }
 
-function call(id: string, name = 'shell') {
-  return { id, type: 'function' as const, function: { name, arguments: '{}' } };
+function call(id: string, name = 'shell', args: Record<string, unknown> | string = {}) {
+  return {
+    id,
+    type: 'function' as const,
+    function: { name, arguments: typeof args === 'string' ? args : JSON.stringify(args) },
+  };
 }
 
 function assistant(id: string, ...calls: string[]): ModelMessage {
   return { id, role: 'assistant', content: '', toolCalls: calls.map((c) => call(c)) };
 }
 
+function user(content: string): ModelMessage {
+  return { role: 'user', content };
+}
+
+function assistantCalls(
+  calls: ReadonlyArray<{ id: string; name: string; args: Record<string, unknown> | string }>,
+): ModelMessage {
+  return {
+    role: 'assistant',
+    content: '',
+    toolCalls: calls.map((entry) => call(entry.id, entry.name, entry.args)),
+  };
+}
+
 function result(toolCallId: string, content: string): ModelMessage {
   return { role: 'tool', toolCallId, content };
+}
+
+function roleAndId(message: ModelMessage): [ModelMessage['role'], string | undefined] {
+  if (message.role === 'assistant') return ['assistant', message.toolCalls?.[0]?.id];
+  if (message.role === 'tool') return ['tool', message.toolCallId];
+  return [message.role, undefined];
 }
 
 function outputsFor(messages: readonly ModelMessage[], toolCallId: string): ModelMessage[] {
@@ -88,6 +115,102 @@ describe('duplicate tool outputs', () => {
     const { messages, droppedCalls, droppedResults } = dedupeToolHistory(clean);
     expect(messages).toEqual(clean);
     expect(droppedCalls + droppedResults).toBe(0);
+  });
+
+  it('keeps both observations when a later turn reuses a call id for a different call', () => {
+    const deduped = dedupeToolHistory([
+      user('u1'),
+      assistantCalls([{ id: 'call_0', name: 'fs_read', args: { path: 'a' } }]),
+      result('call_0', 'FILE A: secret fact alpha'),
+      user('u2'),
+      assistantCalls([{ id: 'call_0', name: 'shell', args: { cmd: 'cat b' } }]),
+      result('call_0', 'FILE B'),
+    ]);
+    expect(deduped.droppedCalls).toBe(0);
+    expect(deduped.droppedResults).toBe(0);
+    expect(deduped.messages.map(roleAndId)).toEqual([
+      ['user', undefined],
+      ['assistant', 'call_0'],
+      ['tool', 'call_0'],
+      ['user', undefined],
+      ['assistant', 'call_0_r1'],
+      ['tool', 'call_0_r1'],
+    ]);
+    expect(JSON.stringify(deduped.messages)).toContain('secret fact alpha');
+    expect(JSON.stringify(deduped.messages)).toContain('FILE B');
+  });
+
+  it('keeps new observations from the same command in separate turns', () => {
+    const history = [
+      user('Check the status'),
+      assistant('a1', 'call_0'),
+      result('call_0', 'pending'),
+      user('Check again'),
+      assistant('a2', 'call_0'),
+      result('call_0', 'ready'),
+    ];
+    const { messages } = dedupeToolHistory(history);
+    expect(outputsFor(messages, 'call_0')[0]?.content).toBe('pending');
+    expect(outputsFor(messages, 'call_0_r1')[0]?.content).toBe('ready');
+  });
+
+  it.each(['before', 'after'])('drops an unanswered reuse %s a complete pair', (position) => {
+    const complete = [assistant('a1', 'call_0'), result('call_0', 'ready')];
+    const orphan = assistantCalls([{ id: 'call_0', name: 'fs_read', args: { path: 'report' } }]);
+    const history = position === 'before' ? [orphan, ...complete] : [...complete, orphan];
+    const { messages, droppedCalls } = dedupeToolHistory(history);
+    expect(droppedCalls).toBe(1);
+    expect(messages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+    expect(messages[0]?.toolCalls?.[0]?.function.name).toBe('shell');
+    expect(messages[1]?.toolCallId).toBe(messages[0]?.toolCalls?.[0]?.id);
+    expect(messages[1]?.content).toBe('ready');
+  });
+
+  it('still folds a true repeat of the same call across an overlap', () => {
+    const deduped = dedupeToolHistory([
+      user('u1'),
+      assistantCalls([{ id: 'call_0', name: 'fs_read', args: '{"path":"a","endLine":20}' }]),
+      result('call_0', '{"pendingExecution":true}'),
+      assistantCalls([{ id: 'call_0', name: 'fs_read', args: '{"endLine":20,"path":"a"}' }]),
+      result('call_0', 'FILE A: final content'),
+    ]);
+    expect(deduped.droppedCalls).toBe(1);
+    expect(deduped.droppedResults).toBe(1);
+    expect(deduped.messages.map(roleAndId)).toEqual([
+      ['user', undefined],
+      ['assistant', 'call_0'],
+      ['tool', 'call_0'],
+    ]);
+    expect(outputsFor(deduped.messages, 'call_0')[0]?.content).toBe('FILE A: final content');
+  });
+
+  it('renames deterministically across three reuses', () => {
+    const history: ModelMessage[] = [
+      user('u1'),
+      assistantCalls([{ id: 'call_0', name: 'fs_read', args: { path: 'a' } }]),
+      result('call_0', 'RES A'),
+      user('u2'),
+      assistantCalls([{ id: 'call_0', name: 'fs_grep', args: { pattern: 'foo' } }]),
+      result('call_0', 'RES B'),
+      user('u3'),
+      assistantCalls([{ id: 'call_0', name: 'shell', args: { cmd: 'ls' } }]),
+      result('call_0', 'RES C'),
+    ];
+    const first = disambiguateReusedCallIds(history);
+    const second = disambiguateReusedCallIds(history);
+    expect(first).toEqual(second);
+    expect(first.map(roleAndId)).toEqual([
+      ['user', undefined],
+      ['assistant', 'call_0'],
+      ['tool', 'call_0'],
+      ['user', undefined],
+      ['assistant', 'call_0_r1'],
+      ['tool', 'call_0_r1'],
+      ['user', undefined],
+      ['assistant', 'call_0_r2'],
+      ['tool', 'call_0_r2'],
+    ]);
+    expect(dedupeToolHistory(history).messages).toEqual(first);
   });
 
   it('sends a bot whose compacted head overlaps its loaded tail each output once', async () => {

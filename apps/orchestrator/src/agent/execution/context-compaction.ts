@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ChatMiddleware, ModelMessage } from '@tanstack/ai';
+import { toolResultFailed } from '@crewaid/shared';
 import {
   composeStrategies,
   evictOldest,
@@ -7,6 +8,7 @@ import {
   type CompactionStrategy,
 } from '@tanstack/ai-compaction';
 
+import { safePreviewSlice } from '../safe-preview-slice.js';
 import {
   countRetainedScreenshots,
   screenshotCallIds,
@@ -46,7 +48,8 @@ export const MAX_SCREENSHOTS_BEFORE_COMPACT = 6;
  * 3. Escalate by clearing remaining tool results down to the last 4 (first
  *    with semantic stubs, then collapsing retained failure tails and old
  *    receipts to one-line stubs).
- * 4. Fall back to `evictOldest` at a message boundary so no tool result is
+ * 4. Preview oversized text results, including parallel batches that must stay together.
+ * 5. Fall back to `evictOldest` at a message boundary so no tool result is
  *    ever separated from its call.
  *
  * Superseded `browser_read` page snapshots are cleared alongside Pass 1: a
@@ -244,17 +247,11 @@ function rangeCovers(later: LineRange, earlier: LineRange): boolean {
 }
 
 /**
- * Whether a built-in's result is a refusal or a failure. Three spellings
- * reach the model: `tool refused: …`, `tool failed: …`, and — when the tool
- * caught a thrown error — `tool "<target>" failed: …`. Missing the last one
- * would count a failed re-read as a fresh read and clear the good one before it.
+ * Whether a tool result reports a refusal, cancellation or failure, so a
+ * rejected re-read or edit is never mistaken for a fresh read or mutation.
  */
 function isRefusalOrFailure(toolName: string, text: string): boolean {
-  if (text.startsWith(`${toolName} refused:`) || text.startsWith(`${toolName} failed:`)) {
-    return true;
-  }
-  const firstLine = text.split('\n', 1)[0] ?? '';
-  return firstLine.startsWith(`${toolName} "`) && firstLine.includes('" failed: ');
+  return toolResultFailed(toolName, text);
 }
 
 function isSuccessfulFsRead(text: string): boolean {
@@ -734,6 +731,69 @@ function dedupeBrowserSnapshots(sources?: RecallSources): CompactionStrategy {
 }
 
 /**
+ * Last pass before eviction: when earlier clearing still leaves the history
+ * over `ctx.maxTokens`, shorten any string tool result larger than half the
+ * budget to a leading preview with a notice (and recall reference when
+ * available). Leave media to screenshot handling.
+ */
+function boundOversizedToolResults(sources?: RecallSources): CompactionStrategy {
+  return (messages, ctx) => {
+    let runningTokens = totalTokens(messages, ctx.estimate);
+    if (runningTokens <= ctx.maxTokens) return null;
+
+    const toolIndices = collectToolResultIndices(messages);
+    if (toolIndices.length === 0) return null;
+
+    const callsById = indexToolCalls(messages);
+    const halfBudget = ctx.maxTokens / 2;
+    // Eviction always retains a trailing batch together with its caller. The
+    // batch can exceed the budget even if none of its results does alone.
+    const caller = messages.findLastIndex((message) => message.role !== 'tool');
+    const batchSize = messages.length - caller - 1;
+    const callerMessage = messages[caller];
+    const callerTokens = callerMessage === undefined ? 0 : ctx.estimate(callerMessage);
+    const batchTokens = totalTokens(messages.slice(caller + 1), ctx.estimate);
+    const batchBudget =
+      batchSize > 0 && callerTokens + batchTokens > ctx.maxTokens
+        ? Math.max(0, ctx.maxTokens - callerTokens) / batchSize
+        : halfBudget;
+    const next = [...messages];
+    let changed = false;
+
+    for (const index of toolIndices) {
+      if (runningTokens <= ctx.maxTokens) break;
+      const message = next[index];
+      const limit = index > caller ? Math.min(batchBudget, halfBudget) : halfBudget;
+      if (message === undefined || ctx.estimate(message) <= limit) continue;
+      const content = message.content;
+      if (content === null) continue;
+      let text: string;
+      if (typeof content === 'string') {
+        text = content;
+      } else {
+        if (!content.every((part) => part.type === 'text')) continue;
+        text = content.map((part) => part.content).join('\n');
+      }
+      // Keep half the allocation as text at four characters per token.
+      const preview = safePreviewSlice(text, Math.min(8_000, Math.floor(limit * 2)));
+      if (preview.length === text.length) continue;
+
+      const toolName =
+        (message.toolCallId === undefined ? undefined : callsById.get(message.toolCallId)?.name) ??
+        'tool';
+      const shortened = `${preview}\n[${toolName} output shortened: showing ${String(preview.length)} of ${String(text.length)} characters]`;
+      const saved = tryReplaceMessage(next, index, shortened, ctx.estimate, sources);
+      if (saved > 0) {
+        runningTokens -= saved;
+        changed = true;
+      }
+    }
+
+    return changed ? next : null;
+  };
+}
+
+/**
  * Writes the head of a history down as a handoff note. It is shown the head
  * as it was, tool output included, because what the bot read is usually what
  * the rest of the work needs. Returns the summary text; an empty answer or a
@@ -954,6 +1014,7 @@ async function compactTo(
     dedupeBrowserSnapshots(sources),
     clearOlderToolResults(sources),
     escalateToolClearing(sources),
+    boundOversizedToolResults(sources),
   );
 
   if (summarize !== undefined) {

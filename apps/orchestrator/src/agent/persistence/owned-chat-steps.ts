@@ -9,6 +9,7 @@ import {
   type ChatToolResultResponse,
 } from '@crewaid/shared';
 import type { PrismaService } from '../../prisma/prisma.service.js';
+import { safePreviewSlice } from '../safe-preview-slice.js';
 import { reservationRole } from './prisma-message-store.js';
 import { decideStaleRuns } from './run-display-decision.js';
 import {
@@ -162,15 +163,6 @@ function withoutImageBytes(message: ModelMessage): ModelMessage {
   if (typeof fields['base64'] !== 'string') return message;
   delete fields['base64'];
   return { ...message, content: JSON.stringify(fields) };
-}
-
-/** Slices without splitting a UTF-16 surrogate pair at the preview boundary. */
-function safePreviewSlice(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  const lastCode = text.charCodeAt(maxChars - 1);
-  return lastCode >= 0xd800 && lastCode <= 0xdbff
-    ? text.slice(0, maxChars - 1)
-    : text.slice(0, maxChars);
 }
 
 /**
