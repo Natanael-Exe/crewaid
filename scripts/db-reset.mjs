@@ -83,6 +83,38 @@ function assertLooksLocal({ host, database }) {
   }
 }
 
+function sameDatabase(a, b) {
+  // The query string is left out on purpose: it carries connection options, and
+  // two URLs for one database routinely differ there.
+  return (
+    a.hostname.toLowerCase() === b.hostname.toLowerCase() &&
+    (a.port || '5432') === (b.port || '5432') &&
+    a.pathname === b.pathname
+  );
+}
+
+/**
+ * Prisma migrates MIGRATION_DATABASE_URL when it is set, so a hosted direct URL
+ * left in the environment would be the one dropped while every guard here looked
+ * at, and the operator typed the name of, DATABASE_URL.
+ */
+function assertSingleTarget(env) {
+  const raw = env['MIGRATION_DATABASE_URL'];
+  if (raw === undefined || raw === '') return;
+  let migration;
+  try {
+    migration = new URL(raw);
+  } catch {
+    fail('MIGRATION_DATABASE_URL is not a URL.');
+  }
+  if (!sameDatabase(new URL(env['DATABASE_URL']), migration)) {
+    fail(
+      'MIGRATION_DATABASE_URL names a different database than DATABASE_URL.\n' +
+        '  Prisma would reset that one while you confirmed this one. Unset it for a local reset.',
+    );
+  }
+}
+
 async function confirm({ host, port, database }) {
   if (process.env['CREWAID_DB_RESET_YES'] === database) return;
 
@@ -115,12 +147,17 @@ async function confirm({ host, port, database }) {
 }
 
 function run(command, args) {
-  execFileSync(command, args, { cwd: ORCHESTRATOR, stdio: 'inherit', env: process.env });
+  // Pinned to the confirmed URL rather than removed: prisma.config.ts loads
+  // apps/orchestrator/.env, which fills in an unset variable but never replaces
+  // one that is set, so removing it could hand Prisma an unchecked database.
+  const env = { ...process.env, MIGRATION_DATABASE_URL: process.env['DATABASE_URL'] };
+  execFileSync(command, args, { cwd: ORCHESTRATOR, stdio: 'inherit', env });
 }
 
 async function main() {
   const target = parseTarget(process.env['DATABASE_URL']);
   assertLooksLocal(target);
+  assertSingleTarget(process.env);
   await confirm(target);
 
   console.log('\n── Dropping and re-applying every migration ──');

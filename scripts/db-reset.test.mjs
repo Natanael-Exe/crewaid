@@ -1,5 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -26,7 +28,7 @@ const SCRIPT = join(ROOT, 'scripts', 'db-reset.mjs');
 /** Run the script with a controlled environment, never inheriting a real one. */
 function reset(env) {
   try {
-    execFileSync(process.execPath, [SCRIPT], {
+    const output = execFileSync(process.execPath, [SCRIPT], {
       cwd: ROOT,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -34,7 +36,7 @@ function reset(env) {
       // test like this ends up asserting against their own database.
       env: { PATH: process.env.PATH, ...env },
     });
-    return { code: 0, output: '' };
+    return { code: 0, output };
   } catch (error) {
     return {
       code: error.status ?? 1,
@@ -98,4 +100,91 @@ test('never prints the password', () => {
   // This script's subject is credentials. One that echoed a password into a
   // terminal has leaked it to every shell-history reader on the machine.
   assert.doesNotMatch(output, /hunter2/);
+});
+
+test('refuses when MIGRATION_DATABASE_URL names a different database', () => {
+  const { code, output } = reset({
+    DATABASE_URL: LOCAL,
+    MIGRATION_DATABASE_URL: 'postgresql://u:secretpw@db.example.com:5432/crewaid_main',
+    // Confirmed already: the confirmation covers DATABASE_URL, which is exactly
+    // why it must not authorise the other one.
+    CREWAID_DB_RESET_YES: 'crewaid_dev',
+  });
+  assert.equal(code, 1);
+  assert.match(output, /MIGRATION_DATABASE_URL names a different database than DATABASE_URL/);
+  assert.doesNotMatch(output, /secretpw/);
+});
+
+test('refuses a migration URL that differs only in port or only in database name', () => {
+  for (const other of [
+    'postgresql://crewaid:crewaid@localhost:5434/crewaid_dev',
+    'postgresql://crewaid:crewaid@localhost:5433/crewaid_main',
+  ]) {
+    const { code, output } = reset({ DATABASE_URL: LOCAL, MIGRATION_DATABASE_URL: other });
+    assert.equal(code, 1, other);
+    assert.match(output, /names a different database/, other);
+  }
+});
+
+test('refuses a migration URL it cannot parse, without echoing it', () => {
+  const { code, output } = reset({ DATABASE_URL: LOCAL, MIGRATION_DATABASE_URL: 'secretpw@nope' });
+  assert.equal(code, 1);
+  assert.match(output, /MIGRATION_DATABASE_URL is not a URL/);
+  // Node's own "Invalid URL" error prints the input, password included.
+  assert.doesNotMatch(output, /secretpw/);
+});
+
+test('treats the same database spelled differently as the same target', () => {
+  for (const [databaseUrl, migrationUrl] of [
+    [LOCAL, `${LOCAL}?sslmode=disable`],
+    ['postgresql://u:p@localhost/crewaid_dev', 'postgresql://u:p@LOCALHOST:5432/crewaid_dev'],
+  ]) {
+    const { code, output } = reset({
+      DATABASE_URL: databaseUrl,
+      MIGRATION_DATABASE_URL: migrationUrl,
+    });
+    assert.equal(code, 1, migrationUrl);
+    // Past the target check, stopped by the next one.
+    assert.match(output, /Not a terminal, and nothing confirmed/, migrationUrl);
+  }
+});
+
+test('ignores an empty MIGRATION_DATABASE_URL', () => {
+  const { code, output } = reset({ DATABASE_URL: LOCAL, MIGRATION_DATABASE_URL: '' });
+  assert.equal(code, 1);
+  assert.match(output, /Not a terminal, and nothing confirmed/);
+});
+
+test('every command it runs is pinned to the confirmed database', () => {
+  // A stand-in `pnpm`, and nothing else on PATH, so this case cannot reach the
+  // real one: it only reports which database each command was handed.
+  const bin = mkdtempSync(join(tmpdir(), 'db-reset-'));
+  try {
+    const stub = join(bin, 'pnpm');
+    writeFileSync(
+      stub,
+      '#!/bin/sh\necho "ran: $* | $DATABASE_URL | ${MIGRATION_DATABASE_URL-unset}"\n',
+    );
+    chmodSync(stub, 0o755);
+
+    for (const migration of [{}, { MIGRATION_DATABASE_URL: `${LOCAL}?sslmode=disable` }]) {
+      const { code, output } = reset({
+        PATH: bin,
+        DATABASE_URL: LOCAL,
+        CREWAID_DB_RESET_YES: 'crewaid_dev',
+        ...migration,
+      });
+      assert.equal(code, 0, output);
+      const ran = output.split('\n').filter((line) => line.startsWith('ran: '));
+      // Set rather than unset: an unset one is refilled from apps/orchestrator/.env
+      // by prisma.config.ts, after every check here has passed.
+      assert.deepEqual(ran, [
+        `ran: exec prisma migrate reset --force | ${LOCAL} | ${LOCAL}`,
+        `ran: run db:seed | ${LOCAL} | ${LOCAL}`,
+        `ran: exec prisma generate | ${LOCAL} | ${LOCAL}`,
+      ]);
+    }
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
 });
