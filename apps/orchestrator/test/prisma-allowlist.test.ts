@@ -3729,6 +3729,24 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/interbot/bot-message.delivery.service.ts',
+    scope: 'BotMessageDeliveryService.reachedATurn',
+    receiver: 'prisma',
+    model: 'message',
+    operation: 'findMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/interbot/bot-message.delivery.service.ts',
+    scope: 'BotMessageDeliveryService.reachedATurn',
+    receiver: 'prisma',
+    model: 'agentTurn',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/interbot/bot-message.delivery.service.ts',
     scope: 'BotMessageDeliveryService.deliver',
     receiver: 'prisma',
     model: 'bot',
@@ -11816,7 +11834,7 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/messages/messages.service.ts',
-    scope: 'MessagesService.createInboundBotMessage',
+    scope: 'MessagesService.findInboundBotMessage',
     receiver: 'prisma',
     model: 'message',
     operation: 'findFirst',

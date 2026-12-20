@@ -24,12 +24,10 @@ import { CHAIN_LIMITS, type ChainLimits } from './chain.config.js';
 import type { BotMessageJobData } from './bot-message.queue.js';
 
 /**
- * Thrown when a delivered message was written to the receiver's transcript,
- * but admitting the receiver's turn failed.
+ * The message is stored, but the receiver's turn could not be admitted.
  *
- * Throwing lets BullMQ retry the job so admission is retried on the
- * deduplicated row, and lets the failure handler tell the sender that the
- * message arrived even if the receiver could not start.
+ * Its own type because the sender is told something different about it: the
+ * message arrived, so asking for it to be sent again would be wrong.
  */
 export class TurnAdmissionError extends Error {
   readonly messageId: string;
@@ -40,6 +38,15 @@ export class TurnAdmissionError extends Error {
     this.messageId = messageId;
   }
 }
+
+/** What finishing a stored delivery needs to know about its row. */
+type StoredDelivery = {
+  readonly id: string;
+  readonly content: string;
+  readonly expectReply: boolean;
+  readonly conversationId: string;
+  readonly sequence: number;
+};
 
 /**
  * Why a delivery did not happen, when it did not happen.
@@ -177,6 +184,16 @@ export class BotMessageDeliveryService {
       }
       return { kind: 'bot-gone', missing };
     }
+
+    // A retry whose row already landed goes straight to the admission it
+    // missed. The ceilings below were passed when the row was written, and
+    // asking again would count the message against itself: the one that filled
+    // the pair's cap would be refused as one too many, and both bots told so.
+    const landed =
+      job.deliveryKey === undefined
+        ? null
+        : await this.messages.findInboundBotMessage(receiver.id, job.deliveryKey);
+    if (landed !== null) return this.resumeDelivery(job, sender.id, receiver.id, landed, options);
 
     const { maxHops } = this.limits;
     if (
@@ -328,11 +345,11 @@ export class BotMessageDeliveryService {
       }
     }
 
-    // Creating the message row is idempotent on `deliveryKey`, so a retry
-    // after row creation returns the existing row with `deduplicated: true`
-    // without duplicating frames, receipts, or workflow side effects. Turn
-    // admission may still throw `TurnAdmissionError` so BullMQ retries until
-    // the receiver's turn is admitted.
+    // The row this creates IS the delivery, and it is written once: a retry
+    // finds it by `deliveryKey`, above or through the unique key here. After it
+    // only the turn's admission may throw, because that is the one step a retry
+    // repeats. Everything else is sync, catches its own failures, or is caught
+    // below.
     const [taskId, routineId, goalId] = await Promise.all([
       this.taskStillOwned(job),
       this.routineStillOwned(job),
@@ -359,21 +376,9 @@ export class BotMessageDeliveryService {
       throw error;
     }
 
-    // Idempotent retry hit: the row already landed on an earlier attempt, so
-    // skip duplicate frames, receipts, and workflow side effects. Still
-    // re-attempt turn admission when the stored row expects a reply: the
-    // earlier attempt may have failed at `dispatchStored`, and `claimStored`
-    // joins or defers rather than starting a second turn.
+    // Two jobs carrying the same key raced, and the other one wrote the row.
     if (row.deduplicated === true) {
-      context.info('interbot.delivery.deduplicated', {
-        fromBotId: sender.id,
-        messageId: row.id,
-        deliveryKey: job.deliveryKey,
-      });
-      if (row.expectReply === true) {
-        await this.admit(job, receiver.id, row, options);
-      }
-      return { kind: 'delivered', messageId: row.id, deduplicated: true };
+      return this.resumeDelivery(job, sender.id, receiver.id, row, options);
     }
 
     // The transcript first, the turn second. A client watching the receiving
@@ -455,20 +460,89 @@ export class BotMessageDeliveryService {
     return { kind: 'delivered', messageId: row.id };
   }
 
+  /** Whether this job's message is already in the receiver's conversation. */
+  async hasLanded(job: BotMessageJobData): Promise<boolean> {
+    return (
+      job.deliveryKey !== undefined &&
+      (await this.budget.hasDelivered(job.userId, job.chainId, job.deliveryKey))
+    );
+  }
+
+  /**
+   * Finish a delivery whose row is already stored.
+   *
+   * Frames, receipts and workflow side effects belong to the attempt that wrote
+   * the row. What may still be missing is the receiver's turn.
+   */
+  private async resumeDelivery(
+    job: BotMessageJobData,
+    senderId: string,
+    receiverId: string,
+    row: StoredDelivery,
+    options?: { readonly awaitTurn?: boolean },
+  ): Promise<DeliveryOutcome> {
+    this.logger
+      .child({ botId: receiverId, chainId: job.chainId })
+      .info('interbot.delivery.deduplicated', {
+        fromBotId: senderId,
+        messageId: row.id,
+        deliveryKey: job.deliveryKey,
+      });
+    if (row.expectReply && !(await this.reachedATurn(job.userId, receiverId, row))) {
+      await this.admit(job, receiverId, row, options);
+    }
+    return { kind: 'delivered', messageId: row.id, deduplicated: true };
+  }
+
+  /**
+   * Whether a turn has already taken this message, as its trigger or folded in.
+   *
+   * Asked here because admission does not: each claim is a new run, so it would
+   * answer a finished message a second time. A turn started by a later message
+   * counts, since it read this one in its history and its settlement answers
+   * for both (`RunSettlementService.announceSettled`).
+   */
+  private async reachedATurn(
+    userId: string,
+    receiverId: string,
+    row: StoredDelivery,
+  ): Promise<boolean> {
+    const sinceLanded = await this.prisma.message.findMany({
+      where: {
+        conversationId: row.conversationId,
+        conversation: { botId: receiverId, bot: { userId } },
+        sequence: { gte: row.sequence },
+        runId: null,
+      },
+      select: { id: true },
+    });
+    const turn = await this.prisma.agentTurn.findFirst({
+      where: {
+        botId: receiverId,
+        bot: { userId },
+        triggerMessageId: { in: sinceLanded.map((message) => message.id) },
+      },
+      select: { id: true },
+    });
+    return turn !== null;
+  }
+
   /**
    * Admit the receiving bot's turn for a stored message.
    *
-   * Admission is awaited because a job that resolves before the run is
-   * admitted would report a delivery that has not happened yet, while the
-   * run itself is not (D-250): a delivery worker never waits out a
-   * multi-minute turn, and a fan-out starts every recipient at once. Callers
-   * that need settlement (isolated tests) pass `{ awaitTurn: true }`.
+   * "The receiving bot's turn triggers as if a user had messaged it." The
+   * admission is awaited, because a job that resolves before the run is
+   * admitted would report a delivery that has not happened yet. The run is not
+   * (D-250): a delivery worker never waits out a multi-minute turn, and a
+   * fan-out starts every recipient at once. Callers that need settlement
+   * (isolated tests) pass `{ awaitTurn: true }`.
    *
-   * When `dispatchStored` rejects, throw `TurnAdmissionError` so BullMQ
-   * retries the job: no other turn may come for the receiver, so swallowing
-   * admission failure would strand the message unread. When `awaitTurn` is
-   * set (or no `dispatchStored` exists), `startStored` waits on the whole
-   * run, so its failure is caught and logged rather than retrying the job.
+   * A failed admission rejects, so the job's own retries repeat it: in a
+   * bot-to-bot chain no other turn may ever come, and the sender would wait on
+   * a receiver that never runs. Two failures are logged instead. Without a
+   * `deliveryKey` a retry could not find the row and would write it again. And
+   * `startStored` waits on the whole run, whose own failure closes the run and
+   * must not repeat the delivery.
    */
   private async admit(
     job: BotMessageJobData,
@@ -486,21 +560,15 @@ export class BotMessageDeliveryService {
       chainId: job.chainId,
       hopCount: job.hopCount,
     };
-    if (options?.awaitTurn === true || typeof this.turns.dispatchStored !== 'function') {
-      try {
-        await this.turns.startStored(job.userId, receiverId, triggerPayload);
-      } catch (error) {
-        context.error('interbot.delivery.turn-failed', {
-          detail: error instanceof Error ? error.message : 'unknown',
-        });
-      }
-      return;
-    }
+    const waitsForRun =
+      options?.awaitTurn === true || typeof this.turns.dispatchStored !== 'function';
     try {
-      await this.turns.dispatchStored(job.userId, receiverId, triggerPayload);
+      if (waitsForRun) await this.turns.startStored(job.userId, receiverId, triggerPayload);
+      else await this.turns.dispatchStored(job.userId, receiverId, triggerPayload);
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown';
       context.error('interbot.delivery.turn-failed', { detail });
+      if (waitsForRun || job.deliveryKey === undefined) return;
       throw new TurnAdmissionError(row.id, detail, { cause: error });
     }
   }

@@ -83,6 +83,7 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
 
     let msgSeq = 0;
     const messages = {
+      findInboundBotMessage: vi.fn().mockResolvedValue(null),
       createInboundBotMessage: vi.fn(async (input: { content: string }) => {
         msgSeq += 1;
         return { id: `msg_${msgSeq}`, content: input.content, attachments: [] };

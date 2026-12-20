@@ -786,11 +786,139 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           where: { botId: receiver.id },
           select: { id: true, triggerMessageId: true },
         });
-        expect(receiverTurns).toEqual([
-          { id: runningTurn.id, triggerMessageId: priorTrigger.id },
-        ]);
+        expect(receiverTurns).toEqual([{ id: runningTurn.id, triggerMessageId: priorTrigger.id }]);
       } finally {
         dispatchSpy.mockRestore();
+      }
+    });
+
+    /** One failed admission for `job`, leaving its row stored and unanswered. */
+    async function failAdmissionOnce(job: Parameters<typeof delivery.deliver>[0]) {
+      const dispatch = vi
+        .spyOn(app.get(TanStackTurns), 'dispatchStored')
+        .mockRejectedValueOnce(new Error('admission blip'));
+      try {
+        await expect(delivery.deliver(job)).rejects.toBeInstanceOf(TurnAdmissionError);
+      } finally {
+        dispatch.mockRestore();
+      }
+      return prisma.message.findFirstOrThrow({
+        where: { deliveryKey: job.deliveryKey ?? null, conversation: { botId: job.toBotId } },
+        select: { id: true },
+      });
+    }
+
+    const turnsOf = (botId: string) =>
+      prisma.agentTurn.findMany({
+        where: { botId },
+        select: { triggerMessageId: true, status: true },
+      });
+
+    it('does not count a retried message against the pair cap it already passed', async () => {
+      limits.maxRepeatSends = 1;
+      const sender = await makeBot('m7-retry-cap-from');
+      const receiver = await makeBot('m7-retry-cap-to');
+      const job = {
+        userId: USER_ID,
+        fromBotId: sender.id,
+        toBotId: receiver.id,
+        toBotName: receiver.name,
+        content: 'the one message this pair is allowed',
+        chainId: `chain_retry_cap_${sender.id}`,
+        hopCount: 1,
+        deliveryKey: `request:retry-cap-${sender.id}`,
+      };
+      const stored = await failAdmissionOnce(job);
+
+      const retry = await delivery.deliver(job);
+
+      expect(retry).toEqual({ kind: 'delivered', messageId: stored.id, deduplicated: true });
+      await vi.waitFor(
+        async () =>
+          expect(await turnsOf(receiver.id)).toEqual([
+            { triggerMessageId: stored.id, status: 'completed' },
+          ]),
+        { timeout: 10_000, interval: 50 },
+      );
+      const notices = [...(await messagesOf(sender.id)), ...(await messagesOf(receiver.id))];
+      expect(notices.filter((row) => row.content.includes('CHAIN_MAX_REPEAT_SENDS'))).toEqual([]);
+    });
+
+    it('does not answer a message twice when its job runs again after the turn finished', async () => {
+      const sender = await makeBot('m7-redeliver-from');
+      const receiver = await makeBot('m7-redeliver-to');
+      const job = {
+        userId: USER_ID,
+        fromBotId: sender.id,
+        toBotId: receiver.id,
+        toBotName: receiver.name,
+        content: 'answer this once',
+        chainId: `chain_redeliver_${sender.id}`,
+        hopCount: 1,
+        deliveryKey: `request:redeliver-${sender.id}`,
+      };
+      const first = await delivery.deliver(job, { awaitTurn: true });
+      if (first.kind !== 'delivered') throw new Error(`unexpected outcome ${first.kind}`);
+
+      const again = await delivery.deliver(job);
+
+      expect(again).toEqual({ kind: 'delivered', messageId: first.messageId, deduplicated: true });
+      expect(await turnsOf(receiver.id)).toEqual([
+        { triggerMessageId: first.messageId, status: 'completed' },
+      ]);
+    });
+
+    it('does not start a turn for a message a later turn already read', async () => {
+      const sender = await makeBot('m7-folded-from');
+      const receiver = await makeBot('m7-folded-to');
+      const job = {
+        userId: USER_ID,
+        fromBotId: sender.id,
+        toBotId: receiver.id,
+        toBotName: receiver.name,
+        content: 'read by whichever turn comes next',
+        chainId: `chain_folded_${sender.id}`,
+        hopCount: 1,
+        deliveryKey: `request:folded-${sender.id}`,
+      };
+      await failAdmissionOnce(job);
+      const newer = await messages.createUserMessage(USER_ID, receiver.id, {
+        content: 'anything new?',
+      });
+      await app.get(TanStackTurns).startStored(USER_ID, receiver.id, {
+        id: newer.id,
+        content: newer.content,
+        chainId: null,
+        hopCount: 0,
+      });
+      expect(lastExchange().join('\n')).toContain('read by whichever turn comes next');
+
+      await delivery.deliver(job);
+
+      expect(await turnsOf(receiver.id)).toEqual([
+        { triggerMessageId: newer.id, status: 'completed' },
+      ]);
+    });
+
+    it('keeps a message without a delivery key out of the retry, which would write it again', async () => {
+      const sender = await makeBot('m7-keyless-from');
+      const receiver = await makeBot('m7-keyless-to');
+      const dispatch = vi
+        .spyOn(app.get(TanStackTurns), 'dispatchStored')
+        .mockRejectedValueOnce(new Error('admission blip'));
+      try {
+        const outcome = await delivery.deliver({
+          userId: USER_ID,
+          fromBotId: sender.id,
+          toBotId: receiver.id,
+          toBotName: receiver.name,
+          content: 'no key to find this row by',
+          chainId: `chain_keyless_${sender.id}`,
+          hopCount: 1,
+        });
+        expect(outcome).toMatchObject({ kind: 'delivered' });
+      } finally {
+        dispatch.mockRestore();
       }
     });
   },
