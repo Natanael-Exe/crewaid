@@ -44,10 +44,34 @@ import { WorkflowControlService } from './workflow-control.service.js';
  */
 export const BOT_MESSAGE_CONCURRENCY = 16;
 
+/** Retry budget for writing the final failure notice back to the sender. */
+export const FAILURE_NOTICE_ATTEMPTS = 6;
+export const FAILURE_NOTICE_FIRST_DELAY_MS = 1_000;
+
 type InterbotQueueJobData = BotMessageJobData | WorkflowDeadlineJobData;
 
 function isWorkflowDeadlineJob(job: Job<InterbotQueueJobData>): boolean {
   return job.name === WORKFLOW_DEADLINE_JOB;
+}
+
+async function withRetries<T>(
+  work: () => Promise<T>,
+  attempts: number,
+  firstDelayMs: number,
+): Promise<T> {
+  let delayMs = firstDelayMs;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await work();
+    } catch (error) {
+      lastError = error;
+      if (attempt === attempts) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      delayMs *= 2;
+    }
+  }
+  throw lastError;
 }
 
 @Processor(BOT_MESSAGE_JOB, { concurrency: BOT_MESSAGE_CONCURRENCY })
@@ -131,15 +155,35 @@ export class BotMessageProcessor extends WorkerHost {
       error instanceof TurnAdmissionError
         ? turnNotStartedNotice(deliveryJob.data.toBotName)
         : deliveryFailedNotice(deliveryJob.data.toBotName, error.message);
-    await this.notice.post(deliveryJob.data.fromBotId, deliveryJob.data.chainId, noticeText);
-    await this.notice.notifyModel?.({
-      userId: deliveryJob.data.userId,
-      botId: deliveryJob.data.fromBotId,
-      chainId: deliveryJob.data.chainId,
-      hopCount: deliveryJob.data.hopCount,
-      content: noticeText,
-      wake: deliveryJob.data.expectReply !== false,
-    });
+    try {
+      await withRetries(
+        () => this.notice.post(deliveryJob.data.fromBotId, deliveryJob.data.chainId, noticeText),
+        FAILURE_NOTICE_ATTEMPTS,
+        FAILURE_NOTICE_FIRST_DELAY_MS,
+      );
+      if (this.notice.notifyModel !== undefined) {
+        const notifyModel = this.notice.notifyModel;
+        await withRetries(
+          () =>
+            notifyModel({
+              userId: deliveryJob.data.userId,
+              botId: deliveryJob.data.fromBotId,
+              chainId: deliveryJob.data.chainId,
+              hopCount: deliveryJob.data.hopCount,
+              content: noticeText,
+              wake: deliveryJob.data.expectReply !== false,
+            }),
+          FAILURE_NOTICE_ATTEMPTS,
+          FAILURE_NOTICE_FIRST_DELAY_MS,
+        );
+      }
+    } catch (noticeError) {
+      const detail = noticeError instanceof Error ? noticeError.message : String(noticeError);
+      this.logger.error(
+        `interbot.delivery.notice-lost job=${deliveryJob.id ?? 'unknown'} ` +
+          `chain=${deliveryJob.data.chainId} sender=${deliveryJob.data.fromBotId}: ${detail}`,
+      );
+    }
   }
 
   @OnWorkerEvent('error')

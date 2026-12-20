@@ -95,19 +95,20 @@ export interface BotMessageJobData {
 export const BOT_MESSAGE_QUEUE = 'BOT_MESSAGE_QUEUE';
 
 /**
- * How many times a delivery that THREW is tried again.
+ * How many times a delivery that THREW is tried again, and the backoff between
+ * tries.
  *
  * A refusal is not a throw: a hop over the ceiling, a spent budget and a
  * deleted bot all return from `deliver` as outcomes and never reach the retry
- * path, so this number bounds nothing the chain decided. What throws is the
- * machinery — a database away for a second, a worker restarted mid-job — and
- * `attempts: 1` made every one of those a message that vanished with a log
- * line as its only trace, on a sender that still believed it had delegated
- * the work. Three tries over half a second buys back the blip; what survives
- * all three is told to the sender by the processor's failure handler, which
- * is the receipt this count exists to make honest.
+ * path, so this window bounds nothing the chain decided. What throws is the
+ * machinery — a database restart, a pool hiccup, a worker restarted mid-job.
+ * Eight attempts with exponential backoff from 500 ms (0.5, 1, 2, 4, 8, 16,
+ * 32 s) absorb about a minute of machinery failure; what outlasts that window
+ * reaches the sender through the processor's retried failure notices.
  */
-export const DELIVERY_ATTEMPTS = 3;
+export const DELIVERY_ATTEMPTS = 8;
+
+export const DELIVERY_BACKOFF = { type: 'exponential', delay: 500 } as const;
 
 /**
  * The job name, and so the Redis key prefix and the worker's contract.
@@ -179,7 +180,7 @@ export class BullBotMessageQueue implements BotMessageQueue, WorkflowDeadlineQue
         removeOnFail: true,
         // Retries are for the machinery, not for refusals — see DELIVERY_ATTEMPTS.
         attempts: DELIVERY_ATTEMPTS,
-        backoff: { type: 'fixed', delay: 250 },
+        backoff: DELIVERY_BACKOFF,
       }),
     );
   };
@@ -198,7 +199,7 @@ export class BullBotMessageQueue implements BotMessageQueue, WorkflowDeadlineQue
         removeOnComplete: true,
         removeOnFail: true,
         attempts: DELIVERY_ATTEMPTS,
-        backoff: { type: 'fixed', delay: 500 },
+        backoff: DELIVERY_BACKOFF,
       });
     });
   };
