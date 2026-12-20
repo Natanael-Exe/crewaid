@@ -131,6 +131,45 @@ describe('projectPublicSpeech', () => {
     expect(projectPublicSpeech(example)).toBe(example);
   });
 
+  it("hides Muse Glimmer's ATEM calls and channel framing written into a reply", () => {
+    const midReply =
+      'Updating the task now.\n\n' +
+      '<atem:function_calls>\n' +
+      '<atem:invoke name="task_update">\n' +
+      '<atem:parameter name="taskId" string="true">cmx123</atem:parameter>\n' +
+      '</atem:invoke>\n' +
+      '</atem:function_calls>';
+    expect(detectCorruptPublicOutput(midReply)).toMatchObject({ kind: 'leaked-tool-markup' });
+    expect(projectPublicSpeech(midReply)).toBe('Updating the task now.');
+
+    const wholeReply =
+      '<atem:function_calls><atem:invoke name="remember"><atem:parameter name="fact">x</atem:parameter></atem:invoke></atem:function_calls>';
+    expect(detectCorruptPublicOutput(wholeReply)).toMatchObject({
+      kind: 'leaked-tool-markup',
+      detail: 'start-tool-opener',
+    });
+    expect(projectPublicSpeech(wholeReply)).toBe('');
+    expect(projectPublicSpeech('<atem:invoke name="shell"></atem:invoke>')).toBe('');
+
+    const channelThinking =
+      '<|start|>assistant to=self<|message|>Let me think about this.<|eom|>';
+    expect(detectCorruptPublicOutput(channelThinking)).toMatchObject({
+      kind: 'leaked-tool-markup',
+      detail: 'start-tool-opener',
+    });
+    expect(projectPublicSpeech(channelThinking)).toBe('');
+
+    const midChannel = 'Sure. <|start|>assistant to=functions<|message|><atem:function_calls>';
+    expect(detectCorruptPublicOutput(midChannel)).toMatchObject({ kind: 'leaked-tool-markup' });
+    expect(projectPublicSpeech(midChannel)).toBe('Sure.');
+
+    // Inside code it is an example, not a call.
+    const example =
+      'Muse Glimmer emits `<atem:function_calls><atem:invoke name="x"></atem:invoke></atem:function_calls>` and `<|start|>assistant to=self<|message|>`.';
+    expect(detectCorruptPublicOutput(example)).toBeNull();
+    expect(projectPublicSpeech(example)).toBe(example);
+  });
+
   it('preserves legitimate long markdown replies, tables, and fenced code blocks', () => {
     expect(detectCorruptPublicOutput(LEGITIMATE_LONG_REPLY)).toBeNull();
     expect(projectPublicSpeech(LEGITIMATE_LONG_REPLY)).toBe(LEGITIMATE_LONG_REPLY);
@@ -176,6 +215,20 @@ describe('createPublicOutputGuard (streaming)', () => {
     expect(corrupt).toMatchObject({ kind: 'leaked-tool-markup' });
     expect(emitted).not.toContain('DSML');
     expect(emitted).not.toContain('<｜');
+  });
+
+  it.each([1, 2, 5, 13])('trips on ATEM and channel-framing markup split at chunk size %i', (size) => {
+    const atem =
+      'Setting it up now. <atem:function_calls><atem:invoke name="task_update"><atem:parameter name="id">1';
+    const atemResult = streamInChunks(atem, size);
+    expect(atemResult.corrupt).toMatchObject({ kind: 'leaked-tool-markup' });
+    expect(atemResult.emitted).not.toContain('<atem:');
+
+    const channel =
+      'Setting it up now. <|start|>assistant to=self<|message|>draft thought<|eom|>';
+    const channelResult = streamInChunks(channel, size);
+    expect(channelResult.corrupt).toMatchObject({ kind: 'leaked-tool-markup' });
+    expect(channelResult.emitted).not.toContain('<|start|>');
   });
 
   it.each([3, 17, 64])(

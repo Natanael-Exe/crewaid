@@ -155,6 +155,34 @@ describe('parseTextToolCalls', () => {
     ).toEqual([]);
   });
 
+  it('skips ATEM invoke tags inside completed to=self reasoning blocks and fails closed if to=self is unclosed', () => {
+    const selfCorrection =
+      '<|start|>assistant to=self<|message|>Should not call ' +
+      '<atem:invoke name="delete_task"><atem:parameter name="id">1</atem:parameter></atem:invoke>.' +
+      '<|eom|><|start|>assistant to=functions<|message|>' +
+      '<atem:function_calls><atem:invoke name="get_task"><atem:parameter name="id">1</atem:parameter></atem:invoke></atem:function_calls><|eom|>';
+    expect(parseTextToolCalls(selfCorrection)).toEqual([{ name: 'get_task', input: { id: 1 } }]);
+
+    const eotClosed =
+      '<|start|>assistant to=self<|message|>Draft ' +
+      '<atem:invoke name="delete_task"><atem:parameter name="id">1</atem:parameter></atem:invoke>' +
+      '<|eot|><|start|>assistant to=functions<|message|>' +
+      '<atem:function_calls><atem:invoke name="get_task"><atem:parameter name="id">1</atem:parameter></atem:invoke></atem:function_calls><|eom|>';
+    expect(parseTextToolCalls(eotClosed)).toEqual([{ name: 'get_task', input: { id: 1 } }]);
+
+    const unclosedSelf =
+      '<|start|>assistant to=self<|message|>Thinking ' +
+      '<atem:invoke name="delete_task"><atem:parameter name="id">1</atem:parameter></atem:invoke>';
+    expect(parseTextToolCalls(unclosedSelf)).toEqual([]);
+
+    const unclosedSelfBeforeFunctions =
+      '<|start|>assistant to=self<|message|>Thinking ' +
+      '<atem:invoke name="delete_task"><atem:parameter name="id">1</atem:parameter></atem:invoke>' +
+      '<|start|>assistant to=functions<|message|>' +
+      '<atem:function_calls><atem:invoke name="get_task"><atem:parameter name="id">1</atem:parameter></atem:invoke></atem:function_calls><|eom|>';
+    expect(parseTextToolCalls(unclosedSelfBeforeFunctions)).toEqual([]);
+  });
+
   it('keeps an ATEM parameter named __proto__ a plain argument', () => {
     const [call] = parseTextToolCalls(
       '<atem:invoke name="x"><atem:parameter name="__proto__">{"polluted":true}</atem:parameter></atem:invoke>',
@@ -195,6 +223,49 @@ describe('parseTextToolCalls', () => {
     expect(parseTextToolCalls('<atem:invoke name="a"><atem:invoke name="b"></atem:invoke></atem:invoke>')).toEqual([]);
     expect(parseTextToolCalls('<atem:function_calls></atem:function_calls>')).toEqual([]);
     expect(parseTextToolCalls('<atem:function_calls>')).toEqual([]);
+    // Stray parameter outside <atem:invoke>
+    expect(
+      parseTextToolCalls(
+        '<atem:function_calls><atem:parameter name="stray">1</atem:parameter><atem:invoke name="a"></atem:invoke></atem:function_calls>',
+      ),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls(
+        '<atem:parameter name="stray">1</atem:parameter><atem:invoke name="a"></atem:invoke>',
+      ),
+    ).toEqual([]);
+    // Extra stray closing tags for invoke or parameter
+    expect(
+      parseTextToolCalls(
+        '<atem:function_calls><atem:invoke name="a"></atem:invoke></atem:invoke></atem:function_calls>',
+      ),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls(
+        '<atem:invoke name="a"><atem:parameter name="x">1</atem:parameter></atem:parameter></atem:invoke>',
+      ),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls(
+        '<atem:function_calls><atem:invoke name="a"></atem:invoke></atem:parameter></atem:function_calls>',
+      ),
+    ).toEqual([]);
+    // Invoke or parameter appearing outside matched <atem:function_calls> blocks
+    expect(
+      parseTextToolCalls(
+        '<atem:function_calls></atem:function_calls><atem:invoke name="a"></atem:invoke>',
+      ),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls(
+        '<atem:function_calls><atem:invoke name="a"></atem:invoke></atem:function_calls></atem:invoke>',
+      ),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls(
+        '<atem:function_calls><atem:invoke name="a"></atem:invoke></atem:function_calls><atem:parameter name="x">1</atem:parameter>',
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -424,6 +495,28 @@ describe('recoverTextToolCalls', () => {
       const words = 'Checking that now.\n\n';
       const framed = `<|start|>assistant to=functions<|message|>${ATEM_TASK_UPDATE}<|eom|>`;
       const { out, recovered, unreadable } = await recover(step(words + framed, size));
+
+      expect(unreadable).toBe(0);
+      expect(shown(out)).toBe(words);
+      expect(recovered).toEqual([['task_update']]);
+      expect(finishOf(out)).toBe('tool_calls');
+      expect(types(out).slice(-5)).toEqual([
+        EventType.TOOL_CALL_START,
+        EventType.TOOL_CALL_ARGS,
+        EventType.TOOL_CALL_END,
+        EventType.TEXT_MESSAGE_END,
+        EventType.RUN_FINISHED,
+      ]);
+      const start = out.find((c) => c.type === EventType.TOOL_CALL_START);
+      expect(start?.parentMessageId).toBe('m');
+    },
+  );
+
+  it.each([1, 2, 4, 9, 10_000])(
+    'holds unframed prose + <atem:function_calls> split across deltas without leaking markup, cut every %i characters',
+    async (size) => {
+      const words = 'Updating the task now.\n\n';
+      const { out, recovered, unreadable } = await recover(step(words + ATEM_TASK_UPDATE, size));
 
       expect(unreadable).toBe(0);
       expect(shown(out)).toBe(words);

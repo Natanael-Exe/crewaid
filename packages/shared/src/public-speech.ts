@@ -42,6 +42,10 @@ const START_TOOL_OPENERS = [
   // into a call; the ASCII bars are the same tag typed without the full-width ones.
   '<｜DSML｜',
   '<|DSML|',
+  // Muse Glimmer's ATEM tool-call markup and channel framing.
+  '<atem:function_calls>',
+  '<atem:invoke ',
+  '<|start|>assistant to=',
   '[TOOL_CALLS]',
 ] as const;
 
@@ -69,6 +73,8 @@ const MID_TEXT_TOOL_MARKUP_RE = new RegExp(
     '<｜tool▁calls▁begin｜>[\\s\\S]*',
     '<\\|tool_calls_begin\\|>[\\s\\S]*',
     '<[｜|]DSML[｜|][\\s\\S]*',
+    '<atem:(?:function_calls|invoke)\\b[\\s\\S]*',
+    '<\\|start\\|>assistant\\s+to=[\\s\\S]*',
     '\\[TOOL_CALLS\\]\\s*[\\{\\[][\\s\\S]*',
     // Native tool pseudo-XML invocations (self-closing, attributed, or paired)
     `<(?:${NATIVE_XML_TOOL_PATTERN})\\s+[^>]*\\/>`,
@@ -473,6 +479,11 @@ function createSpeechScanner(initial = ''): SpeechScanner {
       // Hold a possible tag until its `>` arrives, so the guard sees a hidden
       // tag or a tool-call opener whole before any of it streams.
       if (!buffer.includes('>') && buffer.length < MAX_TAG_CHARS && isPotentialTagPrefix(buffer)) {
+        return false;
+      }
+      // Hold `<|start|>assistant to=` past the `>` in `<|start|>` so the guard
+      // sees the whole channel header before any of it streams.
+      if (buffer.length < MAX_TAG_CHARS && isPotentialChannelPrefix(buffer)) {
         return false;
       }
       // After `<tool_call>` or `<tool_use>`, the next character tells a prose
@@ -882,6 +893,15 @@ const STREAM_OPENER_PREFIXES = [
 ] as const;
 
 const REPETITION_TAIL_LIMIT = 4096;
+
+const CHANNEL_OPENER = '<|start|>assistant to=';
+
+function isPotentialChannelPrefix(fragment: string): boolean {
+  const lower = fragment.toLowerCase();
+  if (!lower.startsWith('<|start|>')) return false;
+  if (CHANNEL_OPENER.startsWith(lower) && lower.length < CHANNEL_OPENER.length) return true;
+  return /^<\|start\|>assistant\s+(?:t(?:o)?)?$/.test(lower);
+}
 
 function isPotentialTagPrefix(fragment: string): boolean {
   const lower = fragment.toLowerCase();

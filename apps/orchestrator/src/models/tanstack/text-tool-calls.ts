@@ -27,15 +27,21 @@ const INVOKE =
   /<[｜|]DSML[｜|]\s*invoke\s+name="([^"]*)"\s*>([\s\S]*?)<\/[｜|]DSML[｜|]\s*invoke\s*>/g;
 const PARAMETER =
   /<[｜|]DSML[｜|]\s*parameter\s+name="([^"]*)"((?:\s+[a-z_]+="[^"]*")*)\s*>([\s\S]*?)<\/[｜|]DSML[｜|]\s*parameter\s*>/g;
+const SELF_CHANNEL_BLOCK =
+  /<\|start\|>assistant\s+to=self\s*<\|message\|>[\s\S]*?(?:<\|eom\|>|<\|eot\|>)/g;
+const SELF_CHANNEL_OPENER = /<\|start\|>assistant\s+to=self\b/;
 const ATEM_MARKER = /<atem:(?:function_calls|invoke)\b/;
 const ATEM_BLOCK_OPENER = /<atem:function_calls\b/g;
 const ATEM_BLOCK_CLOSER = /<\/atem:function_calls\s*>/g;
-const ATEM_BLOCK = /<atem:function_calls\s*>[\s\S]*?<\/atem:function_calls\s*>/g;
+const ATEM_BLOCK = /<atem:function_calls\s*>([\s\S]*?)<\/atem:function_calls\s*>/g;
 const ATEM_INVOKE_OPENER = /<atem:invoke\b/g;
+const ATEM_INVOKE_CLOSER = /<\/atem:invoke\s*>/g;
 const ATEM_INVOKE = /<atem:invoke\s+name="([^"]*)"\s*>([\s\S]*?)<\/atem:invoke\s*>/g;
 const ATEM_PARAMETER_OPENER = /<atem:parameter\b/g;
+const ATEM_PARAMETER_CLOSER = /<\/atem:parameter\s*>/g;
 const ATEM_PARAMETER =
   /<atem:parameter\s+name="([^"]*)"((?:\s+[a-z_]+="[^"]*")*)\s*>([\s\S]*?)<\/atem:parameter\s*>/g;
+const ATEM_INNER_TAG = /<\/?atem:(?:invoke|parameter)\b/;
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 const LONGEST_MARKER = Math.max(...MARKERS.map((marker) => marker.length));
 
@@ -54,10 +60,17 @@ export function parseTextToolCalls(markup: string): TextToolCall[] {
   if (DSML_MARKER.test(markup)) {
     return parseDsmlToolCalls(markup);
   }
-  if (ATEM_MARKER.test(markup)) {
-    return parseAtemToolCalls(markup);
+  const withoutSelf = stripSelfChannelBlocks(markup);
+  if (withoutSelf === null) return [];
+  if (ATEM_MARKER.test(withoutSelf)) {
+    return parseAtemToolCalls(withoutSelf);
   }
   return [];
+}
+
+function stripSelfChannelBlocks(markup: string): string | null {
+  const stripped = markup.replace(SELF_CHANNEL_BLOCK, '');
+  return SELF_CHANNEL_OPENER.test(stripped) ? null : stripped;
 }
 
 function parseDsmlToolCalls(markup: string): TextToolCall[] {
@@ -85,32 +98,70 @@ function parseAtemToolCalls(markup: string): TextToolCall[] {
   const wrapperOpen = markup.match(ATEM_BLOCK_OPENER)?.length ?? 0;
   const wrapperClose = markup.match(ATEM_BLOCK_CLOSER)?.length ?? 0;
   if (wrapperOpen !== wrapperClose) return [];
+
+  let scopes: string[];
   if (wrapperOpen > 0) {
-    const blocks = markup.match(ATEM_BLOCK)?.length ?? 0;
-    if (blocks !== wrapperOpen) return [];
+    const blocks = [...markup.matchAll(ATEM_BLOCK)];
+    if (blocks.length !== wrapperOpen) return [];
+    const outsideBlocks = markup.replace(ATEM_BLOCK, '');
+    if (ATEM_INNER_TAG.test(outsideBlocks)) return [];
+    scopes = blocks.map((block) => block[1] ?? '');
+  } else {
+    scopes = [markup];
   }
-  const opened = markup.match(ATEM_INVOKE_OPENER)?.length ?? 0;
-  if (opened === 0) return [];
+
   const calls: TextToolCall[] = [];
-  for (const invoke of markup.matchAll(ATEM_INVOKE)) {
-    const name = invoke[1] ?? '';
-    if (!TOOL_NAME.test(name)) return [];
-    const body = invoke[2] ?? '';
-    const paramsOpened = body.match(ATEM_PARAMETER_OPENER)?.length ?? 0;
-    const entries: Array<[string, unknown]> = [];
-    for (const parameter of body.matchAll(ATEM_PARAMETER)) {
-      const key = parameter[1] ?? '';
-      if (key === '') return [];
-      const raw = parameter[3] ?? '';
-      // `string="true"` marks the value as text; anything else is JSON.
-      entries.push([key, /\bstring="true"/.test(parameter[2] ?? '') ? raw : readJson(raw)]);
+  let totalOpened = 0;
+  let totalClosed = 0;
+  let totalParamsOpened = 0;
+  let totalParamsClosed = 0;
+  let totalEntries = 0;
+
+  for (const scope of scopes) {
+    const opened = scope.match(ATEM_INVOKE_OPENER)?.length ?? 0;
+    const closed = scope.match(ATEM_INVOKE_CLOSER)?.length ?? 0;
+    if (opened !== closed) return [];
+    totalOpened += opened;
+    totalClosed += closed;
+    totalParamsOpened += scope.match(ATEM_PARAMETER_OPENER)?.length ?? 0;
+    totalParamsClosed += scope.match(ATEM_PARAMETER_CLOSER)?.length ?? 0;
+
+    let scopeCalls = 0;
+    for (const invoke of scope.matchAll(ATEM_INVOKE)) {
+      const name = invoke[1] ?? '';
+      if (!TOOL_NAME.test(name)) return [];
+      const body = invoke[2] ?? '';
+      const paramsOpened = body.match(ATEM_PARAMETER_OPENER)?.length ?? 0;
+      const paramsClosed = body.match(ATEM_PARAMETER_CLOSER)?.length ?? 0;
+      if (paramsOpened !== paramsClosed) return [];
+      const entries: Array<[string, unknown]> = [];
+      for (const parameter of body.matchAll(ATEM_PARAMETER)) {
+        const key = parameter[1] ?? '';
+        if (key === '') return [];
+        const raw = parameter[3] ?? '';
+        // `string="true"` marks the value as text; anything else is JSON.
+        entries.push([key, /\bstring="true"/.test(parameter[2] ?? '') ? raw : readJson(raw)]);
+      }
+      if (entries.length !== paramsOpened || entries.length !== paramsClosed) return [];
+      totalEntries += entries.length;
+      // `fromEntries` defines each key as an own property, so a parameter named
+      // `__proto__` stays a plain argument.
+      calls.push({ name, input: Object.fromEntries(entries) });
+      scopeCalls += 1;
     }
-    if (entries.length !== paramsOpened) return [];
-    // `fromEntries` defines each key as an own property, so a parameter named
-    // `__proto__` stays a plain argument.
-    calls.push({ name, input: Object.fromEntries(entries) });
+    if (scopeCalls !== opened) return [];
   }
-  return calls.length === opened ? calls : [];
+
+  if (
+    totalOpened === 0 ||
+    calls.length !== totalOpened ||
+    calls.length !== totalClosed ||
+    totalParamsOpened !== totalEntries ||
+    totalParamsClosed !== totalEntries
+  ) {
+    return [];
+  }
+  return calls;
 }
 
 function readJson(raw: string): unknown {
