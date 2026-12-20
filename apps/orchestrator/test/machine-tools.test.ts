@@ -80,13 +80,8 @@ function tools(
   return context(overrides);
 }
 
-/** One tool's `execute`, as the SDK would call it. */
-async function run(
-  name: string,
-  ctx: ToolContext,
-  input: unknown = {},
-  seat: Seat = SEAT,
-): Promise<unknown> {
+/** One tool's definition as `machineTools()` registers it. */
+function buildTool(name: string, ctx: ToolContext, seat: Seat = SEAT) {
   const entry = machineTools({
     machines: { ensureSeatFor: async () => seat },
     attachments: {
@@ -96,10 +91,20 @@ async function run(
     },
   }).find((candidate) => candidate.name === name);
   if (entry === undefined) throw new Error(`no tool named ${name}`);
-  const built = entry.build(ctx) as Tool & {
+  return entry.build(ctx) as Tool & {
     execute: (input: unknown, options: unknown) => Promise<unknown>;
+    toModelOutput?: (a: { output: unknown; input: unknown; toolCallId: string }) => unknown;
   };
-  return built.execute(input, {});
+}
+
+/** One tool's `execute`, as the SDK would call it. */
+async function run(
+  name: string,
+  ctx: ToolContext,
+  input: unknown = {},
+  seat: Seat = SEAT,
+): Promise<unknown> {
+  return buildTool(name, ctx, seat).execute(input, {});
 }
 
 function runWithAttachments(
@@ -286,6 +291,160 @@ describe('mouse and keyboard', () => {
     const { context: ctx } = tools();
     const result = await run('keyboard', ctx, {});
     expect(result).toContain('refused');
+  });
+
+  it('mouse_drag refuses out-of-bounds toX/toY without invoking xdotool', async () => {
+    const { context: ctx, ran } = tools();
+    const badX = await run('mouse_drag', ctx, { fromX: 100, fromY: 200, toX: 1280, toY: 250 });
+    expect(badX).toContain('refused');
+    expect(badX).toContain('1280px wide');
+
+    const badY = await run('mouse_drag', ctx, { fromX: 100, fromY: 200, toX: 400, toY: -1 });
+    expect(badY).toContain('refused');
+    expect(badY).toContain('800px tall');
+
+    const badFromX = await run('mouse_drag', ctx, { fromX: -1, fromY: 200, toX: 400, toY: 250 });
+    expect(badFromX).toContain('refused');
+
+    const badFromY = await run('mouse_drag', ctx, { fromX: 100, fromY: 800, toX: 400, toY: 250 });
+    expect(badFromY).toContain('refused');
+
+    expect(ran).toHaveLength(0);
+  });
+
+  it('mouse_drag runs xdotool mousedown/mousemove/mouseup with sync on valid 1280x800 coords', async () => {
+    const { context: ctx, ran } = tools();
+    const result = await run('mouse_drag', ctx, { fromX: 100, fromY: 200, toX: 400, toY: 250 });
+
+    expect(ran).toHaveLength(1);
+    expect(ran[0]?.command).toContain(
+      'mousemove --sync 100 200 mousedown 1 mousemove --sync 400 250 mouseup 1',
+    );
+    expect(ran[0]?.env).toEqual({ DISPLAY: DISPLAY, DBUS_SESSION_BUS_ADDRESS: '' });
+    expect(typeof result).toBe('string');
+    expect(result).toContain('Dragged left from (100, 200) to (400, 250)');
+
+    const right = await run('mouse_drag', ctx, {
+      fromX: 10,
+      fromY: 20,
+      toX: 30,
+      toY: 40,
+      button: 'right',
+    });
+    expect(ran[1]?.command).toBe(
+      'xdotool mousemove --sync 10 20 mousedown 3 mousemove --sync 30 40 mouseup 3',
+    );
+    expect(right).toContain('Dragged right from (10, 20) to (30, 40)');
+  });
+
+  it('mouse_click with captureAfter: true captures JPEG after settle and projects image + screen dimensions in toModelOutput', async () => {
+    const { context: ctx, ran } = tools();
+    const input = { x: 640, y: 400, captureAfter: true };
+    const built = buildTool('mouse_click', ctx);
+    const output = await built.execute(input, {});
+
+    expect(ran).toHaveLength(2);
+    expect(ran[0]?.command).toBe('xdotool mousemove --sync 640 400 click 1');
+    expect(ran[1]?.command).toContain('sleep 0.4');
+    expect(ran[1]?.command).toContain('scrot -q 80');
+    expect(ran[1]?.command).toContain(`${MACHINE_HOME}/agents/${BOT}/screenshots/`);
+    expect(ran[1]?.env).toEqual({ DISPLAY: DISPLAY, DBUS_SESSION_BUS_ADDRESS: '' });
+
+    const modelOutput = (await built.toModelOutput?.({
+      output,
+      input,
+      toolCallId: 'click-capture',
+    })) as {
+      type: string;
+      value: Array<{ type: string; mediaType?: string; data?: { type: string; data: string }; text?: string }>;
+    };
+
+    expect(modelOutput.type).toBe('content');
+    expect(modelOutput.value[0]).toMatchObject({
+      type: 'file',
+      mediaType: 'image/jpeg',
+      data: { type: 'data', data: Buffer.from([1, 2, 3]).toString('base64') },
+    });
+    expect(modelOutput.value[1]?.type).toBe('text');
+    expect(modelOutput.value[1]?.text).toContain('The screen is 1280x800px');
+    expect(modelOutput.value[1]?.text).toContain('Clicked left at (640, 400)');
+    expect(modelOutput.value[1]?.text).toContain((output as { path: string }).path);
+  });
+
+  it('mouse_click without captureAfter returns plain text without invoking scrot', async () => {
+    const { context: ctx, ran } = tools();
+    const input = { x: 640, y: 400 };
+    const built = buildTool('mouse_click', ctx);
+    const result = await built.execute(input, {});
+
+    expect(typeof result).toBe('string');
+    expect(result).toContain('Clicked left at (640, 400)');
+    expect(ran).toHaveLength(1);
+    expect(ran.some((call) => call.command.includes('scrot'))).toBe(false);
+
+    const modelOutput = (await built.toModelOutput?.({
+      output: result,
+      input,
+      toolCallId: 'click-plain',
+    })) as { type: string; value: string };
+    expect(modelOutput).toEqual({ type: 'text', value: result });
+  });
+
+  it('supports captureAfter across mouse_scroll, mouse_drag, and keyboard', async () => {
+    const cases: Array<{ name: string; input: Record<string, unknown>; expectedSummary: string }> = [
+      {
+        name: 'mouse_scroll',
+        input: { direction: 'down', amount: 2, captureAfter: true },
+        expectedSummary: 'Scrolled down 2.',
+      },
+      {
+        name: 'mouse_drag',
+        input: { fromX: 100, fromY: 200, toX: 400, toY: 250, captureAfter: true },
+        expectedSummary: 'Dragged left from (100, 200) to (400, 250).',
+      },
+      {
+        name: 'keyboard',
+        input: { keys: ['Return'], captureAfter: true },
+        expectedSummary: 'Sent to the focused window.',
+      },
+    ];
+
+    for (const testCase of cases) {
+      const { context: ctx, ran } = tools();
+      const built = buildTool(testCase.name, ctx);
+      const output = await built.execute(testCase.input, {});
+      expect(ran).toHaveLength(2);
+      expect(ran[1]?.command).toContain('sleep 0.4');
+      expect(ran[1]?.command).toContain('scrot -q 80');
+
+      const modelOutput = (await built.toModelOutput?.({
+        output,
+        input: testCase.input,
+        toolCallId: `${testCase.name}-capture`,
+      })) as {
+        type: string;
+        value: Array<{ type: string; mediaType?: string; text?: string }>;
+      };
+      expect(modelOutput.type).toBe('content');
+      expect(modelOutput.value[0]?.mediaType).toBe('image/jpeg');
+      expect(modelOutput.value[1]?.text).toContain('The screen is 1280x800px');
+      expect(modelOutput.value[1]?.text).toContain(testCase.expectedSummary);
+    }
+  });
+
+  it('reports captureAfter failure without claiming the desktop action failed', async () => {
+    const { context: ctx } = tools({
+      run: (options) =>
+        options.command.includes('scrot')
+          ? { exitCode: 127, stdout: '', stderr: '' }
+          : { exitCode: 0, stdout: '', stderr: '' },
+    });
+    const result = await run('mouse_click', ctx, { x: 640, y: 400, captureAfter: true });
+
+    expect(typeof result).toBe('string');
+    expect(result).toContain('Clicked left at (640, 400).');
+    expect(result).toContain('captureAfter failed');
+    expect(result).toContain('no screenshot utility');
   });
 });
 

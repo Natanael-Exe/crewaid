@@ -119,6 +119,140 @@ const MOUSE_BUTTONS = {
   down: '5',
 } as const;
 
+/** How long `captureAfter` waits inside the container before taking the post-action screenshot. */
+const CAPTURE_AFTER_SETTLE_MS = 400;
+
+/** Metadata and JPEG payload returned by `capture_screen` and `captureAfter`. */
+type ScreenCapture = {
+  bytes: number;
+  base64: string;
+  mediaType: 'image/jpeg';
+  path: string;
+  widthPx: number;
+  heightPx: number;
+};
+
+/** Output of pointer/keyboard tools: plain text by default, or capture + action summary. */
+type ActionWithCaptureOutput = string | (ScreenCapture & { summary: string });
+
+/** Preserve `capture_screen failed: <reason>` vs `capture_screen failed (exit N): <stderr>`. */
+function failedCapture(action: string, reason: string): string {
+  return reason.startsWith('(') ? `${action} failed ${reason}` : `${action} failed: ${reason}`;
+}
+
+/**
+ * Capture the bot's seat screen as a JPEG stored under the bot's screenshots
+ * directory. When `settleMs > 0`, the delay runs inside the container command
+ * via `sleep` so abort signals cancel cleanly without leaving Node timers behind.
+ */
+async function captureSeatScreen(
+  context: ToolContext,
+  seat: Seat,
+  session: Awaited<ReturnType<ToolContext['session']>>,
+  signal: AbortSignal | undefined,
+  settleMs: number,
+): Promise<ScreenCapture | string> {
+  // The bot's OWN area, not `/tmp` — and kept, not deleted.
+  //
+  // A capture used to live in `/tmp` for the length of one call and then be
+  // removed, which made it an image the model could see and nothing else: no
+  // path to attach, and nothing a teammate could be handed. Measured, from a
+  // live session: a bot asked to attach its screenshot answered "the screenshot
+  // I take only exists inside my reply as an image, not as a file on the
+  // machine", and then went behind this tool's back with `shell` + `scrot` —
+  // which is how the wrong display got photographed in the first place.
+  // Recordings have always been files under `agents/<botId>/recordings`; a
+  // capture is the same kind of evidence and now lands beside them.
+  const dir = `${MACHINE_HOME}/agents/${context.botId}/screenshots`;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const path = `${dir}/screen-${stamp}-${randomUUID()}.jpg`;
+  const settlePrefix =
+    Number.isFinite(settleMs) && settleMs > 0 ? `sleep ${settleMs / 1000} && ` : '';
+  const captured = await session.run({
+    // JPEG quality 80 cuts desktop capture payload size by ~5–15× vs PNG.
+    command: `${settlePrefix}mkdir -p ${shellQuote(dir)} || exit 1; scrot -q 80 ${shellQuote(path)}`,
+    env: seatEnv(seat),
+    ...(signal !== undefined ? { abortSignal: signal } : {}),
+  });
+  if (captured.exitCode === 127) {
+    return 'this machine has no screenshot utility installed.';
+  }
+  if (captured.exitCode !== 0) {
+    return `(exit ${captured.exitCode}): ${captured.stderr.trim() || 'no error output'}`;
+  }
+  const bytes = await session.readBinaryFile({ path });
+  if (bytes === null) {
+    return 'the capture file vanished before it could be read.';
+  }
+  return {
+    bytes: bytes.byteLength,
+    base64: Buffer.from(bytes).toString('base64'),
+    mediaType: 'image/jpeg',
+    path,
+    widthPx: seat.widthPx,
+    heightPx: seat.heightPx,
+  };
+}
+
+/** Optionally capture the screen after a desktop action succeeds without hiding that it ran. */
+async function maybeCaptureAfter(
+  context: ToolContext,
+  seat: Seat,
+  session: Awaited<ReturnType<ToolContext['session']>>,
+  signal: AbortSignal | undefined,
+  captureAfter: boolean | undefined,
+  summary: string,
+): Promise<ActionWithCaptureOutput> {
+  if (captureAfter !== true) return summary;
+  const captured = await captureSeatScreen(context, seat, session, signal, CAPTURE_AFTER_SETTLE_MS);
+  if (typeof captured === 'string') {
+    return `${summary} (${failedCapture('captureAfter', captured)})`;
+  }
+  return { summary, ...captured };
+}
+
+/** Project either a plain string result or a screen capture (+ optional action summary). */
+function screenCaptureToModelOutput({
+  output,
+}: {
+  output:
+    | string
+    | {
+        summary?: string;
+        bytes: number;
+        base64: string;
+        mediaType?: string;
+        path: string;
+        widthPx: number;
+        heightPx: number;
+      };
+}) {
+  // Failures and non-captured actions are strings and travel as text; a capture
+  // is an image the provider receives as a file part, plus one line that makes
+  // the pointer tools' coordinate space unambiguous and says where the file is.
+  if (typeof output === 'string') return { type: 'text' as const, value: output };
+  const prefix = output.summary !== undefined ? `${output.summary} ` : '';
+  return {
+    type: 'content' as const,
+    value: [
+      {
+        type: 'file' as const,
+        data: { type: 'data' as const, data: output.base64 },
+        // Historical captures written before JPEG compression omitted `mediaType` and were PNG.
+        mediaType: output.mediaType ?? 'image/png',
+      },
+      {
+        type: 'text' as const,
+        text:
+          `${prefix}The screen is ${output.widthPx}x${output.heightPx}px. ` +
+          'Mouse coordinates are pixels from the top-left corner. ' +
+          `The image is saved at ${output.path}: attach_file it to put it in the chat, ` +
+          'or copy it into the shared area to give a teammate the file.',
+      },
+    ],
+  };
+}
+
 export function machineTools(deps: {
   machines: MachineSeatPort;
   attachments: AttachmentPort;
@@ -142,93 +276,21 @@ export function machineTools(deps: {
               const observed = context.seat?.beginObservation();
               const seat = await deps.machines.ensureSeatFor(context.botId);
               const session = await context.session();
-              // The bot's OWN area, not `/tmp` — and kept, not deleted.
-              //
-              // A capture used to live in `/tmp` for the length of one call
-              // and then be removed, which made it an image the model could see
-              // and nothing else: no path to attach, and nothing a teammate
-              // could be handed. Measured, from a live session: a bot asked to
-              // attach its screenshot answered "the screenshot I take only
-              // exists inside my reply as an image, not as a file on the
-              // machine", and then went behind this tool's back with
-              // `shell` + `scrot` — which is how the wrong display got
-              // photographed in the first place. Recordings have always been
-              // files under `agents/<botId>/recordings`; a capture is the same
-              // kind of evidence and now lands beside them.
-              const dir = `${MACHINE_HOME}/agents/${context.botId}/screenshots`;
-              const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-              const path = `${dir}/screen-${stamp}-${randomUUID()}.jpg`;
-              const captured = await session.run({
-                // JPEG quality 80 cuts desktop capture payload size by ~5–15× vs PNG.
-                command: `mkdir -p ${shellQuote(dir)} || exit 1; scrot -q 80 ${shellQuote(path)}`,
-                env: seatEnv(seat),
-                ...(options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
-              });
-              if (captured.exitCode === 127) {
-                return 'capture_screen failed: this machine has no screenshot utility installed.';
-              }
-              if (captured.exitCode !== 0) {
-                return (
-                  `capture_screen failed (exit ${captured.exitCode}): ` +
-                  `${captured.stderr.trim() || 'no error output'}`
-                );
-              }
-              const bytes = await session.readBinaryFile({ path });
-              if (bytes === null) {
-                return 'capture_screen failed: the capture file vanished before it could be read.';
-              }
+              const captured = await captureSeatScreen(
+                context,
+                seat,
+                session,
+                options?.abortSignal,
+                0,
+              );
+              if (typeof captured === 'string') return failedCapture('capture_screen', captured);
               observed?.();
-              return {
-                bytes: bytes.byteLength,
-                base64: Buffer.from(bytes).toString('base64'),
-                mediaType: 'image/jpeg' as const,
-                path,
-                widthPx: seat.widthPx,
-                heightPx: seat.heightPx,
-              };
+              return captured;
             } catch (error) {
               return failure('capture_screen', error);
             }
           },
-          toModelOutput: ({
-            output,
-          }: {
-            output:
-              | string
-              | {
-                  bytes: number;
-                  base64: string;
-                  mediaType?: string;
-                  path: string;
-                  widthPx: number;
-                  heightPx: number;
-                };
-          }) => {
-            // Failures are strings and travel as text; a capture is an image
-            // the provider receives as a file part, plus one line that makes
-            // the pointer tools' coordinate space unambiguous and says where
-            // the file is.
-            if (typeof output === 'string') return { type: 'text' as const, value: output };
-            return {
-              type: 'content' as const,
-              value: [
-                {
-                  type: 'file' as const,
-                  data: { type: 'data' as const, data: output.base64 },
-                  // Historical captures written before JPEG compression omitted `mediaType` and were PNG.
-                  mediaType: output.mediaType ?? 'image/png',
-                },
-                {
-                  type: 'text' as const,
-                  text:
-                    `The screen is ${output.widthPx}x${output.heightPx}px. ` +
-                    'Mouse coordinates are pixels from the top-left corner. ' +
-                    `The image is saved at ${output.path}: attach_file it to put it in the chat, ` +
-                    'or copy it into the shared area to give a teammate the file.',
-                },
-              ],
-            };
-          },
+          toModelOutput: screenCaptureToModelOutput,
         }),
     },
     {
@@ -483,13 +545,15 @@ export function machineTools(deps: {
               x,
               y,
               button,
+              captureAfter,
             }: {
               x: number;
               y: number;
               button?: 'left' | 'middle' | 'right' | 'double' | undefined;
+              captureAfter?: boolean | undefined;
             },
             options,
-          ) => {
+          ): Promise<ActionWithCaptureOutput> => {
             try {
               const seat = await deps.machines.ensureSeatFor(context.botId);
               const bad = coordinate(x, seat.widthPx, 'x') ?? coordinate(y, seat.heightPx, 'y');
@@ -517,11 +581,98 @@ export function machineTools(deps: {
                   `${clicked.stderr.trim() || 'no error output'}`
                 );
               }
-              return `Clicked ${button ?? 'left'} at (${x}, ${y}). Capture the screen to see what changed.`;
+              const action = `Clicked ${button ?? 'left'} at (${x}, ${y}).`;
+              const summary =
+                captureAfter === true
+                  ? action
+                  : `${action} Capture the screen to see what changed.`;
+              return await maybeCaptureAfter(
+                context,
+                seat,
+                session,
+                options?.abortSignal,
+                captureAfter,
+                summary,
+              );
             } catch (error) {
               return failure('mouse_click', error);
             }
           },
+          toModelOutput: screenCaptureToModelOutput,
+        }),
+    },
+    {
+      name: 'mouse_drag',
+      behavior: SEAT_BUILTIN,
+      build: (context: ToolContext) =>
+        tool({
+          description:
+            "Press and drag the machine's mouse between two pixel positions on your screen — " +
+            'for sliders, drag-and-drop, canvas selection, and resizing windows. Capture the ' +
+            'screen first so both endpoints are pixels you have seen.',
+          inputSchema: NativeToolInputs.mouse_drag,
+          execute: async (
+            {
+              fromX,
+              fromY,
+              toX,
+              toY,
+              button,
+              captureAfter,
+            }: {
+              fromX: number;
+              fromY: number;
+              toX: number;
+              toY: number;
+              button?: 'left' | 'right' | undefined;
+              captureAfter?: boolean | undefined;
+            },
+            options,
+          ): Promise<ActionWithCaptureOutput> => {
+            try {
+              const seat = await deps.machines.ensureSeatFor(context.botId);
+              const bad =
+                coordinate(fromX, seat.widthPx, 'x') ??
+                coordinate(fromY, seat.heightPx, 'y') ??
+                coordinate(toX, seat.widthPx, 'x') ??
+                coordinate(toY, seat.heightPx, 'y');
+              if (bad !== null) return `mouse_drag refused: ${bad}.`;
+              const session = await context.session();
+              const dragButton = MOUSE_BUTTONS[button ?? 'left'];
+              const dragged = await session.run({
+                command:
+                  `xdotool mousemove --sync ${fromX} ${fromY} mousedown ${dragButton} ` +
+                  `mousemove --sync ${toX} ${toY} mouseup ${dragButton}`,
+                env: seatEnv(seat),
+                ...(options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
+              });
+              if (dragged.exitCode === 127) {
+                return 'mouse_drag failed: this machine has no xdotool installed.';
+              }
+              if (dragged.exitCode !== 0) {
+                return (
+                  `mouse_drag failed (exit ${dragged.exitCode}): ` +
+                  `${dragged.stderr.trim() || 'no error output'}`
+                );
+              }
+              const action = `Dragged ${button ?? 'left'} from (${fromX}, ${fromY}) to (${toX}, ${toY}).`;
+              const summary =
+                captureAfter === true
+                  ? action
+                  : `${action} Capture the screen to see what changed.`;
+              return await maybeCaptureAfter(
+                context,
+                seat,
+                session,
+                options?.abortSignal,
+                captureAfter,
+                summary,
+              );
+            } catch (error) {
+              return failure('mouse_drag', error);
+            }
+          },
+          toModelOutput: screenCaptureToModelOutput,
         }),
     },
     {
@@ -539,12 +690,14 @@ export function machineTools(deps: {
             {
               direction,
               amount,
+              captureAfter,
             }: {
               direction: 'up' | 'down';
               amount?: number | undefined;
+              captureAfter?: boolean | undefined;
             },
             options,
-          ) => {
+          ): Promise<ActionWithCaptureOutput> => {
             try {
               const seat = await deps.machines.ensureSeatFor(context.botId);
               const session = await context.session();
@@ -563,11 +716,19 @@ export function machineTools(deps: {
                   `${scrolled.stderr.trim() || 'no error output'}`
                 );
               }
-              return `Scrolled ${direction} ${clicks}.`;
+              return await maybeCaptureAfter(
+                context,
+                seat,
+                session,
+                options?.abortSignal,
+                captureAfter,
+                `Scrolled ${direction} ${clicks}.`,
+              );
             } catch (error) {
               return failure('mouse_scroll', error);
             }
           },
+          toModelOutput: screenCaptureToModelOutput,
         }),
     },
     {
@@ -586,12 +747,14 @@ export function machineTools(deps: {
             {
               text,
               keys,
+              captureAfter,
             }: {
               text?: string | undefined;
               keys?: string[] | undefined;
+              captureAfter?: boolean | undefined;
             },
             options,
-          ) => {
+          ): Promise<ActionWithCaptureOutput> => {
             if ((text === undefined || text === '') && (keys === undefined || keys.length === 0)) {
               return 'keyboard refused: give text to type, keys to press, or both.';
             }
@@ -621,11 +784,23 @@ export function machineTools(deps: {
                   `${typed.stderr.trim() || 'no error output'}`
                 );
               }
-              return 'Sent to the focused window. Capture the screen to see the result.';
+              const summary =
+                captureAfter === true
+                  ? 'Sent to the focused window.'
+                  : 'Sent to the focused window. Capture the screen to see the result.';
+              return await maybeCaptureAfter(
+                context,
+                seat,
+                session,
+                options?.abortSignal,
+                captureAfter,
+                summary,
+              );
             } catch (error) {
               return failure('keyboard', error);
             }
           },
+          toModelOutput: screenCaptureToModelOutput,
         }),
     },
   ];
