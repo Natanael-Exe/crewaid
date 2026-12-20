@@ -148,9 +148,18 @@ describe('Phase 2 — BotMessageDeliveryService durable FYI, idempotency, and st
         findMany: vi.fn().mockResolvedValue([GIDEON, DIANA]),
       },
       task: { findFirst: vi.fn().mockResolvedValue(null) },
+      message: {
+        findMany: vi.fn(async () => [...storedByKey.values()].map(({ id }) => ({ id }))),
+      },
+      agentTurn: {
+        findFirst: vi.fn(async () => (startedTurns.length > 0 ? { id: 'turn_1' } : null)),
+      },
     } as unknown as PrismaService;
 
     const messages = {
+      findInboundBotMessage: vi.fn(
+        async (_toBotId: string, deliveryKey: string) => storedByKey.get(deliveryKey) ?? null,
+      ),
       createInboundBotMessage: vi.fn(async (input: {
         content: string;
         expectReply?: boolean;

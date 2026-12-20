@@ -94,7 +94,12 @@ export class ChainBudgetService {
     return seen > 0;
   };
 
-  /** Only the sender of the delegation that started this turn can receive its closeout. */
+  /**
+   * Only the sender of the peer question that started this turn can receive its
+   * closeout or direct reply. A relayed result (`deliveryKey` starting with
+   * `result:`) is an answer coming back from a peer rather than a new question
+   * from them, so following up on it must still ask for a reply by default.
+   */
   async isDirectReturn(
     userId: string,
     chainId: string,
@@ -109,6 +114,7 @@ export class ChainBudgetService {
         chainId,
         fromBotId: toBotId,
         expectReply: true,
+        OR: [{ deliveryKey: null }, { NOT: { deliveryKey: { startsWith: 'result:' } } }],
         conversation: { botId: fromBotId, bot: { userId } },
       },
       select: { id: true },

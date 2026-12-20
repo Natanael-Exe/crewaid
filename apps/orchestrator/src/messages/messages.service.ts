@@ -181,17 +181,25 @@ export class MessagesService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        const conversationId = await this.findConversationId(input.toBotId);
-        const existing = await this.prisma.message.findFirst({
-          where: { deliveryKey, conversationId },
-          include: { attachments: true },
-        });
+        const existing = await this.findInboundBotMessage(input.toBotId, deliveryKey);
         if (existing !== null) {
           return { ...existing, deduplicated: true };
         }
       }
       throw error;
     }
+  }
+
+  /** The row an earlier attempt at the same delivery stored, if it got that far. */
+  async findInboundBotMessage(
+    toBotId: string,
+    deliveryKey: string,
+  ): Promise<(Message & { attachments: Attachment[] }) | null> {
+    const conversationId = await this.findConversationId(toBotId);
+    return this.prisma.message.findFirst({
+      where: { deliveryKey, conversationId },
+      include: { attachments: true },
+    });
   }
 
   /**

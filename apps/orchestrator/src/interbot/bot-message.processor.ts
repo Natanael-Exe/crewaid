@@ -3,7 +3,7 @@ import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { WorkerDrainService } from '../common/worker-drain.service.js';
 import type { Job } from 'bullmq';
 
-import { BotMessageDeliveryService } from './bot-message.delivery.service.js';
+import { BotMessageDeliveryService, TurnAdmissionError } from './bot-message.delivery.service.js';
 import {
   BOT_MESSAGE_JOB,
   DELIVERY_ATTEMPTS,
@@ -12,7 +12,7 @@ import {
   type WorkflowDeadlineJobData,
 } from './bot-message.queue.js';
 import { ChainNoticeService } from './chain-notice.service.js';
-import { deliveryFailedNotice } from './chain.js';
+import { deliveryFailedNotice, notStartedKey, turnNotStartedNotice } from './chain.js';
 import { WorkflowControlService } from './workflow-control.service.js';
 
 /**
@@ -41,10 +41,34 @@ import { WorkflowControlService } from './workflow-control.service.js';
  */
 export const BOT_MESSAGE_CONCURRENCY = 16;
 
+/** Retry budget for writing the final failure notice back to the sender. */
+export const FAILURE_NOTICE_ATTEMPTS = 6;
+export const FAILURE_NOTICE_FIRST_DELAY_MS = 1_000;
+
 type InterbotQueueJobData = BotMessageJobData | WorkflowDeadlineJobData;
 
 function isWorkflowDeadlineJob(job: Job<InterbotQueueJobData>): boolean {
   return job.name === WORKFLOW_DEADLINE_JOB;
+}
+
+async function withRetries<T>(
+  work: () => Promise<T>,
+  attempts: number,
+  firstDelayMs: number,
+): Promise<T> {
+  let delayMs = firstDelayMs;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await work();
+    } catch (error) {
+      lastError = error;
+      if (attempt === attempts) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      delayMs *= 2;
+    }
+  }
+  throw lastError;
 }
 
 @Processor(BOT_MESSAGE_JOB, { concurrency: BOT_MESSAGE_CONCURRENCY })
@@ -86,10 +110,11 @@ export class BotMessageProcessor extends WorkerHost {
    * arrived, and starting a turn to explain that would be a turn nobody
    * asked for. The SENDER is the other reader, and it is the one who can act:
    * the tool result it holds said "queued", which was true when it was said,
-   * and nothing since has corrected it. The notice is that correction, posted
-   * to the sender's own transcript by the same service every refusal uses —
-   * a failed notice must not fail the handler that is reporting the failure —
-   * and also put where the sender's model reads it (D-250).
+   * and nothing since has corrected it. The notice is that correction, written
+   * to the sender's own transcript and also where the sender's model reads it
+   * (D-250). Each write is retried, because what used up the job's attempts is
+   * often still going on, and a notice that still cannot be written is logged
+   * rather than failing the handler that is reporting the failure.
    *
    * Only attempted jobs are told. `job` can be undefined on a worker-level
    * error with no job attached, and the sender of nothing is told nothing.
@@ -123,17 +148,44 @@ export class BotMessageProcessor extends WorkerHost {
     // message that is on its way, and "delivered" a moment later, is two
     // notices where one would have been true. Only the attempt that used up
     // the last retry is the ending.
-    if (deliveryJob === undefined || deliveryJob.attemptsMade < DELIVERY_ATTEMPTS) return;
-    const noticeText = deliveryFailedNotice(deliveryJob.data.toBotName, error.message);
-    await this.notice.post(deliveryJob.data.fromBotId, deliveryJob.data.chainId, noticeText);
-    await this.notice.notifyModel?.({
-      userId: deliveryJob.data.userId,
-      botId: deliveryJob.data.fromBotId,
-      chainId: deliveryJob.data.chainId,
-      hopCount: deliveryJob.data.hopCount,
-      content: noticeText,
-      wake: deliveryJob.data.expectReply !== false,
-    });
+    if (deliveryJob === undefined) return;
+    // A job keeps the attempts it was queued with, so one that was waiting
+    // when this number changed ends on the old one.
+    const { data, opts } = deliveryJob;
+    if (deliveryJob.attemptsMade < (opts.attempts ?? DELIVERY_ATTEMPTS)) return;
+    const retried = <T>(work: () => Promise<T>) =>
+      withRetries(work, FAILURE_NOTICE_ATTEMPTS, FAILURE_NOTICE_FIRST_DELAY_MS);
+    try {
+      // An outage that began after the row was written fails the later attempts
+      // before they reach the admission, so the last error alone cannot say
+      // whether the receiver has the message.
+      const landedId =
+        error instanceof TurnAdmissionError
+          ? error.messageId
+          : await retried(() => this.delivery.landedMessageId(data));
+      const content =
+        landedId === null
+          ? deliveryFailedNotice(data.toBotName, error.message)
+          : turnNotStartedNotice(data.toBotName);
+      const modelNotice = {
+        userId: data.userId,
+        botId: data.fromBotId,
+        chainId: data.chainId,
+        hopCount: data.hopCount,
+        content,
+        wake: data.expectReply !== false,
+        ...(landedId !== null && { deliveryKey: notStartedKey(landedId, data.fromBotId) }),
+      };
+      await retried(() => this.notice.write(data.fromBotId, content));
+      const row = await retried(() => this.notice.writeForModel(modelNotice));
+      if (modelNotice.wake) await retried(() => this.notice.wake(modelNotice, row));
+    } catch (noticeError) {
+      const detail = noticeError instanceof Error ? noticeError.message : String(noticeError);
+      this.logger.error(
+        `interbot.delivery.notice-lost job=${deliveryJob.id ?? 'unknown'} ` +
+          `chain=${data.chainId} sender=${data.fromBotId}: ${detail}`,
+      );
+    }
   }
 
   @OnWorkerEvent('error')

@@ -6,9 +6,10 @@ import {
   BOT_MESSAGE_CONCURRENCY,
   BotMessageProcessor,
 } from '../src/interbot/bot-message.processor.js';
-import type {
-  BotMessageJobData,
-  WorkflowDeadlineQueue,
+import {
+  DELIVERY_ATTEMPTS,
+  type BotMessageJobData,
+  type WorkflowDeadlineQueue,
 } from '../src/interbot/bot-message.queue.js';
 import {
   DEFAULT_MAX_CHAIN_TOKENS,
@@ -82,6 +83,7 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
 
     let msgSeq = 0;
     const messages = {
+      findInboundBotMessage: vi.fn().mockResolvedValue(null),
       createInboundBotMessage: vi.fn(async (input: { content: string }) => {
         msgSeq += 1;
         return { id: `msg_${msgSeq}`, content: input.content, attachments: [] };
@@ -230,7 +232,8 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
       {
         id: 'job_1',
         name: 'bot.message',
-        attemptsMade: 3,
+        attemptsMade: DELIVERY_ATTEMPTS,
+        opts: { attempts: DELIVERY_ATTEMPTS },
         data: {
           userId: 'usr_1',
           fromBotId: 'bot_a',
