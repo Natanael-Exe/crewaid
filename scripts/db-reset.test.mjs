@@ -167,7 +167,11 @@ test('every command it runs is pinned to the confirmed database', () => {
     );
     chmodSync(stub, 0o755);
 
-    for (const migration of [{}, { MIGRATION_DATABASE_URL: `${LOCAL}?sslmode=disable` }]) {
+    for (const migration of [
+      {},
+      { MIGRATION_DATABASE_URL: '' },
+      { MIGRATION_DATABASE_URL: `${LOCAL}?sslmode=disable` },
+    ]) {
       const { code, output } = reset({
         PATH: bin,
         DATABASE_URL: LOCAL,

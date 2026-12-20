@@ -278,7 +278,7 @@ export function referencedArtifactKeys(attachmentRows, screenshotRows) {
     ...attachmentRows.map((row) => row.storageKey),
     ...screenshotRows.map((row) => row.screenshotKey),
   ];
-  return new Set(keys.filter((key) => key !== null));
+  return new Set(keys.filter((key) => typeof key === 'string' && key !== ''));
 }
 
 /** Depth-first sweep: unlink every file whose path relative to the artifacts
@@ -391,7 +391,15 @@ async function main() {
 // realpath because Node resolves symlinks in `import.meta.url` but not in argv:
 // compared raw, a checkout reached through a symlink would exit 0 having done
 // nothing.
-const entry = process.argv[1];
-if (entry !== undefined && import.meta.url === pathToFileURL(realpathSync(entry)).href) {
+function isDirectRun(entry) {
+  if (entry === undefined) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(entry)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun(process.argv[1])) {
   await main();
 }

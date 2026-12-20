@@ -55,8 +55,13 @@ function node(args) {
 
 test('collects screenshot keys under their own column name', () => {
   const keys = referencedArtifactKeys(
-    [{ storageKey: 'att/1.bin' }, { storageKey: null }],
-    [{ screenshotKey: '2026-12-01/shot-1.png' }, { screenshotKey: null }],
+    [
+      { storageKey: 'att/1.bin' },
+      { storageKey: null },
+      { storageKey: undefined },
+      { storageKey: '' },
+    ],
+    [{ screenshotKey: '2026-12-01/shot-1.png' }, { screenshotKey: null }, {}],
   );
   assert.deepEqual([...keys].sort(), ['2026-12-01/shot-1.png', 'att/1.bin']);
 });
@@ -90,6 +95,17 @@ test('importing the script does not run it', () => {
     '--input-type=module',
     '-e',
     "await import('./scripts/db-clean.mjs')",
+  ]);
+  assert.equal(output, '');
+  assert.equal(code, 0);
+});
+
+test('importing the script does not fail when argv[1] is not a path', () => {
+  const { code, output } = node([
+    '--input-type=module',
+    '-e',
+    "await import('./scripts/db-clean.mjs')",
+    'not-a-filesystem-path',
   ]);
   assert.equal(output, '');
   assert.equal(code, 0);

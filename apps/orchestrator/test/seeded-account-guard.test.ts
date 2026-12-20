@@ -7,12 +7,19 @@ import { describe, expect, it } from 'vitest';
  * that clears "its" rows by that user id alone clears theirs too, and exits 0.
  * A suite that needs to delete by user creates a user of its own.
  */
-const BOUND = /const\s+(\w+)\s*=\s*(?:'usr_crewaid_singleton_v1'|SINGLETON_USER_ID\b)/g;
+const SEEDED_ID = 'usr_crewaid_singleton_v1';
+const BOUND =
+  /(?:const|let)\s+(\w+)(?:\s*:\s*[^=]+)?\s*=\s*(?:['"`]usr_crewaid_singleton_v1['"`]|SINGLETON_USER_ID\b)/g;
 const DELETE_ALL_FOR =
-  /deleteMany\(\{\s*where:\s*\{\s*userId(?::\s*(\w+|'usr_crewaid_singleton_v1'))?\s*,?\s*\}\s*,?\s*\}\s*,?\s*\)/g;
+  /deleteMany\(\{\s*where:\s*\{\s*userId(?::\s*(\w+|['"`]usr_crewaid_singleton_v1['"`]))?\s*,?\s*\}\s*,?\s*\}\s*,?\s*\)/g;
 
 function offendingNames(source: string): string[] {
-  const seeded = new Set(['SINGLETON_USER_ID', "'usr_crewaid_singleton_v1'"]);
+  const seeded = new Set([
+    'SINGLETON_USER_ID',
+    `'${SEEDED_ID}'`,
+    `"${SEEDED_ID}"`,
+    `\`${SEEDED_ID}\``,
+  ]);
   for (const [, name] of source.matchAll(BOUND)) if (name !== undefined) seeded.add(name);
   // No captured name is the `{ userId }` shorthand, which names itself.
   return [...source.matchAll(DELETE_ALL_FOR)]
@@ -45,6 +52,12 @@ describe('the seeded developer account', () => {
     ['shorthand', `const userId = 'usr_crewaid_singleton_v1'; m.deleteMany({ where: { userId } })`],
     ['imported', `m.deleteMany({ where: { userId: SINGLETON_USER_ID } })`],
     ['literal', `m.deleteMany({ where: { userId: 'usr_crewaid_singleton_v1' } })`],
+    ['double-quoted', `m.deleteMany({ where: { userId: "usr_crewaid_singleton_v1" } })`],
+    [
+      'typed binding',
+      `const OWNER: string = "usr_crewaid_singleton_v1"; m.deleteMany({ where: { userId: OWNER } })`,
+    ],
+    ['let binding', `let OWNER = SINGLETON_USER_ID; m.deleteMany({ where: { userId: OWNER } })`],
   ])('catches the %s spelling', (_spelling, source) => {
     expect(offendingNames(source)).toHaveLength(1);
   });
