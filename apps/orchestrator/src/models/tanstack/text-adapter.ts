@@ -56,6 +56,12 @@ export type TextAdapterDeps = {
    * stateful fields (`metadata`, `previous_response_id`).
    */
   readonly store?: boolean | undefined;
+  /**
+   * Operator-configured trusted endpoint (from server environment, never user
+   * input). When true, skips `createGuardedFetch` so private-network and
+   * `http:` custom endpoints work like built-in provider constants.
+   */
+  readonly trustedEndpoint?: boolean | undefined;
 };
 
 export type BuiltTextAdapter = {
@@ -122,7 +128,11 @@ export function buildTextAdapter(
           {
             apiKey: binding.apiKey,
             baseURL: binding.endpoint,
-            fetch: createGuardedFetch(deps.resolve, deps.fetch),
+            ...(deps.trustedEndpoint === true
+              ? deps.fetch === undefined
+                ? {}
+                : { fetch: deps.fetch }
+              : { fetch: createGuardedFetch(deps.resolve, deps.fetch) }),
           },
           catalogModel(model),
         ),

@@ -189,6 +189,32 @@ describe('ModelResolutionService reasoning metadata and utility wiring', () => {
     });
   });
 
+  it('emits custom reasoning_effort when IncludedModels resolves kind: custom with supportedEfforts', async () => {
+    const prisma = makePrisma({ findFirstRow: crewaidRow });
+    const included: IncludedModels = {
+      ensureFor: vi.fn().mockResolvedValue(undefined),
+      textAdapter: vi.fn().mockResolvedValue({
+        adapter: fakeAdapter(),
+        upstreamModelId: 'crewaid/glimmer-1.5',
+        kind: 'custom',
+        reasoning: true,
+        reasoningConstraints: {
+          mandatory: true,
+          supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        },
+      }),
+    };
+    const service = new ModelResolutionService(prisma, makeCredentials(), included);
+
+    const resolved = await service.resolveText('user_1', 'pm_crewaid');
+
+    expect(resolved.kind).toBe('custom');
+    expect(resolved.included).toBe(true);
+    expect(reasoningChatOptions(resolved, 'standard')).toEqual({
+      modelOptions: { reasoning_effort: 'medium' },
+    });
+  });
+
   it('prefers included resolution reasoning capability when provided and falls back to row otherwise', async () => {
     const prisma = makePrisma({ findFirstRow: crewaidRow });
     const includedFalse: IncludedModels = {
