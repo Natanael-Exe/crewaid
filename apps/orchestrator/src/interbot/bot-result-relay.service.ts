@@ -13,9 +13,9 @@ type SettledEvent = Extract<InternalBotEvent, { type: 'run.settled' }>;
 
 type OwedRequest = {
   readonly id: string;
+  readonly sequence: number;
   readonly hopCount: number;
   readonly fromBotId: string;
-  readonly createdAt: Date;
   readonly taskId: string | null;
   readonly routineId: string | null;
   readonly goalId: string | null;
@@ -28,15 +28,23 @@ const SILENT_OUTCOME: Record<RunSettledOutcome, string> = {
   stopped: 'Stopped before finishing this request.',
 };
 
+/** The same silence from a teammate that had already written to the requester. */
+const NOTHING_TO_ADD = 'Finished, with nothing to add to the message I already sent.';
+
 /**
  * Sends a teammate's final answer back to the bot that asked for the work.
  *
  * A bot that hands part of a request on is not finished when its turn ends:
  * its answer then is "I asked C", and relaying that would have the requester
  * write its own answer from a non-answer. So the answer is held while this
- * bot still waits on requests of its own in that chain, and the turn that
- * finally has nothing outstanding relays it — usually the one a downstream
+ * bot still waits on a request it sent after the work arrived, and the turn
+ * that finally has none outstanding relays it — usually the one a downstream
  * result woke.
+ *
+ * Every finished request gets exactly one result, a silent finish included.
+ * The result is what wakes the requester and what marks its request answered;
+ * a message the teammate sent on the way can be a note or a question, so it
+ * does neither.
  *
  * What a bot owes is read from the rows, not from the event, so a relay lost
  * to a restart is sent the next time that bot settles in the same chain.
@@ -106,8 +114,10 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
     for (const chainId of chainIds) {
       const queued = sentNow.get(chainId);
       if (queued !== undefined && (await this.stillQueued(userId, chainId, queued))) continue;
-      if (await this.awaitingOwnRequests(userId, chainId, botId)) continue;
-      const owed = await this.owedRequests(userId, chainId, botId, inThisRun);
+      const waitingSince = await this.newestOpenRequest(userId, chainId, botId);
+      const owed = (await this.owedRequests(userId, chainId, botId, inThisRun)).filter(
+        (request) => request.sequence > waitingSince,
+      );
       if (owed.length > 0) await this.send(event, userId, chainId, owed);
     }
   }
@@ -136,19 +146,14 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Whether this bot still waits on a teammate it asked in this chain.
+   * The sequence of the newest request this bot sent in this chain that has no
+   * result yet, or 0 when none is open.
    *
-   * A request to teammate T is answered when either the result relay wrote
-   * `result:<requestId>:<botId>` into this bot's conversation, or T wrote a
-   * BOT message in this chain into this bot's conversation after the request
-   * landed (the same direct-reply test `messagedRequester` uses when
-   * suppressing a redundant result relay).
+   * It holds only the answers to requests that arrived before it. One that
+   * arrived after it cannot be what it was sent for, and is often a question it
+   * raised: holding that answer would leave both bots waiting on each other.
    */
-  private async awaitingOwnRequests(
-    userId: string,
-    chainId: string,
-    botId: string,
-  ): Promise<boolean> {
+  private async newestOpenRequest(userId: string, chainId: string, botId: string): Promise<number> {
     const asked = await this.prisma.message.findMany({
       where: {
         chainId,
@@ -158,48 +163,19 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
         deliveryKey: { startsWith: 'request:' },
         conversation: { bot: { userId }, NOT: { botId } },
       },
-      select: { id: true, createdAt: true, conversation: { select: { botId: true } } },
+      orderBy: { sequence: 'desc' },
+      select: { id: true, sequence: true },
     });
-    if (asked.length === 0) return false;
-    const relayed = await this.prisma.message.findMany({
+    if (asked.length === 0) return 0;
+    const returned = await this.prisma.message.findMany({
       where: {
         deliveryKey: { in: asked.map((row) => resultKey(row.id, botId)) },
         conversation: { botId, bot: { userId } },
       },
       select: { deliveryKey: true },
     });
-    const relayedKeys = new Set(relayed.map((row) => row.deliveryKey));
-    const unanswered = asked.filter((row) => !relayedKeys.has(resultKey(row.id, botId)));
-    const first = unanswered[0];
-    if (first === undefined) return false;
-
-    const teammates = [...new Set(unanswered.map((row) => row.conversation.botId))];
-    let earliestAsked = first.createdAt;
-    for (const row of unanswered) {
-      if (row.createdAt < earliestAsked) earliestAsked = row.createdAt;
-    }
-    const directReplies = await this.prisma.message.findMany({
-      where: {
-        chainId,
-        author: 'BOT',
-        fromBotId: { in: teammates },
-        createdAt: { gt: earliestAsked },
-        conversation: { botId, bot: { userId } },
-      },
-      select: { fromBotId: true, createdAt: true },
-    });
-    const latestReplyByBot = new Map<string, Date>();
-    for (const reply of directReplies) {
-      if (reply.fromBotId === null) continue;
-      const prev = latestReplyByBot.get(reply.fromBotId);
-      if (prev === undefined || reply.createdAt > prev) {
-        latestReplyByBot.set(reply.fromBotId, reply.createdAt);
-      }
-    }
-    return unanswered.some((row) => {
-      const latest = latestReplyByBot.get(row.conversation.botId);
-      return latest === undefined || latest <= row.createdAt;
-    });
+    const keys = new Set(returned.map((row) => row.deliveryKey));
+    return asked.find((row) => !keys.has(resultKey(row.id, botId)))?.sequence ?? 0;
   }
 
   /**
@@ -228,9 +204,9 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
       },
       select: {
         id: true,
+        sequence: true,
         hopCount: true,
         fromBotId: true,
-        createdAt: true,
         taskId: true,
         routineId: true,
         goalId: true,
@@ -307,16 +283,13 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
     const reply = event.reply?.trim().slice(0, 12_000) ?? '';
 
     for (const request of owed) {
-      if (
-        reply === '' &&
-        deliverables.length === 0 &&
-        event.outcome === 'completed' &&
-        (await this.messagedRequester(userId, chainId, botId, request))
-      ) {
-        // The teammate already answered in a message of its own.
-        continue;
-      }
-      const summary = reply === '' ? SILENT_OUTCOME[event.outcome] : reply;
+      const summary =
+        reply !== ''
+          ? reply
+          : event.outcome === 'completed' &&
+              (await this.messagedRequester(userId, chainId, botId, request))
+            ? NOTHING_TO_ADD
+            : SILENT_OUTCOME[event.outcome];
       const content =
         deliverables.length === 0
           ? summary
@@ -349,7 +322,10 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Whether this bot wrote to the requester in this chain after the request arrived. */
+  /**
+   * Whether this bot sent the requester a message in this chain after the
+   * request arrived. Results are not counted: they answer other requests.
+   */
   private async messagedRequester(
     userId: string,
     chainId: string,
@@ -361,7 +337,10 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
         chainId,
         author: 'BOT',
         fromBotId: botId,
-        createdAt: { gt: request.createdAt },
+        expectReply: false,
+        sequence: { gt: request.sequence },
+        // Spelled out because a null key fails a bare NOT, and older rows have none.
+        OR: [{ deliveryKey: null }, { NOT: { deliveryKey: { startsWith: 'result:' } } }],
         conversation: { botId: request.fromBotId, bot: { userId } },
       },
       select: { id: true },

@@ -17,7 +17,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
  * `AgentTurn` carries the four D-009(3) counters, and a run's
  * `triggerMessageId` names the message that started it — so a chain's runs
  * are exactly the ones its messages triggered: the message that began it
- * (whose id is the chain's), and every delivery carrying the chain id.
+ * (whose own id is the chain's), and every delivery carrying the chain id.
  * The sum is one aggregate rather than a join written by hand.
  *
  * Input already includes cache reads and writes. The chain meter adds total
