@@ -4,7 +4,7 @@ import type { RecordingWarning } from '@crewaid/shared';
 import { RecordingTeeService, totalEvents } from '../src/recordings/recording-tee.service.js';
 import { MAX_RECORDING_EVENTS, MAX_RECORDING_MS } from '../src/recordings/recording-limits.js';
 import { SECRET_TYPING_TEXT } from '../src/recordings/recording-events.js';
-import type { CapturedCdpEvent } from '../src/recordings/cdp-events.js';
+import { parseCaptureReport, type CapturedCdpEvent } from '../src/recordings/cdp-events.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import type { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import type { RfbInputEvent } from '../src/screen/rfb-input.js';
@@ -32,8 +32,19 @@ interface Batch {
   screenshotKey: string | null;
 }
 
+interface UpdateManyCall {
+  readonly where: {
+    readonly recordingId: string;
+    readonly layer: string;
+    readonly type: string;
+    readonly tsOffsetMs: { readonly in: number[] };
+  };
+  readonly data: { readonly payload: unknown };
+}
+
 function fakePrisma() {
   const batches: Batch[][] = [];
+  const updateManyCalls: UpdateManyCall[] = [];
   const held: (() => void)[] = [];
   const control = { holdFirst: 0, fail: null as Error | null };
 
@@ -54,13 +65,32 @@ function fakePrisma() {
         batches.push(data);
         return { count: data.length };
       },
+      updateMany: async (args: UpdateManyCall) => {
+        if (control.fail !== null) throw control.fail;
+        updateManyCalls.push(args);
+        let count = 0;
+        for (const batch of batches) {
+          for (const row of batch) {
+            if (
+              row.recordingId === args.where.recordingId &&
+              row.layer === args.where.layer &&
+              row.type === args.where.type &&
+              args.where.tsOffsetMs.in.includes(row.tsOffsetMs)
+            ) {
+              row.payload = args.data.payload;
+              count += 1;
+            }
+          }
+        }
+        return { count };
+      },
     },
   } as unknown as PrismaService;
 
   const releaseAll = () => {
     for (const resolve of held.splice(0)) resolve();
   };
-  return { prisma, batches, control, releaseAll };
+  return { prisma, batches, updateManyCalls, control, releaseAll };
 }
 
 function fakeEvents() {
@@ -126,13 +156,13 @@ const settle = async (): Promise<void> => {
 };
 
 function build() {
-  const { prisma, batches, control, releaseAll } = fakePrisma();
+  const { prisma, batches, updateManyCalls, control, releaseAll } = fakePrisma();
   const { events, emitRecordingEvent } = fakeEvents();
   const shots = fakeScreenshots();
   const tee = new RecordingTeeService(prisma, events, shots.screenshots);
   expect(tee.reserve('bot-1')).toBe(true);
   tee.begin('bot-1', 'rec-1', new Date(Date.now()));
-  return { tee, batches, control, releaseAll, emitRecordingEvent, shots };
+  return { tee, batches, updateManyCalls, control, releaseAll, emitRecordingEvent, shots };
 }
 
 beforeEach(() => {
@@ -577,6 +607,130 @@ describe('RecordingTeeService — the keystroke coalescer (M3-BE-03)', () => {
     await tee.end('bot-1');
 
     expect(typedRows(batches)).toEqual([expect.objectContaining({ payload: { text: 'hello' } })]);
+  });
+
+  it('redacts a run whose batch is being written when the page reports the password field', async () => {
+    const { tee, batches, shots } = build();
+    shots.control.hold = true;
+    typeWord(tee, 'hunter22');
+    tee.tee('bot-1', pointer(640, 400, 1));
+    await vi.advanceTimersByTimeAsync(250);
+    tee.teeCdp('bot-1', passwordInput());
+    shots.release();
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([
+      expect.objectContaining({ payload: { text: SECRET_TYPING_TEXT, secret: true } }),
+    ]);
+    expect(JSON.stringify(batches)).not.toContain('hunter22');
+  });
+
+  it('rewrites a run that was already written when the report arrives within the lookback', async () => {
+    const { tee, batches, updateManyCalls } = build();
+    typeWord(tee, 'hunter22');
+    tee.tee('bot-1', pointer(640, 400, 1));
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    await vi.advanceTimersByTimeAsync(300);
+    tee.teeCdp('bot-1', passwordInput());
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([
+      expect.objectContaining({ payload: { text: SECRET_TYPING_TEXT, secret: true } }),
+    ]);
+    expect(JSON.stringify(batches)).not.toContain('hunter22');
+    expect(updateManyCalls).toHaveLength(1);
+    expect(updateManyCalls[0]?.where).toMatchObject({
+      recordingId: 'rec-1',
+      layer: 'X11',
+      type: 'type',
+    });
+  });
+
+  it('leaves typing older than the lookback alone', async () => {
+    const { tee, batches } = build();
+    typeWord(tee, 'hello');
+    tee.tee('bot-1', pointer(640, 400, 1));
+    await vi.advanceTimersByTimeAsync(3_000);
+    tee.teeCdp('bot-1', passwordInput());
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([expect.objectContaining({ payload: { text: 'hello' } })]);
+  });
+
+  it('uses the last keystroke for the lookback while preserving the original trace offset', async () => {
+    const { tee, batches } = build();
+    typeWord(tee, 'hunter');
+    await vi.advanceTimersByTimeAsync(2_500);
+    typeWord(tee, '22');
+    tee.tee('bot-1', pointer(10, 10, 1));
+    await tee.settle('bot-1');
+    tee.teeCdp('bot-1', passwordInput());
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([
+      expect.objectContaining({
+        tsOffsetMs: 0,
+        payload: { text: SECRET_TYPING_TEXT, secret: true },
+      }),
+    ]);
+  });
+
+  it('redacts a pending insert once even when many subframe reports arrive', async () => {
+    const { tee, batches, updateManyCalls, control, releaseAll } = build();
+    control.holdFirst = 1;
+    typeWord(tee, 'hunter22');
+    tee.tee('bot-1', pointer(10, 10));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(control.holdFirst).toBe(0);
+    const marker = { type: 'input', payload: { inputType: 'password', subframe: true } } as const;
+    for (let i = 0; i < 50; i++) tee.teeCdp('bot-1', marker);
+    releaseAll();
+    await tee.end('bot-1');
+    expect(JSON.stringify(batches)).not.toContain('hunter22');
+    expect(updateManyCalls).toHaveLength(1);
+  });
+
+  it('does not redact later typing when an earlier flush is queued behind a held insert', async () => {
+    const { tee, batches, control, releaseAll } = build();
+    control.holdFirst = 1;
+    typeWord(tee, 'hunter22');
+    tee.tee('bot-1', pointer(10, 10));
+    await vi.advanceTimersByTimeAsync(250);
+    const queued = tee.settle('bot-1');
+    tee.teeCdp('bot-1', passwordInput());
+    typeWord(tee, 'public');
+    tee.tee('bot-1', pointer(12, 12));
+    releaseAll();
+    await queued;
+    await tee.end('bot-1');
+
+    expect(typedRows(batches).map((row) => row.payload)).toEqual([
+      { text: SECRET_TYPING_TEXT, secret: true },
+      { text: 'public' },
+    ]);
+  });
+
+  it('treats a subframe password marker as a signal, not a trace step', async () => {
+    const { tee, batches, updateManyCalls } = build();
+    const marker = parseCaptureReport(
+      JSON.stringify({ type: 'input', inputType: 'password', subframe: true }),
+    );
+    expect(marker).toEqual({
+      type: 'input',
+      payload: { inputType: 'password', subframe: true },
+    });
+
+    typeWord(tee, 'hunter22');
+    tee.teeCdp('bot-1', marker!);
+    await tee.end('bot-1');
+
+    expect(typedRows(batches)).toEqual([
+      expect.objectContaining({ payload: { text: SECRET_TYPING_TEXT, secret: true } }),
+    ]);
+    expect(batches.flat().filter((row) => row.layer === 'CDP')).toEqual([]);
+    expect(updateManyCalls).toEqual([]);
+    expect(JSON.stringify(batches)).not.toContain('hunter22');
   });
 });
 

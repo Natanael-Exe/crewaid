@@ -189,8 +189,18 @@ const INTEGER_FIELDS = [
   'scrollY',
 ] as const;
 
-/** Boolean facts. `checked` is the one a checkbox/radio's `change` carries. */
-const BOOLEAN_FIELDS = ['checked'] as const;
+/**
+ * A page's report of input into a password field. HTML attribute values are
+ * ASCII case-insensitive, so `Password` is one too.
+ */
+export function isPasswordInput(event: CapturedCdpEvent): boolean {
+  const inputType = event.payload['inputType'];
+  return (
+    (event.type === 'input' || event.type === 'change') &&
+    typeof inputType === 'string' &&
+    inputType.toLowerCase() === 'password'
+  );
+}
 
 /**
  * Parse one `Runtime.bindingCalled` payload into an event, or null.
@@ -199,7 +209,7 @@ const BOOLEAN_FIELDS = ['checked'] as const;
  * invoking the binding with junk is a page doing what pages may do. The call
  * site counts nothing and rethrows nothing; the report is simply not evidence.
  */
-export function parseCaptureReport(raw: string): CapturedCdpEvent | null {
+export function parseCaptureReport(raw: string, subframe = false): CapturedCdpEvent | null {
   if (raw.length > CDP_MAX_REPORT_CHARS) return null;
   let parsed: unknown;
   try {
@@ -218,7 +228,18 @@ export function parseCaptureReport(raw: string): CapturedCdpEvent | null {
     takeString(report, key, limit, payload);
   }
   for (const key of INTEGER_FIELDS) takeInteger(report, key, payload);
-  for (const key of BOOLEAN_FIELDS) takeBoolean(report, key, payload);
+  // A separate iframe target cannot opt into main-frame capture by
+  // omitting the marker. In-process frames report it via the page binding.
+  if (subframe || report['subframe'] === true) {
+    return isPasswordInput({ type, payload })
+      ? { type: 'input', payload: { inputType: 'password', subframe: true } }
+      : null;
+  }
+  if (isPasswordInput({ type, payload })) {
+    delete payload['value'];
+  } else {
+    takeBoolean(report, 'checked', payload);
+  }
   // `dpr` is the one fact that is not a pixel: it is a ratio, and rounding it
   // to 1 or 2 would make a 150%-scaled page and a 100%-scaled one lie in the
   // same direction.

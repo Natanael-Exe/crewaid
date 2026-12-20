@@ -110,7 +110,7 @@ export interface InputCoalescer {
    * The run of typed text not yet emitted, and when the user started it.
    * `secret` once the page said the run went into a password field.
    */
-  typing: { startedMs: number; text: string; secret: boolean } | null;
+  typing: { startedMs: number; lastKeyMs: number; text: string; secret: boolean } | null;
 }
 
 /**
@@ -307,8 +307,12 @@ function coalesceKey(
     // up extending a run of typing.
     const released = takeHeld(state);
     const typing = state.typing;
-    if (typing === null) state.typing = { startedMs: elapsedMs, text, secret: false };
-    else typing.text += text;
+    if (typing === null) {
+      state.typing = { startedMs: elapsedMs, lastKeyMs: elapsedMs, text, secret: false };
+    } else {
+      typing.lastKeyMs = elapsedMs;
+      typing.text += text;
+    }
     return released;
   }
 

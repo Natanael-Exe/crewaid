@@ -17,6 +17,20 @@ import {
  * reaches the trace as an assumed shape.
  */
 describe('parseCaptureReport', () => {
+  it('drops password values even if a page includes them in its report', () => {
+    expect(
+      parseCaptureReport(
+        JSON.stringify({
+          type: 'change',
+          inputType: 'Password',
+          value: 'private',
+          checked: false,
+          id: 'pw',
+        }),
+      ),
+    ).toEqual({ type: 'change', payload: { inputType: 'Password', id: 'pw' } });
+  });
+
   it('accepts exactly the four interactions §6/M4 fixes', () => {
     expect(CDP_EVENT_TYPES).toEqual(['click', 'input', 'change', 'submit']);
     for (const type of CDP_EVENT_TYPES) {

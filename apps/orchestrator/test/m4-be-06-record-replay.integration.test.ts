@@ -24,6 +24,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { SandboxService } from '../src/sandbox/sandbox.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../src/sandbox/sandbox.provider.js';
 import { RecordingsService } from '../src/recordings/recordings.service.js';
+import { RecordingTeeService } from '../src/recordings/recording-tee.service.js';
 import { CdpAttachService } from '../src/recordings/cdp-attach.service.js';
 import type { CdpConnection } from '../src/recordings/cdp-connection.js';
 import {
@@ -122,14 +123,11 @@ async function until(
   }
 }
 
-/** Enough of a §4.3 subscriber for the upstream to exist and stay open. */
+/** A subscriber to the seat's input connection. Pixels use a separate socket. */
 class FakeClient extends EventEmitter {
   readyState = 1;
   bufferedAmount = 0;
-  /** Binary frames the fan-out pushed; the first one proves the stream is up. */
-  sends = 0;
-  send(data: Buffer | string, _o?: unknown, callback?: (error?: Error | null) => void): void {
-    if (typeof data !== 'string') this.sends += 1;
+  send(_data: Buffer | string, _o?: unknown, callback?: (error?: Error | null) => void): void {
     callback?.(null);
   }
   terminate(): void {
@@ -299,9 +297,7 @@ describe.skipIf(SKIP)(
 
         // ── the fence, observed inside the subframe ─────────────────────────
         //
-        // The script RAN in the iframe and declined — its marker is there —
-        // rather than merely failing to arrive. That is what makes the
-        // "no report" assertions below non-vacuous.
+        // The iframe declines selector capture but installs a password listener.
         await until(
           async () =>
             (await evaluate(
@@ -314,10 +310,42 @@ describe.skipIf(SKIP)(
           await evaluate(
             "typeof document.getElementById('frame').contentWindow.__crewaidCaptureTeardown",
           ),
-        ).toBe('undefined');
-        // The transport itself exists in the frame (the binding is added to the
-        // target's contexts) — the fence, not a missing binding, is what keeps
-        // the frame silent.
+        ).toBe('function');
+        // A late signal from a shadow input in the iframe must scrub an
+        // already-flushed X11 row without adding a CDP interaction.
+        const tee = app.get(RecordingTeeService);
+        const rowsFor = (): Promise<EventRow[]> =>
+          prisma.recordingEvent.findMany({
+            where: { recordingId },
+            orderBy: { tsOffsetMs: 'asc' },
+          });
+        for (const char of 'private') {
+          tee.tee(botId, { kind: 'key', down: true, keysym: char.charCodeAt(0) });
+        }
+        tee.tee(botId, { kind: 'pointer', x: 1, y: 1, buttonMask: 0 });
+        await tee.settle(botId);
+        expect((await rowsFor()).find((row) => row.type === 'type')?.payload).toEqual({
+          text: 'private',
+        });
+        await evaluate(`(() => {
+          const doc = document.getElementById('frame').contentDocument;
+          const host = doc.createElement('div');
+          doc.body.append(host);
+          const password = doc.createElement('input');
+          password.type = 'password';
+          password.value = 'private';
+          host.attachShadow({ mode: 'open' }).append(password);
+          password.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          host.remove();
+        })()`);
+        await until(
+          async () => {
+            const typed = (await rowsFor()).find((row) => row.type === 'type');
+            return (typed?.payload as { secret?: boolean } | undefined)?.secret === true;
+          },
+          ARM_MS,
+          'the subframe password report to redact written typing',
+        );
         expect(
           await evaluate(
             `typeof document.getElementById('frame').contentWindow.${CAPTURE_BINDING_NAME}`,
@@ -350,11 +378,6 @@ describe.skipIf(SKIP)(
         };
         await dispatchClick(calibrate.x, calibrate.y);
 
-        const rowsFor = (): Promise<EventRow[]> =>
-          prisma.recordingEvent.findMany({
-            where: { recordingId },
-            orderBy: { tsOffsetMs: 'asc' },
-          });
         await until(
           async () =>
             (await rowsFor()).some(
@@ -410,10 +433,17 @@ describe.skipIf(SKIP)(
 
         // ── the real clicks, through the product's own input path ───────────
         const client = new FakeClient();
-        await screens.subscribe(USER_ID, client as unknown as WebSocket, botId);
-        await until(async () => client.sends > 0, ARM_MS, 'the first §4.3 screen frame');
-        await screens.control(client as unknown as WebSocket, botId, { action: 'take' });
         const control = app.get(SeatControlService).seats;
+        const connected = vi.spyOn(control, 'firstContact');
+        try {
+          await screens.subscribe(USER_ID, client as unknown as WebSocket, botId);
+          await vi.waitFor(() => expect(connected).toHaveBeenCalledWith(botId), {
+            timeout: ARM_MS,
+          });
+        } finally {
+          connected.mockRestore();
+        }
+        await screens.control(client as unknown as WebSocket, botId, { action: 'take' });
         const epoch = control.stateFor(client as unknown as WebSocket, botId).epoch;
         const press = (point: { x: number; y: number }): void =>
           screens.input(
@@ -508,6 +538,8 @@ describe.skipIf(SKIP)(
         expect(settled.id).toBe(recordingId);
         await screens.control(client as unknown as WebSocket, botId, { action: 'release', epoch });
         const settledRows = await rowsFor();
+        expect(settledRows.some((row) => row.layer === 'CDP' && row.type === 'input')).toBe(false);
+        expect(JSON.stringify(settledRows)).not.toContain('private');
 
         // ── correlate → fold → compile(input) over the real rows ────────────
         //
