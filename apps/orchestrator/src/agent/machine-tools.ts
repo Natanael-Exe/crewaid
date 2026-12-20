@@ -204,11 +204,21 @@ async function maybeCaptureAfter(
   summary: string,
 ): Promise<ActionWithCaptureOutput> {
   if (captureAfter !== true) return summary;
-  const captured = await captureSeatScreen(context, seat, session, signal, CAPTURE_AFTER_SETTLE_MS);
-  if (typeof captured === 'string') {
-    return `${summary} (${failedCapture('captureAfter', captured)})`;
+  try {
+    const captured = await captureSeatScreen(
+      context,
+      seat,
+      session,
+      signal,
+      CAPTURE_AFTER_SETTLE_MS,
+    );
+    if (typeof captured === 'string') {
+      return `${summary} (${failedCapture('captureAfter', captured)})`;
+    }
+    return { summary, ...captured };
+  } catch (error) {
+    return `${summary} (${failure('captureAfter', error)})`;
   }
-  return { summary, ...captured };
 }
 
 /** Project either a plain string result or a screen capture (+ optional action summary). */

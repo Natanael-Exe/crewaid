@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NativeToolInputs } from '@crewaid/shared';
 import { SeatControl, type SeatIo } from '../src/screen/seat-control.js';
 import { readSeatControlConfig } from '../src/screen/seat-control.service.js';
 import { withSeatAdmission, SEAT_TOOL_KINDS } from '../src/agent/seat-admission.js';
@@ -303,7 +304,7 @@ describe('seat control authority', () => {
     take(seats);
     const execute = vi.fn(() => 'dragged');
     const tools = withSeatAdmission(
-      { mouse_drag: { execute, description: '', inputSchema: {} as never } },
+      { mouse_drag: { execute, description: '', inputSchema: NativeToolInputs.mouse_drag } },
       {
         admit: (kind, signal) => seats.admit(bot, kind, signal),
         beginObservation: () => seats.beginObservation(bot),

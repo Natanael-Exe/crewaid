@@ -446,6 +446,41 @@ describe('mouse and keyboard', () => {
     expect(result).toContain('captureAfter failed');
     expect(result).toContain('no screenshot utility');
   });
+
+  it('preserves the action confirmation when captureAfter throws during run or read', async () => {
+    const runThrows = tools({
+      run: (options) => {
+        if (options.command.includes('scrot')) {
+          throw new Error('AbortError: cancelled during settle');
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+    const runResult = await run('mouse_click', runThrows.context, {
+      x: 640,
+      y: 400,
+      captureAfter: true,
+    });
+    expect(typeof runResult).toBe('string');
+    expect(runResult).toContain('Clicked left at (640, 400).');
+    expect(runResult).toContain('captureAfter failed: AbortError: cancelled during settle');
+    expect(runResult).not.toContain('mouse_click failed');
+
+    const readThrows = tools({
+      readBinaryFile: () => {
+        throw new Error('stream reset');
+      },
+    });
+    const readResult = await run('mouse_click', readThrows.context, {
+      x: 640,
+      y: 400,
+      captureAfter: true,
+    });
+    expect(typeof readResult).toBe('string');
+    expect(readResult).toContain('Clicked left at (640, 400).');
+    expect(readResult).toContain('captureAfter failed: stream reset');
+    expect(readResult).not.toContain('mouse_click failed');
+  });
 });
 
 describe('screen recording', () => {
