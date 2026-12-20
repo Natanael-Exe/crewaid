@@ -77,8 +77,8 @@ jobs:
       - name: Cloudflare sandbox release selection and binding preservation
         run: node --test .github/scripts/cloudflare-sandbox-release.test.mjs
 
-      - name: Development reset refuses non-development environments
-        run: node --test scripts/db-reset.test.mjs
+      - name: Development reset and clean keep what they promise to keep
+        run: node --test scripts/db-reset.test.mjs scripts/db-clean.test.mjs
 
       - name: Pre-review gate regressions
         run: node --test scripts/pre-review-gate.test.mjs

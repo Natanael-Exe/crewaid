@@ -20,8 +20,8 @@ import {
 import { precisionAtK, recallAtK, reportSelection } from './memory-eval-metrics.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
-const OWNER = 'usr_crewaid_singleton_v1';
 const RUN_ID = randomUUID().slice(0, 8);
+const OWNER = `usr_memory_eval_${RUN_ID}`;
 
 /**
  * CC-37 — the runner, and the numbers.
@@ -102,6 +102,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-37 memory
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+    await prisma.user.create({
+      data: { id: OWNER, email: `${OWNER}@test.local`, name: 'Memory eval' },
+    });
     memories = new MemoryService(prisma);
     const make = async (name: string): Promise<string> =>
       (
@@ -121,8 +124,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-37 memory
   });
 
   afterAll(async () => {
-    await prisma.memory.deleteMany({ where: { userId: OWNER } });
-    await prisma.bot.deleteMany({ where: { id: { in: [botId, otherBotId] } } });
+    // The user cascades to its bots and memories. Not keyed by the bot ids: a
+    // failed setup leaves them undefined, which Prisma reads as no filter.
+    await prisma.user.deleteMany({ where: { id: OWNER } });
     await prisma.$disconnect();
     writeReport();
   });

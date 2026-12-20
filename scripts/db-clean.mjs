@@ -44,9 +44,9 @@
 
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ORCHESTRATOR = join(ROOT, 'apps', 'orchestrator');
@@ -271,11 +271,21 @@ function artifactDirs() {
   return [...dirs].filter((d) => statSync(d, { throwIfNoEntry: false })?.isDirectory());
 }
 
+/** Every artifact key a remaining row still points at. The two tables name the
+ *  column differently, and a key missing here is a file the sweep deletes. */
+export function referencedArtifactKeys(attachmentRows, screenshotRows) {
+  const keys = [
+    ...attachmentRows.map((row) => row.storageKey),
+    ...screenshotRows.map((row) => row.screenshotKey),
+  ];
+  return new Set(keys.filter((key) => typeof key === 'string' && key !== ''));
+}
+
 /** Depth-first sweep: unlink every file whose path relative to the artifacts
  *  root is not referenced, then prune the directories this emptied. Storage
  *  keys are always `<day>/<uuid>-<filename>`, so anything else is test output
  *  by definition. */
-function sweepDir(dir, referenced, relBase = '') {
+export function sweepDir(dir, referenced, relBase = '') {
   let removed = 0;
   for (const entry of readdirSync(dir)) {
     const entryPath = join(dir, entry);
@@ -293,11 +303,11 @@ function sweepDir(dir, referenced, relBase = '') {
 }
 
 async function cleanArtifacts(pool) {
-  const { rows: attachmentKeys } = await pool.query(`SELECT "storageKey" FROM "Attachment"`);
-  const { rows: screenshotKeys } = await pool.query(
+  const { rows: attachmentRows } = await pool.query(`SELECT "storageKey" FROM "Attachment"`);
+  const { rows: screenshotRows } = await pool.query(
     `SELECT "screenshotKey" FROM "RecordingEvent" WHERE "screenshotKey" IS NOT NULL`,
   );
-  const referenced = new Set([...attachmentKeys, ...screenshotKeys].map((r) => r.storageKey));
+  const referenced = referencedArtifactKeys(attachmentRows, screenshotRows);
 
   let removed = 0;
   for (const dir of artifactDirs()) removed += sweepDir(dir, referenced);
@@ -377,4 +387,19 @@ async function main() {
   }
 }
 
-await main();
+// Only when executed, so tests can import the helpers without cleaning anything.
+// realpath because Node resolves symlinks in `import.meta.url` but not in argv:
+// compared raw, a checkout reached through a symlink would exit 0 having done
+// nothing.
+function isDirectRun(entry) {
+  if (entry === undefined) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(entry)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun(process.argv[1])) {
+  await main();
+}

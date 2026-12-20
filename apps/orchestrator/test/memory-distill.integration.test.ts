@@ -16,8 +16,8 @@ import {
 } from '../src/agent/agent-loop.config.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
-const OWNER = 'usr_crewaid_singleton_v1';
 const RUN_ID = randomUUID().slice(0, 8);
+const OWNER = `usr_memory_distill_${RUN_ID}`;
 
 /**
  * CC-38 / D-078 — the extraction sweep.
@@ -87,6 +87,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     beforeAll(async () => {
       prisma = new PrismaService();
       await prisma.$connect();
+      await prisma.user.create({
+        data: { id: OWNER, email: `${OWNER}@test.local`, name: 'Memory distill' },
+      });
       memories = new MemoryService(prisma);
       // Every case drives `sweep` with its own extractor, so nothing here may
       // reach a provider. A resolver that throws is the assertion: if a future
@@ -128,7 +131,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
     });
 
     afterAll(async () => {
-      await prisma.bot.deleteMany({ where: { id: botId } });
+      // The user cascades to the bot. Not keyed by `botId`: a failed setup leaves
+      // it undefined, which Prisma reads as no filter, deleting every bot.
+      await prisma.user.deleteMany({ where: { id: OWNER } });
       await prisma.$disconnect();
     });
 
