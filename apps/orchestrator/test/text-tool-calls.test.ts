@@ -181,6 +181,15 @@ describe('parseTextToolCalls', () => {
       '<|start|>assistant to=functions<|message|>' +
       '<atem:function_calls><atem:invoke name="get_task"><atem:parameter name="id">1</atem:parameter></atem:invoke></atem:function_calls><|eom|>';
     expect(parseTextToolCalls(unclosedSelfBeforeFunctions)).toEqual([]);
+
+    const unclosedSelfBeforeTwoFunctions =
+      '<|start|>assistant to=self<|message|>Thinking ' +
+      '<atem:invoke name="delete_task"><atem:parameter name="id">1</atem:parameter></atem:invoke>' +
+      '<|start|>assistant to=functions<|message|>' +
+      '<atem:function_calls><atem:invoke name="first_task"><atem:parameter name="id">1</atem:parameter></atem:invoke></atem:function_calls><|eom|>' +
+      '<|start|>assistant to=functions<|message|>' +
+      '<atem:function_calls><atem:invoke name="second_task"><atem:parameter name="id">2</atem:parameter></atem:invoke></atem:function_calls><|eom|>';
+    expect(parseTextToolCalls(unclosedSelfBeforeTwoFunctions)).toEqual([]);
   });
 
   it('keeps an ATEM parameter named __proto__ a plain argument', () => {

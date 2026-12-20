@@ -28,7 +28,7 @@ const INVOKE =
 const PARAMETER =
   /<[｜|]DSML[｜|]\s*parameter\s+name="([^"]*)"((?:\s+[a-z_]+="[^"]*")*)\s*>([\s\S]*?)<\/[｜|]DSML[｜|]\s*parameter\s*>/g;
 const SELF_CHANNEL_BLOCK =
-  /<\|start\|>assistant\s+to=self\s*<\|message\|>[\s\S]*?(?:<\|eom\|>|<\|eot\|>)/g;
+  /<\|start\|>assistant\s+to=self\s*<\|message\|>(?:(?!<\|start\|>)[\s\S])*?(?:<\|eom\|>|<\|eot\|>)/g;
 const SELF_CHANNEL_OPENER = /<\|start\|>assistant\s+to=self\b/;
 const ATEM_MARKER = /<atem:(?:function_calls|invoke)\b/;
 const ATEM_BLOCK_OPENER = /<atem:function_calls\b/g;
