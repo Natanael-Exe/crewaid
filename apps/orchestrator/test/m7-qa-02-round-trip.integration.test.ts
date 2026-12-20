@@ -72,7 +72,7 @@ function delegatingModel(peerNames: { alpha: string; bravo: string }): MockLangu
     modelId: 'round-trip-model',
     doStream: async (options: { prompt?: unknown }) => {
       const text = promptText(options.prompt);
-      const alreadySent = text.includes('Message queued for');
+      const alreadySent = text.includes('queued for');
 
       let chunks: LanguageModelV4StreamPart[];
       if (alreadySent) {
@@ -301,4 +301,225 @@ describe.skipIf(
     expect(alphaRows.at(-1)).toMatchObject({ author: 'BOT', fromBotId: alpha.id });
     expect(alphaRows.at(-1)?.content).toContain(ANSWER);
   }, 90_000);
+
+  it(
+    'starts B again when A follows up on B’s relayed result without saying it expects a reply',
+    async () => {
+      const suffix = randomUUID().slice(0, 8);
+      const alpha = await makeBot(`FollowAlpha-${suffix}`);
+      const bravo = await makeBot(`FollowBravo-${suffix}`);
+      const usage = { inputTokens: { total: 5 }, outputTokens: { total: 3 } };
+
+      scriptModel(
+        app,
+        () =>
+          new MockLanguageModelV4({
+            provider: 'mock-provider',
+            modelId: 'followup-model',
+            doStream: async (options: { prompt?: unknown }) => {
+              const text = promptText(options.prompt);
+              const alreadySent = text.includes('queued for');
+              let chunks: LanguageModelV4StreamPart[];
+              if (alreadySent) {
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: 'queued' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
+                ];
+              } else if (text.includes('FOLLOW_UP_QUESTION')) {
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: 'FOLLOW_UP_ANSWER' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
+                ];
+              } else if (text.includes('FIRST_RESULT_FACT')) {
+                // Alpha reading Bravo's relayed result: follow up without expectReply.
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  {
+                    type: 'tool-call',
+                    toolCallId: `call-${randomUUID()}`,
+                    toolName: 'send_message',
+                    input: JSON.stringify({ toBot: bravo.name, content: 'FOLLOW_UP_QUESTION' }),
+                  },
+                  {
+                    type: 'finish',
+                    finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                    usage,
+                  },
+                ];
+              } else if (text.includes('FIRST_QUESTION')) {
+                // Bravo finishes without send_message so BotResultRelayService relays its answer.
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: 'FIRST_RESULT_FACT' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
+                ];
+              } else {
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  {
+                    type: 'tool-call',
+                    toolCallId: `call-${randomUUID()}`,
+                    toolName: 'send_message',
+                    input: JSON.stringify({ toBot: bravo.name, content: 'FIRST_QUESTION' }),
+                  },
+                  {
+                    type: 'finish',
+                    finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                    usage,
+                  },
+                ];
+              }
+              return {
+                stream: simulateReadableStream({ chunks, initialDelayInMs: 0, chunkDelayInMs: 0 }),
+              };
+            },
+          }),
+      );
+
+      const trigger = await messages.createUserMessage(USER_ID, alpha.id, {
+        content: 'ask bravo and follow up',
+      });
+      await turns.startStored(USER_ID, alpha.id, {
+        id: trigger.id,
+        content: trigger.content,
+        chainId: trigger.chainId,
+        hopCount: 0,
+      });
+
+      await vi.waitFor(
+        async () => {
+          const bravoRows = await prisma.message.findMany({
+            where: { conversation: { botId: bravo.id } },
+            select: { id: true, content: true, expectReply: true },
+          });
+          const followUp = bravoRows.find((row) => row.content === 'FOLLOW_UP_QUESTION');
+          expect(followUp).toBeDefined();
+        },
+        { timeout: 30_000, interval: 200 },
+      );
+
+      const alphaRows = await prisma.message.findMany({
+        where: { conversation: { botId: alpha.id } },
+        select: { id: true, content: true, deliveryKey: true },
+      });
+      expect(alphaRows.some((row) => row.deliveryKey?.startsWith('result:'))).toBe(true);
+
+      const bravoRows = await prisma.message.findMany({
+        where: { conversation: { botId: bravo.id } },
+        select: { id: true, content: true, expectReply: true },
+      });
+      const followUp = bravoRows.find((row) => row.content === 'FOLLOW_UP_QUESTION');
+      expect(followUp?.expectReply).toBe(true);
+
+      await vi.waitFor(
+        async () => {
+          const turn = await prisma.agentTurn.findFirst({
+            where: { botId: bravo.id, triggerMessageId: followUp!.id },
+            select: { id: true, status: true },
+          });
+          expect(turn).not.toBeNull();
+        },
+        { timeout: 15_000, interval: 200 },
+      );
+    },
+    90_000,
+  );
+
+  it(
+    'still treats a reply to a genuine peer question as a reply',
+    async () => {
+      const suffix = randomUUID().slice(0, 8);
+      const alpha = await makeBot(`PeerAlpha-${suffix}`);
+      const bravo = await makeBot(`PeerBravo-${suffix}`);
+      const usage = { inputTokens: { total: 5 }, outputTokens: { total: 3 } };
+
+      scriptModel(
+        app,
+        () =>
+          new MockLanguageModelV4({
+            provider: 'mock-provider',
+            modelId: 'peer-reply-model',
+            doStream: async (options: { prompt?: unknown }) => {
+              const text = promptText(options.prompt);
+              const alreadySent = text.includes('queued for');
+              let chunks: LanguageModelV4StreamPart[];
+              if (alreadySent) {
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: 'done' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
+                ];
+              } else if (text.includes('GENUINE_PEER_QUESTION')) {
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  {
+                    type: 'tool-call',
+                    toolCallId: `call-${randomUUID()}`,
+                    toolName: 'send_message',
+                    input: JSON.stringify({ toBot: bravo.name, content: 'GENUINE_PEER_ANSWER' }),
+                  },
+                  {
+                    type: 'finish',
+                    finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                    usage,
+                  },
+                ];
+              } else {
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  {
+                    type: 'tool-call',
+                    toolCallId: `call-${randomUUID()}`,
+                    toolName: 'send_message',
+                    input: JSON.stringify({ toBot: alpha.name, content: 'GENUINE_PEER_QUESTION' }),
+                  },
+                  {
+                    type: 'finish',
+                    finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                    usage,
+                  },
+                ];
+              }
+              return {
+                stream: simulateReadableStream({ chunks, initialDelayInMs: 0, chunkDelayInMs: 0 }),
+              };
+            },
+          }),
+      );
+
+      const trigger = await messages.createUserMessage(USER_ID, bravo.id, {
+        content: 'ask alpha a genuine question',
+      });
+      await turns.startStored(USER_ID, bravo.id, {
+        id: trigger.id,
+        content: trigger.content,
+        chainId: trigger.chainId,
+        hopCount: 0,
+      });
+
+      await vi.waitFor(
+        async () => {
+          const bravoRows = await prisma.message.findMany({
+            where: { conversation: { botId: bravo.id } },
+            select: { id: true, content: true, expectReply: true },
+          });
+          const reply = bravoRows.find((row) => row.content === 'GENUINE_PEER_ANSWER');
+          expect(reply).toBeDefined();
+          expect(reply?.expectReply).toBe(false);
+        },
+        { timeout: 30_000, interval: 200 },
+      );
+    },
+    90_000,
+  );
 });

@@ -17,7 +17,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
  * `AgentTurn` carries the four D-009(3) counters, and a run's
  * `triggerMessageId` names the message that started it — so a chain's runs
  * are exactly the ones its messages triggered: the message that began it
- * (whose own id is the chain's), and every delivery carrying the chain id.
+ * (whose id is the chain's), and every delivery carrying the chain id.
  * The sum is one aggregate rather than a join written by hand.
  *
  * Input already includes cache reads and writes. The chain meter adds total
@@ -94,7 +94,12 @@ export class ChainBudgetService {
     return seen > 0;
   };
 
-  /** Only the sender of the delegation that started this turn can receive its closeout. */
+  /**
+   * Only the sender of the peer question that started this turn can receive its
+   * closeout or direct reply. A relayed result (`deliveryKey` starting with
+   * `result:`) is an answer coming back from a peer rather than a new question
+   * from them, so following up on it must still ask for a reply by default.
+   */
   async isDirectReturn(
     userId: string,
     chainId: string,
@@ -109,6 +114,7 @@ export class ChainBudgetService {
         chainId,
         fromBotId: toBotId,
         expectReply: true,
+        OR: [{ deliveryKey: null }, { NOT: { deliveryKey: { startsWith: 'result:' } } }],
         conversation: { botId: fromBotId, bot: { userId } },
       },
       select: { id: true },
