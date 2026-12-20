@@ -372,6 +372,33 @@ describe('IncludedModelsService — dual-upstream custom included endpoint', () 
     expect(upstreamSpy).toHaveBeenCalledWith('openai/gpt-6-luna', 'openrouter');
   });
 
+  it('ignores usage.cost on custom upstream and still bills from includedPriceRates', async () => {
+    const { service, reserveModelCharge, settleModelCharge } = makeDualService();
+    const structuredOutput = vi.fn().mockResolvedValue({
+      data: { ok: true },
+      rawText: '{"ok":true}',
+      usage: {
+        cost: 0,
+        promptTokens: 1_000_000,
+        promptTokensDetails: { cachedTokens: 500_000 },
+        completionTokens: 500_000,
+        totalTokens: 1_500_000,
+      },
+    });
+    vi.spyOn(service, 'upstreamText').mockReturnValue({
+      structuredOutput,
+    } as unknown as AnyTextAdapter);
+
+    const text = await service.textAdapter('user-1', CREWAID_DEFAULT_MODEL_ID);
+    await text.adapter.structuredOutput({
+      chatOptions: { model: 'openai/gpt-6.1-terra', messages: [] },
+      outputSchema: { type: 'object' },
+    });
+
+    expect(reserveModelCharge).toHaveBeenCalledTimes(1);
+    expect(settleModelCharge).toHaveBeenCalledWith('user-1', 'charge-1', 525_000);
+  });
+
   it('sets mandatory: false when custom supported efforts include off', async () => {
     const { service } = makeDualService({
       includedModel: 'crewaid/glimmer-1.5',

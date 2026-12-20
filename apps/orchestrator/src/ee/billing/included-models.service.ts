@@ -623,9 +623,11 @@ export function tanstackCostMicroUsd(
   fallbackPrice?: ModelPriceRates,
   provider: IncludedProvider = 'openrouter',
 ): number {
-  const reported = usage.cost;
-  if (typeof reported === 'number' && Number.isFinite(reported) && reported >= 0)
-    return Math.ceil(reported * 1_000_000);
+  if (provider === 'openrouter') {
+    const reported = usage.cost;
+    if (typeof reported === 'number' && Number.isFinite(reported) && reported >= 0)
+      return Math.ceil(reported * 1_000_000);
+  }
   const counters = normalizeUsage(usage);
   return costMicroUsd(
     upstreamModelId,

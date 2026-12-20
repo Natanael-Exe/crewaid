@@ -155,9 +155,10 @@ async function main(): Promise<void> {
     // Filter strictly by allowlisted user IDs; never filter on encrypted content/parts.
     const conversations = await prisma.conversation.findMany({
       where: { bot: { userId: { in: [...options.allowUserIds] } } },
-      orderBy: { createdAt: 'asc' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       ...(options.limit === undefined ? {} : { take: options.limit }),
-      include: {
+      select: {
+        id: true,
         bot: { select: { id: true, userId: true } },
         messages: {
           orderBy: { sequence: 'asc' },
@@ -194,7 +195,7 @@ async function main(): Promise<void> {
     mkdirSync(dirname(options.outPath), { recursive: true });
     const jsonl =
       exported.length === 0 ? '' : `${exported.map((item) => JSON.stringify(item)).join('\n')}\n`;
-    writeFileSync(options.outPath, jsonl, 'utf8');
+    writeFileSync(options.outPath, jsonl, { encoding: 'utf8', mode: 0o600 });
     console.log(
       JSON.stringify({
         ok: true,
