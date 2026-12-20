@@ -239,3 +239,17 @@ export function deliveryFailedNotice(receiverName: string, detail: string): stri
     'their conversation. Send it again, or do the work yourself.'
   );
 }
+
+/**
+ * What the sender is told when the message row landed in the receiver's
+ * conversation, but turn admission still failed after every retry.
+ *
+ * Telling the sender "could not be delivered" here would be false: the row is
+ * already in the receiver's transcript, so resending would duplicate it.
+ */
+export function turnNotStartedNotice(receiverName: string): string {
+  return (
+    `${receiverName} has your message but could not start working on it. ` +
+    'It will read it the next time it runs.'
+  );
+}

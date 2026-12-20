@@ -14,7 +14,10 @@ import { BotsService } from '../src/bots/bots.service.js';
 import { MessagesService } from '../src/messages/messages.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { TanStackTurns } from '../src/agent/tanstack-turns.js';
-import { BotMessageDeliveryService } from '../src/interbot/bot-message.delivery.service.js';
+import {
+  BotMessageDeliveryService,
+  TurnAdmissionError,
+} from '../src/interbot/bot-message.delivery.service.js';
 import { CHAIN_LIMITS } from '../src/interbot/chain.config.js';
 import { ChainBudgetService } from '../src/interbot/chain-budget.service.js';
 
@@ -680,6 +683,115 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(outcome.kind).toBe('delivered');
       const rows = await messagesOf(receiver.id);
       expect(rows[0]).toMatchObject({ author: 'BOT', hopCount: 500, fromBotId: sender.id });
+    });
+
+    it('retries a delivery whose turn admission failed, and starts the turn on the retry', async () => {
+      const sender = await makeBot('m7-retry-admit-from');
+      const receiver = await makeBot('m7-retry-admit-to');
+      const turns = app.get(TanStackTurns);
+      const originalDispatch = turns.dispatchStored.bind(turns);
+      const dispatchSpy = vi
+        .spyOn(turns, 'dispatchStored')
+        .mockRejectedValueOnce(new Error('admission blip'))
+        .mockImplementation((userId, botId, trigger) => originalDispatch(userId, botId, trigger));
+
+      const job = {
+        userId: USER_ID,
+        fromBotId: sender.id,
+        toBotId: receiver.id,
+        toBotName: receiver.name,
+        content: 'please handle this after the blip',
+        chainId: 'chain_retry_admit',
+        hopCount: 1,
+        deliveryKey: 'retry-admit-1',
+      };
+
+      try {
+        await expect(delivery.deliver(job)).rejects.toBeInstanceOf(TurnAdmissionError);
+
+        const retry = await delivery.deliver(job);
+        expect(retry).toMatchObject({ kind: 'delivered', deduplicated: true });
+
+        const rows = await prisma.message.findMany({
+          where: { conversation: { botId: receiver.id }, fromBotId: sender.id, author: 'BOT' },
+        });
+        expect(rows).toHaveLength(1);
+        const stored = rows[0]!;
+
+        const receiverTurns = await prisma.agentTurn.findMany({
+          where: { botId: receiver.id, triggerMessageId: stored.id },
+        });
+        expect(receiverTurns).toHaveLength(1);
+
+        // Wait for the dispatched turn to finish so it does not outlive the test.
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const current = await prisma.agentTurn.findUnique({
+            where: { id: receiverTurns[0]!.id },
+            select: { status: true },
+          });
+          if (current?.status !== 'running') break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      } finally {
+        dispatchSpy.mockRestore();
+      }
+    });
+
+    it('defers, not doubles, a retried admission while the receiver is mid-turn', async () => {
+      const sender = await makeBot('m7-retry-busy-from');
+      const receiver = await makeBot('m7-retry-busy-to');
+      const turns = app.get(TanStackTurns);
+      const originalDispatch = turns.dispatchStored.bind(turns);
+      const dispatchSpy = vi
+        .spyOn(turns, 'dispatchStored')
+        .mockRejectedValueOnce(new Error('admission blip'))
+        .mockImplementation((userId, botId, trigger) => originalDispatch(userId, botId, trigger));
+
+      const job = {
+        userId: USER_ID,
+        fromBotId: sender.id,
+        toBotId: receiver.id,
+        toBotName: receiver.name,
+        content: 'wait until the current turn finishes',
+        chainId: 'chain_retry_busy',
+        hopCount: 1,
+        deliveryKey: 'retry-busy-1',
+      };
+
+      try {
+        await expect(delivery.deliver(job)).rejects.toBeInstanceOf(TurnAdmissionError);
+
+        const conversation = await prisma.conversation.findUniqueOrThrow({
+          where: { botId: receiver.id },
+          select: { id: true },
+        });
+        const priorTrigger = await messages.createUserMessage(USER_ID, receiver.id, {
+          content: 'already working on something',
+        });
+        const runningTurn = await prisma.agentTurn.create({
+          data: {
+            botId: receiver.id,
+            conversationId: conversation.id,
+            triggerMessageId: priorTrigger.id,
+            status: 'running',
+            activeKey: receiver.id,
+          },
+        });
+
+        const retry = await delivery.deliver(job);
+        expect(retry).toMatchObject({ kind: 'delivered', deduplicated: true });
+
+        const receiverTurns = await prisma.agentTurn.findMany({
+          where: { botId: receiver.id },
+          select: { id: true, triggerMessageId: true },
+        });
+        expect(receiverTurns).toEqual([
+          { id: runningTurn.id, triggerMessageId: priorTrigger.id },
+        ]);
+      } finally {
+        dispatchSpy.mockRestore();
+      }
     });
   },
 );

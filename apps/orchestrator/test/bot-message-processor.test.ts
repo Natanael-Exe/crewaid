@@ -1,12 +1,14 @@
 import { isolatedProducer } from './isolated-producer.js';
 import { describe, expect, it } from 'vitest';
 
+import { TurnAdmissionError } from '../src/interbot/bot-message.delivery.service.js';
 import { BotMessageProcessor } from '../src/interbot/bot-message.processor.js';
 import {
   BullBotMessageQueue,
   DELIVERY_ATTEMPTS,
   type BotMessageJobData,
 } from '../src/interbot/bot-message.queue.js';
+import { turnNotStartedNotice } from '../src/interbot/chain.js';
 
 /**
  * The worker's failure handler is the last place a dead delivery can say
@@ -65,6 +67,20 @@ describe('a dead delivery reaches the sender, once, on the last attempt', () => 
     expect(notices[0]?.content).toContain('Quill');
     expect(notices[0]?.content).toContain('could not be delivered');
     expect(notices[0]?.content).toContain('database is away');
+  });
+
+  it('tells the sender the receiver has the message but could not start, on the last attempt', async () => {
+    const { notices, processor } = harness();
+
+    await processor.onFailed(
+      job(DELIVERY_ATTEMPTS, { ...JOB_DATA, toBotName: 'B' }),
+      new TurnAdmissionError('msg_1', 'redis down'),
+    );
+
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.botId).toBe('bot_sender');
+    expect(notices[0]?.content).toBe(turnNotStartedNotice('B'));
+    expect(notices[0]?.content).not.toContain('could not be delivered');
   });
 
   it('says nothing when there is no job to say it about', async () => {

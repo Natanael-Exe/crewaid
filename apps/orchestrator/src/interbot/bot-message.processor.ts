@@ -3,7 +3,10 @@ import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { WorkerDrainService } from '../common/worker-drain.service.js';
 import type { Job } from 'bullmq';
 
-import { BotMessageDeliveryService } from './bot-message.delivery.service.js';
+import {
+  BotMessageDeliveryService,
+  TurnAdmissionError,
+} from './bot-message.delivery.service.js';
 import {
   BOT_MESSAGE_JOB,
   DELIVERY_ATTEMPTS,
@@ -12,7 +15,7 @@ import {
   type WorkflowDeadlineJobData,
 } from './bot-message.queue.js';
 import { ChainNoticeService } from './chain-notice.service.js';
-import { deliveryFailedNotice } from './chain.js';
+import { deliveryFailedNotice, turnNotStartedNotice } from './chain.js';
 import { WorkflowControlService } from './workflow-control.service.js';
 
 /**
@@ -124,7 +127,10 @@ export class BotMessageProcessor extends WorkerHost {
     // notices where one would have been true. Only the attempt that used up
     // the last retry is the ending.
     if (deliveryJob === undefined || deliveryJob.attemptsMade < DELIVERY_ATTEMPTS) return;
-    const noticeText = deliveryFailedNotice(deliveryJob.data.toBotName, error.message);
+    const noticeText =
+      error instanceof TurnAdmissionError
+        ? turnNotStartedNotice(deliveryJob.data.toBotName)
+        : deliveryFailedNotice(deliveryJob.data.toBotName, error.message);
     await this.notice.post(deliveryJob.data.fromBotId, deliveryJob.data.chainId, noticeText);
     await this.notice.notifyModel?.({
       userId: deliveryJob.data.userId,

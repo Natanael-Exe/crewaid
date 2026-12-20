@@ -243,7 +243,7 @@ describe('Phase 2 — BotMessageDeliveryService durable FYI, idempotency, and st
     expect(startedTurns).toHaveLength(0);
   });
 
-  it('makes BullMQ retries idempotent using deliveryKey without duplicate notices or turns', async () => {
+  it('makes BullMQ retries idempotent using deliveryKey without duplicate events or notices, while re-admitting replies', async () => {
     const { service, createdEvents, notices, startedTurns } = harness();
     const job: BotMessageJobData = {
       userId: USER,
@@ -263,7 +263,9 @@ describe('Phase 2 — BotMessageDeliveryService durable FYI, idempotency, and st
     expect(retry).toEqual({ kind: 'delivered', messageId: 'msg_1', deduplicated: true });
     expect(createdEvents).toHaveLength(1);
     expect(notices).toHaveLength(1);
-    expect(startedTurns).toHaveLength(1);
+    // Admission is re-attempted on the deduplicated row so a retry can recover
+    // from a failed admission; claimStored prevents a second turn in production.
+    expect(startedTurns).toHaveLength(2);
   });
 
   it('delivers wrap-up closeout prompts even after the chain spent its token budget', async () => {
