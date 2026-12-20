@@ -297,6 +297,26 @@ describe('seat control authority', () => {
     },
   );
 
+  it('classifies mouse_drag as a targeted seat tool and gates it', async () => {
+    expect(SEAT_TOOL_KINDS['mouse_drag']).toBe('targeted');
+    const { seats } = fixture();
+    take(seats);
+    const execute = vi.fn(() => 'dragged');
+    const tools = withSeatAdmission(
+      { mouse_drag: { execute, description: '', inputSchema: {} as never } },
+      {
+        admit: (kind, signal) => seats.admit(bot, kind, signal),
+        beginObservation: () => seats.beginObservation(bot),
+      },
+    );
+    const call = tools['mouse_drag']?.execute;
+    if (typeof call !== 'function') throw new Error('missing execute');
+    const waiting = call({}, { toolCallId: 'drag-call', messages: [] });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await waiting).toContain('OBSERVATION_REQUIRED');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('a failed browser_read does not clear the observation requirement', async () => {
     const { seats } = fixture();
     take(seats);

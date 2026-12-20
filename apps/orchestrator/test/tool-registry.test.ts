@@ -405,4 +405,55 @@ describe('M5-BE-03 the behavior descriptor', () => {
 
     expect(() => registry.behaviorOf('nobody')).toThrow(/No tool named/);
   });
+
+  it('serializes mouse_drag with concurrent desktop pointer mutations', async () => {
+    const events: string[] = [];
+    let releaseDrag!: () => void;
+    const dragGate = new Promise<void>((resolve) => {
+      releaseDrag = resolve;
+    });
+    const registry = new ToolRegistry();
+    registry.register(
+      registered('mouse_drag', builtin, {
+        ...ping(),
+        execute: async () => {
+          events.push('drag:start');
+          await dragGate;
+          events.push('drag:end');
+          return 'dragged';
+        },
+      }),
+    );
+    registry.register(
+      registered('mouse_click', builtin, {
+        ...ping(),
+        execute: async () => {
+          events.push('click:start');
+          return 'clicked';
+        },
+      }),
+    );
+
+    const resolved = registry.resolveFor({
+      ...noContext,
+      seat: {
+        admit: async () => ({ ok: true, release: () => {} }),
+        beginObservation: () => () => {},
+      },
+    });
+    const dragCall = resolved.toolSet['mouse_drag']?.execute?.(
+      {},
+      { toolCallId: 'drag-1', messages: [] },
+    );
+    const clickCall = resolved.toolSet['mouse_click']?.execute?.(
+      {},
+      { toolCallId: 'click-1', messages: [] },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual(['drag:start']);
+    releaseDrag();
+    await Promise.all([dragCall, clickCall]);
+    expect(events).toEqual(['drag:start', 'drag:end', 'click:start']);
+  });
 });

@@ -357,6 +357,7 @@ export const SERIALIZED_MUTATING_TOOLS: ReadonlySet<string> = new Set([
   'process_stop',
   'mouse_move',
   'mouse_click',
+  'mouse_drag',
   'mouse_scroll',
   'keyboard',
   'browser_navigate',
