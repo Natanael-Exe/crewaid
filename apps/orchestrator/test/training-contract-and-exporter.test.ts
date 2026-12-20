@@ -47,6 +47,14 @@ describe('training contract fixture', () => {
         captureAfter: { type: 'boolean' },
       });
     }
+
+    expect(fixture.tools.remember['required']).toEqual(['fact', 'kind', 'scope']);
+    expect(fixture.tools.remember['required']).not.toContain('detail');
+    expect(fixture.tools.install_template['required']).toEqual(['templateId', 'revision']);
+
+    const delegateTaskJson = JSON.stringify(fixture.tools.delegate_task);
+    expect(delegateTaskJson).not.toContain('"$defs"');
+    expect(delegateTaskJson).not.toContain('"$ref"');
   });
 });
 
@@ -175,5 +183,77 @@ describe('trajectory exporter', () => {
     expect(serialized).not.toContain(sampleEmail);
     expect(serialized).not.toContain(samplePhone);
     expect(serialized).not.toContain(sampleSecret);
+  });
+
+  it('projects stored tool JSON screenshot payloads into image parts when opted in and strips base64 by default', () => {
+    const sampleBase64 = '/9j/4AAQSkZJRgABAQEASABIAAD/fakejpegdata';
+    const captureRecords: readonly TrajectoryRecord[] = [
+      {
+        id: 'traj-capture',
+        userId: 'user-founder',
+        botId: 'bot-1',
+        conversationId: 'conv-capture',
+        messages: [
+          {
+            role: 'tool',
+            toolCallId: 'call-capture',
+            content: JSON.stringify({
+              summary: `Clicked button for ${sampleEmail}.`,
+              base64: sampleBase64,
+              mediaType: 'image/jpeg',
+              path: '/home/bot/agents/bot-1/screen.jpg',
+              widthPx: 1280,
+              heightPx: 800,
+              bytes: 1234,
+            }),
+          },
+        ],
+      },
+    ];
+
+    const stripped = exportRedactedTrajectories(captureRecords, {
+      allowUserIds: new Set(['user-founder']),
+    });
+    expect(stripped).toHaveLength(1);
+    expect(stripped[0]?.manualReviewRequired).toBeUndefined();
+    const strippedSerialized = JSON.stringify(stripped);
+    expect(strippedSerialized).not.toContain(sampleBase64);
+    expect(strippedSerialized).not.toContain(sampleEmail);
+    expect(stripped[0]?.messages[0]?.content).toEqual([
+      { type: 'text', content: STRIPPED_SCREENSHOT_PLACEHOLDER },
+      {
+        type: 'text',
+        content: expect.stringContaining(
+          'Clicked button for [[EMAIL_1]]. The screen is 1280x800px.',
+        ),
+      },
+    ]);
+    expect(stripped[0]?.messages[0]?.content).toEqual([
+      { type: 'text', content: STRIPPED_SCREENSHOT_PLACEHOLDER },
+      {
+        type: 'text',
+        content: expect.stringContaining('/home/bot/agents/bot-1/screen.jpg'),
+      },
+    ]);
+
+    const included = exportRedactedTrajectories(captureRecords, {
+      allowUserIds: new Set(['user-founder']),
+      includeScreenshots: true,
+    });
+    expect(included).toHaveLength(1);
+    expect(included[0]?.manualReviewRequired).toBe(true);
+    expect(JSON.stringify(included)).not.toContain(sampleEmail);
+    expect(included[0]?.messages[0]?.content).toEqual([
+      {
+        type: 'image',
+        source: { type: 'data', mimeType: 'image/jpeg', value: sampleBase64 },
+      },
+      {
+        type: 'text',
+        content: expect.stringContaining(
+          'Clicked button for [[EMAIL_1]]. The screen is 1280x800px.',
+        ),
+      },
+    ]);
   });
 });

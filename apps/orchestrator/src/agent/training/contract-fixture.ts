@@ -1,16 +1,12 @@
-import { z } from 'zod';
-import {
-  JsonSchemaObjectSchema,
-  NativeToolInputs,
-  type NativeToolName,
-} from '@crewaid/shared';
+import { NativeToolInputs, type Json, type NativeToolName } from '@crewaid/shared';
 import { agentInstructionBlocks } from '../agent-instructions.js';
 import {
   FOLLOW_UP_LEAD,
   RETAINED_SCREENSHOTS,
 } from '../execution/tool-history-projection.js';
+import { inlineJsonSchemaRefs, toolInputJsonSchema } from '../tool-contract.js';
 
-export type JsonSchemaObject = z.infer<typeof JsonSchemaObjectSchema>;
+export type JsonSchemaObject = Record<string, Json>;
 
 export const TRAINING_CONTRACT_VERSION = '2026-12-20.v1';
 
@@ -45,7 +41,7 @@ export function buildTrainingContractFixture(): TrainingContractFixture {
   const tools = Object.fromEntries(
     Object.entries(NativeToolInputs).map(([name, schema]) => [
       name,
-      JsonSchemaObjectSchema.parse(z.toJSONSchema(schema)),
+      inlineJsonSchemaRefs(toolInputJsonSchema(schema)),
     ]),
   ) as Record<NativeToolName, JsonSchemaObject>;
 

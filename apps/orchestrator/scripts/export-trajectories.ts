@@ -6,6 +6,10 @@
  * reads stay outside runtime allowlists while still using `PrismaService`'s
  * `messageSealing` decryption extension.
  *
+ * Note: Only inline transcript tool screenshots (`capture_screen` / `screenshot` /
+ * `captureAfter` JSON payloads in `Message.parts`) are projected/stripped here.
+ * Binary `Attachment` table user uploads are not exported yet.
+ *
  * Usage:
  *   DATABASE_URL=… CREWAID_CREDENTIAL_KEYRING=… \
  *     pnpm --filter @crewaid/orchestrator exec tsx scripts/export-trajectories.ts \

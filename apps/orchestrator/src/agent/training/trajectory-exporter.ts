@@ -56,9 +56,82 @@ function redactSerializedJson(vault: PrivacyVault, raw: string): string {
   }
 }
 
-function redactToolContent(vault: PrivacyVault, raw: string): string {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Detect stored `capture_screen` / `screenshot` / `captureAfter` JSON tool
+ * results (`{ base64, mediaType: "image/...", ... }`) and project them into
+ * `[imagePart, textMetadataPart]` (mirroring `screenCaptureToModelOutput`) so
+ * raw image base64 never leaks when screenshots are stripped and opt-in exports
+ * emit structured image parts.
+ */
+function tryProjectStoredCapture(
+  vault: PrivacyVault,
+  raw: string,
+  includeScreenshots: boolean,
+): TrajectoryContentPart[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+
+  const base64 = parsed['base64'];
+  if (typeof base64 !== 'string' || base64.length === 0) return null;
+
+  const rawMediaType = parsed['mediaType'];
+  const widthPx = parsed['widthPx'];
+  const heightPx = parsed['heightPx'];
+  const path = parsed['path'];
+  const hasScreenGeometry =
+    typeof widthPx === 'number' && typeof heightPx === 'number' && typeof path === 'string';
+
+  if (typeof rawMediaType === 'string') {
+    if (!rawMediaType.startsWith('image/')) return null;
+  } else if (rawMediaType !== undefined || !hasScreenGeometry) {
+    // Historical captures written before JPEG compression omitted `mediaType` and were PNG.
+    return null;
+  }
+
+  const mediaType = rawMediaType ?? 'image/png';
+  let metadataText: string;
+  if (hasScreenGeometry) {
+    const summary = parsed['summary'];
+    const prefix = typeof summary === 'string' && summary !== '' ? `${summary} ` : '';
+    metadataText = vault.redactText(
+      `${prefix}The screen is ${String(widthPx)}x${String(heightPx)}px. ` +
+        'Mouse coordinates are pixels from the top-left corner. ' +
+        `The image is saved at ${path}: attach_file it to put it in the chat, ` +
+        'or copy it into the shared area to give a teammate the file.',
+    );
+  } else {
+    const { base64: _base64, ...rest } = parsed;
+    metadataText = JSON.stringify(vault.redactValue(rest));
+  }
+
+  const imagePart: TrajectoryContentPart = includeScreenshots
+    ? { type: 'image', source: { type: 'data', mimeType: mediaType, value: base64 } }
+    : { type: 'text', content: STRIPPED_SCREENSHOT_PLACEHOLDER };
+
+  return [imagePart, { type: 'text', content: metadataText }];
+}
+
+function redactToolContent(
+  vault: PrivacyVault,
+  raw: string,
+  includeScreenshots: boolean,
+): TrajectoryMessage['content'] {
   const trimmed = raw.trimStart();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+  if (trimmed.startsWith('{')) {
+    const projectedCapture = tryProjectStoredCapture(vault, raw, includeScreenshots);
+    if (projectedCapture !== null) return projectedCapture;
+    return redactSerializedJson(vault, raw);
+  }
+  if (trimmed.startsWith('[')) {
     return redactSerializedJson(vault, raw);
   }
   return vault.redactText(raw);
@@ -72,7 +145,9 @@ function redactContent(
 ): TrajectoryMessage['content'] {
   if (content === null) return null;
   if (typeof content === 'string') {
-    return role === 'tool' ? redactToolContent(vault, content) : vault.redactText(content);
+    return role === 'tool'
+      ? redactToolContent(vault, content, includeScreenshots)
+      : vault.redactText(content);
   }
   return content.map((part): TrajectoryContentPart => {
     if (part.type === 'text') {
