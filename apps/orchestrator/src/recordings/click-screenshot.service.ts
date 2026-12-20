@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { ARTIFACT_STORE, type ArtifactStore } from '../attachments/artifact-store.js';
 import { DiskArtifactStore } from '../attachments/disk-artifact-store.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox.provider.js';
+import { sandboxFetch } from '../sandbox/sandbox-fetch.js';
 import { cropScreenshot, MAX_SCREENSHOT_BYTES, type CropRect } from './png-crop.js';
 import { computerOfBot } from '../sandbox/attached-computer.js';
 
@@ -227,14 +228,21 @@ export class ClickScreenshotService {
   }
 
   private async fetchScreenshot(endpoint: BridgeEndpoint, botId: string): Promise<Buffer> {
-    const response = await fetch(`${endpoint.url}/screenshot?botId=${encodeURIComponent(botId)}`, {
-      headers: endpoint.headers,
-      signal: AbortSignal.timeout(ClickScreenshotService.TIMEOUT_MS),
-    });
+    const response = await sandboxFetch(
+      `${endpoint.url}/screenshot?botId=${encodeURIComponent(botId)}`,
+      {
+        headers: endpoint.headers,
+        signal: AbortSignal.timeout(ClickScreenshotService.TIMEOUT_MS),
+        maxBytes: MAX_SCREENSHOT_BYTES,
+      },
+    );
     if (!response.ok) {
       throw new Error(`the bridge answered ${response.status} for /screenshot`);
     }
-    return await readCapped(response, MAX_SCREENSHOT_BYTES);
+    if (response.body.length === 0) {
+      throw new Error('the bridge sent no screenshot body');
+    }
+    return response.body;
   }
 }
 
@@ -268,37 +276,4 @@ interface BridgeEndpoint {
  */
 function storageKeyFor(recordingId: string): string {
   return path.posix.join('recordings', recordingId, `${randomUUID()}.png`);
-}
-
-/**
- * Read a response body, refusing one that outgrows the cap.
- *
- * `arrayBuffer` would buffer whatever arrives before anything could check
- * it, and `content-length` is a claim the sender makes, not a constraint on
- * what it sends. The sandbox is the untrusted side of this connection,
- * so the running total is what actually bounds the read.
- */
-async function readCapped(response: Response, cap: number): Promise<Buffer> {
-  const body = response.body;
-  if (body === null) throw new Error('the bridge sent no screenshot body');
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  // Annotated because `Response['body']` reaches here untyped under
-  // @types/node, and an `any` chunk would silently defeat the size accounting
-  // below — the one thing in this function that has to be right.
-  const reader: ReadableStreamDefaultReader<Uint8Array> = body.getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > cap) throw new Error(`the screenshot exceeded ${cap} bytes`);
-      chunks.push(value);
-    }
-  } finally {
-    // Releases the socket on the throwing path too; without it a refused
-    // oversize body leaks a connection per click.
-    await reader.cancel().catch(() => undefined);
-  }
-  return Buffer.concat(chunks, total);
 }

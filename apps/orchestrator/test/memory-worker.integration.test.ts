@@ -342,6 +342,107 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
     expect(msg2.id).toBeTruthy();
   });
 
+  it('drops a lesson whose trigger or labels would store a secret', async () => {
+    const { botId: localBotId, conversationId: localConvId } = await freshBot('LessonVaultBot');
+    const distill = new MemoryDistillService(prisma, {} as never);
+    const key = `sk-${'proj'}-${'abcdefghijklmnopqrstuvwxyz1234'}`;
+
+    const msg = await prisma.message.create({
+      data: {
+        conversationId: localConvId,
+        author: 'USER',
+        content: `Calling the API with ${key} and OTP 743821 failed with 401.`,
+        createdAt: new Date('2026-12-14T11:00:00Z'),
+      },
+    });
+    const job = await prisma.memoryJob.create({
+      data: {
+        userId,
+        kind: 'CAPTURE',
+        dedupeKey: `lesson-secret:${randomUUID()}`,
+        botId: localBotId,
+      },
+    });
+    const lease = new MemoryJobLease(prisma, job.id);
+    expect(await lease.claim()).toBe(true);
+
+    try {
+      const res = await distill.processCaptureJob({
+        userId,
+        botId: localBotId,
+        lease,
+        deltaExtractor: async ({ messages }) => {
+          const joined = messages.map((m) => m.text).join('\n');
+          const token = joined.match(/\[\[SECRET_\d+\]\]/)?.[0];
+          expect(token).toBeTruthy();
+          const otp = joined.match(/\[\[OTP_\d+\]\]/)?.[0];
+          expect(otp).toBeTruthy();
+          return [
+            {
+              op: 'ADD_LESSON',
+              domain: 'api',
+              triggerPattern: `Rejected ${otp}`,
+              failureClass: 'AUTH_ERROR',
+              suggestedAlternative: 'Request another code.',
+              sourceIds: [msg.id],
+            },
+            {
+              op: 'ADD_LESSON',
+              domain: 'api',
+              triggerPattern: 'Authentication failed',
+              failureClass: 'AUTH_ERROR',
+              suggestedAlternative: `Retry with ${otp}`,
+              sourceIds: [msg.id],
+            },
+            {
+              op: 'ADD_LESSON',
+              toolName: 'http_fetch',
+              domain: 'api',
+              triggerPattern: `Calling the API with ${token!} failed`,
+              failureClass: 'AUTH_ERROR',
+              suggestedAlternative: 'Check the configured credential in settings.',
+              sourceIds: [msg.id],
+            },
+            {
+              op: 'ADD_LESSON',
+              toolName: 'http_fetch',
+              domain: token!,
+              triggerPattern: 'calling external api',
+              failureClass: 'AUTH_ERROR',
+              suggestedAlternative: 'Check the configured credential in settings.',
+              sourceIds: [msg.id],
+            },
+            {
+              op: 'ADD_LESSON',
+              toolName: 'http_fetch',
+              domain: 'api',
+              triggerPattern: 'calling external api',
+              failureClass: token!,
+              suggestedAlternative: 'Check the configured credential in settings.',
+              sourceIds: [msg.id],
+            },
+            {
+              op: 'ADD_LESSON',
+              toolName: token!,
+              domain: 'api',
+              triggerPattern: 'calling external api',
+              failureClass: 'AUTH_ERROR',
+              suggestedAlternative: 'Check the configured credential in settings.',
+              sourceIds: [msg.id],
+            },
+          ];
+        },
+      });
+      expect(res.lessons).toBe(0);
+    } finally {
+      lease.stop();
+    }
+
+    const lessons = await prisma.memoryLesson.findMany({ where: { userId, botId: localBotId } });
+    expect(lessons).toEqual([]);
+    expect(JSON.stringify(lessons)).not.toContain('sk-proj-');
+  });
+
   async function freshBot(name: string): Promise<{ botId: string; conversationId: string }> {
     const created = await prisma.bot.create({
       data: {

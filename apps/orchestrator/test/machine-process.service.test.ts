@@ -286,4 +286,35 @@ describe('MachineProcessService', () => {
     expect(destroySettled).toBe(true);
     expect(released()).toBe(1);
   });
+
+  it('refuses a redirect and an oversized response', async () => {
+    const seen: string[] = [];
+    const redirectHandler = async (url: URL, init?: RequestInit): Promise<Response> => {
+      seen.push(url.toString());
+      const location = 'http://169.254.169.254/latest/meta-data/';
+      if (url.toString() === location) {
+        return jsonResponse({ ok: true, processes: [] });
+      }
+      if (init?.redirect === 'manual') {
+        return new Response(null, { status: 302, headers: { location } });
+      }
+      return redirectHandler(new URL(location), init);
+    };
+    const redirected = setup({ fetchHandler: redirectHandler });
+    const redirectErr = await redirected.service.list(BOT).catch((e: unknown) => e);
+    expect(redirectErr).toBeInstanceOf(MachineProcessError);
+    expect((redirectErr as MachineProcessError).message).toContain('REDIRECT_REFUSED');
+    expect(seen).toEqual(['http://127.0.0.1:7070/processes?botId=bot-1']);
+
+    const oversized = setup({
+      fetchHandler: () =>
+        new Response('x'.repeat(5 * 1024 * 1024), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+    const sizeErr = await oversized.service.list(BOT).catch((e: unknown) => e);
+    expect(sizeErr).toBeInstanceOf(MachineProcessError);
+    expect((sizeErr as MachineProcessError).message).toContain('BODY_TOO_LARGE');
+  });
 });

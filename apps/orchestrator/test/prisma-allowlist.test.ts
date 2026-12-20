@@ -10412,6 +10412,16 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
       'The §4.3 tee writes events under a recordingId created inside an owner-scoped start; the input path carries no principal and must not query for one (M3-BE-01).',
   },
   {
+    file: 'apps/orchestrator/src/recordings/recording-tee.service.ts',
+    scope: 'RecordingTeeService.redactWrittenTyping',
+    receiver: 'prisma',
+    model: 'recordingEvent',
+    operation: 'updateMany',
+    policy: 'exempt',
+    reason:
+      'Redacts recently written X11 typing rows under the same owner-scoped recordingId as drain when a password-field signal arrives late.',
+  },
+  {
     file: 'apps/orchestrator/src/recordings/recordings.service.ts',
     scope: 'RecordingsService.describe',
     receiver: 'prisma',

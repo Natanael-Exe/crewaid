@@ -5,6 +5,7 @@ import { StructuredLogger } from '../logging/structured-logger.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { computerOfBot } from './attached-computer.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from './sandbox.provider.js';
+import { SandboxResponseError, sandboxFetch, type SandboxResponse } from './sandbox-fetch.js';
 import { SandboxLeaseService, type KeepRunningLease } from './sandbox-lease.service.js';
 
 /**
@@ -91,6 +92,8 @@ export interface MachineProcessPort {
   readOutput(input: ReadManagedProcessInput): Promise<ManagedProcessOutput | null>;
   stop(botId: string, processId: string, userId?: string): Promise<ManagedProcessOutput | null>;
 }
+
+export const MACHINE_PROCESS_MAX_BYTES = 4 * 1024 * 1024;
 
 const DEFAULT_BRIDGE_TIMEOUT_MS = 15_000;
 const WATCH_WAIT_MS = 25_000;
@@ -678,24 +681,34 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     const signal =
       options.abortSignal === undefined ? timeout : AbortSignal.any([options.abortSignal, timeout]);
 
-    const response = await this.fetchImpl(new URL(path, endpoint.url), {
-      headers,
-      signal,
-      ...(options.body === undefined
-        ? { method: 'GET' }
-        : { method: 'POST', body: JSON.stringify(options.body) }),
-    });
-
-    const rawText = await response.text().catch(() => '');
-    let parsed: BridgeResponse | undefined;
+    let response: SandboxResponse;
     try {
-      const value: unknown = JSON.parse(rawText);
-      if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-        parsed = value;
+      response = await sandboxFetch(
+        new URL(path, endpoint.url),
+        {
+          headers,
+          signal,
+          maxBytes: MACHINE_PROCESS_MAX_BYTES,
+          ...(options.body === undefined
+            ? { method: 'GET' as const }
+            : { method: 'POST' as const, body: JSON.stringify(options.body) }),
+        },
+        this.fetchImpl,
+      );
+    } catch (error: unknown) {
+      if (error instanceof SandboxResponseError) {
+        throw new MachineProcessError(
+          `the machine refused ${path} (${error.code}): ${error.message}`,
+          error.code,
+        );
       }
-    } catch {
-      /* Non-JSON body handled below. */
+      throw error;
     }
+
+    const rawText = response.text();
+    const value = response.json();
+    const parsed: BridgeResponse | undefined =
+      typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
 
     if (response.status === 404) {
       if (parsed?.code === 'NO_SUCH_PROCESS' && options.allowNoSuchProcess === true) {

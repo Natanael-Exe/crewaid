@@ -33,6 +33,7 @@ function setup() {
     ]),
   );
   const createMany = vi.fn().mockResolvedValue({ count: 1 });
+  const redact = vi.fn().mockResolvedValue({ count: 1 });
   const update = vi.fn().mockImplementation(({ where, data }) => {
     const row = { ...rows.get(where.id)!, ...data };
     rows.set(where.id, row);
@@ -84,7 +85,7 @@ function setup() {
       updateMany,
       create,
     },
-    recordingEvent: { createMany, groupBy: vi.fn().mockResolvedValue([]) },
+    recordingEvent: { createMany, updateMany: redact, groupBy: vi.fn().mockResolvedValue([]) },
     skill: { findFirst: vi.fn().mockResolvedValue(null), deleteMany: skillDeleteMany },
     bot: { findFirst: vi.fn(() => Promise.resolve({ id: 'bot' })) },
   };
@@ -176,6 +177,7 @@ function setup() {
   return {
     rows,
     createMany,
+    redact,
     findUnique,
     update,
     updateMany,
@@ -198,6 +200,21 @@ function setup() {
 }
 
 describe('recording lifecycle isolation', () => {
+  it('never sends a trace to the compiler if password redaction failed', async () => {
+    const { service, tee, begin, redact, enqueued } = setup();
+    begin('new');
+    tee.tee('bot', { kind: 'key', down: true, keysym: 0x68 });
+    tee.tee('bot', { kind: 'pointer', x: 1, y: 1, buttonMask: 1 });
+    await tee.settle('bot');
+    redact.mockRejectedValue(new Error('database unavailable'));
+    tee.teeCdp('bot', { type: 'input', payload: { inputType: 'password' } });
+
+    const stopped = await service.stop('user', 'new');
+    expect(stopped.state).toBe('FAILED');
+    expect(stopped.error).toMatch(/redact/i);
+    expect(enqueued).toEqual([]);
+  });
+
   it('settles discard and removes every linked draft in one transaction', async () => {
     const { rows, service, update, skillDeleteMany, transaction } = setup();
     rows.get('old')!.state = 'READY';

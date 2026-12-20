@@ -1,5 +1,12 @@
+import type { LookupAddress } from 'node:dns';
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { isIP, type LookupFunction } from 'node:net';
+import {
+  Agent,
+  fetch as undiciFetch,
+  Request as UndiciRequest,
+  type RequestInit as UndiciRequestInit,
+} from 'undici';
 import { classifyAddress } from './ip-classification.js';
 
 /**
@@ -9,11 +16,10 @@ import { classifyAddress } from './ip-classification.js';
  * then makes requests to. That is a server-side request forgery primitive, and
  * without this the orchestrator is a proxy into whatever network it runs in.
  *
- * CHECKED TWICE, AND THE SECOND CHECK IS THE ONE THAT MATTERS. Admission
- * happens when a connection is saved; the name is resolved AGAIN when a
- * request is made, because a host that passes admission and later resolves to
- * 169.254.169.254 is not an edge case, it is the attack. An admission-time
- * check on its own reports on a value it does not control.
+ * CHECKED AT ADMISSION AND AT SOCKET CONNECT. Admission happens when a
+ * connection is saved; the socket's own lookup validates the address it dials
+ * so a name that rebinds to an internal address between check and connect
+ * cannot slip past the guard.
  */
 
 export class EndpointRefusedError extends Error {
@@ -133,6 +139,56 @@ export async function assertPublicHost(
 }
 
 /**
+ * A `dns.lookup`-shaped function that answers only addresses `classifyAddress`
+ * allows.
+ *
+ * Wired into the undici Agent's `connect.lookup` so the socket connects only to
+ * an address validated in the same lookup, closing the DNS-rebinding window
+ * between `assertPublicHost` and TCP connect.
+ */
+export function guardedLookup(resolve: AddressResolver): LookupFunction {
+  return (hostname, options, callback) => {
+    const bare =
+      hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+    void assertPublicHost(bare, resolve).then(
+      (addresses) => {
+        const requestedFamily =
+          options.family === 4 || options.family === 'IPv4'
+            ? 4
+            : options.family === 6 || options.family === 'IPv6'
+              ? 6
+              : 0;
+        const records: LookupAddress[] = addresses
+          .map((address) => ({ address, family: isIP(address) }))
+          .filter((entry) => requestedFamily === 0 || entry.family === requestedFamily);
+        const first = records[0];
+        if (first === undefined) {
+          callback(
+            new EndpointRefusedError(
+              `endpoint host "${bare}" resolved to no IPv${requestedFamily} addresses`,
+            ),
+            '',
+          );
+          return;
+        }
+        if (options.all === true) {
+          callback(null, records);
+        } else {
+          callback(null, first.address, first.family);
+        }
+      },
+      (error: unknown) => {
+        const refused =
+          error instanceof EndpointRefusedError
+            ? error
+            : new EndpointRefusedError(`endpoint host "${bare}" could not be resolved`);
+        callback(refused, '');
+      },
+    );
+  };
+}
+
+/**
  * The connection-time check, run when a custom connection is saved.
  *
  * Returns the parsed URL so the caller stores the normalised form rather than
@@ -148,7 +204,50 @@ export async function admitEndpoint(
 }
 
 /**
- * A `fetch` that re-checks before every request and refuses redirects.
+ * One Agent per resolver so keep-alive pools survive across calls without
+ * retaining temporary test resolvers past GC.
+ */
+const guardedAgents = new WeakMap<AddressResolver, Agent>();
+
+function agentForResolver(resolve: AddressResolver): Agent {
+  const existing = guardedAgents.get(resolve);
+  if (existing !== undefined) return existing;
+  const agent = new Agent({ connect: { lookup: guardedLookup(resolve) } });
+  guardedAgents.set(resolve, agent);
+  return agent;
+}
+
+type DispatchingFetch = (
+  input: Parameters<typeof fetch>[0],
+  init?: Omit<RequestInit, 'dispatcher'> & { dispatcher?: Agent },
+) => ReturnType<typeof fetch>;
+
+async function undiciDispatch(
+  input: Parameters<typeof fetch>[0],
+  init: RequestInit | undefined,
+  dispatcher: Agent,
+): Promise<Response> {
+  // Global `Request` objects belong to Node's built-in undici realm; convert
+  // them to this module's `Request` so `undiciFetch` accepts them cleanly.
+  const target: string | URL | UndiciRequest =
+    typeof input === 'string' || input instanceof URL || input instanceof UndiciRequest
+      ? input
+      : new UndiciRequest(input.url, {
+          method: input.method,
+          headers: Object.fromEntries(input.headers.entries()),
+          ...(input.body === null ? {} : { body: input.body, duplex: 'half' as const }),
+          signal: input.signal,
+        });
+  return undiciFetch(target, {
+    ...(init as UndiciRequestInit | undefined),
+    redirect: 'manual',
+    dispatcher,
+  });
+}
+
+/**
+ * A `fetch` that re-checks before every request, pins socket connection lookup
+ * to validated addresses, and refuses redirects.
  *
  * Handed to the provider SDK in place of the global `fetch`, which is
  * what makes the request-time half of D-085 unavoidable rather than something
@@ -162,15 +261,26 @@ export async function admitEndpoint(
  */
 export function createGuardedFetch(
   resolve: AddressResolver = systemResolver,
-  underlying: typeof fetch = fetch,
+  underlying?: typeof fetch,
 ): typeof fetch {
+  const dispatcher = agentForResolver(resolve);
   return async function guardedFetch(input, init) {
     const requested = typeof input === 'string' || input instanceof URL ? input : input.url;
     const url = parseEndpoint(String(requested));
+    // A caller can mutate a URL while DNS is pending. Dispatch our snapshot.
+    const target = input instanceof URL ? url : input;
     await assertPublicHost(bareHostname(url), resolve);
 
-    const response = await underlying(input, { ...init, redirect: 'manual' });
+    const response =
+      underlying === undefined
+        ? await undiciDispatch(target, init, dispatcher)
+        : await (underlying as DispatchingFetch)(target, {
+            ...init,
+            redirect: 'manual',
+            dispatcher,
+          });
     if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
       const location = response.headers.get('location');
       throw new EndpointRefusedError(
         `endpoint answered ${response.status} with a redirect${

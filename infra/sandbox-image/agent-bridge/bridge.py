@@ -25,6 +25,7 @@ import time
 import shutil
 import signal
 import socketserver
+import struct
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -90,8 +91,6 @@ class SkillCancelled(RuntimeError):
 # bound on stopping a cancelled run, not a cost.
 SKILL_CANCEL_POLL_S = 0.25
 
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
-
 
 class SkillRunTokens:
     """D-252: one bearer token per live skill run, bound to the run's seat.
@@ -105,9 +104,10 @@ class SkillRunTokens:
     ends. In memory only; a bridge restart ends every run anyway.
 
     The run's process session is recorded too, because a token proves the
-    runner, not the request: the script shares the runner's process, so a
-    loopback request from inside a live run's session that does NOT carry the
-    token is the script, and is refused (see `peer_skill_session`).
+    runner, not the request: the script shares the runner's process, so any
+    request from inside a live run's session that does NOT carry the token is
+    the script, and is refused regardless of which local address it connected
+    to (see `peer_skill_session`).
     """
 
     def __init__(self) -> None:
@@ -159,26 +159,36 @@ class SkillRunTokens:
 SKILL_TOKENS = SkillRunTokens()
 
 
-def _tcp_inode(client_port: int, server_port: int, proc_root: str) -> int | None:
-    """The inode of the CLIENT's end of a loopback connection to `server_port`."""
-    for table in ("net/tcp", "net/tcp6"):
+def _proc_endpoint(endpoint: tuple[str, int], family: int) -> str:
+    """Linux prints each 32-bit address word in native byte order in /proc/net/tcp*."""
+    host, port = endpoint
+    if family == socket.AF_INET6 and ":" not in host:
+        # A dual-stack client may connect to the IPv4 bridge with a mapped address.
+        host = f"::ffff:{host}"
+    packed = socket.inet_pton(family, host)
+    address = "".join(f"{word:08X}" for (word,) in struct.iter_unpack("=I", packed))
+    return f"{address}:{port:04X}"
+
+
+def _tcp_inode(client: tuple[str, int], server: tuple[str, int], proc_root: str) -> int | None:
+    """Find the client socket. Different addresses can reuse the same pair of ports."""
+    for table, family in (("net/tcp", socket.AF_INET), ("net/tcp6", socket.AF_INET6)):
         try:
+            local = _proc_endpoint(client, family)
+            remote = _proc_endpoint(server, family)
             with open(os.path.join(proc_root, table), encoding="ascii") as handle:
-                rows = handle.read().splitlines()[1:]
+                for row in handle:
+                    fields = row.split()
+                    if len(fields) < 10 or fields[1] != local or fields[2] != remote:
+                        continue
+                    try:
+                        inode = int(fields[9])
+                    except ValueError:
+                        continue
+                    if inode > 0:
+                        return inode
         except OSError:
             continue
-        for row in rows:
-            fields = row.split()
-            if len(fields) < 10:
-                continue
-            try:
-                local_port = int(fields[1].rsplit(":", 1)[1], 16)
-                remote_port = int(fields[2].rsplit(":", 1)[1], 16)
-                inode = int(fields[9])
-            except (IndexError, ValueError):
-                continue
-            if local_port == client_port and remote_port == server_port and inode > 0:
-                return inode
     return None
 
 
@@ -194,7 +204,7 @@ def _session_of(pid: str, proc_root: str) -> int | None:
 
 
 def peer_skill_session(
-    client_port: int, server_port: int, sessions: set[int], *, proc_root: str = "/proc"
+    client: tuple[str, int], server: tuple[str, int], sessions: set[int], *, proc_root: str = "/proc"
 ) -> int | None:
     """Which live skill run's session holds the client end of this connection.
 
@@ -208,7 +218,7 @@ def peer_skill_session(
     """
     if not sessions:
         return None
-    inode = _tcp_inode(client_port, server_port, proc_root)
+    inode = _tcp_inode(client, server, proc_root)
     if inode is None:
         return None
     target = f"socket:[{inode}]"
@@ -884,10 +894,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         A request bearing a skill-run token is the runner: it may start its own
         seat's browser and nothing else (`_start_seat_browser` checks the bot).
-        A loopback request WITHOUT one, from a process inside a live run's
-        session, is the script — which never holds the token — and is refused
-        outright. Everyone else is served exactly as before; the lookup only
-        happens while a run is live.
+        A request WITHOUT one, from a process inside a live run's session, is
+        the script — which never holds the token — and is refused outright on
+        every local address the container holds. Everyone else is served
+        exactly as before; the lookup only happens while a run is live.
         """
         self._skill_grant = None
         authorization = self.headers.get("Authorization")
@@ -909,9 +919,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._skill_grant = grant
             return False
         sessions = SKILL_TOKENS.sessions()
-        if not sessions or str(self.client_address[0]) not in LOOPBACK_HOSTS:
+        if not sessions:
             return False
-        if peer_skill_session(int(self.client_address[1]), int(self.server.server_address[1]), sessions) is None:
+        # The listener binds to 0.0.0.0. The accepted socket knows which
+        # address the caller actually used.
+        if peer_skill_session(self.client_address[:2], self.connection.getsockname()[:2], sessions) is None:
             return False
         self.close_connection = True
         self._send_json(
@@ -1013,7 +1025,13 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     if token is not None:
                         SKILL_TOKENS.revoke(token)
                 try:
-                    self._send_json(status, body)
+                    # ASCII escaping can expand valid UTF-8 logs past the
+                    # orchestrator's response cap. Preserve the runner's compact
+                    # encoding, escaping only unpaired surrogates from JS strings.
+                    encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(
+                        "utf-8", errors="backslashreplace"
+                    )
+                    self._send_bytes(status, encoded, "application/json")
                 except (BrokenPipeError, ConnectionResetError):
                     # A cancelled caller is gone; there is nobody to answer.
                     self.close_connection = True

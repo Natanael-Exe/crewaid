@@ -31,6 +31,7 @@ import {
   sendsCacheBreakpoints,
 } from './prompt-cache.js';
 import { LAZY_TOOLS_CONFIG, tanstackTools } from './tanstack-tools.js';
+import { PrivacyVault } from './privacy-vault.js';
 import { providerCompaction } from './context-compaction.js';
 import { readContextTrimTokens } from '../agent-loop.config.js';
 import { compactionBudget, estimateFixedOverhead } from '../../models/context-budget.js';
@@ -166,20 +167,40 @@ export interface DelegatedTurnResult {
 }
 
 function buildDelegatedSystemPrompts(
-  resolved: ResolvedTextModel,
-  prefix: string,
-  memory: string | null | undefined,
-  sharedPrefix?: string,
+  { resolved, systemPrefix, sharedPrefix, systemMemory }: DelegatedTurnInput,
+  vault: PrivacyVault | undefined,
 ): SystemPrompt[] {
   const target = { kind: resolved.kind, upstreamModelId: resolved.upstreamModelId };
-  const prefixes = sharedPrefix ? [sharedPrefix, prefix] : [prefix];
+  const redact = (text: string) => vault?.redactText(text) ?? text;
+  const prefixes = (sharedPrefix ? [sharedPrefix, systemPrefix] : [systemPrefix]).map(redact);
   const prompts: SystemPrompt[] = sendsCacheBreakpoints(target)
     ? prefixes.map((content) => ({ content, metadata: { cache_control: EPHEMERAL_CACHE } }))
     : [{ content: prefixes.join('\n\n') }];
-  if (memory !== null && memory !== undefined && memory.trim() !== '') {
-    prompts.push({ content: memory });
+  if (systemMemory?.trim()) {
+    prompts.push({ content: redact(systemMemory) });
   }
   return prompts;
+}
+
+function handoffText(
+  text: string,
+  vault: PrivacyVault | undefined,
+  maxChars: number,
+): string {
+  if (!vault || text === '') return text;
+  const redacted = vault.redactText(text);
+  const masked = vault.resolveText(redacted, { maskSecrets: true });
+  if (process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true') return masked;
+  const resolved = vault.resolveText(redacted);
+  if (resolved === masked) return resolved;
+  // The coordinator has a separate vault. A bare OTP or bearer credential
+  // can lose its identifying context, and truncation can split a key. Only
+  // restore secrets when the coordinator can independently mask them again.
+  if (resolved.length > maxChars) return masked;
+  const parent = new PrivacyVault();
+  const wire = JSON.stringify(resolved);
+  const remasked = parent.resolveText(parent.redactText(wire), { maskSecrets: true });
+  return remasked === JSON.stringify(masked) ? resolved : masked;
 }
 
 /**
@@ -192,6 +213,7 @@ function buildDelegatedSystemPrompts(
  * the parent coordinator turn can charge usage to its turn/chain budget.
  */
 export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<DelegatedTurnResult> {
+  const vault = process.env['AGENT_PRIVACY_VAULT'] === 'false' ? undefined : new PrivacyVault();
   const maxSteps = Math.max(
     1,
     Math.min(MAX_DELEGATE_STEPS, input.maxSteps ?? DEFAULT_DELEGATE_MAX_STEPS),
@@ -296,9 +318,10 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       lastMessages = config.messages;
       if (closing) closingStarted = true;
       const baseMessages = config.providerMessages ?? config.messages;
-      const projected = await projectToolHistory(baseMessages, input.toolSet);
+      const projected = await projectToolHistory(baseMessages, input.toolSet, vault);
+      const placed = placeToolImages(projected, placement);
       return {
-        providerMessages: placeToolImages(projected, placement),
+        providerMessages: vault === undefined ? placed : vault.redactMessages(placed),
         ...(closing ? { toolChoice: 'none' as const } : {}),
       };
     },
@@ -311,11 +334,16 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       usageTotals.cachedInputTokens += normalized.cachedInputTokens;
       usageTotals.cacheCreationTokens += normalized.cacheCreationTokens;
     },
-    onBeforeToolCall(ctx) {
+    onBeforeToolCall(ctx, hook) {
       if (closing)
         return { type: 'skip', result: 'TOOL_CANCELLED: write the final answer without tools.' };
       if (ctx.signal?.aborted || controller.signal.aborted) {
         return { type: 'skip', result: 'TOOL_CANCELLED: delegation aborted.' };
+      }
+      // TanStack validates before it invokes execute. A placeholder may
+      // fail the schema even when the real argument is valid.
+      if (vault && Object.hasOwn(input.toolSet, hook.toolName)) {
+        return { type: 'transformArgs', args: vault.resolveValue(hook.args) };
       }
       return undefined;
     },
@@ -360,18 +388,14 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     controller.signal.throwIfAborted();
     const sdkTools = tanstackTools(input.toolSet, {
       lazy: (name) => input.lazyToolNames?.has(name) === true,
+      redactForPaging: (text) => vault?.redactForPaging(text) ?? text,
     });
     const eagerTools = sdkTools.filter((tool) => !tool.lazy);
     const initialUserMessage: ModelMessage = {
       role: 'user',
       content: input.userPrompt,
     };
-    const systemPrompts = buildDelegatedSystemPrompts(
-      input.resolved,
-      input.systemPrefix,
-      input.systemMemory,
-      input.sharedPrefix,
-    );
+    const systemPrompts = buildDelegatedSystemPrompts(input, vault);
 
     const threadId = `delegated:${randomUUID()}`;
     const budget = compactionBudget(
@@ -413,6 +437,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
         }),
         promptCacheTail({
           target: { kind: input.resolved.kind, upstreamModelId: input.resolved.upstreamModelId },
+          vault,
           readTail: () => {
             const tail = pendingNotices.splice(0);
             if (!triggeredEmitted && input.triggeredMemory) tail.unshift(input.triggeredMemory);
@@ -467,13 +492,21 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
   const failed = runError !== undefined || streamError !== undefined;
   const usedFallback = finalText === '' || failed;
   // Canonical results can include raw media and fields omitted by toModelOutput.
-  const digest = usedFallback
-    ? evidenceDigest(await projectToolHistory(lastMessages, input.toolSet), EVIDENCE_DIGEST_CHARS)
+  const projectedEvidence = usedFallback
+    ? await projectToolHistory(lastMessages, input.toolSet, vault)
+    : [];
+  const rawDigest = usedFallback
+    ? evidenceDigest(
+        vault === undefined ? projectedEvidence : vault.redactMessages(projectedEvidence),
+        EVIDENCE_DIGEST_CHARS,
+      )
     : '';
-  const prose = finalText || progress;
+  const digest = handoffText(rawDigest, vault, MAX_HANDOFF_SUMMARY_CHARS);
+  const rawProse = finalText || progress;
   const evidence =
-    digest === '' ? '' : `${prose === '' ? '' : '\n\n'}Tool results so far:\n${digest}`;
-  const room = MAX_HANDOFF_SUMMARY_CHARS - evidence.length;
+    digest === '' ? '' : `${rawProse === '' ? '' : '\n\n'}Tool results so far:\n${digest}`;
+  const room = Math.max(0, MAX_HANDOFF_SUMMARY_CHARS - evidence.length);
+  const prose = handoffText(rawProse, vault, room);
   const summary =
     prose.length <= room
       ? prose + evidence

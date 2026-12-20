@@ -89,6 +89,25 @@ describe('PrivacyVault', () => {
     expect(masked).not.toContain('abcdefghijklmnopqrstuvwxyz');
   });
 
+  it('redacts Stripe secret, restricted and webhook-signing keys', () => {
+    const tail = 'a1B2c3D4e5F6g7H8i9J0k1L2';
+    const keys = [
+      `sk_${'live'}_${tail}`,
+      `sk_${'test'}_${tail}`,
+      `rk_${'live'}_${tail}`,
+      `whsec_${tail}${tail}`,
+    ];
+    const vault = new PrivacyVault();
+    const out = vault.redactText(`keys: ${keys.map((k) => `"${k}"`).join(' `')}`);
+    for (const key of keys) expect(out).not.toContain(key);
+    expect(out.match(/\[\[SECRET_\d+\]\]/g)).toHaveLength(4);
+    expect(vault.resolveText(out)).toContain(keys[0]);
+
+    const stream = vault.createStreamRehydrator();
+    const rehydrated = stream.push('key=[[SEC') + stream.push('RET_1]]') + stream.flush();
+    expect(rehydrated).toBe(`key=${keys[0]}`);
+  });
+
   it('redacts provider message copies and resolves nested tool arguments without mutating canonical input', () => {
     const vault = new PrivacyVault();
     const canonical: ModelMessage[] = [
@@ -114,6 +133,7 @@ describe('PrivacyVault', () => {
         role: 'tool',
         toolCallId: 'tc-1',
         content: JSON.stringify({ to: 'blackexe9@gmail.com', status: 'sent' }),
+        error: 'Delivery failed for blackexe9@gmail.com',
       },
     ];
 

@@ -32,7 +32,7 @@ import { generateSelectorCandidates, type SelectorTarget } from './cdp-selectors
  * doubling it — tracked by a function on `window` rather than by any shared
  * state here.
  *
- * WHY ONLY THE MAIN FRAME REPORTS ( fix wave)
+ * WHY ONLY THE MAIN FRAME REPORTS INTERACTIONS
  *
  * `Page.addScriptToEvaluateOnNewDocument` has no frame filter — this script
  * runs in every frame's document — so the one place that can tell a main
@@ -43,10 +43,9 @@ import { generateSelectorCandidates, type SelectorTarget } from './cdp-selectors
  * report compiles into a step that can never run — or, when its chosen rung
  * is a bare tag, one that silently clicks a DIFFERENT element in the main
  * frame and reports success. A frame-relative report is worse than no
- * report: only a window that IS its own `top` installs anything. A subframe
- * leaves the declined marker and stays silent; what happened there is still
- * recorded — at the X11 layer, which nothing here can reach — and compiles
- * to the coordinate click that replays correctly regardless of frames.
+ * report. A subframe leaves the declined marker and only signals password
+ * input, so the recorder can redact X11 keystrokes. Clicks in the frame are
+ * still recorded at the X11 layer and replayed by coordinate.
  *
  * Why the options are injected rather than inlined
  *
@@ -87,7 +86,7 @@ export const CAPTURE_TEARDOWN_KEY = '__crewaidCaptureTeardown';
 
 /**
  * The marker a SUBFRAME window carries once the script ran there and declined
- * to install (M4-BE-06 fix wave).
+ * to install ordinary interaction capture.
  *
  * The fence itself is the `top` check in `installCaptureScript`; this marker
  * exists so the fact "the script reached this frame and chose not to capture
@@ -102,6 +101,7 @@ export const CAPTURE_DECLINED_KEY = '__crewaidCaptureDeclined';
 /** A DOM event, as much of one as this script reads. */
 export interface CaptureScriptEvent {
   readonly target?: unknown;
+  composedPath?(): unknown[];
   readonly clientX?: unknown;
   readonly clientY?: unknown;
   readonly pageX?: unknown;
@@ -193,21 +193,20 @@ export function installCaptureScript(
   buildCandidates: SelectorGenerator,
 ): void {
   // The main-frame fence (see the section above): only the frame whose own
-  // `top` is itself reports. Identity comparison on the WindowProxy needs no
+  // `top` is itself reports interactions. Identity comparison on the WindowProxy needs no
   // privilege and works the same for same-process, out-of-process and
   // sandboxed frames — where `top` is unreachable ANY OTHER way, comparing it
   // is still allowed. A window that cannot prove it is a top frame is
   // treated as a subframe: declining costs capture for that frame only, and
   // a wrong candidate never leaves the page.
-  const top = w['top'];
-  if (top !== w) {
+  const isSubframe = w['top'] !== w;
+  if (isSubframe) {
     try {
       w['__crewaidCaptureDeclined'] = true;
     } catch {
-      // A window that refuses the write still must not be captured from a
-      // subframe; declining is the whole answer either way.
+      // A window that refuses the write still must not be captured as a
+      // main frame; declining stays the answer either way.
     }
-    return;
   }
 
   // Snapshot the binding now rather than looking it up per event. The binding
@@ -260,11 +259,39 @@ export function installCaptureScript(
   const isPasswordType = (value: string | null): boolean =>
     value !== null && value.toLowerCase() === 'password';
 
+  const realTarget = (event: CaptureScriptEvent): unknown => {
+    if (typeof event.composedPath === 'function') {
+      const path = event.composedPath();
+      if (Array.isArray(path) && path.length > 0 && path[0] !== undefined) return path[0];
+    }
+    return event.target;
+  };
+
   const elementOf = (target: unknown): CaptureScriptElement | null => {
     if (typeof target !== 'object' || target === null) return null;
     const node = target as CaptureScriptElement;
     return typeof node.tagName === 'string' && node.tagName.length > 0 ? node : null;
   };
+
+  // Subframes stay excluded from normal capture, except for one bare signal
+  // when a password field receives input so X11 keystrokes are redacted.
+  if (isSubframe) {
+    if (typeof w.addEventListener !== 'function') return;
+    const listener = (event: CaptureScriptEvent): void => {
+      try {
+        const el = elementOf(realTarget(event));
+        if (el === null || !isPasswordType(attribute(el, 'type'))) return;
+        report(JSON.stringify({ type: 'input', inputType: 'password', subframe: true }));
+      } catch {
+        // Nothing this script does may throw into the page.
+      }
+    };
+    w['__crewaidCaptureTeardown'] = (): void => {
+      w.removeEventListener?.('input', listener, true);
+    };
+    w.addEventListener('input', listener, true);
+    return;
+  }
 
   /**
    * The raw facts the selector generator and the correlator
@@ -349,7 +376,7 @@ export function installCaptureScript(
       const url = bounded(w.location?.href, options.limits.url);
       if (url !== null) body['url'] = url;
 
-      const el = elementOf(event.target);
+      const el = elementOf(realTarget(event));
       let inputType: string | null = null;
       if (el !== null) {
         const facts = describe(el);

@@ -238,7 +238,7 @@ describe('CdpAttachService — attaching for a recording', () => {
     // would fail — and with endpoint-scoped headers pointed at a host the
     // endpoint never issued them for.
     const chrome = await startedChrome({
-      reportDebuggerUrl: 'ws://127.0.0.1:1/devtools/browser/fake',
+      reportDebuggerUrl: 'wss://127.0.0.1:1/devtools/browser/fake',
     });
     const { service } = setup({ url: chrome.url });
 
@@ -475,5 +475,38 @@ describe('CdpAttachService — reporting a recording with no CDP (M4-BE-07)', ()
     // The settled promise is documented never to reject; a listener that
     // throws must not turn a degradation into an attach failure.
     await expect(service.connectionFor('bot-1', 'rec-1')).resolves.toBeNull();
+  });
+
+  it('degrades instead of following a /json/version redirect', async () => {
+    const chrome = await startedChrome();
+    const { service } = setup({ url: chrome.url });
+    collector(service);
+
+    const seen: string[] = [];
+    const redirectFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = String(input);
+        seen.push(url);
+        const location = 'http://169.254.169.254/latest/meta-data/';
+        if (url === location) {
+          return Response.json({
+            webSocketDebuggerUrl: `ws://127.0.0.1:1/devtools/browser/fake`,
+          });
+        }
+        if (init?.redirect === 'manual') {
+          return new Response(null, { status: 302, headers: { location } });
+        }
+        return redirectFetch(location, init);
+      },
+    );
+    vi.stubGlobal('fetch', redirectFetch);
+    try {
+      service.attach('bot-1', 'rec-1');
+      expect(await service.connectionFor('bot-1', 'rec-1')).toBeNull();
+      expect(reported).toEqual([['bot-1', 'rec-1']]);
+      expect(seen).toEqual([`${chrome.url}/json/version`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

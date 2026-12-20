@@ -162,9 +162,15 @@ describe('CdpCaptureService — arming', () => {
     // one of its own.
     expect(connectionFor).toHaveBeenCalledWith('bot-1', 'rec-1');
 
-    // Only pages: `browser_ui` and `iframe` targets are not where the four
-    // §6/M4 interactions happen.
-    expect(connection.sent.filter((c) => c.method === 'Target.attachToTarget')).toHaveLength(2);
+    // Out-of-process frames need a separate password listener. They
+    // contribute neither navigation events nor ordinary interactions.
+    expect(connection.sent.filter((c) => c.method === 'Target.attachToTarget')).toHaveLength(3);
+    expect(sessionCommands(connection, 'session-f-1')).toEqual([
+      'Runtime.enable',
+      'Runtime.addBinding',
+      'Page.enable',
+      'Page.addScriptToEvaluateOnNewDocument',
+    ]);
     expect(connection.sent.find((c) => c.method === 'Target.attachToTarget')?.params).toEqual({
       targetId: 'page-1',
       flatten: true,
@@ -194,13 +200,53 @@ describe('CdpCaptureService — arming', () => {
     const binding = connection.sent.find((c) => c.method === 'Runtime.addBinding');
     expect(binding?.params).toEqual({ name: CAPTURE_BINDING_NAME });
     const script = connection.sent.find(
-      (c) => c.method === 'Page.addScriptToEvaluateOnNewDocument',
+      (c) =>
+        c.method === 'Page.addScriptToEvaluateOnNewDocument' && c.sessionId === 'session-page-1',
     );
     expect(script?.params).toEqual({ source: CAPTURE_SCRIPT_SOURCE, runImmediately: true });
 
     // A page must not be armed twice per recording — the trace would hold
     // every interaction twice.
     expect(tee.teeCdp).not.toHaveBeenCalled();
+  });
+
+  it('accepts only password signals from a separately attached iframe', async () => {
+    const connection = new FakeConnection();
+    const { service, teeCdp } = setup(connection);
+    service.arm('bot-1', 'rec-1');
+    await vi.waitFor(() =>
+      expect(connection.sent.some((c) => c.method === 'Target.getTargets')).toBe(true),
+    );
+    connection.emit('Target.targetCreated', { targetInfo: page('login', 'iframe') });
+    const sessionId = 'session-login';
+    await vi.waitFor(() => expect(sessionCommands(connection, sessionId)).toHaveLength(4));
+    connection.emit(
+      'Page.frameNavigated',
+      {
+        frame: { id: 'login', loaderId: 'loader', url: 'https://login.test/' },
+      },
+      sessionId,
+    );
+    for (const body of [
+      { type: 'click', id: 'login' },
+      { type: 'input', inputType: 'password', value: 'private' },
+    ]) {
+      connection.emit(
+        'Runtime.bindingCalled',
+        {
+          name: CAPTURE_BINDING_NAME,
+          payload: JSON.stringify(body),
+        },
+        sessionId,
+      );
+    }
+
+    expect(teeCdp).toHaveBeenCalledExactlyOnceWith('bot-1', {
+      type: 'input',
+      payload: { inputType: 'password', subframe: true },
+    });
+    await service.disarm('bot-1');
+    expect(sessionCommands(connection, sessionId)).toContain('Runtime.removeBinding');
   });
 
   it('arms a page that appears mid-recording, once, whatever announced it twice', async () => {
@@ -226,7 +272,7 @@ describe('CdpCaptureService — arming', () => {
       ),
     ).toHaveLength(1);
 
-    // Non-page targets are announcements this service reads and discards.
+    // Workers have no page interactions.
     connection.emit('Target.targetCreated', { targetInfo: page('worker-1', 'worker') });
     await Promise.resolve();
     expect(

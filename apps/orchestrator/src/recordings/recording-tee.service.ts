@@ -4,7 +4,7 @@ import type { RecordingWarning } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import type { RfbInputEvent } from '../screen/rfb-input.js';
-import type { CapturedCdpEvent, TracePayload } from './cdp-events.js';
+import { isPasswordInput, type CapturedCdpEvent, type TracePayload } from './cdp-events.js';
 import {
   coalesceInput,
   createInputCoalescer,
@@ -28,18 +28,7 @@ const NO_CROP: Promise<StoredCrop | null> = Promise.resolve(null);
 /** How late a page's password-field report can be and still be about a run of typing. */
 const SECRET_LOOKBACK_MS = 2_000;
 
-/**
- * A page's report of input into a password field. HTML attribute values are
- * ASCII case-insensitive, so `Password` is one too.
- */
-export function isPasswordInput(event: CapturedCdpEvent): boolean {
-  const inputType = event.payload['inputType'];
-  return (
-    (event.type === 'input' || event.type === 'change') &&
-    typeof inputType === 'string' &&
-    inputType.toLowerCase() === 'password'
-  );
-}
+const SECRET_PAYLOAD = { text: SECRET_TYPING_TEXT, secret: true } as const;
 
 /** Events observed per layer. `atspi` exists in §3 but is unused in v1. */
 export interface LayerCounts {
@@ -76,6 +65,8 @@ export interface TeeResult {
   readonly counts: LayerCounts;
   /** Events accepted by the tee that never reached Postgres. */
   readonly lostEvents: number;
+  /** A trace with unredacted passwords must never reach the compiler. */
+  readonly redactionFailed?: true;
 }
 
 /** The layers this trace writer can produce. `ATSPI` exists in §3 but is unused in v1. */
@@ -85,7 +76,7 @@ interface PendingEvent {
   readonly tsOffsetMs: number;
   readonly layer: CaptureLayerName;
   readonly type: string;
-  readonly payload: TracePayload;
+  payload: TracePayload;
   /**
    * The click screenshot this row will name, still in flight.
    *
@@ -107,6 +98,9 @@ interface ActiveRecording {
   /** Per-recording, so one bot's suppressed moves cannot leak into another's. */
   readonly coalescer: InputCoalescer;
   pending: PendingEvent[];
+  /** Keyed by the unique trace offset. Drop the text reference at write time. */
+  readonly recentTyping: Map<number, { lastKeyMs: number; row: PendingEvent | null }>;
+  redactionFailed: boolean;
   /** The tail of the write chain, so batches land in the order they were teed. */
   flushing: Promise<void>;
   timer: NodeJS.Timeout | null;
@@ -225,6 +219,8 @@ export class RecordingTeeService implements OnModuleDestroy {
       counts: { x11: 0, cdp: 0, atspi: 0 },
       coalescer: createInputCoalescer(),
       pending: [],
+      recentTyping: new Map(),
+      redactionFailed: false,
       flushing: Promise.resolve(),
       timer: null,
       deadline: null,
@@ -306,11 +302,17 @@ export class RecordingTeeService implements OnModuleDestroy {
     const press = isClickPress(entry.coalescer, event);
     // A move inside the 100 ms window contributes nothing here and is
     // held instead, so most events on a drag cost one comparison and no row.
+    const typing = entry.coalescer.typing;
     const emitted = coalesceInput(entry.coalescer, event, elapsedMs);
     if (emitted.length === 0) return;
     let last: PendingEvent | null = null;
-    for (const emission of emitted)
+    for (const emission of emitted) {
       last = this.append(entry, 'X11', emission.event, emission.elapsedMs);
+      // A run sorts by its first key, but even a long run can have just ended.
+      if (last.type === 'type' && typing !== null && !typing.secret) {
+        entry.recentTyping.set(last.tsOffsetMs, { lastKeyMs: typing.lastKeyMs, row: last });
+      }
+    }
     // A frame that presses a button emits its pointer row LAST — anything the
     // press released (a held move, a run of typing) is older and goes ahead of
     // it — so the row the crop belongs to is the one `append` just returned.
@@ -374,6 +376,7 @@ export class RecordingTeeService implements OnModuleDestroy {
     const elapsedMs = Date.now() - entry.startedAtMs;
     if (this.enforceLimit(entry, elapsedMs)) return;
     if (isPasswordInput(event)) this.keepTypingSecret(entry, elapsedMs);
+    if (event.payload['subframe'] === true) return;
     this.append(entry, 'CDP', event, elapsedMs);
     this.schedule(entry);
     this.notify(entry, 'CDP', event.type);
@@ -384,23 +387,42 @@ export class RecordingTeeService implements OnModuleDestroy {
    * The page says the user is typing into a password field, so the X11 keys
    * that typed it must not reach the trace as text.
    *
-   * The run still being coalesced is the usual case — every keystroke fires
-   * an `input`, so the report arrives while the user is still typing — and
-   * it is marked so it is emitted redacted. A run that something ended just
-   * before the report arrived is still in the write buffer, and is redacted
-   * there; the lookback is how late a page's report can be and still be
-   * about those keys.
+   * Capture the exact runs now. A queued flush can include typing that
+   * happened AFTER the report. Repeated reports (one per key) must not
+   * queue repeated writes for the same run.
    */
   private keepTypingSecret(entry: ActiveRecording, elapsedMs: number): void {
     markTypingSecret(entry.coalescer);
-    entry.pending = entry.pending.map((row) =>
-      row.layer === 'X11' &&
-      row.type === 'type' &&
-      row.payload['secret'] !== true &&
-      row.tsOffsetMs >= elapsedMs - SECRET_LOOKBACK_MS
-        ? { ...row, payload: { text: SECRET_TYPING_TEXT, secret: true } }
-        : row,
-    );
+    const written: number[] = [];
+    for (const [offset, { lastKeyMs, row }] of entry.recentTyping) {
+      if (lastKeyMs < elapsedMs - SECRET_LOOKBACK_MS) continue;
+      if (row === null) written.push(offset);
+      else row.payload = SECRET_PAYLOAD;
+    }
+    entry.recentTyping.clear();
+    if (written.length > 0) {
+      entry.flushing = entry.flushing.then(() => this.redactWrittenTyping(entry, written));
+    }
+  }
+
+  private async redactWrittenTyping(entry: ActiveRecording, offsets: number[]): Promise<void> {
+    const recordingId = entry.recordingId;
+    if (recordingId === null) return;
+    // The rewrite is idempotent. Allow one retry for a transient failure,
+    // then fail the recording without breaking the remaining flush chain.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const { count } = await this.prisma.recordingEvent.updateMany({
+          where: { recordingId, layer: 'X11', type: 'type', tsOffsetMs: { in: offsets } },
+          data: { payload: SECRET_PAYLOAD },
+        });
+        if (count === offsets.length) return;
+      } catch {
+        // Database diagnostics can include the original row.
+      }
+    }
+    entry.redactionFailed = true;
+    this.logger.error(`recording ${recordingId} failed to redact written typing`);
   }
 
   /**
@@ -524,7 +546,11 @@ export class RecordingTeeService implements OnModuleDestroy {
     if (entry === undefined || (recordingId !== undefined && entry.recordingId !== recordingId))
       return null;
     await this.flush(entry);
-    return { counts: { ...entry.counts }, lostEvents: entry.lostEvents };
+    return {
+      counts: { ...entry.counts },
+      lostEvents: entry.lostEvents,
+      ...(entry.redactionFailed && { redactionFailed: true }),
+    };
   }
 
   /**
@@ -547,7 +573,11 @@ export class RecordingTeeService implements OnModuleDestroy {
     this.screenshots.forget(botId);
     this.releaseHeld(entry);
     await this.flush(entry);
-    return { counts: { ...entry.counts }, lostEvents: entry.lostEvents };
+    return {
+      counts: { ...entry.counts },
+      lostEvents: entry.lostEvents,
+      ...(entry.redactionFailed && { redactionFailed: true }),
+    };
   }
 
   /** Drop both timers, so nothing fires against a recording that is over. */
@@ -613,6 +643,12 @@ export class RecordingTeeService implements OnModuleDestroy {
       // "not there yet" from "never arrived". Awaiting the whole batch at once
       // costs the slowest crop in it, not the sum.
       const crops = await Promise.all(batch.map((event) => event.crop ?? NO_CROP));
+      // Until this point a password report can still replace the pending
+      // payload. From here on it must queue a rewrite behind this insert.
+      for (const event of batch) {
+        const typing = entry.recentTyping.get(event.tsOffsetMs);
+        if (typing) typing.row = null;
+      }
       await this.prisma.recordingEvent.createMany({
         data: batch.map((event, index) => {
           const crop = crops[index] ?? null;

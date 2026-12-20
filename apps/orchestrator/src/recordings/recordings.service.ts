@@ -234,6 +234,14 @@ export class RecordingsService {
     result: TeeResult | null,
     warning: RecordingWarning | null = null,
   ): Promise<RecordingStatusResponse> {
+    if (result?.redactionFailed) {
+      return this.settle(
+        recording,
+        'FAILED',
+        warning,
+        'Could not redact password input from the recording.',
+      );
+    }
     // A hole in the trace is not a recoverable defect: the compiler cannot see
     // what is missing, so it would emit a skill that skips those steps.
     const lost = result?.lostEvents ?? 0;

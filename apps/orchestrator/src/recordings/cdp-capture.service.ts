@@ -50,8 +50,8 @@ import { RecordingTeeService } from './recording-tee.service.js';
  * Every `page` target of the sandbox's browser, now and for the recording's
  * duration: `Target.setDiscoverTargets` announces the targets that already
  * exist and every later one — a second tab opened mid-recording is a page the
- * operator is interacting with. Non-page targets (`browser_ui`, `iframe`,
- * workers) are ignored; the four interactions happen in pages. The sweep that
+ * operator is interacting with. Out-of-process frames have separate
+ * `iframe` targets and need their own password listener. The sweep that
  * follows discovery is not a second mechanism racing it: both go through one
  * map, and a target's slot is claimed synchronously before its attach is
  * sent, so a target announced twice is attached once.
@@ -105,12 +105,12 @@ interface ArmedCapture {
    */
   readonly targets: Map<string, ArmedTarget | null>;
   /**
-   * One navigation pairing state per armed session, keyed by
-   * sessionId. Entries live exactly as long as their target's slot does:
+   * One navigation pairing state per page session. An iframe session has
+   * a null entry and only reports password signals. Entries live as long as their target:
    * created when the attach answers, deleted when the target dies or its
    * install fails.
    */
-  readonly nav: Map<string, NavPairingState>;
+  readonly nav: Map<string, NavPairingState | null>;
   /** Listeners to drop on the way out. */
   readonly unsubscribers: Array<() => void>;
   /** The install in flight; resolves without rejecting. */
@@ -222,11 +222,11 @@ export class CdpCaptureService implements OnModuleDestroy {
 
       capture.unsubscribers.push(
         connection.on('Runtime.bindingCalled', (event) => {
-          this.report(botId, event);
+          this.report(botId, capture, event);
         }),
         connection.on('Target.targetCreated', (event) => {
-          const targetId = pageTargetIdOf(event.params['targetInfo']);
-          if (targetId !== null) void this.armTarget(capture, targetId);
+          const target = captureTarget(event.params['targetInfo']);
+          if (target !== null) void this.armTarget(capture, target);
         }),
         connection.on('Target.targetDestroyed', (event) => {
           const targetId = readString(event.params, 'targetId');
@@ -255,7 +255,7 @@ export class CdpCaptureService implements OnModuleDestroy {
       // created while the sweep below runs cannot fall between the two.
       await connection.send('Target.setDiscoverTargets', { discover: true });
       const targets = await connection.send('Target.getTargets');
-      await Promise.all(pageTargetIds(targets).map((id) => this.armTarget(capture, id)));
+      await Promise.all(captureTargets(targets).map((target) => this.armTarget(capture, target)));
 
       const armed = [...capture.targets.values()].filter((target) => target !== null).length;
       this.logger.log(
@@ -276,7 +276,10 @@ export class CdpCaptureService implements OnModuleDestroy {
    * first await so a target announced twice — once by discovery, once by the
    * sweep — is attached once.
    */
-  private async armTarget(capture: ArmedCapture, targetId: string): Promise<void> {
+  private async armTarget(
+    capture: ArmedCapture,
+    { targetId, subframe }: CaptureTarget,
+  ): Promise<void> {
     if (capture.detached) return;
     if (capture.targets.has(targetId)) return;
     capture.targets.set(targetId, null);
@@ -302,7 +305,7 @@ export class CdpCaptureService implements OnModuleDestroy {
       // The pairing state exists from here, BEFORE any domain is
       // enabled — an event that arrives the instant an enable answers must
       // find somewhere to land, not race this registration.
-      capture.nav.set(sessionId, createNavPairingState());
+      capture.nav.set(sessionId, subframe ? null : createNavPairingState());
 
       // The arm sequence documented at the top of the file. Steps 2 and 3
       // first, because the script about to be registered snapshots the
@@ -315,13 +318,15 @@ export class CdpCaptureService implements OnModuleDestroy {
       // top of the page's interaction capture, not a condition of it: a page
       // whose Network domain refuses still contributes its clicks, its
       // `navigate` rows and everything the X11 layer sees.
-      await connection.send('Network.enable', {}, sessionId).catch((error: unknown) => {
-        this.logger.warn(
-          `recording ${capture.recordingId}: the navigation capture could not enable the ` +
-            `Network domain in page ${targetId}: ${describe(error)}. Interaction capture ` +
-            `continues; document loads will not be recorded.`,
-        );
-      });
+      if (!subframe) {
+        await connection.send('Network.enable', {}, sessionId).catch((error: unknown) => {
+          this.logger.warn(
+            `recording ${capture.recordingId}: the navigation capture could not enable the ` +
+              `Network domain in page ${targetId}: ${describe(error)}. Interaction capture ` +
+              `continues; document loads will not be recorded.`,
+          );
+        });
+      }
       const added = await connection.send(
         'Page.addScriptToEvaluateOnNewDocument',
         { source: CAPTURE_SCRIPT_SOURCE, runImmediately: true },
@@ -382,24 +387,16 @@ export class CdpCaptureService implements OnModuleDestroy {
    * call site counts nothing and rethrows nothing — a page calling the
    * binding with junk is a page doing what pages may do.
    *
-   * Unlike the navigation handlers, this one does NOT filter on
-   * `event.sessionId`, and the difference is deliberate. Those subscribe to
-   * Page and Network events, which Chrome broadcasts to every session
-   * attached to a target — including sessions this capture never armed (the
-   * M4-BE-04 probe saw two receive the same commit), so they must ask whether
-   * the event is theirs. `Runtime.bindingCalled` is not broadcast: it is
-   * delivered only to the session that called `Runtime.addBinding`, which is
-   * this capture's. Adding a filter here would change behaviour in one case
-   * only — a report that arrives just after its target was destroyed and its
-   * session forgotten — and dropping that would lose a real interaction the
-   * operator performed. (M4-RV-01: verified as reasoning, not changed.)
+   * The binding is session-specific. We still accept late reports after
+   * target teardown. Known iframe sessions are restricted to password signals.
    */
-  private report(botId: string, event: CdpEvent): void {
+  private report(botId: string, capture: ArmedCapture, event: CdpEvent): void {
     const name = event.params['name'];
     if (name !== CAPTURE_BINDING_NAME) return;
     const payload = event.params['payload'];
     if (typeof payload !== 'string') return;
-    const captured = parseCaptureReport(payload);
+    const subframe = event.sessionId !== undefined && capture.nav.get(event.sessionId) === null;
+    const captured = parseCaptureReport(payload, subframe);
     if (captured === null) return;
     // Synchronous, unawaited, never throws: the tee's contract for a caller
     // that is a WebSocket frame from a sandbox.
@@ -461,24 +458,24 @@ export class CdpCaptureService implements OnModuleDestroy {
   }
 }
 
-/** One `targetInfos` entry (or `Target.targetCreated`'s `targetInfo`) → a page's id. */
-function pageTargetIdOf(info: unknown): string | null {
-  if (typeof info !== 'object' || info === null) return null;
-  const record = info as Record<string, unknown>;
-  if (record['type'] !== 'page') return null;
-  return readString(record, 'targetId');
+interface CaptureTarget {
+  readonly targetId: string;
+  readonly subframe: boolean;
 }
 
-/** `Target.getTargets` result → the ids of every page target it lists. */
-function pageTargetIds(result: Record<string, unknown>): string[] {
-  const infos = result['targetInfos'];
+function captureTarget(info: unknown): CaptureTarget | null {
+  if (typeof info !== 'object' || info === null) return null;
+  const record = info as Record<string, unknown>;
+  const type = record['type'];
+  if (type !== 'page' && type !== 'iframe') return null;
+  const targetId = readString(record, 'targetId');
+  return targetId === null ? null : { targetId, subframe: type === 'iframe' };
+}
+
+function captureTargets(result: Record<string, unknown>): CaptureTarget[] {
+  const infos: unknown = result['targetInfos'];
   if (!Array.isArray(infos)) return [];
-  const ids: string[] = [];
-  for (const info of infos) {
-    const targetId = pageTargetIdOf(info);
-    if (targetId !== null) ids.push(targetId);
-  }
-  return ids;
+  return infos.flatMap((info) => captureTarget(info) ?? []);
 }
 
 function readString(record: Record<string, unknown>, key: string): string | null {

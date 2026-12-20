@@ -107,6 +107,11 @@ export const MEMORY_DISTILL_DEADLINE_MS = 60_000;
  */
 const SENSITIVE_TOKEN = /\[\[(?:SECRET|OTP|CARD|SSN)_T?\d+(?::[^\]\s]{1,80})?\]\]/;
 
+function lessonFieldIsSafe(value: string): boolean {
+  if (containsVaultPlaceholder(value)) return false;
+  return !SENSITIVE_TOKEN.test(new PrivacyVault().redactText(value));
+}
+
 const claimFields = {
   id: true,
   botId: true,
@@ -672,13 +677,22 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
         const primaryMessageId = validSources[0]!;
 
         if (op.op === 'ADD_LESSON') {
+          // A resolved OTP or bearer token alone no longer has the context
+          // that let the vault recognize it in the source message.
+          if (
+            SENSITIVE_TOKEN.test(op.triggerPattern) ||
+            SENSITIVE_TOKEN.test(op.suggestedAlternative)
+          ) {
+            continue;
+          }
           const cleanAlt = vault.resolveText(op.suggestedAlternative.trim()).trim();
           const cleanTrigger = vault.resolveText(op.triggerPattern.trim()).trim();
           if (
             cleanAlt === '' ||
             cleanTrigger === '' ||
-            containsVaultPlaceholder(cleanAlt) ||
-            SENSITIVE_TOKEN.test(new PrivacyVault().redactText(cleanAlt))
+            ![cleanTrigger, cleanAlt, op.domain, op.failureClass, op.toolName ?? ''].every(
+              lessonFieldIsSafe,
+            )
           ) {
             continue;
           }

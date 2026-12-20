@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { JsonSchema } from '@crewaid/shared';
 import type { BuiltTextAdapter } from '../../models/tanstack/text-adapter.js';
 import type { ModelToolOutput, ToolSet } from '../tool-contract.js';
+import type { PrivacyVault } from './privacy-vault.js';
 import { capToolOutput } from '../tool-result-projection.js';
 
 const FileSchema = z.object({
@@ -53,6 +54,7 @@ export async function projectToolResult(
 export async function projectToolHistory(
   messages: readonly ModelMessage[],
   tools: ToolSet,
+  vault?: PrivacyVault,
 ): Promise<ModelMessage[]> {
   const calls = new Map<string, { name: string; input: unknown }>();
   const projected = await Promise.all(
@@ -84,7 +86,9 @@ export async function projectToolHistory(
           content: await projectToolResult(
             message.content,
             message.toolCallId,
-            call.input,
+            // The projector validates the original arguments again. The
+            // model's history still holds placeholders after dispatch.
+            vault ? vault.resolveValue(call.input) : call.input,
             project,
           ),
         };

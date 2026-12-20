@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { classifyAddress } from '../src/providers/ip-classification.js';
+import type { LookupAddress } from 'node:dns';
+import type { LookupFunction } from 'node:net';
 import {
   admitEndpoint,
   assertPublicHost,
   createGuardedFetch,
   EndpointRefusedError,
+  guardedLookup,
   parseEndpoint,
   type AddressResolver,
 } from '../src/providers/endpoint-guard.js';
@@ -272,6 +275,27 @@ describe('the guarded fetch', () => {
     );
   });
 
+  it('cancels the response body when refusing a redirect', async () => {
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), { status: 307 });
+    const guarded = createGuardedFetch(
+      async () => ['93.184.216.34'],
+      async () => response,
+    );
+    await expect(guarded('https://api.example.com')).rejects.toThrow(EndpointRefusedError);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('dispatches the URL that was checked even if the caller reuses the URL object', async () => {
+    const url = new URL('https://api.example.com/v1');
+    const underlying = vi.fn<typeof fetch>(async () => ok());
+    const guarded = createGuardedFetch(async () => ['93.184.216.34'], underlying);
+    const pending = guarded(url);
+    url.hostname = 'localhost';
+    await pending;
+    expect(String(underlying.mock.calls[0]?.[0])).toBe('https://api.example.com/v1');
+  });
+
   it('asks the underlying fetch not to follow redirects itself', async () => {
     // Without `redirect: 'manual'` the platform follows it before this code
     // ever sees a status, and the refusal above never fires.
@@ -321,5 +345,54 @@ describe('the guarded fetch', () => {
     await expect(guarded(new Request('https://api.example.com/v1'))).rejects.toThrow(
       EndpointRefusedError,
     );
+  });
+
+  it('answers only validated addresses, in both lookup shapes', async () => {
+    const lookupAll = (fn: LookupFunction, host: string) =>
+      new Promise<readonly LookupAddress[]>((resolve, reject) => {
+        fn(host, { all: true }, (err, addresses) => {
+          if (err !== null) reject(err);
+          else resolve(addresses as readonly LookupAddress[]);
+        });
+      });
+    const lookupOne = (fn: LookupFunction, host: string) =>
+      new Promise<LookupAddress>((resolve, reject) => {
+        fn(host, { all: false }, (err, address, family) => {
+          if (err !== null) reject(err);
+          else resolve({ address: address as string, family: family as number });
+        });
+      });
+
+    const lookup = guardedLookup(async () => ['93.184.216.34']);
+    await expect(lookupAll(lookup, 'h.example')).resolves.toEqual([
+      { address: '93.184.216.34', family: 4 },
+    ]);
+    await expect(lookupOne(lookup, 'h.example')).resolves.toEqual({
+      address: '93.184.216.34',
+      family: 4,
+    });
+  });
+
+  it('refuses the whole answer when any address is private, even with all:true', async () => {
+    const lookup = guardedLookup(async () => ['93.184.216.34', 'fd00::1']);
+    const result = new Promise<unknown>((resolve, reject) => {
+      lookup('h.example', { all: true }, (err, addresses) => {
+        if (err !== null) reject(err);
+        else resolve(addresses);
+      });
+    });
+    await expect(result).rejects.toBeInstanceOf(EndpointRefusedError);
+  });
+
+  it('refuses a name that rebinds to an internal address between the check and the connect', async () => {
+    let calls = 0;
+    const rebinding: AddressResolver = async () =>
+      calls++ === 0 ? ['93.184.216.34'] : ['169.254.169.254'];
+    const err = await createGuardedFetch(rebinding)('https://rebind.example/v1').catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(TypeError);
+    expect((err as TypeError).cause).toBeInstanceOf(EndpointRefusedError);
+    expect(calls).toBe(2);
   });
 });
