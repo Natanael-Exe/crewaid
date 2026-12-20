@@ -362,7 +362,7 @@ describe.skipIf(
                   { type: 'text-end', id: 't' },
                   { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
                 ];
-              } else {
+              } else if (text.includes('ask bravo and follow up')) {
                 chunks = [
                   { type: 'stream-start', warnings: [] },
                   {
@@ -376,6 +376,14 @@ describe.skipIf(
                     finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
                     usage,
                   },
+                ];
+              } else {
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: 'done' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
                 ];
               }
               return {
@@ -426,7 +434,7 @@ describe.skipIf(
             where: { botId: bravo.id, triggerMessageId: followUp!.id },
             select: { id: true, status: true },
           });
-          expect(turn).not.toBeNull();
+          expect(turn?.status).toBe('completed');
         },
         { timeout: 15_000, interval: 200 },
       );
@@ -475,7 +483,7 @@ describe.skipIf(
                     usage,
                   },
                 ];
-              } else {
+              } else if (text.includes('ask alpha a genuine question')) {
                 chunks = [
                   { type: 'stream-start', warnings: [] },
                   {
@@ -489,6 +497,14 @@ describe.skipIf(
                     finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
                     usage,
                   },
+                ];
+              } else {
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: 'done' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
                 ];
               }
               return {
@@ -621,7 +637,7 @@ describe.skipIf(
                   { type: 'text-end', id: 't' },
                   { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
                 ];
-              } else {
+              } else if (text.includes('ask alpha to synthesize')) {
                 chunks = [
                   { type: 'stream-start', warnings: [] },
                   {
@@ -639,6 +655,14 @@ describe.skipIf(
                     finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
                     usage,
                   },
+                ];
+              } else {
+                chunks = [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: 'done' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
                 ];
               }
               return {
