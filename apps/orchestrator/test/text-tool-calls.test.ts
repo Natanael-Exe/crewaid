@@ -1,8 +1,11 @@
 /**
- * DeepSeek's DSML calls written into reply text, read back into tool calls.
+ * DeepSeek's DSML and Muse Glimmer's ATEM calls written into reply text,
+ * read back into tool calls.
  *
- * The markup is the form observed live: full-width bars, a space before the
- * tag name, `string="true"` on text parameters and JSON on the others.
+ * DSML is the form observed live: full-width bars, a space before the tag name,
+ * `string="true"` on text parameters and JSON on the others. ATEM uses
+ * `<atem:function_calls>` / `<atem:invoke>` / `<atem:parameter>` XML tags and
+ * may be preceded by `<|start|>assistant to=...<|message|>` and followed by `<|eom|>`.
  */
 import { describe, expect, it } from 'vitest';
 import { EventType, type AdapterYieldChunk } from '@tanstack/ai';
@@ -29,6 +32,33 @@ const ROUTINE =
   '<｜DSML｜ parameter name="fact" string="true">Reports go out on Fridays.</｜DSML｜ parameter>\n' +
   '</｜DSML｜ invoke>\n' +
   '</｜DSML｜ calls>';
+
+const ATEM_TASK_UPDATE =
+  '<atem:function_calls>\n' +
+  '  <atem:invoke name="task_update">\n' +
+  '    <atem:parameter name="taskId" string="true">cmx123</atem:parameter>\n' +
+  '    <atem:parameter name="status" string="true">DONE</atem:parameter>\n' +
+  '  </atem:invoke>\n' +
+  '</atem:function_calls>';
+
+const ATEM_ROUTINE =
+  '<atem:function_calls>\n' +
+  '  <atem:invoke name="schedule_routine">\n' +
+  '    <atem:parameter name="cron" string="true">0 16 * * 5</atem:parameter>\n' +
+  '    <atem:parameter name="steps">[{"say":"weekly report"}]</atem:parameter>\n' +
+  '    <atem:parameter name="paused">false</atem:parameter>\n' +
+  '    <atem:parameter name="retries">3</atem:parameter>\n' +
+  '  </atem:invoke>\n' +
+  '  <atem:invoke name="remember">\n' +
+  '    <atem:parameter name="fact">Reports go out on Fridays.</atem:parameter>\n' +
+  '  </atem:invoke>\n' +
+  '</atem:function_calls>';
+
+const ATEM_STANDALONE_INVOKE =
+  '<atem:invoke name="task_update">\n' +
+  '  <atem:parameter name="taskId" string="true">cmx123</atem:parameter>\n' +
+  '  <atem:parameter name="count">2</atem:parameter>\n' +
+  '</atem:invoke>';
 
 describe('parseTextToolCalls', () => {
   it('reads each call, text parameters as text and the others as JSON', () => {
@@ -80,6 +110,91 @@ describe('parseTextToolCalls', () => {
 
   it('reads nothing from a mention with no call in it', () => {
     expect(parseTextToolCalls('<｜DSML｜ is how DeepSeek marks a call.')).toEqual([]);
+  });
+
+  it('reads ATEM parallel calls, keeping string="true" raw and parsing JSON otherwise', () => {
+    expect(parseTextToolCalls(ATEM_ROUTINE)).toEqual([
+      {
+        name: 'schedule_routine',
+        input: {
+          cron: '0 16 * * 5',
+          steps: [{ say: 'weekly report' }],
+          paused: false,
+          retries: 3,
+        },
+      },
+      { name: 'remember', input: { fact: 'Reports go out on Fridays.' } },
+    ]);
+  });
+
+  it('reads a standalone ATEM invoke without the outer wrapper and zero-arg calls', () => {
+    expect(parseTextToolCalls(ATEM_STANDALONE_INVOKE)).toEqual([
+      { name: 'task_update', input: { taskId: 'cmx123', count: 2 } },
+    ]);
+    expect(parseTextToolCalls('<atem:invoke name="ping"></atem:invoke>')).toEqual([
+      { name: 'ping', input: {} },
+    ]);
+  });
+
+  it('reads channel-framed ATEM calls and ignores thinking blocks without invoke tags', () => {
+    const framed =
+      '<|start|>assistant to=self<|message|>Need to update the task.<|eom|>' +
+      '<|start|>assistant to=functions<|message|>' +
+      ATEM_TASK_UPDATE +
+      '<|eom|>';
+    expect(parseTextToolCalls(framed)).toEqual([
+      { name: 'task_update', input: { taskId: 'cmx123', status: 'DONE' } },
+    ]);
+    expect(
+      parseTextToolCalls(
+        '<|start|>assistant to=self<|message|>Just thinking through the answer.<|eom|>',
+      ),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls('<|start|>assistant to=user<|message|>Here is the reply.<|eom|>'),
+    ).toEqual([]);
+  });
+
+  it('keeps an ATEM parameter named __proto__ a plain argument', () => {
+    const [call] = parseTextToolCalls(
+      '<atem:invoke name="x"><atem:parameter name="__proto__">{"polluted":true}</atem:parameter></atem:invoke>',
+    );
+    expect(Object.getPrototypeOf(call?.input)).toBe(Object.prototype);
+    expect(Object.keys(call?.input ?? {})).toEqual(['__proto__']);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+  });
+
+  it('rejects truncated, unbalanced, or malformed ATEM blocks completely', () => {
+    expect(
+      parseTextToolCalls(
+        '<atem:function_calls><atem:invoke name="task_update"></atem:invoke>',
+      ),
+    ).toEqual([]);
+    expect(parseTextToolCalls('</atem:function_calls>' + ATEM_TASK_UPDATE)).toEqual([]);
+    expect(
+      parseTextToolCalls(
+        '</atem:function_calls><atem:function_calls><atem:invoke name="a"></atem:invoke></atem:function_calls><atem:function_calls>',
+      ),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls(ATEM_TASK_UPDATE + '\n<atem:invoke name="remember">\n<atem:par'),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls(
+        '<atem:invoke name="a"><atem:parameter name="x">1</atem:parameter><atem:parameter name="y">2</atem:invoke>',
+      ),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls('<atem:invoke name="a"><atem:parameter name="">1</atem:parameter></atem:invoke>'),
+    ).toEqual([]);
+    expect(
+      parseTextToolCalls('<atem:invoke name="a"><atem:parameter foo="bar">1</atem:parameter></atem:invoke>'),
+    ).toEqual([]);
+    expect(parseTextToolCalls('<atem:invoke name="rm -rf"></atem:invoke>')).toEqual([]);
+    expect(parseTextToolCalls('<atem:invoke name=""></atem:invoke>')).toEqual([]);
+    expect(parseTextToolCalls('<atem:invoke name="a"><atem:invoke name="b"></atem:invoke></atem:invoke>')).toEqual([]);
+    expect(parseTextToolCalls('<atem:function_calls></atem:function_calls>')).toEqual([]);
+    expect(parseTextToolCalls('<atem:function_calls>')).toEqual([]);
   });
 });
 
@@ -262,5 +377,119 @@ describe('recoverTextToolCalls', () => {
     const out: AdapterYieldChunk[] = [];
     for await (const chunk of withTextToolCalls(source(), 0)) out.push(chunk);
     expect(shown(out)).toBe(TASK_UPDATE);
+  });
+
+  it.each([1, 2, 3, 7, 50, 10_000])(
+    'recovers well-formed ATEM tool calls emitted as text, cut every %i characters',
+    async (size) => {
+      const { out, recovered, unreadable } = await recover(step(ATEM_ROUTINE, size));
+
+      expect(unreadable).toBe(0);
+      expect(recovered).toEqual([['schedule_routine', 'remember']]);
+      expect(shown(out)).toBe('');
+      expect(types(out)).toEqual([
+        EventType.RUN_STARTED,
+        EventType.TOOL_CALL_START,
+        EventType.TOOL_CALL_ARGS,
+        EventType.TOOL_CALL_END,
+        EventType.TOOL_CALL_START,
+        EventType.TOOL_CALL_ARGS,
+        EventType.TOOL_CALL_END,
+        EventType.RUN_FINISHED,
+      ]);
+      expect(finishOf(out)).toBe('tool_calls');
+      const ends = out.filter((c) => c.type === EventType.TOOL_CALL_END);
+      expect(ends.map((c) => [c.toolCallName, c.input])).toEqual([
+        [
+          'schedule_routine',
+          {
+            cron: '0 16 * * 5',
+            steps: [{ say: 'weekly report' }],
+            paused: false,
+            retries: 3,
+          },
+        ],
+        ['remember', { fact: 'Reports go out on Fridays.' }],
+      ]);
+      const args = out.flatMap((c) => (c.type === EventType.TOOL_CALL_ARGS ? [c.delta] : []));
+      expect(args.map((a) => JSON.parse(a) as unknown)).toEqual(ends.map((c) => c.input));
+      const ids = out.flatMap((c) => (c.type === EventType.TOOL_CALL_START ? [c.toolCallId] : []));
+      expect(new Set(ids).size).toBe(2);
+    },
+  );
+
+  it.each([1, 2, 4, 9, 10_000])(
+    'holds partial ATEM and channel-framing openers split across deltas without leaking markup, cut every %i characters',
+    async (size) => {
+      const words = 'Checking that now.\n\n';
+      const framed = `<|start|>assistant to=functions<|message|>${ATEM_TASK_UPDATE}<|eom|>`;
+      const { out, recovered, unreadable } = await recover(step(words + framed, size));
+
+      expect(unreadable).toBe(0);
+      expect(shown(out)).toBe(words);
+      expect(recovered).toEqual([['task_update']]);
+      expect(finishOf(out)).toBe('tool_calls');
+      expect(types(out).slice(-5)).toEqual([
+        EventType.TOOL_CALL_START,
+        EventType.TOOL_CALL_ARGS,
+        EventType.TOOL_CALL_END,
+        EventType.TEXT_MESSAGE_END,
+        EventType.RUN_FINISHED,
+      ]);
+      const start = out.find((c) => c.type === EventType.TOOL_CALL_START);
+      expect(start?.parentMessageId).toBe('m');
+    },
+  );
+
+  it.each([1, 3, 10_000])(
+    'recovers standalone ATEM invoke emitted as text, cut every %i characters',
+    async (size) => {
+      const { out, recovered, unreadable } = await recover(step(ATEM_STANDALONE_INVOKE, size));
+
+      expect(unreadable).toBe(0);
+      expect(recovered).toEqual([['task_update']]);
+      expect(shown(out)).toBe('');
+      expect(finishOf(out)).toBe('tool_calls');
+      const ends = out.filter((c) => c.type === EventType.TOOL_CALL_END);
+      expect(ends.map((c) => [c.toolCallName, c.input])).toEqual([
+        ['task_update', { taskId: 'cmx123', count: 2 }],
+      ]);
+    },
+  );
+
+  it.each([1, 3, 10_000])(
+    'does not execute partial or malformed ATEM call and invokes hooks.unreadable, cut every %i characters',
+    async (size) => {
+      const cut = 'Working on it. ' + ATEM_TASK_UPDATE.slice(0, -14);
+      const { out, recovered, unreadable } = await recover(step(cut, size));
+
+      expect(recovered).toEqual([]);
+      expect(unreadable).toBe(1);
+      expect(shown(out)).toBe(cut);
+      expect(finishOf(out)).toBe('stop');
+      expect(types(out)).not.toContain(EventType.TOOL_CALL_START);
+    },
+  );
+
+  it('does not treat a channel-framed thinking block without ATEM invoke tags as a tool call', async () => {
+    const thinking = '<|start|>assistant to=self<|message|>Let me check the task list.<|eom|>';
+    const { out, recovered, unreadable } = await recover(step(thinking, 3));
+
+    expect(recovered).toEqual([]);
+    expect(unreadable).toBe(1);
+    expect(shown(out)).toBe(thinking);
+    expect(finishOf(out)).toBe('stop');
+    expect(types(out)).not.toContain(EventType.TOOL_CALL_START);
+  });
+
+  it('leaves plain text containing partial ATEM or channel prefixes intact', async () => {
+    const plain = 'Check <a href="x">link</a>, <| pipes, and <atem:other tag.';
+    const chunks = step(plain, 3);
+    const { out, recovered, unreadable } = await recover(chunks);
+
+    expect(recovered).toEqual([]);
+    expect(unreadable).toBe(0);
+    expect(shown(out)).toBe(plain);
+    expect(finishOf(out)).toBe('stop');
   });
 });
