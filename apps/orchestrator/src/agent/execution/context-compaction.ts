@@ -10,6 +10,7 @@ import {
 
 import { safePreviewSlice } from '../safe-preview-slice.js';
 import {
+  RETAINED_SCREENSHOTS,
   countRetainedScreenshots,
   screenshotCallIds,
   stubOlderScreenshots,
@@ -37,7 +38,7 @@ export const MAX_SCREENSHOTS_BEFORE_COMPACT = 6;
  * history one call carries, never whether a run may continue.
  *
  * Compact when the message budget or the screenshot limit is exceeded.
- * Retain the latest screen and clear earlier captures. If still over target,
+ * Retain the latest screens and clear earlier captures. If still over target,
  * summarize the oldest messages into a handoff with the goal, findings and
  * open work. For a failed summary or an oversized tail, shrink in this order:
  * 1. Deduplicate superseded `fs_read` outputs (re-read over the same/wider
@@ -885,7 +886,8 @@ export function providerCompaction(input: {
         return reused === undefined ? undefined : { providerMessages: working };
       }
 
-      const visible = screenshots > 1 ? stubOlderScreenshots(working, calls) : working;
+      const visible =
+        screenshots > RETAINED_SCREENSHOTS ? stubOlderScreenshots(working, calls) : working;
       const recall = config.toolChoice === 'none' ? undefined : input.recall;
       const trimmed = recall
         ? nameToolResults(visible, config.messages, ctx.threadId, recall.runId)

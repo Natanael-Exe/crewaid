@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { ContentPart, ModelMessage } from '@tanstack/ai';
 import type { ToolSet } from '../src/agent/tool-contract.js';
 import {
+  RETAINED_SCREENSHOTS,
   placeToolImages,
   projectToolHistory,
+  screenshotCallIds,
   stubOlderScreenshots,
   toolImagePlacement,
 } from '../src/agent/execution/tool-history-projection.js';
@@ -47,30 +49,169 @@ const shotTool = {
 };
 
 describe('stubOlderScreenshots', () => {
-  it('the newest screenshot stays and older ones become the note', () => {
+  it('retains RETAINED_SCREENSHOTS (3) newest screenshots by default and stubs older ones', () => {
+    expect(RETAINED_SCREENSHOTS).toBe(3);
     const messages: ModelMessage[] = [
       { role: 'user', content: 'look at the screen' },
       {
         role: 'tool',
         toolCallId: 'a',
-        content: [image('older-png')] as ContentPart[],
+        content: [image('oldest-png')] as ContentPart[],
       },
       {
         role: 'tool',
         toolCallId: 'b',
+        content: [image('older-png')] as ContentPart[],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'c',
+        content: [image('recent-png')] as ContentPart[],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'd',
         content: [image('newest-png')] as ContentPart[],
       },
     ];
     const projected = stubOlderScreenshots(messages);
-    const older = projected[1];
-    const newest = projected[2];
-    expect(Array.isArray(older?.content)).toBe(true);
-    expect(older?.content).toContainEqual({
+    expect(projected[1]?.content).toContainEqual({
       type: 'text',
       content: expect.stringContaining('an earlier screenshot was removed'),
     });
-    expect(Array.isArray(newest?.content)).toBe(true);
-    expect(newest?.content).toContainEqual(image('newest-png'));
+    expect(projected[2]?.content).toContainEqual(image('older-png'));
+    expect(projected[3]?.content).toContainEqual(image('recent-png'));
+    expect(projected[4]?.content).toContainEqual(image('newest-png'));
+  });
+
+  it('respects an explicit keepCount override', () => {
+    const messages: ModelMessage[] = [
+      { role: 'tool', toolCallId: 'a', content: [image('older-png')] as ContentPart[] },
+      { role: 'tool', toolCallId: 'b', content: [image('newest-png')] as ContentPart[] },
+    ];
+    const projected = stubOlderScreenshots(messages, undefined, 1);
+    expect(projected[0]?.content).toContainEqual({
+      type: 'text',
+      content: expect.stringContaining('an earlier screenshot was removed'),
+    });
+    expect(projected[1]?.content).toContainEqual(image('newest-png'));
+  });
+
+  it('stubOlderScreenshots retains the newest 3 screenshots and stubs earlier ones', () => {
+    const messages: ModelMessage[] = [{ role: 'user', content: 'watch' }];
+    for (let i = 1; i <= 5; i++) {
+      messages.push(
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: `c${i}`,
+              type: 'function',
+              function: { name: 'capture_screen', arguments: '{}' },
+            },
+          ],
+        },
+        { role: 'tool', toolCallId: `c${i}`, content: [image(`cap-${i}`)] },
+      );
+    }
+    const placed = placeToolImages(messages, 'follow-up');
+    const stubbed = stubOlderScreenshots(placed, screenshotCallIds(placed));
+    const followUps = stubbed.filter((m) => m.role === 'user').slice(1);
+    expect(followUps).toHaveLength(5);
+    for (const old of followUps.slice(0, 2)) {
+      expect(old.content).toContainEqual({
+        type: 'text',
+        content: expect.stringContaining('an earlier screenshot was removed'),
+      });
+      expect(JSON.stringify(old.content)).not.toContain('"type":"image"');
+    }
+    expect(followUps[2]?.content).toContainEqual(image('cap-3'));
+    expect(followUps[3]?.content).toContainEqual(image('cap-4'));
+    expect(followUps[4]?.content).toContainEqual(image('cap-5'));
+  });
+
+  it('screenshotCallIds includes mouse_click/mouse_drag/mouse_scroll/keyboard captureAfter screenshots and stubs older ones', () => {
+    const assistantCalls: ModelMessage = {
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        { id: 't1', type: 'function', function: { name: 'capture_screen', arguments: '{}' } },
+        { id: 't2', type: 'function', function: { name: 'screenshot', arguments: '{}' } },
+        { id: 't3', type: 'function', function: { name: 'mouse_click', arguments: '{}' } },
+        { id: 't4', type: 'function', function: { name: 'mouse_scroll', arguments: '{}' } },
+        { id: 't5', type: 'function', function: { name: 'mouse_drag', arguments: '{}' } },
+        { id: 't6', type: 'function', function: { name: 'keyboard', arguments: '{}' } },
+        { id: 't7', type: 'function', function: { name: 'fs_read', arguments: '{}' } },
+      ],
+    };
+    const ids = screenshotCallIds([assistantCalls]);
+    expect(ids).toEqual(new Set(['t1', 't2', 't3', 't4', 't5', 't6']));
+
+    const messages: ModelMessage[] = [
+      { role: 'user', content: [image('user-upload')] as ContentPart[] },
+    ];
+    for (let i = 1; i <= 4; i++) {
+      messages.push(
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: `mc${i}`,
+              type: 'function',
+              function: { name: 'mouse_click', arguments: '{}' },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          toolCallId: `mc${i}`,
+          content: [image(`click-${i}`), { type: 'text', content: `clicked ${i}` }],
+        },
+      );
+    }
+    const placed = placeToolImages(messages, 'follow-up');
+    const stubbed = stubOlderScreenshots(placed, screenshotCallIds(placed));
+    expect(stubbed[0]?.content).toContainEqual(image('user-upload'));
+    const followUps = stubbed.filter((m) => m.role === 'user').slice(1);
+    expect(followUps).toHaveLength(4);
+    expect(followUps[0]?.content).toContainEqual({
+      type: 'text',
+      content: expect.stringContaining('an earlier screenshot was removed'),
+    });
+    expect(JSON.stringify(followUps[0]?.content)).not.toContain('click-1');
+    expect(followUps[1]?.content).toContainEqual(image('click-2'));
+    expect(followUps[2]?.content).toContainEqual(image('click-3'));
+    expect(followUps[3]?.content).toContainEqual(image('click-4'));
+
+    const actionTypes = ['mouse_click', 'mouse_drag', 'mouse_scroll', 'keyboard'] as const;
+    const mixed: ModelMessage[] = [];
+    for (const [idx, toolName] of actionTypes.entries()) {
+      const id = `act-${idx + 1}`;
+      mixed.push(
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id, type: 'function', function: { name: toolName, arguments: '{}' } }],
+        },
+        {
+          role: 'tool',
+          toolCallId: id,
+          content: [image(`act-img-${idx + 1}`), { type: 'text', content: toolName }],
+        },
+      );
+    }
+    const mixedPlaced = placeToolImages(mixed, 'follow-up');
+    const mixedStubbed = stubOlderScreenshots(mixedPlaced, screenshotCallIds(mixedPlaced));
+    const mixedFollowUps = mixedStubbed.filter((m) => m.role === 'user');
+    expect(mixedFollowUps[0]?.content).toContainEqual({
+      type: 'text',
+      content: expect.stringContaining('an earlier screenshot was removed'),
+    });
+    expect(mixedFollowUps[1]?.content).toContainEqual(image('act-img-2'));
+    expect(mixedFollowUps[2]?.content).toContainEqual(image('act-img-3'));
+    expect(mixedFollowUps[3]?.content).toContainEqual(image('act-img-4'));
   });
 
   it('text parts beside the images survive the stub', () => {
@@ -83,7 +224,17 @@ describe('stubOlderScreenshots', () => {
       {
         role: 'tool',
         toolCallId: 'b',
-        content: [image('new')] as ContentPart[],
+        content: [image('new-1')] as ContentPart[],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'c',
+        content: [image('new-2')] as ContentPart[],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'd',
+        content: [image('new-3')] as ContentPart[],
       },
     ];
     const projected = stubOlderScreenshots(messages);
@@ -253,6 +404,10 @@ describe('placeToolImages', () => {
         screenshotResult('c1', 'first-png'),
         call('c2'),
         screenshotResult('c2', 'second-png'),
+        call('c3'),
+        screenshotResult('c3', 'third-png'),
+        call('c4'),
+        screenshotResult('c4', 'fourth-png'),
       ],
       tools,
     );
@@ -262,6 +417,8 @@ describe('placeToolImages', () => {
     );
     expect(placed[4]?.content).toBe('[screenshot attached in the next message]');
     expect(placed[5]?.content).toContainEqual(image('second-png'));
+    expect(placed[8]?.content).toContainEqual(image('third-png'));
+    expect(placed[11]?.content).toContainEqual(image('fourth-png'));
     expect(JSON.stringify(placed)).not.toContain('first-png');
   });
 });
