@@ -278,6 +278,48 @@ describe('compaction keeps what the bot learned', () => {
     expect(out.some((m) => m.id === 'q')).toBe(true);
   });
 
+  it('previews text parts without cutting a Unicode character in half', async () => {
+    const prefix = 'x'.repeat(3_999);
+    const messages: ModelMessage[] = [
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 's', type: 'function', function: { name: 'shell', arguments: '{}' } }],
+      },
+      {
+        role: 'tool',
+        toolCallId: 's',
+        content: [
+          { type: 'text', content: prefix + '🟢' },
+          { type: 'text', content: 'y'.repeat(15_000) },
+        ],
+      },
+    ];
+    const out = await compactWith(messages, { maxTokens: 4_000 });
+    expect(out.at(-1)?.content).toContain(prefix + '\n[shell output shortened: showing 3999');
+    expect(messages.at(-1)?.content).toHaveLength(2);
+  });
+
+  it('fits a parallel batch even when each result alone is below half the budget', async () => {
+    const toolCalls = ['a', 'b', 'c'].map((id) => ({
+      id,
+      type: 'function' as const,
+      function: { name: 'shell', arguments: '{}' },
+    }));
+    const messages: ModelMessage[] = [
+      { role: 'assistant', content: '', toolCalls },
+      ...toolCalls.map(({ id }) => ({
+        role: 'tool' as const,
+        toolCallId: id,
+        content: id.repeat(7_500),
+      })),
+    ];
+    const out = await compactWith(messages, { maxTokens: 4_000 });
+    expect(out.reduce((n, m) => n + estimateTokens(m), 0)).toBeLessThanOrEqual(4_000);
+    expect(out.filter((m) => m.role === 'tool').map((m) => m.toolCallId)).toEqual(['a', 'b', 'c']);
+    expect(textOf(out)).toContain('output shortened');
+  });
+
   it('bounds two oversized results and keeps them in order', async () => {
     const firstOutput = `Header A\n${'alpha line. '.repeat(1_800)}`;
     const secondOutput = `Header B\n${'beta line. '.repeat(1_800)}`;
@@ -286,9 +328,7 @@ describe('compaction keeps what the bot learned', () => {
       {
         role: 'assistant',
         content: '',
-        toolCalls: [
-          { id: 't1', type: 'function', function: { name: 'shell', arguments: '{}' } },
-        ],
+        toolCalls: [{ id: 't1', type: 'function', function: { name: 'shell', arguments: '{}' } }],
       },
       { role: 'tool', toolCallId: 't1', content: firstOutput },
       {

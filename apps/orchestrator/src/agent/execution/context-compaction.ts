@@ -8,6 +8,7 @@ import {
   type CompactionStrategy,
 } from '@tanstack/ai-compaction';
 
+import { safePreviewSlice } from '../safe-preview-slice.js';
 import {
   countRetainedScreenshots,
   screenshotCallIds,
@@ -47,7 +48,8 @@ export const MAX_SCREENSHOTS_BEFORE_COMPACT = 6;
  * 3. Escalate by clearing remaining tool results down to the last 4 (first
  *    with semantic stubs, then collapsing retained failure tails and old
  *    receipts to one-line stubs).
- * 4. Fall back to `evictOldest` at a message boundary so no tool result is
+ * 4. Preview oversized text results, including parallel batches that must stay together.
+ * 5. Fall back to `evictOldest` at a message boundary so no tool result is
  *    ever separated from its call.
  *
  * Superseded `browser_read` page snapshots are cleared alongside Pass 1: a
@@ -732,7 +734,7 @@ function dedupeBrowserSnapshots(sources?: RecallSources): CompactionStrategy {
  * Last pass before eviction: when earlier clearing still leaves the history
  * over `ctx.maxTokens`, shorten any string tool result larger than half the
  * budget to a leading preview with a notice (and recall reference when
- * available). Array/image results are left to screenshot handling.
+ * available). Leave media to screenshot handling.
  */
 function boundOversizedToolResults(sources?: RecallSources): CompactionStrategy {
   return (messages, ctx) => {
@@ -744,22 +746,42 @@ function boundOversizedToolResults(sources?: RecallSources): CompactionStrategy 
 
     const callsById = indexToolCalls(messages);
     const halfBudget = ctx.maxTokens / 2;
-    const previewChars = Math.min(8_000, Math.floor(ctx.maxTokens * 4 * 0.25));
+    // Eviction always retains a trailing batch together with its caller. The
+    // batch can exceed the budget even if none of its results does alone.
+    const caller = messages.findLastIndex((message) => message.role !== 'tool');
+    const batchSize = messages.length - caller - 1;
+    const callerMessage = messages[caller];
+    const callerTokens = callerMessage === undefined ? 0 : ctx.estimate(callerMessage);
+    const batchTokens = totalTokens(messages.slice(caller + 1), ctx.estimate);
+    const batchBudget =
+      batchSize > 0 && callerTokens + batchTokens > ctx.maxTokens
+        ? Math.max(0, ctx.maxTokens - callerTokens) / batchSize
+        : halfBudget;
     const next = [...messages];
     let changed = false;
 
     for (const index of toolIndices) {
       if (runningTokens <= ctx.maxTokens) break;
       const message = next[index];
-      if (message === undefined || typeof message.content !== 'string') continue;
-      if (ctx.estimate(message) <= halfBudget) continue;
-      const total = message.content.length;
-      if (total <= previewChars) continue;
+      const limit = index > caller ? Math.min(batchBudget, halfBudget) : halfBudget;
+      if (message === undefined || ctx.estimate(message) <= limit) continue;
+      const content = message.content;
+      if (content === null) continue;
+      let text: string;
+      if (typeof content === 'string') {
+        text = content;
+      } else {
+        if (!content.every((part) => part.type === 'text')) continue;
+        text = content.map((part) => part.content).join('\n');
+      }
+      // Keep half the allocation as text at four characters per token.
+      const preview = safePreviewSlice(text, Math.min(8_000, Math.floor(limit * 2)));
+      if (preview.length === text.length) continue;
 
       const toolName =
         (message.toolCallId === undefined ? undefined : callsById.get(message.toolCallId)?.name) ??
         'tool';
-      const shortened = `${message.content.slice(0, previewChars)}\n[${toolName} output shortened: showing ${String(previewChars)} of ${String(total)} characters]`;
+      const shortened = `${preview}\n[${toolName} output shortened: showing ${String(preview.length)} of ${String(text.length)} characters]`;
       const saved = tryReplaceMessage(next, index, shortened, ctx.estimate, sources);
       if (saved > 0) {
         runningTokens -= saved;
