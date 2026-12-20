@@ -46,10 +46,17 @@ function harness(options?: {
   readonly failWrites?: number;
   readonly failWakes?: number;
   readonly landed?: boolean;
+  /** The model's notice is stored, but the writer is told it failed. */
+  readonly loseWriteAnswer?: boolean;
   readonly drain?: unknown;
 }) {
   const notices: Array<{ botId: string; content: string }> = [];
-  const modelNotices: Array<{ id: string; botId: string; content: string }> = [];
+  const modelNotices: Array<{
+    id: string;
+    botId: string;
+    content: string;
+    deliveryKey?: string;
+  }> = [];
   const woken: string[] = [];
   let writesToFail = options?.failWrites ?? 0;
   let wakesToFail = options?.failWakes ?? 0;
@@ -67,12 +74,19 @@ function harness(options?: {
       notices.push(input);
       return { id: `sys_${notices.length}`, ...input };
     },
-    createSystemEventMessage: async (input: { botId: string; content: string }) => {
+    createSystemEventMessage: async (input: {
+      botId: string;
+      content: string;
+      deliveryKey?: string;
+    }) => {
       write();
       const row = { id: `evt_${modelNotices.length + 1}`, ...input };
       modelNotices.push(row);
+      if (options?.loseWriteAnswer === true) throw new Error('connection reset');
       return row;
     },
+    findInboundBotMessage: async (_botId: string, deliveryKey: string) =>
+      modelNotices.find((row) => row.deliveryKey === deliveryKey) ?? null,
   };
   const turns = {
     dispatchStored: async (_userId: string, _botId: string, trigger: { id: string }) => {
@@ -87,9 +101,9 @@ function harness(options?: {
   const processor = new BotMessageProcessor(
     {
       deliver: async () => ({ kind: 'delivered', messageId: 'm1' }),
-      hasLanded: async () => {
+      landedMessageId: async () => {
         write();
-        return options?.landed ?? false;
+        return options?.landed === true ? 'msg_1' : null;
       },
     } as never,
     new ChainNoticeService(
@@ -204,6 +218,15 @@ describe('a dead delivery reaches the sender, once, on the last attempt', () => 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('wakes the sender on the stored notice when only the answer to the write was lost', async () => {
+    const { modelNotices, woken, processor } = harness({ landed: true, loseWriteAnswer: true });
+
+    await processor.onFailed(job(DELIVERY_ATTEMPTS), new Error('database is away'));
+
+    expect(modelNotices).toHaveLength(1);
+    expect(woken).toEqual([modelNotices[0]?.id]);
   });
 
   it('does not claim a message was lost when its row landed and later attempts failed earlier', async () => {

@@ -3591,7 +3591,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/interbot/bot-result-relay.service.ts',
-    scope: 'BotResultRelayService.newestOpenRequest',
+    scope: 'BotResultRelayService.openRequests',
     receiver: 'prisma',
     model: 'message',
     operation: 'findMany',
@@ -3600,7 +3600,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/interbot/bot-result-relay.service.ts',
-    scope: 'BotResultRelayService.newestOpenRequest',
+    scope: 'BotResultRelayService.openRequests',
     receiver: 'prisma',
     model: 'message',
     operation: 'findMany',
@@ -3725,6 +3725,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     operation: 'findMany',
     policy: 'scoped',
     ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/interbot/bot-message.delivery.service.ts',
+    scope: 'BotMessageDeliveryService.landedMessageId',
+    receiver: 'prisma',
+    model: 'message',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'job.userId',
   },
   {
     file: 'apps/orchestrator/src/interbot/bot-message.delivery.service.ts',

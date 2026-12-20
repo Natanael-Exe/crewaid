@@ -12,7 +12,7 @@ import {
   type WorkflowDeadlineJobData,
 } from './bot-message.queue.js';
 import { ChainNoticeService } from './chain-notice.service.js';
-import { deliveryFailedNotice, turnNotStartedNotice } from './chain.js';
+import { deliveryFailedNotice, notStartedKey, turnNotStartedNotice } from './chain.js';
 import { WorkflowControlService } from './workflow-control.service.js';
 
 /**
@@ -159,11 +159,14 @@ export class BotMessageProcessor extends WorkerHost {
       // An outage that began after the row was written fails the later attempts
       // before they reach the admission, so the last error alone cannot say
       // whether the receiver has the message.
-      const landed =
-        error instanceof TurnAdmissionError || (await retried(() => this.delivery.hasLanded(data)));
-      const content = landed
-        ? turnNotStartedNotice(data.toBotName)
-        : deliveryFailedNotice(data.toBotName, error.message);
+      const landedId =
+        error instanceof TurnAdmissionError
+          ? error.messageId
+          : await retried(() => this.delivery.landedMessageId(data));
+      const content =
+        landedId === null
+          ? deliveryFailedNotice(data.toBotName, error.message)
+          : turnNotStartedNotice(data.toBotName);
       const modelNotice = {
         userId: data.userId,
         botId: data.fromBotId,
@@ -171,6 +174,7 @@ export class BotMessageProcessor extends WorkerHost {
         hopCount: data.hopCount,
         content,
         wake: data.expectReply !== false,
+        ...(landedId !== null && { deliveryKey: notStartedKey(landedId, data.fromBotId) }),
       };
       await retried(() => this.notice.write(data.fromBotId, content));
       const row = await retried(() => this.notice.writeForModel(modelNotice));

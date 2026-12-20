@@ -7,8 +7,14 @@ import type { ToolContext } from '../src/agent/tool-registry.js';
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import { BotsService } from '../src/bots/bots.service.js';
 import { BotResultRelayService } from '../src/interbot/bot-result-relay.service.js';
+import {
+  BotMessageDeliveryService,
+  TurnAdmissionError,
+} from '../src/interbot/bot-message.delivery.service.js';
+import { BotMessageProcessor } from '../src/interbot/bot-message.processor.js';
 import type { BotMessageJobData } from '../src/interbot/bot-message.queue.js';
 import { ChainBudgetService } from '../src/interbot/chain-budget.service.js';
+import { ChainNoticeService } from '../src/interbot/chain-notice.service.js';
 import { PrismaPeerDirectory } from '../src/interbot/peer-directory.js';
 import { sendMessageTool } from '../src/interbot/send-message.tool.js';
 import { StructuredLogger } from '../src/logging/structured-logger.js';
@@ -233,6 +239,106 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(await settle(lead, question, 'use staging')).toEqual([
         { to: peer.id, content: 'use staging' },
       ]);
+    });
+
+    it('answers a question asked back while another teammate is still working', async () => {
+      const [root, lead, peer, other] = await team('root', 'lead', 'peer', 'other');
+      await say(root, lead, 'request').then((ask) => run(lead, ask, 'completed', 'asked both'));
+      await say(lead, peer, 'request').then((ask) => run(peer, ask, 'completed', 'asked lead'));
+      await say(lead, other, 'request').then((ask) => run(other, ask, 'running'));
+      const question = await say(peer, lead, 'request', 'staging or production?');
+
+      expect(await settle(lead, question, 'use staging')).toEqual([
+        { to: peer.id, content: 'use staging' },
+      ]);
+    });
+
+    it('holds a later request from a bot that is not working on the open one', async () => {
+      const [root, lead, peer, second] = await team('root', 'lead', 'peer', 'second');
+      await say(root, lead, 'request').then((ask) => run(lead, ask, 'completed', 'asked peer'));
+      const request = await say(lead, peer, 'request', 'get the numbers');
+      const later = await say(second, lead, 'request', 'send me the numbers too');
+
+      expect(await settle(lead, later, 'still waiting for the numbers')).toEqual([]);
+
+      await run(peer, request, 'completed', '42');
+      const result = await say(peer, lead, `result:${request.id}`, '42');
+      const answers = await settle(lead, result, 'the numbers are 42');
+      expect(answers).toHaveLength(2);
+      expect(answers).toEqual(
+        expect.arrayContaining([
+          { to: root.id, content: 'the numbers are 42' },
+          { to: second.id, content: 'the numbers are 42' },
+        ]),
+      );
+    });
+
+    // Both ways the last attempt can end: at the admission, or at an outage that
+    // began after the message was stored and so never got that far.
+    it.each([
+      {
+        last: 'the admission',
+        failure: (id: string) => new TurnAdmissionError(id, 'redis is away'),
+      },
+      { last: 'the database', failure: () => new Error('database is away') },
+    ])(
+      'stops waiting for a teammate that could not start, ending on $last',
+      async ({ failure }) => {
+        const [root, lead, peer] = await team('root', 'lead', 'peer');
+        await say(root, lead, 'request').then((ask) => run(lead, ask, 'completed', 'asked peer'));
+        const request = await say(lead, peer, 'request');
+        const job: BotMessageJobData = {
+          userId: USER_ID,
+          fromBotId: lead.id,
+          toBotId: peer.id,
+          toBotName: peer.name,
+          content: request.content,
+          chainId,
+          hopCount: 1,
+          deliveryKey: request.deliveryKey!,
+          // Waking is the turn's business; the notice is what this case settles.
+          expectReply: false,
+        };
+        await new BotMessageProcessor(
+          app.get(BotMessageDeliveryService),
+          app.get(ChainNoticeService),
+        ).onFailed(
+          { id: 'job', data: job, attemptsMade: 8, opts: { attempts: 8 } } as never,
+          failure(request.id),
+        );
+        const notice = await prisma.message.findFirstOrThrow({
+          where: { chainId, author: 'USER', conversation: { botId: lead.id } },
+        });
+
+        expect(await settle(lead, notice, 'did it myself')).toEqual([
+          { to: root.id, content: 'did it myself' },
+        ]);
+        // The teammate may still read it later, and its answer is not lost.
+        expect(await settle(peer, request, 'late answer')).toEqual([
+          { to: lead.id, content: 'late answer' },
+        ]);
+      },
+    );
+
+    it('mentions an earlier message only to the bot that got it', async () => {
+      const [root, lead, peer] = await team('root', 'lead', 'peer');
+      const request = await say(lead, peer, 'request');
+      await say(peer, lead, 'fyi', 'here is the answer');
+      await prisma.workflowChainState.create({
+        data: { chainId, userId: USER_ID, rootBotId: root.id, budgetWrapUp: true },
+      });
+
+      const results = await settle(peer, request, '');
+      expect(results).toHaveLength(2);
+      expect(results).toEqual(
+        expect.arrayContaining([
+          {
+            to: lead.id,
+            content: 'Finished, with nothing to add to the message I already sent.',
+          },
+          { to: root.id, content: 'Finished without a written reply.' },
+        ]),
+      );
     });
 
     it('answers a question that came back through another teammate', async () => {

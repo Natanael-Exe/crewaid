@@ -460,12 +460,17 @@ export class BotMessageDeliveryService {
     return { kind: 'delivered', messageId: row.id };
   }
 
-  /** Whether this job's message is already in the receiver's conversation. */
-  async hasLanded(job: BotMessageJobData): Promise<boolean> {
-    return (
-      job.deliveryKey !== undefined &&
-      (await this.budget.hasDelivered(job.userId, job.chainId, job.deliveryKey))
-    );
+  /** The message this job already stored in the receiver's conversation, if any. */
+  async landedMessageId(job: BotMessageJobData): Promise<string | null> {
+    if (job.deliveryKey === undefined) return null;
+    const row = await this.prisma.message.findFirst({
+      where: {
+        deliveryKey: job.deliveryKey,
+        conversation: { botId: job.toBotId, bot: { userId: job.userId } },
+      },
+      select: { id: true },
+    });
+    return row?.id ?? null;
   }
 
   /**

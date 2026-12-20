@@ -12,6 +12,8 @@ export type ModelFailureNoticeInput = {
   readonly hopCount: number;
   readonly content: string;
   readonly wake: boolean;
+  /** Keeps the notice to one row when writing it is retried. */
+  readonly deliveryKey?: string;
 };
 
 type StoredModelNotice = { readonly id: string; readonly content: string };
@@ -83,13 +85,26 @@ export class ChainNoticeService {
     this.events.emitCreated(botId, { ...row, attachments: [] });
   };
 
-  writeForModel = async (input: ModelFailureNoticeInput): Promise<StoredModelNotice> =>
-    this.messages.createSystemEventMessage({
-      botId: input.botId,
-      content: input.content,
-      chainId: input.chainId,
-      hopCount: input.hopCount,
-    });
+  writeForModel = async (input: ModelFailureNoticeInput): Promise<StoredModelNotice> => {
+    const { deliveryKey } = input;
+    try {
+      return await this.messages.createSystemEventMessage({
+        botId: input.botId,
+        content: input.content,
+        chainId: input.chainId,
+        hopCount: input.hopCount,
+        ...(deliveryKey !== undefined && { deliveryKey }),
+      });
+    } catch (error) {
+      // The write before this one may have landed and lost only its answer.
+      const stored =
+        deliveryKey === undefined
+          ? null
+          : await this.messages.findInboundBotMessage(input.botId, deliveryKey);
+      if (stored === null) throw error;
+      return stored;
+    }
+  };
 
   wake = async (input: ModelFailureNoticeInput, row: StoredModelNotice): Promise<void> => {
     await this.turns?.dispatchStored(input.userId, input.botId, {
