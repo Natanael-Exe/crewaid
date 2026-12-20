@@ -135,7 +135,15 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
     return landed < deliveryKeys.size;
   }
 
-  /** Whether this bot still waits on a teammate it asked in this chain. */
+  /**
+   * Whether this bot still waits on a teammate it asked in this chain.
+   *
+   * A request to teammate T is answered when either the result relay wrote
+   * `result:<requestId>:<botId>` into this bot's conversation, or T wrote a
+   * BOT message in this chain into this bot's conversation after the request
+   * landed (the same direct-reply test `messagedRequester` uses when
+   * suppressing a redundant result relay).
+   */
   private async awaitingOwnRequests(
     userId: string,
     chainId: string,
@@ -150,16 +158,48 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
         deliveryKey: { startsWith: 'request:' },
         conversation: { bot: { userId }, NOT: { botId } },
       },
-      select: { id: true },
+      select: { id: true, createdAt: true, conversation: { select: { botId: true } } },
     });
     if (asked.length === 0) return false;
-    const returned = await this.prisma.message.count({
+    const relayed = await this.prisma.message.findMany({
       where: {
         deliveryKey: { in: asked.map((row) => resultKey(row.id, botId)) },
         conversation: { botId, bot: { userId } },
       },
+      select: { deliveryKey: true },
     });
-    return returned < asked.length;
+    const relayedKeys = new Set(relayed.map((row) => row.deliveryKey));
+    const unanswered = asked.filter((row) => !relayedKeys.has(resultKey(row.id, botId)));
+    const first = unanswered[0];
+    if (first === undefined) return false;
+
+    const teammates = [...new Set(unanswered.map((row) => row.conversation.botId))];
+    let earliestAsked = first.createdAt;
+    for (const row of unanswered) {
+      if (row.createdAt < earliestAsked) earliestAsked = row.createdAt;
+    }
+    const directReplies = await this.prisma.message.findMany({
+      where: {
+        chainId,
+        author: 'BOT',
+        fromBotId: { in: teammates },
+        createdAt: { gt: earliestAsked },
+        conversation: { botId, bot: { userId } },
+      },
+      select: { fromBotId: true, createdAt: true },
+    });
+    const latestReplyByBot = new Map<string, Date>();
+    for (const reply of directReplies) {
+      if (reply.fromBotId === null) continue;
+      const prev = latestReplyByBot.get(reply.fromBotId);
+      if (prev === undefined || reply.createdAt > prev) {
+        latestReplyByBot.set(reply.fromBotId, reply.createdAt);
+      }
+    }
+    return unanswered.some((row) => {
+      const latest = latestReplyByBot.get(row.conversation.botId);
+      return latest === undefined || latest <= row.createdAt;
+    });
   }
 
   /**
