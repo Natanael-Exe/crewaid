@@ -1,10 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { MemoryService } from '../src/memory/memory.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
-const OWNER = 'usr_crewaid_singleton_v1';
+const RUN_ID = randomUUID().slice(0, 8);
+const OWNER = `usr_memory_service_${RUN_ID}`;
+const OUTSIDER = `usr_cc30_outsider_${RUN_ID}`;
 
 /**
  * CC-30 — the half `memory-select.test.ts` deliberately cannot assert.
@@ -24,12 +27,13 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-30 Memory
   let memories: MemoryService;
   let botId: string;
   let otherBotId: string;
-  let outsiderId: string;
-  let outsiderBotId: string;
 
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+    await prisma.user.create({
+      data: { id: OWNER, email: `${OWNER}@test.local`, name: 'Memory service' },
+    });
     memories = new MemoryService(prisma);
 
     const bot = await prisma.bot.create({
@@ -62,11 +66,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-30 Memory
     // V1-02: `email` is non-null and unique now, so the outsider needs a real
     // address rather than the null §3 allowed. Derived from the id so two runs
     // against one database cannot collide on it.
-    const outsiderKey = `usr_cc30_outsider_${Date.now()}`;
-    const outsider = await prisma.user.create({
-      data: { id: outsiderKey, name: 'Outsider', email: `${outsiderKey}@test.invalid` },
+    await prisma.user.create({
+      data: { id: OUTSIDER, name: 'Outsider', email: `${OUTSIDER}@test.invalid` },
     });
-    outsiderId = outsider.id;
 
     // CC-34: the outsider needs a CONVERSATION too, not just a memory row.
     // searchTranscript joins Message -> Conversation -> Bot and filters on
@@ -75,7 +77,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-30 Memory
     // absence asserted against nothing.
     const outsiderBot = await prisma.bot.create({
       data: {
-        userId: outsiderId,
+        userId: OUTSIDER,
         name: 'CC-30 outsider bot',
         role: 'fixture',
         avatarColor: '#8B6F47',
@@ -83,9 +85,8 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-30 Memory
         modelId: 'default',
       },
     });
-    outsiderBotId = outsiderBot.id;
     const outsiderConversation = await prisma.conversation.create({
-      data: { botId: outsiderBotId },
+      data: { botId: outsiderBot.id },
     });
     await prisma.message.create({
       data: {
@@ -127,7 +128,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-30 Memory
           text: 'A guess nobody confirmed about deploys.',
         },
         {
-          userId: outsiderId,
+          userId: OUTSIDER,
           botId: null,
           kind: 'FACT',
           source: 'TOLD',
@@ -138,11 +139,10 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-30 Memory
   });
 
   afterAll(async () => {
-    await prisma.memory.deleteMany({ where: { userId: outsiderId } });
-    await prisma.bot.deleteMany({ where: { id: outsiderBotId } });
-    await prisma.user.delete({ where: { id: outsiderId } });
-    await prisma.memory.deleteMany({ where: { userId: OWNER } });
-    await prisma.bot.deleteMany({ where: { id: { in: [botId, otherBotId] } } });
+    // Only ids that exist before setup runs. Prisma reads an undefined filter as
+    // no filter, so a delete keyed by an id that a failed setup never assigned
+    // removes every row in the table. The users cascade to everything below them.
+    await prisma.user.deleteMany({ where: { id: { in: [OWNER, OUTSIDER] } } });
     await prisma.$disconnect();
   });
 
@@ -162,7 +162,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-30 Memory
     it('never returns another user’s memory — R7', async () => {
       // The outsider's row exists (asserted below), so this absence means
       // something.
-      const planted = await prisma.memory.findMany({ where: { userId: outsiderId } });
+      const planted = await prisma.memory.findMany({ where: { userId: OUTSIDER } });
       expect(planted, 'the fixture never wrote the outsider row').toHaveLength(1);
 
       const rows = await memories.candidatesForInjection(OWNER, botId);
@@ -232,7 +232,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-30 Memory
       // The outsider's message exists (asserted first), so the absence below
       // means something.
       const planted = await prisma.message.findMany({
-        where: { conversation: { bot: { userId: outsiderId } } },
+        where: { conversation: { bot: { userId: OUTSIDER } } },
       });
       expect(planted, 'the fixture never wrote the outsider message').toHaveLength(1);
 
@@ -302,9 +302,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('CC-30 Memory
 
     it('does not leak one user’s erasure to another', async () => {
       const claimHash = `outsider-erasure-${Date.now()}`;
-      await prisma.memoryTombstone.create({ data: { userId: outsiderId, claimHash } });
+      await prisma.memoryTombstone.create({ data: { userId: OUTSIDER, claimHash } });
       expect(await memories.isTombstoned(OWNER, botId, claimHash)).toBe(false);
-      await prisma.memoryTombstone.deleteMany({ where: { userId: outsiderId, claimHash } });
+      await prisma.memoryTombstone.deleteMany({ where: { userId: OUTSIDER, claimHash } });
     });
   });
 });
