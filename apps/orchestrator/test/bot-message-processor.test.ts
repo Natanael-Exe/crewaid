@@ -14,7 +14,8 @@ import {
   DELIVERY_BACKOFF,
   type BotMessageJobData,
 } from '../src/interbot/bot-message.queue.js';
-import { turnNotStartedNotice } from '../src/interbot/chain.js';
+import { ChainNoticeService } from '../src/interbot/chain-notice.service.js';
+import { deliveryFailedNotice, turnNotStartedNotice } from '../src/interbot/chain.js';
 
 /**
  * The worker's failure handler is the last place a dead delivery can say
@@ -36,17 +37,79 @@ const JOB_DATA: BotMessageJobData = {
   hopCount: 1,
 };
 
-function harness() {
-  const notices: Array<{ botId: string; chainId: string; content: string }> = [];
+/**
+ * The real notice service over a fake store. Its own error handling decides
+ * whether the processor ever sees a failed write, so a fake of the service
+ * would hide exactly what these cases are about.
+ */
+function harness(options?: {
+  readonly failWrites?: number;
+  readonly failWakes?: number;
+  readonly landed?: boolean;
+  readonly drain?: unknown;
+}) {
+  const notices: Array<{ botId: string; content: string }> = [];
+  const modelNotices: Array<{ id: string; botId: string; content: string }> = [];
+  const woken: string[] = [];
+  let writesToFail = options?.failWrites ?? 0;
+  let wakesToFail = options?.failWakes ?? 0;
+  let writeAttempts = 0;
+  const write = () => {
+    writeAttempts++;
+    if (writesToFail > 0) {
+      writesToFail--;
+      throw new Error('database still restarting');
+    }
+  };
+  const messages = {
+    createSystemMessage: async (input: { botId: string; content: string }) => {
+      write();
+      notices.push(input);
+      return { id: `sys_${notices.length}`, ...input };
+    },
+    createSystemEventMessage: async (input: { botId: string; content: string }) => {
+      write();
+      const row = { id: `evt_${modelNotices.length + 1}`, ...input };
+      modelNotices.push(row);
+      return row;
+    },
+  };
+  const turns = {
+    dispatchStored: async (_userId: string, _botId: string, trigger: { id: string }) => {
+      if (wakesToFail > 0) {
+        wakesToFail--;
+        throw new Error('admission blip');
+      }
+      woken.push(trigger.id);
+    },
+  };
+  const logger = { child: () => ({ warn: () => undefined }) };
   const processor = new BotMessageProcessor(
-    { deliver: async () => ({ kind: 'delivered', messageId: 'm1' }) } as never,
-    { post: async (botId, chainId, content) => notices.push({ botId, chainId, content }) } as never,
+    {
+      deliver: async () => ({ kind: 'delivered', messageId: 'm1' }),
+      hasLanded: async () => {
+        write();
+        return options?.landed ?? false;
+      },
+    } as never,
+    new ChainNoticeService(
+      messages as never,
+      { emitCreated: () => undefined } as never,
+      logger as never,
+      turns as never,
+    ),
+    undefined,
+    options?.drain as never,
   );
-  return { notices, processor };
+  return { notices, modelNotices, woken, processor, writeAttempts: () => writeAttempts };
 }
 
-function job(attemptsMade: number, data: BotMessageJobData = JOB_DATA) {
-  return { id: 'job1', data, attemptsMade } as never;
+function job(
+  attemptsMade: number,
+  data: BotMessageJobData = JOB_DATA,
+  attempts = DELIVERY_ATTEMPTS,
+) {
+  return { id: 'job1', data, attemptsMade, opts: { attempts } } as never;
 }
 
 describe('a dead delivery reaches the sender, once, on the last attempt', () => {
@@ -70,9 +133,15 @@ describe('a dead delivery reaches the sender, once, on the last attempt', () => 
 
     expect(notices).toHaveLength(1);
     expect(notices[0]?.botId).toBe('bot_sender');
-    expect(notices[0]?.content).toContain('Quill');
-    expect(notices[0]?.content).toContain('could not be delivered');
-    expect(notices[0]?.content).toContain('database is away');
+    expect(notices[0]?.content).toBe(deliveryFailedNotice('Quill', 'database is away'));
+  });
+
+  it('goes by the attempts the job was queued with, which an older version may have set', async () => {
+    const { notices, processor } = harness();
+
+    await processor.onFailed(job(3, JOB_DATA, 3), new Error('database is away'));
+
+    expect(notices).toHaveLength(1);
   });
 
   it('tells the sender the receiver has the message but could not start, on the last attempt', async () => {
@@ -101,17 +170,7 @@ describe('a dead delivery reaches the sender, once, on the last attempt', () => 
   it('posts the failure notice once the database is back', async () => {
     vi.useFakeTimers();
     try {
-      const notices: Array<{ botId: string; chainId: string; content: string }> = [];
-      let calls = 0;
-      const post = vi.fn(async (botId: string, chainId: string, content: string) => {
-        calls++;
-        if (calls <= 2) throw new Error('database still restarting');
-        notices.push({ botId, chainId, content });
-      });
-      const processor = new BotMessageProcessor(
-        { deliver: async () => ({ kind: 'delivered', messageId: 'm1' }) } as never,
-        { post } as never,
-      );
+      const { notices, modelNotices, woken, processor } = harness({ failWrites: 2 });
 
       const pending = processor.onFailed(job(DELIVERY_ATTEMPTS), new Error('database is away'));
 
@@ -121,32 +180,55 @@ describe('a dead delivery reaches the sender, once, on the last attempt', () => 
       await vi.advanceTimersByTimeAsync(FAILURE_NOTICE_FIRST_DELAY_MS * 2);
       await pending;
 
-      expect(post).toHaveBeenCalledTimes(3);
       expect(notices).toHaveLength(1);
       expect(notices[0]?.botId).toBe('bot_sender');
+      expect(modelNotices).toHaveLength(1);
+      expect(woken).toEqual([modelNotices[0]?.id]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('retries waking the sender without telling its model twice', async () => {
+    vi.useFakeTimers();
+    try {
+      const { notices, modelNotices, woken, processor } = harness({ failWakes: 2 });
+
+      const pending = processor.onFailed(job(DELIVERY_ATTEMPTS), new Error('database is away'));
+      await vi.advanceTimersByTimeAsync(FAILURE_NOTICE_FIRST_DELAY_MS * 3);
+      await pending;
+
+      expect(notices).toHaveLength(1);
+      expect(modelNotices).toHaveLength(1);
+      expect(woken).toEqual([modelNotices[0]?.id]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not claim a message was lost when its row landed and later attempts failed earlier', async () => {
+    // The outage began between the row and the admission, so every later
+    // attempt failed before it reached the admission: the last error is a
+    // plain database error about a message that is in the transcript.
+    const { notices, processor } = harness({ landed: true });
+
+    await processor.onFailed(job(DELIVERY_ATTEMPTS), new Error('database is away'));
+
+    expect(notices.map((row) => row.content)).toEqual([turnNotStartedNotice('Quill')]);
   });
 
   it('logs, and does not throw, when the notice can never be written', async () => {
     vi.useFakeTimers();
     const errorSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     try {
-      const post = vi.fn(async () => {
-        throw new Error('database unreachable');
-      });
-      const processor = new BotMessageProcessor(
-        { deliver: async () => ({ kind: 'delivered', messageId: 'm1' }) } as never,
-        { post } as never,
-      );
+      const { notices, processor, writeAttempts } = harness({ failWrites: Infinity });
 
       const pending = processor.onFailed(job(DELIVERY_ATTEMPTS), new Error('database is away'));
-
       await vi.advanceTimersByTimeAsync(31_000);
       await expect(pending).resolves.toBeUndefined();
 
-      expect(post).toHaveBeenCalledTimes(FAILURE_NOTICE_ATTEMPTS);
+      expect(notices).toEqual([]);
+      expect(writeAttempts()).toBe(FAILURE_NOTICE_ATTEMPTS);
       const lostLogs = errorSpy.mock.calls
         .map((args) => String(args[0]))
         .filter((line) => line.includes('interbot.delivery.notice-lost'));
@@ -164,39 +246,24 @@ describe('a dead delivery reaches the sender, once, on the last attempt', () => 
   it('a drain waits for the notice retries', async () => {
     vi.useFakeTimers();
     try {
-      let calls = 0;
-      const post = vi.fn(async () => {
-        calls++;
-        if (calls <= 2) throw new Error('database still restarting');
-      });
-      let recorded: Promise<unknown> | undefined;
       let settled = false;
       const drain = {
-        followOn: (_id: string, run: () => Promise<unknown>) => {
-          recorded = run().finally(() => {
+        followOn: (_id: string, run: () => Promise<unknown>) =>
+          run().finally(() => {
             settled = true;
-          });
-          return recorded;
-        },
+          }),
       };
-      const processor = new BotMessageProcessor(
-        { deliver: async () => ({ kind: 'delivered', messageId: 'm1' }) } as never,
-        { post } as never,
-        undefined,
-        drain as never,
-      );
+      const { notices, processor } = harness({ failWrites: 2, drain });
 
       const pending = processor.onFailed(job(DELIVERY_ATTEMPTS), new Error('database is away'));
-      expect(recorded).toBeDefined();
 
       await vi.advanceTimersByTimeAsync(FAILURE_NOTICE_FIRST_DELAY_MS);
       expect(settled).toBe(false);
 
       await vi.advanceTimersByTimeAsync(FAILURE_NOTICE_FIRST_DELAY_MS * 2);
       await pending;
-      await recorded;
       expect(settled).toBe(true);
-      expect(post).toHaveBeenCalledTimes(3);
+      expect(notices).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }

@@ -14,6 +14,8 @@ export type ModelFailureNoticeInput = {
   readonly wake: boolean;
 };
 
+type StoredModelNotice = { readonly id: string; readonly content: string };
+
 /**
  * How a chain tells its participants that it stopped or failed to deliver.
  *
@@ -48,8 +50,7 @@ export class ChainNoticeService {
 
   post = async (botId: string, chainId: string, content: string): Promise<void> => {
     try {
-      const row = await this.messages.createSystemMessage({ botId, content });
-      this.events.emitCreated(botId, { ...row, attachments: [] });
+      await this.write(botId, content);
     } catch (error) {
       this.logger.child({ botId, chainId }).warn('interbot.notice.failed', {
         detail: error instanceof Error ? error.message : 'unknown',
@@ -59,20 +60,8 @@ export class ChainNoticeService {
 
   notifyModel = async (input: ModelFailureNoticeInput): Promise<void> => {
     try {
-      const row = await this.messages.createSystemEventMessage({
-        botId: input.botId,
-        content: input.content,
-        chainId: input.chainId,
-        hopCount: input.hopCount,
-      });
-      if (input.wake && this.turns !== undefined) {
-        await this.turns.dispatchStored(input.userId, input.botId, {
-          id: row.id,
-          content: row.content,
-          chainId: input.chainId,
-          hopCount: input.hopCount,
-        });
-      }
+      const row = await this.writeForModel(input);
+      if (input.wake) await this.wake(input, row);
     } catch (error) {
       this.logger
         .child({ botId: input.botId, chainId: input.chainId })
@@ -80,5 +69,34 @@ export class ChainNoticeService {
           detail: error instanceof Error ? error.message : 'unknown',
         });
     }
+  };
+
+  /**
+   * The steps behind `post` and `notifyModel`, for a caller that retries.
+   *
+   * These reject on failure, because a caller cannot retry what it is never
+   * told about. They are separate so that retrying the wake does not write the
+   * model's notice a second time.
+   */
+  write = async (botId: string, content: string): Promise<void> => {
+    const row = await this.messages.createSystemMessage({ botId, content });
+    this.events.emitCreated(botId, { ...row, attachments: [] });
+  };
+
+  writeForModel = async (input: ModelFailureNoticeInput): Promise<StoredModelNotice> =>
+    this.messages.createSystemEventMessage({
+      botId: input.botId,
+      content: input.content,
+      chainId: input.chainId,
+      hopCount: input.hopCount,
+    });
+
+  wake = async (input: ModelFailureNoticeInput, row: StoredModelNotice): Promise<void> => {
+    await this.turns?.dispatchStored(input.userId, input.botId, {
+      id: row.id,
+      content: row.content,
+      chainId: input.chainId,
+      hopCount: input.hopCount,
+    });
   };
 }

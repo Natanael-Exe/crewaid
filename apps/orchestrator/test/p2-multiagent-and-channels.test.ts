@@ -233,6 +233,7 @@ describe('PR 2.3 — Decoupled parallel inter-bot delivery, ceilings & provenanc
         id: 'job_1',
         name: 'bot.message',
         attemptsMade: DELIVERY_ATTEMPTS,
+        opts: { attempts: DELIVERY_ATTEMPTS },
         data: {
           userId: 'usr_1',
           fromBotId: 'bot_a',
