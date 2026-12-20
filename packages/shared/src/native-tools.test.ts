@@ -62,3 +62,34 @@ describe('Work status and calendar contracts', () => {
     ).toBe(false);
   });
 });
+
+describe('Desktop tool captureAfter and mouse_drag contracts', () => {
+  it('accepts captureAfter boolean on mouse_click, mouse_scroll, and keyboard and rejects non-booleans', () => {
+    expect(NativeToolInputs.mouse_click.parse({ x: 100, y: 40, captureAfter: true })).toEqual({
+      x: 100,
+      y: 40,
+      captureAfter: true,
+    });
+    expect(
+      NativeToolInputs.mouse_click.safeParse({ x: 100, y: 40, captureAfter: 'yes' }).success,
+    ).toBe(false);
+
+    expect(
+      NativeToolInputs.mouse_scroll.parse({ direction: 'down', captureAfter: true }),
+    ).toEqual({
+      direction: 'down',
+      captureAfter: true,
+    });
+    expect(
+      NativeToolInputs.mouse_scroll.safeParse({ direction: 'down', captureAfter: 'yes' }).success,
+    ).toBe(false);
+
+    expect(NativeToolInputs.keyboard.parse({ text: 'hello', captureAfter: true })).toEqual({
+      text: 'hello',
+      captureAfter: true,
+    });
+    expect(
+      NativeToolInputs.keyboard.safeParse({ text: 'hello', captureAfter: 'yes' }).success,
+    ).toBe(false);
+  });
+});
