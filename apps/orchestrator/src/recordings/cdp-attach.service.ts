@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SeatService } from '../sandbox/seat.service.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox.provider.js';
+import { discoverCdpUrl } from '../sandbox/cdp-discovery.js';
 import { openCdpConnection, type CdpConnection } from './cdp-connection.js';
 import { computerOfBot } from '../sandbox/attached-computer.js';
 
@@ -194,7 +195,11 @@ export class CdpAttachService implements OnModuleDestroy {
   private async connect(botId: string, attachment: Attachment): Promise<CdpConnection | null> {
     try {
       const endpoint = await this.endpointFor(botId);
-      const url = await this.debuggerUrl(endpoint);
+      const url = await discoverCdpUrl(
+        endpoint.url,
+        endpoint.headers,
+        AbortSignal.timeout(CdpAttachService.TIMEOUT_MS),
+      );
       const connection = await openCdpConnection({
         url,
         headers: endpoint.headers,
@@ -316,45 +321,6 @@ export class CdpAttachService implements OnModuleDestroy {
     const endpoint = await session.getPortEndpoint({ port: seat.cdpPort });
     return { url: endpoint.url, headers: { ...endpoint.headers } };
   }
-
-  /**
-   * `/json/version` names the WebSocket Chrome answers CDP on.
-   *
-   * Chrome builds that URL from the `Host` header it was reached by — through
-   * the sandbox's TCP relay that is the published address, but only because
-   * the relay forwards the header unchanged, which is nobody's contract.
-   * Inside the sandbox the same request would name Chrome's own loopback
-   * bind, an address this process cannot reach and must not connect to with
-   * endpoint-scoped headers in hand. So: keep the path Chrome named, take the
-   * address from the endpoint. That is the one address this process can
-   * reach, and the one the headers were issued for.
-   */
-  private async debuggerUrl(endpoint: CdpEndpoint): Promise<string> {
-    const response = await fetch(`${endpoint.url}/json/version`, {
-      headers: endpoint.headers,
-      signal: AbortSignal.timeout(CdpAttachService.TIMEOUT_MS),
-    });
-    if (!response.ok) throw new Error(`/json/version answered ${response.status}`);
-    const reported = readDebuggerUrl(await response.json());
-    if (reported === null) throw new Error('/json/version named no webSocketDebuggerUrl');
-    const target = new URL(reported);
-    if (target.protocol !== 'ws:' && target.protocol !== 'wss:') {
-      throw new Error(`/json/version named ${target.protocol} where a WebSocket URL was expected`);
-    }
-    target.host = new URL(endpoint.url).host;
-    return target.toString();
-  }
-}
-
-/**
- * Pull `webSocketDebuggerUrl` out of a `/json/version` body. The sandbox is
- * the untrusted side of this connection, so the body is a value to
- * inspect, not a shape to assume.
- */
-function readDebuggerUrl(body: unknown): string | null {
-  if (typeof body !== 'object' || body === null) return null;
-  const value = (body as Record<string, unknown>)['webSocketDebuggerUrl'];
-  return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
 function describe(error: unknown): string {

@@ -418,4 +418,29 @@ describe('ClickScreenshotService — a failure costs one crop, never the trace',
     // compiler).
     await expect(readdir(path.join(artifactDir, 'recordings'))).rejects.toThrow();
   });
+
+  it('refuses a screenshot redirect and stores no crop', async () => {
+    const { service } = setup();
+    const seen: string[] = [];
+    const redirectFetch = async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const url = String(input);
+      seen.push(url);
+      const location = 'http://169.254.169.254/latest/meta-data/';
+      if (url === location) {
+        return respond(streamOf([screenshot()]));
+      }
+      if (init?.redirect === 'manual') {
+        return new Response(null, { status: 302, headers: { location } });
+      }
+      return redirectFetch(location, init);
+    };
+    fetchMock.mockImplementation(redirectFetch);
+
+    await expect(service.capture('bot-1', 'rec-1', 10, 10)).resolves.toBeNull();
+    expect(seen).toEqual(['http://127.0.0.1:7070/screenshot?botId=bot-1']);
+    await expect(readdir(path.join(artifactDir, 'recordings'))).rejects.toThrow();
+  });
 });

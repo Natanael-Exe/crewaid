@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AgentBrowserService } from '../src/agent/agent-browser.service.js';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { AgentBrowserService, connectPlaywright } from '../src/agent/agent-browser.service.js';
 
 const BOT = 'clx1a2b3c4d5e6f7g8h9i0j1';
 function fixture() {
@@ -121,6 +123,49 @@ describe('Playwright attaches only to this bot’s existing private browser', ()
     await f.service.connect(BOT);
     expect(f.connect.mock.calls[0]?.[0]).toBe('wss://relay.test:31000/devtools/browser/owned');
   });
+  it('keeps the relay default port and drops credentials from discovery', async () => {
+    const f = fixture();
+    f.getPortEndpoint.mockResolvedValueOnce({
+      url: 'https://relay.test',
+      headers: { 'x-relay-auth': 'test-only' },
+    });
+    f.fetch.mockResolvedValueOnce(
+      Response.json({
+        webSocketDebuggerUrl: 'ws://user:pass@chrome:9222/devtools/browser/owned?q=1',
+      }),
+    );
+    await f.service.connect(BOT);
+    expect(f.connect.mock.calls[0]?.[0]).toBe('wss://relay.test/devtools/browser/owned?q=1');
+  });
+  it('refuses redirects on the WebSocket upgrade as well as discovery', async () => {
+    const requests: string[] = [];
+    const server = createServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('expected a local port');
+      const origin = `ws://127.0.0.1:${address.port}`;
+      server.on('upgrade', (request, socket) => {
+        requests.push(request.url ?? '');
+        socket.end(
+          request.url === '/cdp'
+            ? `HTTP/1.1 307 Temporary Redirect\r\nLocation: ${origin}/elsewhere\r\n\r\n`
+            : 'HTTP/1.1 403 Forbidden\r\n\r\n',
+        );
+      });
+      await expect(
+        connectPlaywright(`${origin}/cdp`, {
+          headers: { 'x-relay-auth': 'test-only' },
+          timeout: 2_000,
+          noDefaults: true,
+        }),
+      ).rejects.toThrow();
+      expect(requests).toEqual(['/cdp']);
+    } finally {
+      server.close();
+    }
+  });
   it('invalid discovery and an empty browser refuse rather than creating a page', async () => {
     const f = fixture();
     f.fetch.mockResolvedValueOnce(Response.json({ webSocketDebuggerUrl: 'file:///etc/passwd' }));
@@ -129,5 +174,28 @@ describe('Playwright attaches only to this bot’s existing private browser', ()
     f.browser.contexts = () => [];
     await expect(f.service.connect(BOT)).rejects.toThrow('no page');
     expect(f.browser.close).toHaveBeenCalledTimes(1);
+  });
+  it('refuses a /json/version redirect and opens no browser connection', async () => {
+    const f = fixture();
+    const seen: string[] = [];
+    const redirectFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      seen.push(url);
+      if (url === 'http://169.254.169.254/latest/meta-data/') {
+        return Response.json({
+          webSocketDebuggerUrl: 'wss://wrong-host.test:9222/devtools/browser/owned',
+        });
+      }
+      const location = 'http://169.254.169.254/latest/meta-data/';
+      if (init?.redirect === 'manual') {
+        return new Response(null, { status: 302, headers: { location } });
+      }
+      return redirectFetch(location, init);
+    });
+    vi.stubGlobal('fetch', redirectFetch);
+
+    await expect(f.service.connect(BOT)).rejects.toThrow();
+    expect(seen).toEqual(['https://relay.test:31000/json/version']);
+    expect(f.connect).not.toHaveBeenCalled();
   });
 });
