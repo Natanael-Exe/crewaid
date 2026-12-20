@@ -79,6 +79,60 @@ describe('delegated turn handoff', () => {
     expect(res.summary).toContain('RESULT revenue $4.2M');
   });
 
+  it('uses the model projection for evidence and omits raw media and internal fields', async () => {
+    const toolSet: ToolSet = {
+      inspect: {
+        inputSchema: z.object({}),
+        execute: () => ({ internal: 'raw payload', caption: 'Thursday' }),
+        toModelOutput: () => ({
+          type: 'content',
+          value: [
+            { type: 'text', text: 'Deadline Thursday' },
+            { type: 'file', mediaType: 'image/png', data: { type: 'data', data: 'imageBytes' } },
+          ],
+        }),
+      },
+    };
+    const { resolved } = scriptedTextModel([
+      { toolCalls: [{ id: 'c1', name: 'inspect', input: {} }] },
+      { text: '' },
+    ]);
+
+    const res = await runDelegatedTurn({ ...base, resolved, toolSet, maxSteps: 1 });
+    expect(res.summary).toBe('Tool results so far:\n- inspect: Deadline Thursday');
+  });
+
+  it('includes evidence when an ordinary final step is empty after earlier progress', async () => {
+    const { toolSet } = makeReads();
+    const { resolved } = scriptedTextModel([
+      {
+        text: 'Checking now.',
+        toolCalls: [{ id: 'c1', name: 'fs_read', input: { path: 'a.md' } }],
+      },
+      { text: '<think>still thinking</think>' },
+    ]);
+
+    const res = await runDelegatedTurn({ ...base, resolved, toolSet, maxSteps: 3 });
+    expect(res.status).toBe('completed');
+    expect(res.summary).toContain('FACT board deadline Thursday');
+    expect(res.usedFallback).toBe(true);
+  });
+
+  it('reserves room for evidence when earlier progress fills the handoff limit', async () => {
+    const { toolSet } = makeReads();
+    const { resolved } = scriptedTextModel([
+      {
+        text: distinctProse(MAX_HANDOFF_SUMMARY_CHARS),
+        toolCalls: [{ id: 'c1', name: 'fs_read', input: { path: 'a.md' } }],
+      },
+      { text: '' },
+    ]);
+
+    const res = await runDelegatedTurn({ ...base, resolved, toolSet, maxSteps: 1 });
+    expect(res.summary.endsWith('FACT board deadline Thursday')).toBe(true);
+    expect(res.summary).toContain('[handoff cut at');
+  });
+
   it('skips a tool the closing call tries to use and keeps its text', async () => {
     const { toolSet, calls } = makeReads();
     const { resolved } = scriptedTextModel([

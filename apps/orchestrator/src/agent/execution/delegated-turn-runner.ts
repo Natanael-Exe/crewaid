@@ -22,6 +22,7 @@ import {
   type AiTelemetryEvent,
   type AiTelemetrySink,
 } from '../../telemetry/ai-telemetry.js';
+import { safePreviewSlice } from '../safe-preview-slice.js';
 import type { ToolSet } from '../tool-contract.js';
 import {
   EPHEMERAL_CACHE,
@@ -96,7 +97,7 @@ export function evidenceDigest(messages: readonly ModelMessage[], maxChars: numb
       typeof message.toolCallId === 'string'
         ? (namesById.get(message.toolCallId) ?? 'tool')
         : 'tool';
-    lines.push(`- ${toolName}: ${collapsed.slice(0, EVIDENCE_ENTRY_MAX_CHARS)}`);
+    lines.push(`- ${toolName}: ${safePreviewSlice(collapsed, EVIDENCE_ENTRY_MAX_CHARS)}`);
   }
 
   const tail = lines.slice(-EVIDENCE_DIGEST_MAX_ENTRIES);
@@ -112,7 +113,7 @@ export function evidenceDigest(messages: readonly ModelMessage[], maxChars: numb
       kept.unshift(line);
       total += sep + line.length;
     } else if (kept.length === 0) {
-      kept.push(line.slice(0, maxChars));
+      kept.push(safePreviewSlice(line, maxChars));
       break;
     } else {
       break;
@@ -142,8 +143,7 @@ export interface DelegatedTurnInput {
   readonly maxDurationMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly logger?:
-    | (Pick<StructuredLogger, 'warn'> & Partial<Pick<StructuredLogger, 'info'>>)
-    | undefined;
+    (Pick<StructuredLogger, 'warn'> & Partial<Pick<StructuredLogger, 'info'>>) | undefined;
   readonly telemetry?: AiTelemetrySink | undefined;
   readonly costResolver?: AiTelemetryCostResolver | undefined;
 }
@@ -158,6 +158,8 @@ export interface DelegatedTurnUsage {
 export interface DelegatedTurnResult {
   readonly status: 'completed' | 'max_steps' | 'failed';
   readonly summary: string;
+  /** Progress and tool excerpts are evidence, not a specialist's publication decision. */
+  readonly usedFallback?: boolean;
   readonly steps: number;
   readonly usage: DelegatedTurnUsage;
   readonly error?: string | undefined;
@@ -215,7 +217,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
   };
   let stepsDone = 0;
   let currentStreamedText = '';
-  let lastStreamedText = '';
+  let progress = '';
   let lastMessages: readonly ModelMessage[] = [];
   let runError: string | undefined;
   let streamError: unknown;
@@ -281,13 +283,16 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
   const warned = new Set<string>();
   let closing = false;
   let closingStarted = false;
-  let closingWroteText = false;
   const placement = toolImagePlacement(input.resolved.kind, input.resolved.capabilities.vision);
   const lifecycle: ChatMiddleware = {
     name: 'crewaid-delegated-lifecycle',
     async onConfig(ctx, config) {
       if (ctx.phase !== 'beforeModel') return;
       callStarts.set(ctx.iteration, Date.now());
+      // Project each response once. A streaming prefix can look like public
+      // speech until its reasoning tag or repeated text arrives in full.
+      progress = projectPublicSpeech(currentStreamedText).trim() || progress;
+      currentStreamedText = '';
       lastMessages = config.messages;
       if (closing) closingStarted = true;
       const baseMessages = config.providerMessages ?? config.messages;
@@ -417,14 +422,10 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
         }),
       ],
     })) {
-      if (chunk.type === EventType.TEXT_MESSAGE_START) {
-        currentStreamedText = '';
+      if (chunk.type === EventType.TEXT_MESSAGE_START && currentStreamedText !== '') {
+        currentStreamedText += '\n\n';
       } else if (chunk.type === EventType.TEXT_MESSAGE_CONTENT) {
         currentStreamedText += chunk.delta;
-        if (projectPublicSpeech(currentStreamedText).trim() !== '') {
-          lastStreamedText = currentStreamedText;
-          if (closingStarted) closingWroteText = true;
-        }
       } else if (chunk.type === EventType.RUN_ERROR) {
         const normalized = normalizeRunError(chunk, {
           modelId: input.resolved.modelId,
@@ -462,21 +463,21 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
     input.signal?.removeEventListener('abort', onParentAbort);
   }
 
-  const cleaned = projectPublicSpeech(lastStreamedText).trim();
+  const finalText = projectPublicSpeech(currentStreamedText).trim();
   const failed = runError !== undefined || streamError !== undefined;
-  const needsDigest = cleaned === '' || failed || (closing && !closingWroteText);
-  const digest = needsDigest ? evidenceDigest(lastMessages, EVIDENCE_DIGEST_CHARS) : '';
-  const combined =
-    digest === ''
-      ? cleaned
-      : cleaned === ''
-        ? `Tool results so far:\n${digest}`
-        : `${cleaned}\n\nTool results so far:\n${digest}`;
-
+  const usedFallback = finalText === '' || failed;
+  // Canonical results can include raw media and fields omitted by toModelOutput.
+  const digest = usedFallback
+    ? evidenceDigest(await projectToolHistory(lastMessages, input.toolSet), EVIDENCE_DIGEST_CHARS)
+    : '';
+  const prose = finalText || progress;
+  const evidence =
+    digest === '' ? '' : `${prose === '' ? '' : '\n\n'}Tool results so far:\n${digest}`;
+  const room = MAX_HANDOFF_SUMMARY_CHARS - evidence.length;
   const summary =
-    combined.length <= MAX_HANDOFF_SUMMARY_CHARS
-      ? combined
-      : `${combined.slice(0, MAX_HANDOFF_SUMMARY_CHARS)}\n[handoff cut at ${MAX_HANDOFF_SUMMARY_CHARS.toLocaleString('en-US')} characters]`;
+    prose.length <= room
+      ? prose + evidence
+      : `${safePreviewSlice(prose, room)}\n[handoff cut at ${room.toLocaleString('en-US')} characters]${evidence}`;
 
   if (failed) {
     return {
@@ -490,6 +491,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
   return {
     status: hitMaxSteps ? 'max_steps' : 'completed',
     summary,
+    ...(usedFallback && { usedFallback }),
     steps: stepsDone,
     usage: usageTotals,
   };
