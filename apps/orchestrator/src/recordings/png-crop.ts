@@ -36,8 +36,8 @@ export const MAX_SCREENSHOT_BYTES = 25 * 1024 * 1024;
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-/** Signature (8) + length (4) + "IHDR" (4) + width (4) + height (4). */
-const IHDR_MINIMUM_BYTES = 24;
+/** Signature (8) + length (4) + "IHDR" (4) + its thirteen bytes of data. */
+const IHDR_MINIMUM_BYTES = 29;
 
 /** Where a crop was taken from, in framebuffer pixels. */
 export interface CropRect {
@@ -115,7 +115,7 @@ export function readPngHeader(png: Buffer): PngHeader {
   }
   // Separate from the signature check, and it earns its place: a truncated
   // response can carry a valid signature and a real "IHDR" and still stop
-  // before the height, where `readUInt32BE` throws a RangeError that says
+  // before its last field, where the read throws a RangeError that says
   // nothing about screenshots. The two failures want different sentences.
   if (png.length < IHDR_MINIMUM_BYTES) {
     throw new Error(`screenshot is truncated: ${png.length} bytes cannot hold an IHDR chunk`);
@@ -138,7 +138,35 @@ export function readPngHeader(png: Buffer): PngHeader {
       `screenshot declares ${width}x${height}, over the ${MAX_SCREENSHOT_PIXELS}-pixel decode cap`,
     );
   }
+  // The pixel cap only bounds the memory while a pixel is at most four bytes
+  // and the decoder stops at the size it expects. Sixteen bits a channel
+  // doubles the first, and pngjs inflates an interlaced image without the
+  // second. No screenshot tool writes either.
+  const bitDepth = png.readUInt8(24);
+  if (bitDepth > 8) {
+    throw new Error(`screenshot is ${bitDepth}-bit, and only up to 8 bits a channel is decoded`);
+  }
+  if (png.readUInt8(28) !== 0) {
+    throw new Error('screenshot is interlaced, which is not decoded');
+  }
+  refuseSecondHeader(png);
   return { width, height };
+}
+
+/**
+ * Refuses a PNG with a second IHDR. The standard allows one; pngjs reads every
+ * one it meets and sizes its buffer from the last, so a small first header
+ * would hide a large one from the check above.
+ */
+function refuseSecondHeader(png: Buffer): void {
+  let at = PNG_SIGNATURE.length;
+  for (let chunk = 0; at + 8 <= png.length; chunk += 1) {
+    if (chunk > 0 && png.toString('latin1', at + 4, at + 8) === 'IHDR') {
+      throw new Error('screenshot has more than one IHDR chunk');
+    }
+    // Length (4) + type (4) + data + checksum (4).
+    at += 12 + png.readUInt32BE(at);
+  }
 }
 
 /** A crop and the framebuffer window it came from. */
@@ -158,8 +186,8 @@ export interface Crop {
  */
 export function cropScreenshot(png: Buffer, clickX: number, clickY: number): Crop {
   // Judged before the decoder allocates anything. There is deliberately no
-  // second check afterwards: the decoder sizes its buffer from the same IHDR
-  // field this just read, out of the same bytes, so there is no gap between
+  // second check afterwards: the decoder sizes its buffer from the same, only
+  // IHDR this just read, out of the same bytes, so there is no gap between
   // the two for a cross-check to sit in — only an untestable branch.
   readPngHeader(png);
   const source = PNG.sync.read(png);

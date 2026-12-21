@@ -1,8 +1,51 @@
+import { constants, deflateRawSync, deflateSync } from 'node:zlib';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { describe, expect, it } from 'vitest';
 
-import { renderPdfPages } from '../src/attachments/model-attachment-text.js';
+import { extractPdfPages, renderPdfPages } from '../src/attachments/model-attachment-text.js';
 import { makePdf, pdfLines } from './pdf-fixtures.js';
+
+/** A one-page PDF of the given objects, numbered from 3: the page, then what it uses. */
+function onePagePdf(objects: readonly (Buffer | string)[]): Buffer {
+  const all = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    ...objects,
+  ];
+  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')];
+  let length = parts[0]!.length;
+  let xref = `xref\n0 ${all.length + 1}\n0000000000 65535 f \n`;
+  for (const [index, object] of all.entries()) {
+    const body = Buffer.concat([
+      Buffer.from(`${index + 1} 0 obj\n`, 'latin1'),
+      typeof object === 'string' ? Buffer.from(object, 'latin1') : object,
+      Buffer.from('\nendobj\n', 'latin1'),
+    ]);
+    xref += `${String(length).padStart(10, '0')} 00000 n \n`;
+    parts.push(body);
+    length += body.length;
+  }
+  xref += `trailer\n<< /Size ${all.length + 1} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`;
+  return Buffer.concat([...parts, Buffer.from(xref, 'latin1')]);
+}
+
+function pdfStream(dictionary: string, data: Buffer): Buffer {
+  return Buffer.concat([
+    Buffer.from(`<< ${dictionary} /Length ${data.length} >>\nstream\n`, 'latin1'),
+    data,
+    Buffer.from('\nendstream', 'latin1'),
+  ]);
+}
+
+/** A page that is one picture, edge to edge. */
+function picturePdf(picture: Buffer): Buffer {
+  return onePagePdf([
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' +
+      '/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>',
+    picture,
+    pdfStream('', Buffer.from('q 612 0 0 792 0 0 cm /Im0 Do Q', 'latin1')),
+  ]);
+}
 
 /** Minimal PDF with a 1-bit black CCITTFaxDecode Group 3 1D XObject covering the page. */
 function makeCcittBlackPdf(): Buffer {
@@ -10,48 +53,42 @@ function makeCcittBlackPdf(): Buffer {
   // Each row = white run 0 (00110101 = 0x35) + black run 8 (000101 + 00 pad = 0x14).
   // Under DeviceGray with BlackIs1=false, CCITT black bits decode to 0 (black).
   const faxRow = Buffer.from([0x35, 0x14]);
-  const faxBytes = Buffer.concat(Array.from({ length: 8 }, () => faxRow));
-  const content = 'q 612 0 0 792 0 0 cm /Im0 Do Q';
-  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')];
-  const offsets: number[] = [0];
-  let len = parts[0]!.length;
-  const pushObj = (id: number, body: Buffer | string) => {
-    offsets[id] = len;
-    const head = Buffer.from(`${id} 0 obj\n`, 'latin1');
-    const tail = Buffer.from('\nendobj\n', 'latin1');
-    const mid = typeof body === 'string' ? Buffer.from(body, 'latin1') : body;
-    parts.push(head, mid, tail);
-    len += head.length + mid.length + tail.length;
-  };
-  pushObj(1, '<< /Type /Catalog /Pages 2 0 R >>');
-  pushObj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
-  pushObj(
-    3,
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' +
-      '/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>',
+  return picturePdf(
+    pdfStream(
+      '/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 ' +
+        '/Filter /CCITTFaxDecode /DecodeParms << /K 0 /Columns 8 /Rows 8 /EncodedByteAlign true /BlackIs1 false >>',
+      Buffer.concat(Array.from({ length: 8 }, () => faxRow)),
+    ),
   );
-  pushObj(
-    4,
-    Buffer.concat([
-      Buffer.from(
-        `<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 ` +
-          `/Filter /CCITTFaxDecode /DecodeParms << /K 0 /Columns 8 /Rows 8 /EncodedByteAlign true /BlackIs1 false >> ` +
-          `/Length ${faxBytes.length} >>\nstream\n`,
-        'latin1',
-      ),
-      faxBytes,
-      Buffer.from('\nendstream', 'latin1'),
-    ]),
-  );
-  pushObj(5, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-  const xrefOffset = len;
-  let xref = `xref\n0 6\n0000000000 65535 f \n`;
-  for (let i = 1; i <= 5; i += 1) {
-    xref += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
-  }
-  xref += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
-  parts.push(Buffer.from(xref, 'latin1'));
-  return Buffer.concat(parts);
+}
+
+/** A page whose drawing commands are a gigabyte of spaces, packed into about a megabyte. */
+function inflatingPdf(): Buffer {
+  // Compressed once and repeated: a full flush ends on a byte and needs nothing before it.
+  const spaces = deflateRawSync(Buffer.alloc(1024 * 1024, ' '), {
+    finishFlush: constants.Z_FULL_FLUSH,
+  });
+  return onePagePdf([
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>',
+    pdfStream(
+      '/Filter /FlateDecode',
+      Buffer.concat([
+        Buffer.from([0x78, 0x9c]),
+        ...Array.from({ length: 1024 }, () => spaces),
+        Buffer.from([0x03, 0x00]),
+      ]),
+    ),
+  ]);
+}
+
+async function middlePixel(jpeg: Uint8Array): Promise<number[]> {
+  const image = await loadImage(Buffer.from(jpeg));
+  const canvas = createCanvas(image.width, image.height);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  const x = Math.floor(image.width / 2);
+  const y = Math.floor(image.height / 2);
+  return [...ctx.getImageData(x, y, 1, 1).data.slice(0, 3)];
 }
 
 describe('renderPdfPages', () => {
@@ -79,20 +116,28 @@ describe('renderPdfPages', () => {
 
   it('renders scanned CCITTFaxDecode image XObjects instead of blank white pages', async () => {
     const [page] = await renderPdfPages(makeCcittBlackPdf(), [1]);
-    expect(page).toBeDefined();
-    const image = await loadImage(Buffer.from(page!.jpeg));
-    const canvas = createCanvas(image.width, image.height);
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(image, 0, 0);
-    const [r, g, b] = ctx.getImageData(
-      Math.floor(image.width / 2),
-      Math.floor(image.height / 2),
-      1,
-      1,
-    ).data;
-    expect(r).toBeLessThan(32);
-    expect(g).toBeLessThan(32);
-    expect(b).toBeLessThan(32);
+    for (const channel of await middlePixel(page!.jpeg)) expect(channel).toBeLessThan(32);
+  });
+
+  it('leaves out a picture too large to unpack, and draws the rest of the page', async () => {
+    // Black, and about 20 kB on disk.
+    const side = 12_000;
+    const picture = pdfStream(
+      `/Type /XObject /Subtype /Image /Width ${side} /Height ${side} ` +
+        '/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode',
+      deflateSync(Buffer.alloc((side / 8) * side)),
+    );
+    const [page] = await renderPdfPages(picturePdf(picture), [1]);
+    expect(await middlePixel(page!.jpeg)).toEqual([255, 255, 255]);
+  });
+
+  it('stops a PDF that unpacks to more memory than reading one may take', async () => {
+    const pdf = inflatingPdf();
+    expect(pdf.length).toBeLessThan(2 * 1024 * 1024);
+    await expect(renderPdfPages(pdf, [1])).rejects.toThrow(
+      'PDF page rendering took too much memory',
+    );
+    await expect(extractPdfPages(pdf)).rejects.toThrow('PDF text extraction took too much memory');
   });
 
   it('rejects promptly when aborted by the caller signal', async () => {

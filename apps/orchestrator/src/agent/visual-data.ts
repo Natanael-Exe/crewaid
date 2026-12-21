@@ -169,6 +169,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * The most cells a CSV may fill in to. Each cell a file really has costs it at
+ * least one separator, so a file within the read limit reaches this only by
+ * leaving most of its cells out.
+ */
+const MAX_DATASET_CELLS = 512 * 1024;
+
 /** Parse a workspace UTF-8 text file as either a JSON array of objects or CSV/TSV. */
 export function parseVisualDataset(rawText: string, filename: string): DatasetResult {
   const stripped = rawText.startsWith('\uFEFF') ? rawText.slice(1) : rawText;
@@ -235,6 +242,14 @@ export function parseVisualDataset(rawText: string, filename: string): DatasetRe
     const clean = header.trim();
     return clean === '' ? `col_${idx + 1}` : clean;
   });
+  // Every row below gets every column, so a wide header over many short rows
+  // is far bigger read than written.
+  if (headers.length * (rows.length - 1) > MAX_DATASET_CELLS) {
+    return {
+      ok: false,
+      reason: `${filename} has ${headers.length.toLocaleString('en-US')} columns and ${(rows.length - 1).toLocaleString('en-US')} rows, more than ${MAX_DATASET_CELLS.toLocaleString('en-US')} cells in all. Save a smaller file with only the columns the visual needs.`,
+    };
+  }
   const records: Record<string, unknown>[] = [];
   for (let r = 1; r < rows.length; r += 1) {
     const cells = rows[r]!;
