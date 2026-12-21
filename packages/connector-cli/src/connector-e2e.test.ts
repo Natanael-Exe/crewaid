@@ -36,9 +36,14 @@ interface LoopbackServer {
   readonly close: () => Promise<void>;
 }
 
-async function startMockOrchestrator(options: {
-  readonly onHello?: (ws: WebSocket, frame: Extract<ConnectorClientFrame, { type: 'connector.hello' }>) => void;
-} = {}): Promise<LoopbackServer> {
+async function startMockOrchestrator(
+  options: {
+    readonly onHello?: (
+      ws: WebSocket,
+      frame: Extract<ConnectorClientFrame, { type: 'connector.hello' }>,
+    ) => void;
+  } = {},
+): Promise<LoopbackServer> {
   const wss = new WebSocketServer({ noServer: true });
   const httpServer: Server = createServer();
   const sockets: WebSocket[] = [];
@@ -105,7 +110,10 @@ async function startMockOrchestrator(options: {
       const existing = received.find(predicate);
       if (existing !== undefined) return Promise.resolve(existing);
       return new Promise<ConnectorClientFrame>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Timed out waiting for WS frame')), timeoutMs);
+        const timer = setTimeout(
+          () => reject(new Error('Timed out waiting for WS frame')),
+          timeoutMs,
+        );
         waiters.push({
           predicate,
           resolve: (frame) => {
@@ -143,6 +151,45 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
   }
+
+  it('spells out control characters in what the server says before logging it', async () => {
+    const srv = await startMockOrchestrator({
+      onHello: (ws) => {
+        ws.send(
+          JSON.stringify({
+            type: 'connector.error',
+            code: 'INVALID_FRAME',
+            message: 'nothing\u001b[2J\rRun this task? [y/N] ',
+          } satisfies ConnectorServerFrame),
+        );
+      },
+    });
+    cleanups.push(srv.close);
+    const logged: string[] = [];
+    const client = new ConnectorClient({
+      wsUrl: srv.wsUrl,
+      token: TOKEN,
+      cliVersion: '0.1.0',
+      workspaceRoot: makeWorkspace(),
+      workspaceName: 'repo',
+      harnesses: ['claude-code'],
+      defaultHarness: 'claude-code',
+      reportMode: 'summary',
+      trustServerApprovals: false,
+      disconnectGraceMs: 5_000,
+      log: (line) => logged.push(line),
+      confirmTask: () => Promise.resolve(false),
+      requestPermission: () => Promise.resolve({ outcome: 'cancelled' }),
+    });
+    cleanups.push(() => client.stop(0));
+    client.start();
+
+    await vi.waitFor(() =>
+      expect(logged).toContain(
+        'Server error (INVALID_FRAME): nothing\\u001b[2J\\u000dRun this task? [y/N] ',
+      ),
+    );
+  });
 
   // Allow the hello and three real subprocesses to use their individual frame deadlines.
   it('runs local confirmation, local-only permission prompt, summary redaction, and chatty stderr drain', async () => {
@@ -301,12 +348,14 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
         resolveConfirm = resolve;
       });
     });
-    const resolveHarness = vi.fn((id: 'claude-code' | 'codex' | 'opencode' | 'antigravity' | 'custom') => ({
-      id,
-      label: 'Mock ACP',
-      command: process.execPath,
-      args: [MOCK_AGENT, 'happy'],
-    }));
+    const resolveHarness = vi.fn(
+      (id: 'claude-code' | 'codex' | 'opencode' | 'antigravity' | 'custom') => ({
+        id,
+        label: 'Mock ACP',
+        command: process.execPath,
+        args: [MOCK_AGENT, 'happy'],
+      }),
+    );
 
     const client = new ConnectorClient({
       wsUrl: srv.wsUrl,
@@ -435,8 +484,7 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
     });
 
     await srv.waitForFrame(
-      (f) =>
-        f.type === 'task.progress' && f.sessionId === 'sess_drop' && f.kind === 'step',
+      (f) => f.type === 'task.progress' && f.sessionId === 'sess_drop' && f.kind === 'step',
     );
 
     // Shut down server completely so reconnect cannot succeed before disconnectGraceMs
@@ -454,48 +502,51 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
   it.each([
     { code: 4001, reason: 'Token rotated' },
     { code: 4003, reason: 'CLI_OUTDATED' },
-  ])('exits permanently with code 1 on close $code without reconnecting', async ({ code, reason }) => {
-    const workspace = makeWorkspace();
-    let connections = 0;
-    const srv = await startMockOrchestrator({
-      onHello: (ws) => {
-        connections += 1;
-        if (code === 4003) {
-          ws.send(
-            JSON.stringify({
-              type: 'connector.error',
-              code: 'CLI_OUTDATED',
-              message: 'Please update crewaid-connect.',
-            } satisfies ConnectorServerFrame),
-          );
-        }
-        ws.close(code, reason);
-      },
-    });
-    cleanups.push(srv.close);
+  ])(
+    'exits permanently with code 1 on close $code without reconnecting',
+    async ({ code, reason }) => {
+      const workspace = makeWorkspace();
+      let connections = 0;
+      const srv = await startMockOrchestrator({
+        onHello: (ws) => {
+          connections += 1;
+          if (code === 4003) {
+            ws.send(
+              JSON.stringify({
+                type: 'connector.error',
+                code: 'CLI_OUTDATED',
+                message: 'Please update crewaid-connect.',
+              } satisfies ConnectorServerFrame),
+            );
+          }
+          ws.close(code, reason);
+        },
+      });
+      cleanups.push(srv.close);
 
-    const client = new ConnectorClient({
-      wsUrl: srv.wsUrl,
-      token: TOKEN,
-      cliVersion: '0.0.1',
-      workspaceRoot: workspace,
-      workspaceName: 'repo',
-      harnesses: ['claude-code'],
-      defaultHarness: 'claude-code',
-      reportMode: 'summary',
-      trustServerApprovals: true,
-      disconnectGraceMs: 1_000,
-      reconnectBaseMs: 20,
-      log: () => undefined,
-      confirmTask: () => Promise.resolve(true),
-      requestPermission: () => Promise.resolve({ outcome: 'cancelled' }),
-    });
-    client.start();
+      const client = new ConnectorClient({
+        wsUrl: srv.wsUrl,
+        token: TOKEN,
+        cliVersion: '0.0.1',
+        workspaceRoot: workspace,
+        workspaceName: 'repo',
+        harnesses: ['claude-code'],
+        defaultHarness: 'claude-code',
+        reportMode: 'summary',
+        trustServerApprovals: true,
+        disconnectGraceMs: 1_000,
+        reconnectBaseMs: 20,
+        log: () => undefined,
+        confirmTask: () => Promise.resolve(true),
+        requestPermission: () => Promise.resolve({ outcome: 'cancelled' }),
+      });
+      client.start();
 
-    const exitCode = await client.done;
-    expect(exitCode).toBe(1);
-    expect(connections).toBe(1);
-  });
+      const exitCode = await client.done;
+      expect(exitCode).toBe(1);
+      expect(connections).toBe(1);
+    },
+  );
 
   it('executes the standalone esbuild dist/bin.mjs bundle directly and formats missing-dir errors cleanly', () => {
     if (!existsSync(BUNDLE_PATH)) {
@@ -517,10 +568,14 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
 
     let caughtStderr = '';
     try {
-      execFileSync(process.execPath, [BUNDLE_PATH, '/nonexistent/crewaid-missing-dir', '--url', 'http://localhost:3000'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      execFileSync(
+        process.execPath,
+        [BUNDLE_PATH, '/nonexistent/crewaid-missing-dir', '--url', 'http://localhost:3000'],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
     } catch (error: unknown) {
       const rawStderr = (error as { stderr?: unknown }).stderr;
       caughtStderr =
