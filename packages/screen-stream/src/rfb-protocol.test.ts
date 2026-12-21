@@ -8,6 +8,7 @@ import {
   encodeFramebufferUpdateRequest,
   encodeSetEncodings,
   encodeSetPixelFormat,
+  ServerMessageScanner,
   scanServerMessage,
 } from './rfb-protocol.js';
 
@@ -292,5 +293,43 @@ describe('large Tight compact lengths', () => {
     );
     expect(scanServerMessage(frame)).toBe(frame.length);
     expect(scanServerMessage(frame.subarray(0, -1))).toBeNull();
+  });
+});
+
+describe('ServerMessageScanner — a server that chooses its own lengths', () => {
+  const LIMIT = 1024 * 1024;
+  const cutText = (length: number) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt8(ServerMessage.serverCutText, 0);
+    header.writeUInt32BE(length, 4);
+    return header;
+  };
+
+  it('refuses a message past the limit from its declared length, before it arrives', () => {
+    expect(() => new ServerMessageScanner(LIMIT).scan(cutText(0xffff_ffff))).toThrow(
+      RfbProtocolError,
+    );
+    const raw = framebufferUpdate(rectHeader(65_535, 65_535, Encoding.raw));
+    expect(() => new ServerMessageScanner(LIMIT).scan(raw)).toThrow(/longer than/);
+    expect(new ServerMessageScanner(LIMIT).scan(cutText(LIMIT - 8))).toBeNull();
+  });
+
+  it('adds up the rectangles of one update', () => {
+    const rect = Buffer.concat([rectHeader(256, 256, Encoding.raw), Buffer.alloc(256 * 256 * 4)]);
+    const scanner = new ServerMessageScanner(LIMIT);
+    expect(() => scanner.scan(framebufferUpdate(rect, rect, rect, rect, rect))).toThrow(
+      /longer than/,
+    );
+  });
+
+  it('picks up where it left off, and starts afresh after each message', () => {
+    const message = framebufferUpdate(tight.fill(), tight.jpeg(300), tight.fill());
+    const scanner = new ServerMessageScanner(LIMIT);
+    for (let round = 0; round < 2; round += 1) {
+      for (let length = 0; length < message.length; length += 1) {
+        expect(scanner.scan(message.subarray(0, length))).toBeNull();
+      }
+      expect(scanner.scan(message)).toBe(message.length);
+    }
   });
 });
