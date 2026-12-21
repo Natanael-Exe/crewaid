@@ -326,3 +326,80 @@ describe('D-208 streamed Git over the provider exec port', () => {
     expect(entered).toBe(true);
   });
 });
+
+/** The machine runs the helper, so what claims to be its output may be anything. */
+describe('a Git relay whose machine does not follow the protocol', () => {
+  const spec: GitProcessSpec = {
+    mode: 'fetch',
+    root: '/home/bot',
+    path: '/home/bot/repo',
+    repository: 'owner/repo',
+    defaultBranch: 'main',
+    identity: { name: 'Connected account', email: '123+account@users.noreply.github.com' },
+  };
+  const wire = (kind: number, payload: string | Uint8Array = '') => {
+    const bytes = Buffer.from(payload);
+    const header = Buffer.alloc(5);
+    header.writeUInt8(kind, 0);
+    header.writeUInt32BE(bytes.byteLength, 1);
+    return Buffer.concat([header, bytes]);
+  };
+  const head = (method: 'GET' | 'POST') =>
+    wire(1, JSON.stringify({ method, path: '/owner/repo.git/info/refs?service=x', headers: {} }));
+
+  /** Relays the given bytes, then more of `flood` for as long as anyone reads. */
+  function relay(opening: Uint8Array[], flood?: Uint8Array) {
+    let floods = 0;
+    const killed = { value: false };
+    const process: ContainerProcess = {
+      stdout: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const next = opening.shift();
+          if (next !== undefined) controller.enqueue(next);
+          else if (flood !== undefined && floods < 200) {
+            floods += 1;
+            controller.enqueue(flood);
+          } else controller.close();
+        },
+      }),
+      stderr: new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
+      stdin: new WritableStream<Uint8Array>(),
+      wait: () => Promise.resolve({ exitCode: 0 }),
+      kill: () => {
+        killed.value = true;
+        return Promise.resolve();
+      },
+    };
+    const forward: GitHttpForward = async ({ body }) => {
+      if (body) for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) void chunk;
+      return { status: 200, contentType: 'text/plain', body: null };
+    };
+    return {
+      killed,
+      floods: () => floods,
+      done: relayGitProcess(process, spec, forward, AbortSignal.timeout(4000)),
+    };
+  }
+
+  it('ends a request whose body is empty pieces without end', async () => {
+    // Each counts for nothing against the transfer limit, so none of them may pass.
+    const hostile = relay([head('POST')], wire(2));
+    await expect(hostile.done).rejects.toThrow('Unexpected Git request body.');
+    expect(hostile.killed.value).toBe(true);
+    expect(hostile.floods()).toBeLessThan(5);
+  });
+
+  it('refuses a body on a request that has none', async () => {
+    await expect(relay([head('GET')], wire(2, 'x'.repeat(1024))).done).rejects.toThrow(
+      'Unexpected Git request body.',
+    );
+  });
+
+  it('reads a run of tiny frames without copying what is left for each', async () => {
+    const tiny = Buffer.concat(Array.from({ length: 200_000 }, () => wire(32)));
+    const started = performance.now();
+    const answer = await relay([tiny, wire(33, JSON.stringify({ exitCode: 0 }))]).done;
+    expect(answer.exitCode).toBe(0);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});

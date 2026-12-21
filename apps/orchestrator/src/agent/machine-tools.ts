@@ -4,6 +4,7 @@ import { tool } from './tool-contract.js';
 import { NativeToolInputs } from '@crewaid/shared';
 import { ATTACHMENT_MAX_BYTES } from '@crewaid/shared';
 
+import { MAX_SCREENSHOT_BYTES } from '../recordings/png-crop.js';
 import type { Seat } from '../sandbox/seat.service.js';
 
 import type { AttachmentPort } from './skill-tools.js';
@@ -173,7 +174,10 @@ export function machineTools(deps: {
                   `${captured.stderr.trim() || 'no error output'}`
                 );
               }
-              const bytes = await session.readBinaryFile({ path });
+              const bytes = await session.readBinaryFile({
+                path,
+                maxBytes: MAX_SCREENSHOT_BYTES,
+              });
               if (bytes === null) {
                 return 'capture_screen failed: the capture file vanished before it could be read.';
               }

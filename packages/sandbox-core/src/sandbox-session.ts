@@ -113,6 +113,34 @@ const EXIT_TOO_LARGE = 43;
 const LARGE_RANGE_READ_BYTES = 512 * 1024;
 /** Default ceiling on bytes transferred for a large-file slice. */
 const DEFAULT_RANGE_MAX_BYTES = 64 * 1024;
+/** Room for the one-line `FULL`/`LARGE` header in front of a range read. */
+const RANGE_HEADER_BYTES = 128;
+
+const MIB = 1024 * 1024;
+/**
+ * What one command may print to either stream before it is stopped.
+ *
+ * A bot chooses its commands, and their output is held whole in the one process
+ * every account shares, so an unbounded stream here is an outage for everyone.
+ * Far more than a model can be shown, and more than a noisy build prints.
+ */
+const RUN_OUTPUT_MAX_BYTES = 16 * MIB;
+/** The ceiling on a file read whose caller named none. */
+const DEFAULT_READ_MAX_BYTES = 32 * MIB;
+/** The ceiling on what a helper command may say about why it failed. */
+const HELPER_STDERR_MAX_BYTES = 64 * 1024;
+
+/**
+ * Lets only an existing regular file through, following symlinks.
+ *
+ * A device or a pipe reports a size of zero, so a size check waves it past and
+ * the read then never ends.
+ */
+const REQUIRE_REGULAR_FILE = [
+  `[ -e "$CREWAID_PATH" ] || exit ${EXIT_NOT_FOUND}`,
+  '[ ! -d "$CREWAID_PATH" ] || { echo "Is a directory" >&2; exit 1; }',
+  '[ -f "$CREWAID_PATH" ] || { echo "not a regular file" >&2; exit 1; }',
+] as const;
 
 export interface SandboxSessionOptions {
   /** The id the orchestrator will persist and resume by. */
@@ -263,14 +291,23 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
 
   run = async (options: SandboxProcessOptions): Promise<SandboxRunResult> => {
     const process = await this.spawn(options);
+    const tooMuch = (stream: string) => () =>
+      new HarnessError({
+        message:
+          `the command printed more than ${RUN_OUTPUT_MAX_BYTES / MIB} MiB to ${stream} and was stopped. ` +
+          'Send its output to a file and read the part you need.',
+      });
     // Both streams must be drained concurrently with the wait. Draining one
     // and then the other deadlocks the moment a command fills the pipe buffer
     // on the stream nobody is reading yet.
-    const [stdout, stderr, { exitCode }] = await Promise.all([
-      collectText(process.stdout),
-      collectText(process.stderr),
-      process.wait(),
-    ]);
+    const [stdout, stderr, { exitCode }] = await orStop(
+      process,
+      Promise.all([
+        collectText(process.stdout, RUN_OUTPUT_MAX_BYTES, tooMuch('stdout')),
+        collectText(process.stderr, RUN_OUTPUT_MAX_BYTES, tooMuch('stderr')),
+        process.wait(),
+      ]),
+    );
     return { exitCode, stdout, stderr };
   };
 
@@ -295,17 +332,13 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
       readonly abortSignal?: AbortSignal | undefined;
     },
   ): Promise<Uint8Array | null> => {
-    const maxBytes =
-      options.maxBytes !== undefined ? Math.max(0, Math.trunc(options.maxBytes)) : undefined;
-    const script =
-      maxBytes === undefined
-        ? `[ -e "$CREWAID_PATH" ] || exit ${EXIT_NOT_FOUND}; exec cat "$CREWAID_PATH"`
-        : [
-            `[ -e "$CREWAID_PATH" ] || exit ${EXIT_NOT_FOUND}`,
-            'SIZE=$(stat -Lc %s "$CREWAID_PATH") || exit 1',
-            `if [ "$SIZE" -gt "$CREWAID_MAX_BYTES" ]; then echo "file is $SIZE bytes, over the $CREWAID_MAX_BYTES-byte read limit" >&2; exit ${EXIT_TOO_LARGE}; fi`,
-            'exec cat "$CREWAID_PATH"',
-          ].join('\n');
+    const maxBytes = Math.max(0, Math.trunc(options.maxBytes ?? DEFAULT_READ_MAX_BYTES));
+    const script = [
+      ...REQUIRE_REGULAR_FILE,
+      'SIZE=$(stat -Lc %s "$CREWAID_PATH") || exit 1',
+      `if [ "$SIZE" -gt "$CREWAID_MAX_BYTES" ]; then echo "file is $SIZE bytes, over the $CREWAID_MAX_BYTES-byte read limit" >&2; exit ${EXIT_TOO_LARGE}; fi`,
+      'exec cat "$CREWAID_PATH"',
+    ].join('\n');
 
     const process = await this.#container.spawn({
       // The path travels in the environment. Interpolating it into the command
@@ -314,16 +347,21 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
       command: ['sh', '-c', script],
       env: {
         CREWAID_PATH: options.path,
-        ...(maxBytes !== undefined ? { CREWAID_MAX_BYTES: String(maxBytes) } : {}),
+        CREWAID_MAX_BYTES: String(maxBytes),
       },
       ...(options.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {}),
     });
 
-    const [stdout, stderr, { exitCode }] = await Promise.all([
-      collectBytes(process.stdout, maxBytes),
-      collectText(process.stderr),
-      process.wait(),
-    ]);
+    // The size check above ran on the machine being read, so it is a courtesy:
+    // the ceiling that holds is the one on this end.
+    const [stdout, stderr, { exitCode }] = await orStop(
+      process,
+      Promise.all([
+        collectBytes(process.stdout, maxBytes),
+        collectText(process.stderr, HELPER_STDERR_MAX_BYTES),
+        process.wait(),
+      ]),
+    );
 
     if (exitCode === EXIT_NOT_FOUND) return null;
     if (exitCode === EXIT_TOO_LARGE) {
@@ -339,7 +377,9 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
     return stdout;
   };
 
-  readTextFile = async (options: SandboxReadTextFileOptions): Promise<string | null> => {
+  readTextFile = async (
+    options: SandboxReadTextFileOptions & { readonly maxBytes?: number | undefined },
+  ): Promise<string | null> => {
     const bytes = await this.readBinaryFile(options);
     if (bytes === null) return null;
 
@@ -379,17 +419,16 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
     };
 
     const script = [
-      `[ -e "$CREWAID_PATH" ] || exit ${EXIT_NOT_FOUND}`,
-      '[ ! -d "$CREWAID_PATH" ] || { echo "Is a directory" >&2; exit 1; }',
+      ...REQUIRE_REGULAR_FILE,
       'SIZE=$(stat -Lc %s "$CREWAID_PATH") || exit 1',
       'if [ "$SIZE" -le "$CREWAID_LARGE_BYTES" ]; then',
-      "  printf 'FULL %s\\n' \"$SIZE\"",
-      '  exec cat "$CREWAID_PATH"',
+      '  printf \'FULL %s\\n\' "$SIZE"',
+      '  exec head -c "$CREWAID_LARGE_BYTES" "$CREWAID_PATH"',
       'fi',
       'NL=$(wc -l < "$CREWAID_PATH" | tr -d " ") || exit 1',
       'LAST=$(tail -c 1 "$CREWAID_PATH" | wc -l | tr -d " ") || LAST=0',
       'LINES=$((NL + (SIZE > 0 && LAST == 0 ? 1 : 0)))',
-      "printf 'LARGE %s %s\\n' \"$SIZE\" \"$LINES\"",
+      'printf \'LARGE %s %s\\n\' "$SIZE" "$LINES"',
       'if [ -n "${CREWAID_START:-}" ] && [ -n "${CREWAID_END:-}" ]; then',
       '  sed -n "${CREWAID_START},${CREWAID_END}p;${CREWAID_END}q" "$CREWAID_PATH" | head -c "$CREWAID_MAX_BYTES"',
       'elif [ -n "${CREWAID_START:-}" ]; then',
@@ -406,11 +445,17 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
       env,
     });
 
-    const [stdout, stderr, { exitCode }] = await Promise.all([
-      collectBytes(process.stdout),
-      collectText(process.stderr),
-      process.wait(),
-    ]);
+    const [stdout, stderr, { exitCode }] = await orStop(
+      process,
+      Promise.all([
+        collectBytes(
+          process.stdout,
+          Math.max(LARGE_RANGE_READ_BYTES, maxBytes + 1) + RANGE_HEADER_BYTES,
+        ),
+        collectText(process.stderr, HELPER_STDERR_MAX_BYTES),
+        process.wait(),
+      ]),
+    );
 
     if (exitCode === EXIT_NOT_FOUND) return null;
     if (exitCode !== 0) {
@@ -511,7 +556,7 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
   // writes
 
   writeFile = async (options: SandboxWriteStreamOptions): Promise<void> => {
-    await this.#write(options.path, await collectBytes(options.content));
+    await this.#write(options.path, await collectBytes(options.content, Number.POSITIVE_INFINITY));
   };
 
   writeBinaryFile = async (options: SandboxWriteBinaryOptions): Promise<void> => {
@@ -555,7 +600,10 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
       await writer.close().catch(() => undefined);
     }
 
-    const [stderr, { exitCode }] = await Promise.all([collectText(process.stderr), process.wait()]);
+    const [stderr, { exitCode }] = await orStop(
+      process,
+      Promise.all([collectText(process.stderr, HELPER_STDERR_MAX_BYTES), process.wait()]),
+    );
     if (exitCode !== 0) {
       throw new HarnessError({
         message: `sandbox ${this.id}: writing ${path} failed (exit ${exitCode}): ${stderr.trim()}`,
@@ -609,9 +657,28 @@ function isSupportedWriteEncoding(encoding: string): encoding is BufferEncoding 
   return (SUPPORTED_WRITE_ENCODINGS as readonly string[]).includes(encoding);
 }
 
+/**
+ * Waits for `work` on a process, and stops the process if it fails.
+ *
+ * A read given up here would otherwise leave the command running, and still
+ * sending, with nobody listening.
+ */
+async function orStop<T>(
+  process: { readonly kill: () => PromiseLike<void> },
+  work: Promise<T>,
+): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    void Promise.resolve(process.kill()).catch(() => undefined);
+    throw error;
+  }
+}
+
 async function collectBytes(
   stream: ReadableStream<Uint8Array>,
-  maxBytes?: number,
+  maxBytes: number,
+  tooLarge?: () => Error,
 ): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -620,11 +687,12 @@ async function collectBytes(
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (maxBytes !== undefined && total > maxBytes) {
+    if (total > maxBytes) {
       await reader.cancel().catch(() => undefined);
-      throw new HarnessError({
-        message: `sandbox read exceeded the ${maxBytes}-byte ceiling`,
-      });
+      throw (
+        tooLarge?.() ??
+        new HarnessError({ message: `sandbox read exceeded the ${maxBytes}-byte ceiling` })
+      );
     }
     chunks.push(value);
   }
@@ -637,8 +705,12 @@ async function collectBytes(
   return out;
 }
 
-async function collectText(stream: ReadableStream<Uint8Array>): Promise<string> {
-  return new TextDecoder().decode(await collectBytes(stream));
+async function collectText(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  tooLarge?: () => Error,
+): Promise<string> {
+  return new TextDecoder().decode(await collectBytes(stream, maxBytes, tooLarge));
 }
 
 export type { ContainerProcess };

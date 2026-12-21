@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { DOCUMENT_READ_MAX_BYTES } from './shared-document.js';
 import type { ToolContext } from './tool-registry.js';
 import { MACHINE_HOME } from './workspace-paths.js';
 
@@ -33,7 +34,9 @@ export type ManagedBoardWriteResult =
   | { readonly kind: 'failed'; readonly detail: string };
 
 /** What a read of the projected file found: its text (null when absent), or that it could not be read. */
-type DiskRead = { readonly ok: true; readonly text: string | null } | { readonly ok: false };
+type DiskRead =
+  | { readonly ok: true; readonly text: string | null }
+  | { readonly ok: false; readonly detail: string };
 
 export interface ManagedBoardRow {
   readonly id: string;
@@ -174,7 +177,9 @@ export class BoardStoreService {
         }
         const disk = await this.readDisk(context, scope.path);
         if (entries.length === 0) {
-          if (!disk.ok) return { kind: 'failed', detail: `could not read ${scope.path}` };
+          if (!disk.ok) {
+            return { kind: 'failed', detail: `could not read ${scope.path}: ${disk.detail}` };
+          }
           if (disk.text === null) return { kind: 'absent' };
           return disk.text.trim() === '' ? { kind: 'empty' } : { kind: 'read', text: disk.text };
         }
@@ -225,46 +230,50 @@ export class BoardStoreService {
         await this.ensureInitialized(context, scope);
         const ownerName = await this.resolveOwnerName(context);
 
-        const { outcome, before } = await this.prisma.$transaction(async (tx): Promise<{
-          outcome: ManagedBoardWriteResult;
-          before: string;
-        }> => {
-          const existing = await this.listActive(tx, context.userId, scopeKey);
-          const before = renderManagedBoard(existing);
-          const prospective = renderManagedBoard([
-            ...existing,
-            { id: 'pending', ownerBotId: context.botId, ownerName, content: text, version: 1 },
-          ]);
-          if (prospective.length > MAX_BOARD_CHARS) {
-            return {
-              outcome: { kind: 'too-large', would: prospective.length, limit: MAX_BOARD_CHARS },
-              before,
-            };
-          }
-          const created = await tx.boardEntry.create({
-            data: {
-              userId: context.userId,
-              scopeKey,
-              ownerBotId: context.botId,
-              ownerName,
-              content: text,
-              version: 1,
-            },
-            select: { id: true, ownerBotId: true, ownerName: true, content: true, version: true },
-          });
-          const rendered = renderManagedBoard([...existing, created]);
-          await tx.boardRevision.create({
-            data: {
-              userId: context.userId,
-              scopeKey,
-              entryId: created.id,
-              ownerBotId: context.botId,
-              kind: 'ADD',
-              snapshot: rendered,
-            },
-          });
-          return { outcome: { kind: 'written', entryId: created.id, text: rendered }, before };
-        });
+        const { outcome, before } = await this.prisma.$transaction(
+          async (
+            tx,
+          ): Promise<{
+            outcome: ManagedBoardWriteResult;
+            before: string;
+          }> => {
+            const existing = await this.listActive(tx, context.userId, scopeKey);
+            const before = renderManagedBoard(existing);
+            const prospective = renderManagedBoard([
+              ...existing,
+              { id: 'pending', ownerBotId: context.botId, ownerName, content: text, version: 1 },
+            ]);
+            if (prospective.length > MAX_BOARD_CHARS) {
+              return {
+                outcome: { kind: 'too-large', would: prospective.length, limit: MAX_BOARD_CHARS },
+                before,
+              };
+            }
+            const created = await tx.boardEntry.create({
+              data: {
+                userId: context.userId,
+                scopeKey,
+                ownerBotId: context.botId,
+                ownerName,
+                content: text,
+                version: 1,
+              },
+              select: { id: true, ownerBotId: true, ownerName: true, content: true, version: true },
+            });
+            const rendered = renderManagedBoard([...existing, created]);
+            await tx.boardRevision.create({
+              data: {
+                userId: context.userId,
+                scopeKey,
+                entryId: created.id,
+                ownerBotId: context.botId,
+                kind: 'ADD',
+                snapshot: rendered,
+              },
+            });
+            return { outcome: { kind: 'written', entryId: created.id, text: rendered }, before };
+          },
+        );
 
         if (outcome.kind === 'written') {
           await this.project(context, scope, before, outcome.text);
@@ -286,91 +295,95 @@ export class BoardStoreService {
     return this.withScopeLock(`${context.userId}:${scopeKey}`, async () => {
       try {
         await this.ensureInitialized(context, scope);
-        const { outcome, before } = await this.prisma.$transaction(async (tx): Promise<{
-          outcome: ManagedBoardWriteResult;
-          before: string;
-        }> => {
-          const entries = await this.listActive(tx, context.userId, scopeKey);
-          const before = renderManagedBoard(entries);
-          const done = (result: ManagedBoardWriteResult) => ({ outcome: result, before });
-          if (entries.length === 0) return done({ kind: 'absent' });
+        const { outcome, before } = await this.prisma.$transaction(
+          async (
+            tx,
+          ): Promise<{
+            outcome: ManagedBoardWriteResult;
+            before: string;
+          }> => {
+            const entries = await this.listActive(tx, context.userId, scopeKey);
+            const before = renderManagedBoard(entries);
+            const done = (result: ManagedBoardWriteResult) => ({ outcome: result, before });
+            if (entries.length === 0) return done({ kind: 'absent' });
 
-          const needle = find.trim();
-          const matches = entries.filter(
-            (entry) =>
-              entry.content.includes(find) ||
-              (needle !== '' && entry.content.includes(needle)),
-          );
-          if (matches.length === 0) return done({ kind: 'not-found' });
-          if (matches.length > 1) {
-            // If only one matched entry belongs to this bot, target it; otherwise ambiguous.
-            const ownMatches = matches.filter((entry) => entry.ownerBotId === context.botId);
-            if (ownMatches.length !== 1) {
+            const needle = find.trim();
+            const matches = entries.filter(
+              (entry) =>
+                entry.content.includes(find) || (needle !== '' && entry.content.includes(needle)),
+            );
+            if (matches.length === 0) return done({ kind: 'not-found' });
+            if (matches.length > 1) {
+              // If only one matched entry belongs to this bot, target it; otherwise ambiguous.
+              const ownMatches = matches.filter((entry) => entry.ownerBotId === context.botId);
+              if (ownMatches.length !== 1) {
+                return done({ kind: 'ambiguous' });
+              }
+              matches.splice(0, matches.length, ownMatches[0]!);
+            }
+
+            const target = matches[0]!;
+            if (target.ownerBotId !== null && target.ownerBotId !== context.botId) {
+              // D-250: protect active teammates' entries, but allow teammates to
+              // edit or clean up orphaned entries left behind by deleted bots.
+              const ownerAlive = await tx.bot.findFirst({
+                where: { id: target.ownerBotId, userId: context.userId },
+                select: { id: true },
+              });
+              if (ownerAlive !== null) {
+                return done({ kind: 'not-owner', ownerName: target.ownerName });
+              }
+            }
+
+            const matchedToken = target.content.includes(find) ? find : needle;
+            const first = target.content.indexOf(matchedToken);
+            if (first === -1) return done({ kind: 'not-found' });
+            if (target.content.indexOf(matchedToken, first + matchedToken.length) !== -1) {
               return done({ kind: 'ambiguous' });
             }
-            matches.splice(0, matches.length, ownMatches[0]!);
-          }
 
-          const target = matches[0]!;
-          if (target.ownerBotId !== null && target.ownerBotId !== context.botId) {
-            // D-250: protect active teammates' entries, but allow teammates to
-            // edit or clean up orphaned entries left behind by deleted bots.
-            const ownerAlive = await tx.bot.findFirst({
-              where: { id: target.ownerBotId, userId: context.userId },
-              select: { id: true },
-            });
-            if (ownerAlive !== null) {
-              return done({ kind: 'not-owner', ownerName: target.ownerName });
+            const nextContent =
+              `${target.content.slice(0, first)}${replace}${target.content.slice(first + matchedToken.length)}`.trim();
+            const removing = nextContent === '';
+
+            const updatedEntries = removing
+              ? entries.filter((entry) => entry.id !== target.id)
+              : entries.map((entry) =>
+                  entry.id === target.id
+                    ? { ...entry, content: nextContent, version: entry.version + 1 }
+                    : entry,
+                );
+            const rendered = renderManagedBoard(updatedEntries);
+            if (rendered.length > MAX_BOARD_CHARS) {
+              return done({ kind: 'too-large', would: rendered.length, limit: MAX_BOARD_CHARS });
             }
-          }
 
-          const matchedToken = target.content.includes(find) ? find : needle;
-          const first = target.content.indexOf(matchedToken);
-          if (first === -1) return done({ kind: 'not-found' });
-          if (target.content.indexOf(matchedToken, first + matchedToken.length) !== -1) {
-            return done({ kind: 'ambiguous' });
-          }
-
-          const nextContent = `${target.content.slice(0, first)}${replace}${target.content.slice(first + matchedToken.length)}`.trim();
-          const removing = nextContent === '';
-
-          const updatedEntries = removing
-            ? entries.filter((entry) => entry.id !== target.id)
-            : entries.map((entry) =>
-                entry.id === target.id
-                  ? { ...entry, content: nextContent, version: entry.version + 1 }
-                  : entry,
-              );
-          const rendered = renderManagedBoard(updatedEntries);
-          if (rendered.length > MAX_BOARD_CHARS) {
-            return done({ kind: 'too-large', would: rendered.length, limit: MAX_BOARD_CHARS });
-          }
-
-          const updated = await tx.boardEntry.updateMany({
-            where: { id: target.id, userId: context.userId, scopeKey, version: target.version },
-            data: removing
-              ? { deleted: true, version: { increment: 1 } }
-              : { content: nextContent, version: { increment: 1 } },
-          });
-          if (updated.count !== 1) {
-            return done({ kind: 'conflict' });
-          }
-          await tx.boardRevision.create({
-            data: {
-              userId: context.userId,
-              scopeKey,
-              entryId: target.id,
-              ownerBotId: context.botId,
-              kind: removing ? 'DELETE' : 'UPDATE',
-              snapshot: rendered,
-            },
-          });
-          return done(
-            removing
-              ? { kind: 'removed', entryId: target.id, text: rendered }
-              : { kind: 'written', entryId: target.id, text: rendered },
-          );
-        });
+            const updated = await tx.boardEntry.updateMany({
+              where: { id: target.id, userId: context.userId, scopeKey, version: target.version },
+              data: removing
+                ? { deleted: true, version: { increment: 1 } }
+                : { content: nextContent, version: { increment: 1 } },
+            });
+            if (updated.count !== 1) {
+              return done({ kind: 'conflict' });
+            }
+            await tx.boardRevision.create({
+              data: {
+                userId: context.userId,
+                scopeKey,
+                entryId: target.id,
+                ownerBotId: context.botId,
+                kind: removing ? 'DELETE' : 'UPDATE',
+                snapshot: rendered,
+              },
+            });
+            return done(
+              removing
+                ? { kind: 'removed', entryId: target.id, text: rendered }
+                : { kind: 'written', entryId: target.id, text: rendered },
+            );
+          },
+        );
 
         if (outcome.kind === 'written' || outcome.kind === 'removed') {
           await this.project(context, scope, before, outcome.text);
@@ -436,7 +449,7 @@ export class BoardStoreService {
     const disk = await this.readDisk(context, scope.path);
     if (!disk.ok) {
       throw new Error(
-        `could not read ${scope.path} to adopt it; try again once this computer is reachable`,
+        `could not read ${scope.path} to adopt it (${disk.detail}); try again once it can be read`,
       );
     }
     const rawDisk = disk.text;
@@ -499,9 +512,12 @@ export class BoardStoreService {
   private async readDisk(context: ToolContext, path: string): Promise<DiskRead> {
     try {
       const session = await context.session();
-      return { ok: true, text: await session.readTextFile({ path }) };
-    } catch {
-      return { ok: false };
+      return {
+        ok: true,
+        text: await session.readTextFile({ path, maxBytes: DOCUMENT_READ_MAX_BYTES }),
+      };
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : String(error) };
     }
   }
 
