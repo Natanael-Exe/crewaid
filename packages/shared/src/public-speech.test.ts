@@ -254,13 +254,32 @@ describe('isHiddenOperatorMessage', () => {
  * read, and every account waits while it is read. Each of these repeats
  * something the scanner used to look past the whole rest of the text for.
  */
+/**
+ * CPU milliseconds `work` takes, at its best of `runs`. Elapsed time would also
+ * measure whatever else the machine is doing, and CI runs every package's
+ * tests at once.
+ */
+function cpuMs(work: () => unknown, runs = 1): number {
+  let best = Infinity;
+  for (let run = 0; run < runs; run += 1) {
+    const before = process.cpuUsage();
+    work();
+    const { user, system } = process.cpuUsage(before);
+    best = Math.min(best, (user + system) / 1000);
+  }
+  return best;
+}
+
 describe('a reply written to be slow to read', () => {
-  const SIZE = 256 * 1024;
-  const filled = (unit: string) => unit.repeat(Math.ceil(SIZE / unit.length));
-  const numbered = (count: number, unit: (word: string) => string) =>
-    Array.from({ length: count }, (_, n) => unit(n.toString(36))).join('');
+  const SHORT = 16 * 1024;
+  const LONGER = 8;
+  /** Each shape is made at two lengths, so a test can see how its cost grows. */
+  const filled = (unit: string) => (size: number) => unit.repeat(Math.ceil(size / unit.length));
+  const numbered = (each: number, unit: (word: string) => string) => (size: number) =>
+    Array.from({ length: Math.ceil(size / each) }, (_, n) => unit(n.toString(36))).join('');
   /** Openers whose middle is another one, so removing each brings the next together. */
-  const nested = (depth: number) => {
+  const nested = (size: number) => {
+    const depth = Math.ceil(size / 28);
     const names = ['shell', 'fs_read', 'code_task', 'board_add', 'send_message', 'fs_glob'];
     let markup = '';
     for (let n = 0; n < depth; n += 1) {
@@ -278,24 +297,31 @@ describe('a reply written to be slow to read', () => {
     ['unfinished tool calls', filled('<tool_call ')],
     ['unclosed tool calls', filled('<tool_call>')],
     ['unfinished tool tags', filled('<shell ')],
-    [
-      'unclosed tool tags, each its own',
-      numbered(24_000, (n) => `<task_${n.replace(/\d/g, 'z')}>`),
-    ],
-    ['angle brackets inside reasoning', `<think>${filled('<')}`],
-    ['spaces that are not at the end', `a${filled(' ')}b`],
-    ['short clauses, each its own', numbered(60_000, (n) => `${n}a.`)],
-    ['tags inside tags', nested(8_000)],
-    ['words between code', numbered(24_000, (n) => `\`a\`${n}q `)],
-  ])('reads %s in time that follows the length', (_name, reply) => {
-    const started = performance.now();
-    projectPublicSpeech(reply);
-    detectCorruptPublicOutput(reply);
-    const guard = createPublicOutputGuard();
-    guard.push(reply);
-    guard.flush();
-    expect(performance.now() - started).toBeLessThan(1_500);
-  });
+    ['unclosed tool tags, each its own', numbered(11, (n) => `<task_${n.replace(/\d/g, 'z')}>`)],
+    ['angle brackets inside reasoning', (size: number) => `<think>${filled('<')(size)}`],
+    ['spaces that are not at the end', (size: number) => `a${filled(' ')(size)}b`],
+    ['short clauses, each its own', numbered(5, (n) => `${n}a.`)],
+    ['tags inside tags', nested],
+    ['words between code', numbered(9, (n) => `\`a\`${n}q `)],
+  ])(
+    'reads %s in time that follows the length',
+    (_name, reply) => {
+      const read = (text: string) => () => {
+        projectPublicSpeech(text);
+        detectCorruptPublicOutput(text);
+        const guard = createPublicOutputGuard();
+        guard.push(text);
+        guard.flush();
+      };
+      const short = cpuMs(read(reply(SHORT)), 3);
+      const long = cpuMs(read(reply(SHORT * LONGER)));
+      // Work that repeats for every character it has passed grows with the square.
+      expect(long).toBeLessThan(short * LONGER * 2.5 + 100);
+      // Growing in step is no help when every step is slow.
+      expect(long).toBeLessThan(4_000);
+    },
+    30_000,
+  );
 
   it('still removes markup that only appears once other markup is gone', () => {
     expect(projectPublicSpeech('Before. <sh<fs_read a/>ell b/> After.')).toBe('Before.  After.');

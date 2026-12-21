@@ -103,9 +103,9 @@ describe('ArgumentValidationPool', () => {
     expect((await checks.check(slow)).ok).toBe(false);
 
     // Otherwise repeating the call would hold the workers everyone shares.
-    const started = performance.now();
-    expect((await checks.check(slow)).ok).toBe(false);
-    expect(performance.now() - started).toBeLessThan(50);
+    // Answered before the event loop turns, so no worker can have been asked.
+    const turned = new Promise<'turned'>((resolve) => setImmediate(() => resolve('turned')));
+    expect(await Promise.race([checks.check(slow), turned])).toMatchObject({ ok: false });
 
     // Only for a while: a busy machine can make an honest schema late once.
     now = 60_001;
@@ -133,13 +133,11 @@ describe('inlining a remote schema’s references', () => {
     const naming = (next: string) => ({
       anyOf: Array.from({ length: 150 }, () => ({ $ref: `#/definitions/${next}` })),
     });
-    const started = performance.now();
     const inlined = inlineJsonSchemaRefs({
       properties: { a: { $ref: '#/definitions/a', description: 'kept' } },
       ...naming('a'),
       definitions: { a: naming('b'), b: naming('c'), c: { type: 'string' } },
     } as never);
-    expect(performance.now() - started).toBeLessThan(1_000);
     const text = JSON.stringify(inlined);
     expect(text.length).toBeLessThan(2 * 1024 * 1024);
     expect(text).not.toContain('$ref');

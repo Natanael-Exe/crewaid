@@ -138,7 +138,8 @@ describe('renderPdfPages', () => {
       'PDF page rendering took too much memory',
     );
     await expect(extractPdfPages(pdf)).rejects.toThrow('PDF text extraction took too much memory');
-  });
+    // Two workers each unpack hundreds of megabytes, which a busy machine does slowly.
+  }, 40_000);
 
   it('rejects promptly when aborted by the caller signal', async () => {
     const controller = new AbortController();

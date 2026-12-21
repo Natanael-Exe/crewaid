@@ -82,13 +82,24 @@ describe('parseTextToolCalls', () => {
     ['closed calls and an open one', '<|DSML|invoke name="a"></|DSML|invoke>'],
     ['parameters that never close', '<|DSML|parameter name="a">'],
     ['attributes that run on', '<|DSML|parameter name="a" b="c'],
-  ])('reads %s in time that follows the length', (_name, unit) => {
-    const markup = `<|DSML|invoke name="a">${unit.repeat(Math.ceil(400_000 / unit.length))}`;
-    const started = performance.now();
-    parseTextToolCalls(markup);
-    parseTextToolCalls(`${markup}</|DSML|invoke>`);
-    expect(performance.now() - started).toBeLessThan(500);
-  });
+  ])(
+    'reads %s in time that follows the length',
+    (_name, unit) => {
+      // CPU time, because elapsed time also measures whatever else the machine is doing.
+      const cost = (length: number) => {
+        const markup = `<|DSML|invoke name="a">${unit.repeat(Math.ceil(length / unit.length))}`;
+        const before = process.cpuUsage();
+        parseTextToolCalls(markup);
+        parseTextToolCalls(`${markup}</|DSML|invoke>`);
+        const { user, system } = process.cpuUsage(before);
+        return (user + system) / 1000;
+      };
+      const short = Math.min(cost(50_000), cost(50_000), cost(50_000));
+      // Eight times the length: rescanning the rest for every opener costs 64 times.
+      expect(cost(400_000)).toBeLessThan(short * 20 + 100);
+    },
+    30_000,
+  );
 
   it('reads nothing when any call is cut off, so none of it runs', () => {
     expect(

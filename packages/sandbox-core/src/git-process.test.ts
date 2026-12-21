@@ -396,10 +396,17 @@ describe('a Git relay whose machine does not follow the protocol', () => {
   });
 
   it('reads a run of tiny frames without copying what is left for each', async () => {
-    const tiny = Buffer.concat(Array.from({ length: 200_000 }, () => wire(32)));
-    const started = performance.now();
-    const answer = await relay([tiny, wire(33, JSON.stringify({ exitCode: 0 }))]).done;
-    expect(answer.exitCode).toBe(0);
-    expect(performance.now() - started).toBeLessThan(2000);
-  });
+    // CPU time, because elapsed time also measures whatever else the machine is doing.
+    const cost = async (frames: number) => {
+      const tiny = Buffer.concat(Array.from({ length: frames }, () => wire(32)));
+      const before = process.cpuUsage();
+      const answer = await relay([tiny, wire(33, JSON.stringify({ exitCode: 0 }))]).done;
+      const { user, system } = process.cpuUsage(before);
+      expect(answer.exitCode).toBe(0);
+      return (user + system) / 1000;
+    };
+    const short = Math.min(await cost(25_000), await cost(25_000), await cost(25_000));
+    // Eight times the frames: copying the rest for each of them costs 64 times.
+    expect(await cost(200_000)).toBeLessThan(short * 20 + 100);
+  }, 30_000);
 });

@@ -381,29 +381,35 @@ describe('RfbUpstream update pump', () => {
   });
 
   it('receives a large update in tiny pieces without redoing the work for each', async () => {
-    const h = harness();
-    await handshake(h);
-    h.upstream.resume();
-    await tick();
     // Many small rectangles: finding the end means walking every one of them.
-    const rectangles = 60_000;
-    const header = Buffer.alloc(4);
-    header.writeUInt8(ServerMessage.framebufferUpdate, 0);
-    header.writeUInt16BE(rectangles, 2);
-    const rect = Buffer.alloc(16);
-    rect.writeUInt16BE(4, 4);
-    rect.writeUInt16BE(4, 6);
-    rect.writeInt32BE(1, 8);
-    const message = Buffer.concat([header, ...Array.from({ length: rectangles }, () => rect)]);
+    // CPU time, because elapsed time also measures whatever else the machine is doing.
+    const cost = async (rectangles: number) => {
+      const h = harness();
+      await handshake(h);
+      h.upstream.resume();
+      await tick();
+      const header = Buffer.alloc(4);
+      header.writeUInt8(ServerMessage.framebufferUpdate, 0);
+      header.writeUInt16BE(rectangles, 2);
+      const rect = Buffer.alloc(16);
+      rect.writeUInt16BE(4, 4);
+      rect.writeUInt16BE(4, 6);
+      rect.writeInt32BE(1, 8);
+      const message = Buffer.concat([header, ...Array.from({ length: rectangles }, () => rect)]);
 
-    const started = performance.now();
-    for (let at = 0; at < message.length; at += 64) {
-      h.socket.emit('data', message.subarray(at, at + 64));
-    }
-    expect(performance.now() - started).toBeLessThan(1_000);
-    expect(h.messages).toHaveLength(1);
-    expect(h.messages[0]?.message.equals(message)).toBe(true);
-  });
+      const before = process.cpuUsage();
+      for (let at = 0; at < message.length; at += 64) {
+        h.socket.emit('data', message.subarray(at, at + 64));
+      }
+      const { user, system } = process.cpuUsage(before);
+      expect(h.messages).toHaveLength(1);
+      expect(h.messages[0]?.message.equals(message)).toBe(true);
+      return (user + system) / 1000;
+    };
+    const short = Math.min(await cost(7_500), await cost(7_500), await cost(7_500));
+    // Eight times the rectangles: starting over for each piece costs 64 times.
+    expect(await cost(60_000)).toBeLessThan(short * 20 + 100);
+  }, 30_000);
 
   it('never rewrites a message it has already handed on', async () => {
     const h = harness();
