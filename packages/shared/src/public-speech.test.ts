@@ -248,3 +248,56 @@ describe('isHiddenOperatorMessage', () => {
     ).toBe('Copying it.');
   });
 });
+
+/**
+ * A provider can be anyone's server, so a reply can be written to be slow to
+ * read, and every account waits while it is read. Each of these repeats
+ * something the scanner used to look past the whole rest of the text for.
+ */
+describe('a reply written to be slow to read', () => {
+  const SIZE = 256 * 1024;
+  const filled = (unit: string) => unit.repeat(Math.ceil(SIZE / unit.length));
+  const numbered = (count: number, unit: (word: string) => string) =>
+    Array.from({ length: count }, (_, n) => unit(n.toString(36))).join('');
+  /** Openers whose middle is another one, so removing each brings the next together. */
+  const nested = (depth: number) => {
+    const names = ['shell', 'fs_read', 'code_task', 'board_add', 'send_message', 'fs_glob'];
+    let markup = '';
+    for (let n = 0; n < depth; n += 1) {
+      const name = names[n % names.length] ?? '';
+      const cut = 1 + (n % (name.length - 1));
+      markup = `<${name.slice(0, cut)}${markup}${name.slice(cut)} n${n.toString(36)}/>`;
+    }
+    return `Here it is: ${markup}`;
+  };
+
+  it.each([
+    ['brackets', filled('[')],
+    ['angle brackets', filled('<')],
+    ['tildes', filled('~ ')],
+    ['unfinished tool calls', filled('<tool_call ')],
+    ['unclosed tool calls', filled('<tool_call>')],
+    ['unfinished tool tags', filled('<shell ')],
+    [
+      'unclosed tool tags, each its own',
+      numbered(24_000, (n) => `<task_${n.replace(/\d/g, 'z')}>`),
+    ],
+    ['angle brackets inside reasoning', `<think>${filled('<')}`],
+    ['spaces that are not at the end', `a${filled(' ')}b`],
+    ['short clauses, each its own', numbered(60_000, (n) => `${n}a.`)],
+    ['tags inside tags', nested(8_000)],
+    ['words between code', numbered(24_000, (n) => `\`a\`${n}q `)],
+  ])('reads %s in time that follows the length', (_name, reply) => {
+    const started = performance.now();
+    projectPublicSpeech(reply);
+    detectCorruptPublicOutput(reply);
+    const guard = createPublicOutputGuard();
+    guard.push(reply);
+    guard.flush();
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
+
+  it('still removes markup that only appears once other markup is gone', () => {
+    expect(projectPublicSpeech('Before. <sh<fs_read a/>ell b/> After.')).toBe('Before.  After.');
+  });
+});

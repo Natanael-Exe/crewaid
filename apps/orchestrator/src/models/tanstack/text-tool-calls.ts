@@ -12,10 +12,13 @@ import { EventType, type AdapterYieldChunk } from '@tanstack/ai';
  */
 const MARKERS = ['<｜DSML｜', '<|DSML|'] as const;
 const INVOKE_OPENER = /<[｜|]DSML[｜|]\s*invoke\b/g;
-const INVOKE =
-  /<[｜|]DSML[｜|]\s*invoke\s+name="([^"]*)"\s*>([\s\S]*?)<\/[｜|]DSML[｜|]\s*invoke\s*>/g;
-const PARAMETER =
-  /<[｜|]DSML[｜|]\s*parameter\s+name="([^"]*)"((?:\s+[a-z_]+="[^"]*")*)\s*>([\s\S]*?)<\/[｜|]DSML[｜|]\s*parameter\s*>/g;
+const INVOKE_HEAD = /^<[｜|]DSML[｜|]\s*invoke\s+name="([^"]*)"\s*>/;
+const INVOKE_CLOSER = /<\/[｜|]DSML[｜|]\s*invoke\s*>/;
+const PARAMETER_OPENER = /<[｜|]DSML[｜|]\s*parameter\s+name="/g;
+const PARAMETER_HEAD = /^<[｜|]DSML[｜|]\s*parameter\s+name="([^"]*)"((?:\s+[a-z_]+="[^"]*")*)\s*>/;
+const PARAMETER_CLOSER = /<\/[｜|]DSML[｜|]\s*parameter\s*>/g;
+/** The longest opening tag of a parameter that is read, attributes included. */
+const MAX_PARAMETER_HEAD_CHARS = 4096;
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 const LONGEST_MARKER = Math.max(...MARKERS.map((marker) => marker.length));
 
@@ -28,26 +31,53 @@ export interface TextToolCall {
  * The calls written as DSML in `markup`, or none when any of it cannot be
  * read: a call that is cut off or badly named fails the whole reply, so a
  * partial reading never runs some of what the model meant and drops the rest.
+ *
+ * Each call is looked for only up to the next call's opener, and each closing
+ * tag only once, so the time this takes follows the length of the markup.
  */
 export function parseTextToolCalls(markup: string): TextToolCall[] {
-  const opened = markup.match(INVOKE_OPENER)?.length ?? 0;
+  const openers = Array.from(markup.matchAll(INVOKE_OPENER), (match) => match.index);
   const calls: TextToolCall[] = [];
-  for (const invoke of markup.matchAll(INVOKE)) {
-    const name = invoke[1] ?? '';
+  for (const [index, at] of openers.entries()) {
+    const invoke = markup.slice(at, openers[index + 1]);
+    const head = INVOKE_HEAD.exec(invoke);
+    if (head === null) return [];
+    const name = head[1] ?? '';
     if (!TOOL_NAME.test(name)) return [];
-    const entries: Array<[string, unknown]> = [];
-    for (const parameter of (invoke[2] ?? '').matchAll(PARAMETER)) {
-      const key = parameter[1] ?? '';
-      if (key === '') return [];
-      const raw = parameter[3] ?? '';
-      // `string="true"` marks the value as text; anything else is JSON.
-      entries.push([key, /\bstring="true"/.test(parameter[2] ?? '') ? raw : readJson(raw)]);
-    }
-    // `fromEntries` defines each key as an own property, so a parameter named
-    // `__proto__` stays a plain argument.
-    calls.push({ name, input: Object.fromEntries(entries) });
+    const rest = invoke.slice(head[0].length);
+    const end = rest.search(INVOKE_CLOSER);
+    if (end === -1) return [];
+    const input = readParameters(rest.slice(0, end));
+    if (input === null) return [];
+    calls.push({ name, input });
   }
-  return calls.length === opened ? calls : [];
+  return calls;
+}
+
+/** The arguments written in a call, or null when one has no name. */
+function readParameters(body: string): Record<string, unknown> | null {
+  const entries: Array<[string, unknown]> = [];
+  const opener = new RegExp(PARAMETER_OPENER);
+  const closer = new RegExp(PARAMETER_CLOSER);
+  for (let open = opener.exec(body); open !== null; open = opener.exec(body)) {
+    const head = PARAMETER_HEAD.exec(body.slice(open.index, open.index + MAX_PARAMETER_HEAD_CHARS));
+    // Not a parameter after all: the next one can start inside what it looked like.
+    if (head === null) continue;
+    const from = open.index + head[0].length;
+    closer.lastIndex = from;
+    const close = closer.exec(body);
+    // With no closing tag left, no later parameter has one either.
+    if (close === null) break;
+    const key = head[1] ?? '';
+    if (key === '') return null;
+    const raw = body.slice(from, close.index);
+    // `string="true"` marks the value as text; anything else is JSON.
+    entries.push([key, /\bstring="true"/.test(head[2] ?? '') ? raw : readJson(raw)]);
+    opener.lastIndex = closer.lastIndex;
+  }
+  // `fromEntries` defines each key as an own property, so a parameter named
+  // `__proto__` stays a plain argument.
+  return Object.fromEntries(entries);
 }
 
 function readJson(raw: string): unknown {
