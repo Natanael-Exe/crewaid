@@ -691,6 +691,8 @@ export type McpOAuthCallbackRefusal =
   | 'expired'
   /** The browser is signed in to a different Crewaid account than the flow's. */
   | 'other-account'
+  /** The browser is signed in to no account, so nobody can say whose attempt this is. */
+  | 'sign-in-required'
   /** The user (or the provider) declined; nothing was connected. */
   | 'denied'
   /** The code did not become a token. */

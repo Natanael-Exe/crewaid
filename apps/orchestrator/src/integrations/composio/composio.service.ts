@@ -9,12 +9,18 @@ import {
   type OnModuleInit,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
-import { JsonSchemaObjectSchema, type McpDirectoryEntry } from '@crewaid/shared';
+import {
+  API_PREFIX,
+  JsonSchemaObjectSchema,
+  MCP_COMPOSIO_VERIFY_PATH,
+  type McpDirectoryEntry,
+} from '@crewaid/shared';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { nextOutboxRetryAt, OutboxSweeper } from '../../common/outbox-sweeper.js';
 import { TurnEventBus } from '../../agent/turn-event.bus.js';
 import { pluginArgumentValidator } from '../../agent/policy/validate-arguments.js';
 import type { CallToolResult } from '../../mcp/mcp-connection.js';
+import type { McpOAuthCallbackOutcome } from '../../mcp/mcp-oauth.js';
 import type { McpToolDescriptor } from '../../mcp/mcp-tools.js';
 import { curationFor, composioConfiguration } from './catalog.js';
 import {
@@ -58,6 +64,8 @@ export class ComposioService implements OnModuleInit, OnModuleDestroy {
     { readonly revision: number; readonly verifiedAt: number }
   >();
   private readonly strikes = new Map<string, number>();
+  /** Whether a browser has come through the verifier, or the operator was told none does. */
+  private verifierSettled = false;
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
@@ -249,6 +257,82 @@ export class ComposioService implements OnModuleInit, OnModuleDestroy {
     return { authorizeUrl: link.redirectUrl };
   }
 
+  /**
+   * Tells Composio that the person who came back from the consent screen is
+   * `userId`, which is what lets a held connection complete.
+   *
+   * Without this step the link alone decides whose app gets connected: sent to
+   * somebody else, their approval would put their account in the sender's hands.
+   */
+  async confirm(userId: string, sessionUri: string): Promise<McpOAuthCallbackOutcome> {
+    // Nobody without an attempt open can be the one Composio is waiting for, and
+    // this route has no request budget of its own to protect the project's key.
+    const waiting = await this.prisma.mcpServer.findMany({
+      where: {
+        userId,
+        backend: 'COMPOSIO',
+        composioConnection: {
+          removing: false,
+          pendingAccountId: { not: null },
+          pendingExpiresAt: { gt: new Date() },
+        },
+      },
+      select: { id: true, composioConnection: { select: { pendingAccountId: true } } },
+    });
+    if (waiting.length === 0) return { ok: false, code: 'unknown-state' };
+    this.verifierSettled = true;
+
+    let accountId: string;
+    try {
+      accountId = await this.sdk().completeAuth(
+        userId,
+        sessionUri,
+        AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      );
+    } catch (error: unknown) {
+      const status = composioHttpStatus(error);
+      if (status === 400) return { ok: false, code: 'other-account' };
+      if (status === 404) return { ok: false, code: 'expired' };
+      return { ok: false, code: 'exchange-failed', detail: safeComposioFailure(error).message };
+    }
+    const target = waiting.find((row) => row.composioConnection?.pendingAccountId === accountId);
+    if (target === undefined) return { ok: false, code: 'unknown-state' };
+
+    // A poll already under way may have read the account before it was completed.
+    await this.polls.get(userId);
+    await this.poll(userId);
+    const server = await this.prisma.mcpServer.findFirst({
+      where: { id: target.id, userId },
+      select: { name: true, status: true, lastError: true, _count: { select: { tools: true } } },
+    });
+    if (server === null) return { ok: false, code: 'unknown-state' };
+    if (server.status === 'CONNECTED')
+      return { ok: true, serverName: server.name, toolCount: server._count.tools };
+    return {
+      ok: false,
+      code: 'tools-failed',
+      ...(server.lastError === null ? {} : { detail: server.lastError }),
+    };
+  }
+
+  /**
+   * Composio checks who finished a connection only when its project names this
+   * server's verifier URL, and its API has no way to read that setting. An
+   * account that became active with no browser ever coming through the verifier
+   * is the one sign that it is unset.
+   */
+  private suspectNoVerifier(): void {
+    const origin = process.env['BETTER_AUTH_URL']?.replace(/\/+$/, '');
+    // Composio accepts only a public HTTPS verifier, so elsewhere there is nothing to set.
+    if (this.verifierSettled || origin === undefined || !origin.startsWith('https://')) return;
+    this.verifierSettled = true;
+    this.logger.warn(
+      'A Composio app connected without this server checking who approved it, so a Connect link ' +
+        'sent to somebody else can connect their account. In the Composio dashboard, set the ' +
+        `callback identity verifier URL of this project to ${origin}${API_PREFIX}${MCP_COMPOSIO_VERIFY_PATH}`,
+    );
+  }
+
   /** Authenticated Plugins polling also recovers a browser trip after a restart. */
   poll(userId: string): Promise<void> {
     const pending = this.polls.get(userId);
@@ -296,6 +380,7 @@ export class ComposioService implements OnModuleInit, OnModuleDestroy {
                 'The account does not match this app and owner. Start Connect again.',
               );
             else if (account.status === 'ACTIVE') {
+              this.suspectNoVerifier();
               await this.mutate(
                 userId,
                 server.id,

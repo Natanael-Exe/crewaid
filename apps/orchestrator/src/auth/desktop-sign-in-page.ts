@@ -1,6 +1,6 @@
 import { createAuthEndpoint } from 'better-auth/api';
 import type { BetterAuthPlugin } from 'better-auth';
-import { DESKTOP_AUTH_CLIENT_ID } from '@crewaid/shared';
+import { API_PREFIX, DESKTOP_AUTH_CLIENT_ID, MCP_CONNECT_FINISH_PATH } from '@crewaid/shared';
 import { BRAND_MARK_DATA_URI } from './brand-mark.js';
 
 /**
@@ -36,6 +36,13 @@ import { BRAND_MARK_DATA_URI } from './brand-mark.js';
  * back a code that is worthless without the verifier — which never leaves the
  * main process. Every check that matters (client id, state match, PKCE
  * verification, single use, expiry) happens at `/electron/token`, server-side.
+ *
+ * Its second job
+ *
+ * A browser that comes back from connecting a plugin has to be signed in to the
+ * account that started it (`McpController`). When it is signed in to none it is
+ * sent here with `?continue=connect`, and the page then signs this BROWSER in:
+ * no desktop challenge, no code to hand back, and one fixed place to return to.
  */
 
 export type DesktopSignInProvider = 'google' | 'github';
@@ -149,7 +156,8 @@ const PASSWORD_SCRIPT = `  // No link is emailed, so the sign-up copy must not p
     if (mode === 'sign-up') body.name = el('pw-name').value.trim() || el('pw-email').value;
     post(mode === 'sign-up' ? '/sign-up/email' : '/sign-in/email', body)
       .then(function () {
-        if (!handBack()) throw new Error('Signed in, but the server returned no code for the app.');
+        if (connecting) location.replace(cfg.connectPath);
+        else if (!handBack()) throw new Error('Signed in, but the server returned no code for the app.');
       })
       .catch(function (error) {
         busy(false);
@@ -186,6 +194,7 @@ export function renderDesktopSignInPage(
     clientId: DESKTOP_AUTH_CLIENT_ID,
     cookieName: `${options.cookiePrefix ?? 'better-auth'}.${DESKTOP_AUTH_CLIENT_ID}`,
     deepLink: options.deepLink,
+    connectPath: `${API_PREFIX}${MCP_CONNECT_FINISH_PATH}`,
     providers: options.providers.map((id) => ({ id, ...PROVIDER_LABELS[id] })),
     magicLink: options.magicLink,
     pollWindowMs: POLL_WINDOW_MS,
@@ -363,12 +372,14 @@ ${options.password ? PASSWORD_FORM : ''}    </div>
           </svg>
         </button>
       </footer>
-      <div class="sep"></div>
-      <div class="tray">
-        <p class="note">
-          <span id="mode-prompt">New to Crewaid?</span>
-          <button type="button" class="link" id="mode-toggle">Create an account</button>
-        </p>
+      <div id="mode-tray">
+        <div class="sep"></div>
+        <div class="tray">
+          <p class="note">
+            <span id="mode-prompt">New to Crewaid?</span>
+            <button type="button" class="link" id="mode-toggle">Create an account</button>
+          </p>
+        </div>
       </div>
     </div>
   </div>
@@ -431,6 +442,11 @@ ${options.password ? PASSWORD_FORM : ''}    </div>
   var challenge = q.get('code_challenge');
   var ready = Boolean(state && challenge && q.get('client_id') === cfg.clientId);
 
+  // Finishing a plugin connection instead: the session this browser gets is
+  // the whole result. The URL says only THAT this is happening. Where to go
+  // next comes from the server, or this page would redirect anywhere it is told.
+  var connecting = q.get('continue') === 'connect';
+
   function readCode() {
     var match = document.cookie.match(
       new RegExp('(?:^|; )' + cfg.cookieName.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&') + '=([^;]*)')
@@ -463,6 +479,7 @@ ${options.password ? PASSWORD_FORM : ''}    </div>
   // Every request carries the desktop's client id, state and challenge, which
   // is what tells the server plugin to mint a code for THIS sign-in.
   function authUrl(path) {
+    if (connecting) return cfg.basePath + path;
     return cfg.basePath + path + '?client_id=' + encodeURIComponent(cfg.clientId) +
       '&state=' + encodeURIComponent(state) + '&code_challenge=' + encodeURIComponent(challenge);
   }
@@ -475,7 +492,9 @@ ${options.password ? PASSWORD_FORM : ''}    </div>
       // Back to this exact URL, query included, so the return trip still knows
       // which sign-in it belongs to. Same-origin by construction, which is
       // also why it needs no entry in trustedOrigins.
-      body: JSON.stringify(Object.assign({ callbackURL: location.href }, body))
+      body: JSON.stringify(Object.assign({
+        callbackURL: connecting ? location.origin + cfg.connectPath : location.href
+      }, body))
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok) {
@@ -555,6 +574,15 @@ ${options.password ? PASSWORD_FORM : ''}    </div>
     onMode.forEach(function (hook) { hook(copy); });
   }
 
+  if (connecting) {
+    // Only the account that pressed Connect can finish, so a new one never can.
+    COPY['sign-in'].title = 'Sign in to finish connecting';
+    COPY['sign-in'].lede =
+      'Use the account you pressed Connect from in Crewaid. If you did not start this, close this page.';
+    show('mode-tray', false);
+    applyMode();
+  }
+
   el('mode-toggle').addEventListener('click', function () {
     mode = mode === 'sign-in' ? 'sign-up' : 'sign-in';
     show('error-tray', false);
@@ -591,7 +619,7 @@ ${options.password ? PASSWORD_SCRIPT : NO_METHOD_CHECK}
   // The return trip lands here with the cookie already set, so this is not a
   // race — the poll is for the person who asked for a magic link and comes
   // back to this tab after opening it.
-  if (!handBack()) {
+  if (!connecting && !handBack()) {
     if (!ready) {
       show('choices', false);
       el('lede').textContent =

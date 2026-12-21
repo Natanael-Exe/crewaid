@@ -276,10 +276,23 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       return new URL(body['authorizeUrl'] as string);
     }
 
-    /** The browser arriving at the redirect with no credential of any kind. */
+    /** The owner's own browser arriving at the redirect, signed in to Crewaid. */
     function arrive(params: Record<string, string>) {
+      return arriveAnonymous(params).set(ACTOR.headers);
+    }
+
+    /** A browser arriving at the redirect that is signed in to nothing. */
+    function arriveAnonymous(params: Record<string, string>) {
       const query = new URLSearchParams(params).toString();
       return http().get(api(`/mcp/oauth/callback?${query}`));
+    }
+
+    /** The `Set-Cookie` lines of a response, and the `name=value` a browser would send back. */
+    function returnCookie(response: request.Response): { line: string; pair: string } {
+      const lines = response.headers['set-cookie'] as unknown as string[] | undefined;
+      const line = lines?.find((entry) => entry.startsWith('crewaid.connect-return='));
+      if (line === undefined) throw new Error('the response set no connect-return cookie');
+      return { line, pair: line.split(';')[0] as string };
     }
 
     /**
@@ -538,6 +551,140 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         .expect(200);
       expect(connected.headers['x-crewaid-mcp-connect']).toBe('ok');
       expect(await prisma.mcpCredential.count({ where: { serverId: server.id } })).toBe(1);
+    });
+
+    describe('a browser with no Crewaid session', () => {
+      /** Connect, approve at the provider, and land here signed in to nothing. */
+      async function arriveSignedOut(code: string) {
+        const server = await seedOAuthServer();
+        const authorize = await connect(server.id);
+        behavior.pendingChallenge = authorize.searchParams.get('code_challenge') ?? undefined;
+        const response = await arriveAnonymous({
+          state: authorize.searchParams.get('state') as string,
+          code,
+        });
+        return { server, response };
+      }
+
+      const credentials = (serverId: string) => prisma.mcpCredential.count({ where: { serverId } });
+
+      it('is sent to sign in, and nothing is redeemed or stored', async () => {
+        const { server, response } = await arriveSignedOut('code-signed-out');
+
+        expect(response.status).toBe(302);
+        expect(response.headers['x-crewaid-mcp-connect']).toBe('failed:sign-in-required');
+        expect(response.headers['location']).toBe('/api/v1/auth/electron/sign-in?continue=connect');
+        const { line } = returnCookie(response);
+        expect(line).toMatch(/; Path=\/api\/v1\/mcp(;|$)/);
+        expect(line).toMatch(/; HttpOnly(;|$)/);
+        expect(line).toMatch(/; SameSite=Lax(;|$)/);
+        expect(line).toMatch(/; Max-Age=600(;|$)/);
+        expect(await credentials(server.id)).toBe(0);
+        // The attempt is still open: the owner can finish it once signed in.
+        expect(
+          await prisma.mcpOAuthFlow.count({
+            where: { serverId: server.id, NOT: { state: { startsWith: 'redeemed:' } } },
+          }),
+        ).toBe(1);
+      });
+
+      it('finishes once the owner signs in, exactly once', async () => {
+        const { server, response } = await arriveSignedOut('code-then-owner');
+        const { pair } = returnCookie(response);
+
+        const finished = await http()
+          .get(api('/mcp/connect/finish'))
+          .set(ACTOR.headers)
+          .set('Cookie', pair)
+          .expect(200);
+        expect(finished.headers['x-crewaid-mcp-connect']).toBe('ok');
+        expect(returnCookie(finished).line).toMatch(/^crewaid\.connect-return=;.*; Max-Age=0(;|$)/);
+        expect(await credentials(server.id)).toBe(1);
+
+        const again = await http()
+          .get(api('/mcp/connect/finish'))
+          .set(ACTOR.headers)
+          .set('Cookie', pair)
+          .expect(200);
+        expect(again.headers['x-crewaid-mcp-connect']).toBe('failed:unknown-state');
+      });
+
+      it('is refused when it signs in as somebody else', async () => {
+        const { server, response } = await arriveSignedOut('code-then-foreign');
+        const finished = await http()
+          .get(api('/mcp/connect/finish'))
+          .set(FOREIGN.headers)
+          .set('Cookie', returnCookie(response).pair)
+          .expect(200);
+        expect(finished.headers['x-crewaid-mcp-connect']).toBe('failed:other-account');
+        expect(await credentials(server.id)).toBe(0);
+      });
+
+      it('is told to sign in, not sent round again, when it comes back still signed out', async () => {
+        const { server, response } = await arriveSignedOut('code-never-signed-in');
+        const finished = await http()
+          .get(api('/mcp/connect/finish'))
+          .set('Cookie', returnCookie(response).pair)
+          .expect(200);
+        expect(finished.headers['x-crewaid-mcp-connect']).toBe('failed:sign-in-required');
+        expect(finished.text).toContain('not signed in');
+        expect(await credentials(server.id)).toBe(0);
+      });
+
+      it.each([
+        ['no cookie', undefined],
+        ['a cookie this server did not write', 'crewaid.connect-return=%7Bnonsense'],
+      ])('finishes nothing with %s', async (_label, cookie) => {
+        const trip = http().get(api('/mcp/connect/finish')).set(ACTOR.headers);
+        if (cookie !== undefined) void trip.set('Cookie', cookie);
+        const finished = await trip.expect(200);
+        expect(finished.headers['x-crewaid-mcp-connect']).toBe('failed:unknown-state');
+      });
+
+      it('does not promise to resume a trip whose code is too long to keep', async () => {
+        const { server, response } = await arriveSignedOut('c'.repeat(5000));
+        expect(response.status).toBe(200);
+        expect(response.headers['x-crewaid-mcp-connect']).toBe('failed:sign-in-required');
+        expect(response.headers['set-cookie']).toBeUndefined();
+        expect(await credentials(server.id)).toBe(0);
+      });
+
+      it('may still report that access was declined, which stores nothing', async () => {
+        const server = await seedOAuthServer();
+        const authorize = await connect(server.id);
+        const denied = await arriveAnonymous({
+          state: authorize.searchParams.get('state') as string,
+          error: 'access_denied',
+        }).expect(200);
+        expect(denied.headers['x-crewaid-mcp-connect']).toBe('failed:denied');
+        expect((await row(server.id))?.lastError).toContain('access_denied');
+      });
+    });
+
+    describe('the Composio verifier', () => {
+      const verify = (query: string) => http().get(api(`/mcp/composio/verify${query}`));
+
+      it('keeps a signed-out browser’s session URI until it has signed in', async () => {
+        const parked = await verify('?session_uri=held-session&state=ignored').expect(302);
+        expect(parked.headers['location']).toBe('/api/v1/auth/electron/sign-in?continue=connect');
+        const { pair } = returnCookie(parked);
+
+        // ACTOR has no Composio attempt open, so this answer can only have come
+        // from the Composio half: the OAuth one would call it an invalid request.
+        const finished = await http()
+          .get(api('/mcp/connect/finish'))
+          .set(ACTOR.headers)
+          .set('Cookie', pair)
+          .expect(200);
+        expect(finished.headers['x-crewaid-mcp-connect']).toBe('failed:unknown-state');
+      });
+
+      it('answers a signed-in browser with a page', async () => {
+        const missing = await verify('').set(ACTOR.headers).expect(200);
+        expect(missing.headers['x-crewaid-mcp-connect']).toBe('failed:invalid-request');
+        const unknown = await verify('?session_uri=never-started').set(ACTOR.headers).expect(200);
+        expect(unknown.headers['x-crewaid-mcp-connect']).toBe('failed:unknown-state');
+      });
     });
 
     it('lets a second connect supersede the first', async () => {

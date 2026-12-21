@@ -33,6 +33,29 @@ Dashboard → Platform → your project → Settings → API Keys, update
 key produces `APIKey_InsufficientPermissions` (HTTP 403) before browser sign-in.
 See [Composio scoped-key permissions](https://docs.composio.dev/reference/authenticating-to-composio/project-api-key-permissions).
 
+### Check who approves a connection
+
+Set this up on every server people can reach at a public HTTPS address. Until you
+do, a Connect link works in anybody's browser. If a user sends their link to someone
+else and that person approves it, the app of the person who approved is connected to
+the sender's Crewaid account.
+
+1. Deploy a Crewaid version that has the `GET /api/v1/mcp/composio/verify` route.
+2. In the Composio dashboard, open your project → Settings → General → Configuration.
+3. Set the callback identity verifier URL to
+   `${BETTER_AUTH_URL}/api/v1/mcp/composio/verify`.
+
+Composio then holds each new connection until Crewaid confirms that the browser that
+came back is signed in to the account that started it. A browser that is not signed in
+is asked to sign in first. Keep to the order above: once the URL is set, connections
+cannot complete on a server without the route.
+
+Composio accepts only a public HTTPS URL, so a server on `localhost` or a private
+network keeps the old behavior. The setting cannot be read through the API. If an app
+connects without the check on an HTTPS server, the orchestrator logs one warning with
+the URL to set.
+See [Composio connected accounts](https://docs.composio.dev/reference/api-reference/connected-accounts).
+
 The Plugins directory loads the project's live toolkit catalog, filtered to
 toolkits with Composio-managed OAuth2. Crewaid creates or reuses an enabled
 managed OAuth auth config when an app is installed and stores its ID server-side.
