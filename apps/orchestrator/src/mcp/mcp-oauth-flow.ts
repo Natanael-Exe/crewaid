@@ -251,6 +251,11 @@ export async function beginOAuthConnect(
 /**
  * Redeems the single-use OAuth callback state, exchanges the authorization code,
  * stores the resulting credential via the caller's seam, and refreshes tools.
+ *
+ * The state proves which attempt a browser came back from, not who is holding
+ * the browser: an authorize URL can be sent to somebody else, whose approval
+ * would then land in the sender's account. So the credential is stored only for
+ * a browser signed in as the attempt's owner.
  */
 export async function completeOAuthCallback(
   prisma: Pick<PrismaService, 'mcpOAuthFlow' | 'mcpServer'>,
@@ -268,6 +273,13 @@ export async function completeOAuthCallback(
   }
   if (state.startsWith(REDEEMED_STATE_PREFIX)) {
     return { ok: false, code: 'unknown-state' };
+  }
+
+  // Before the state is spent, so the attempt survives the trip to sign in. A
+  // denial carries nothing to store and may end its own attempt from anywhere.
+  const denial = refusalText(query['error'], query['error_description']);
+  if (browserUserId === null && denial === undefined) {
+    return { ok: false, code: 'sign-in-required' };
   }
 
   const now = new Date();
@@ -302,7 +314,6 @@ export async function completeOAuthCallback(
       return { ok: false, code: 'other-account' };
     }
 
-    const denial = refusalText(query['error'], query['error_description']);
     if (denial !== undefined) {
       await deps.recordConnectFailure(
         server,

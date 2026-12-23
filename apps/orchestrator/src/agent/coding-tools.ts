@@ -316,7 +316,11 @@ export function codingTools(): RegisteredTool[] {
                   }
                 }
               }
-              const raw = await session.readTextFile({ path: verdict.path });
+              // The size above is the machine's word; this is the limit that holds.
+              const raw = await session.readTextFile({
+                path: verdict.path,
+                maxBytes: MAX_WRITE_BYTES,
+              });
               if (raw === null) {
                 return `fs_edit failed: ${verdict.path} does not exist. Use fs_write to create a new file.`;
               }

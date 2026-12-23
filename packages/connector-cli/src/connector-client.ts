@@ -23,6 +23,7 @@ import {
 import { WebSocket, type RawData } from 'ws';
 
 import type { LocalTaskConfirmRequest } from './local-prompts.js';
+import { terminalLine, terminalOutput } from './terminal-text.js';
 import { resolveConfinedCwd } from './path-guard.js';
 
 const WS_OPEN = 1;
@@ -214,7 +215,9 @@ export class ConnectorClient {
     this.hostName = options.hostName ?? os.hostname();
     this.reconnectBaseMs = options.reconnectBaseMs ?? 1_000;
     this.reconnectMaxMs = options.reconnectMaxMs ?? 15_000;
-    this.log = options.log ?? ((line) => process.stderr.write(`${line}\n`));
+    const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
+    // Close reasons, errors, and names in these lines come from the server.
+    this.log = (line) => log(terminalLine(line));
     this.done = new Promise<number>((resolve) => {
       this.resolveDone = resolve;
     });
@@ -290,8 +293,7 @@ export class ConnectorClient {
       if (this.socket !== ws) return;
       const status = res.statusCode ?? 0;
       if (status === 401 || status === 403) {
-        const msg =
-          `Authentication failed (HTTP ${String(status)}). Check your connector token or rotate it in Crewaid Settings → Local harnesses.`;
+        const msg = `Authentication failed (HTTP ${String(status)}). Check your connector token or rotate it in Crewaid Settings → Local harnesses.`;
         this.log(msg);
         this.emitState({ state: 'error', error: msg, permanent: true });
         this.stop(1);
@@ -619,7 +621,7 @@ export class ConnectorClient {
         const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
         this.options.onHarnessStderr?.(text);
         if (this.options.verbose === true) {
-          process.stderr.write(text);
+          process.stderr.write(terminalOutput(text));
         }
         stderrTail = `${stderrTail}${text}`.slice(-MAX_STDERR_TAIL_BYTES);
       });

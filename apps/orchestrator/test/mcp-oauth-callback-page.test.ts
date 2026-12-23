@@ -29,6 +29,8 @@ const FAILURES: readonly McpOAuthCallbackRefusal[] = [
   'invalid-request',
   'unknown-state',
   'expired',
+  'other-account',
+  'sign-in-required',
   'denied',
   'exchange-failed',
   'storage-failed',

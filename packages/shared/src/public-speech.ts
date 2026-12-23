@@ -12,6 +12,8 @@
  * whole reply, so what streams live projects to what a reload shows.
  */
 
+import { hasToolMarkup, stripToolMarkup } from './tool-markup.js';
+
 const REASONING_TAG_NAMES = [
   'think',
   'thought',
@@ -44,39 +46,6 @@ const START_TOOL_OPENERS = [
   '<|DSML|',
   '[TOOL_CALLS]',
 ] as const;
-
-/** Native Crewaid tool names that must never appear as raw XML invocations in prose. */
-const NATIVE_XML_TOOL_PATTERN =
-  'fs_write|fs_read|fs_edit|fs_grep|fs_glob|process_[a-z_]+|code_task|local_code_task|list_local_connectors|send_message|attach_file|copy_file_to_computer|recall_tool_output|__lazy__tool__discovery__|shell|board_read|board_add|board_update|present_visual|use_plugin_tool|find_plugin_tools|browser_[a-z_]+|task_[a-z_]+|goal_[a-z_]+|deliverable_[a-z_]+|memory_[a-z_]+';
-
-/**
- * Structured leaked tool-call markup occurring anywhere outside fenced/inline code.
- * Carefully requires invocation structure (closing tag, JSON/XML arguments,
- * attributes, or provider sentinel) so prose mentioning a tag name does not trip it.
- */
-const MID_TEXT_TOOL_MARKUP_RE = new RegExp(
-  [
-    // Provider tool-call blocks or payloaded openers
-    '<tool_call(?:\\s[^>]*)?>[\\s\\S]*?<\\/tool_call\\s*>',
-    '<tool_call(?:\\s[^>]*)?>\\s*[\\{\\[]',
-    '<tool_use(?:\\s[^>]*)?>[\\s\\S]*?<\\/tool_use\\s*>',
-    '<tool_use(?:\\s[^>]*)?>\\s*[\\{\\[]',
-    '<function_calls(?:\\s[^>]*)?>[\\s\\S]*?(?:<\\/function_calls\\s*>|$)',
-    '<invoke\\s+[^>]*>[\\s\\S]*?(?:<\\/invoke\\s*>|$)',
-    '<function=[a-z0-9_.-]+[^>]*>[\\s\\S]*?(?:<\\/function\\s*>|$)',
-    '<\\|tool_call\\|>[\\s\\S]*',
-    '<\\|python_tag\\|>[\\s\\S]*',
-    '<｜tool▁calls▁begin｜>[\\s\\S]*',
-    '<\\|tool_calls_begin\\|>[\\s\\S]*',
-    '<[｜|]DSML[｜|][\\s\\S]*',
-    '\\[TOOL_CALLS\\]\\s*[\\{\\[][\\s\\S]*',
-    // Native tool pseudo-XML invocations (self-closing, attributed, or paired)
-    `<(?:${NATIVE_XML_TOOL_PATTERN})\\s+[^>]*\\/>`,
-    `<(?:${NATIVE_XML_TOOL_PATTERN})\\s+[^>]*>[\\s\\S]*?(?:<\\/(?:${NATIVE_XML_TOOL_PATTERN})\\s*>|$)`,
-    `<(${NATIVE_XML_TOOL_PATTERN})>[\\s\\S]*?<\\/\\1\\s*>`,
-  ].join('|'),
-  'gi',
-);
 
 export type CorruptOutputKind = 'leaked-tool-markup' | 'runaway-repetition';
 
@@ -125,7 +94,10 @@ function repetitionProse(prose: string): string {
         break;
       }
     }
-    if (rows >= STRUCTURED_BLOCK_LIMIT) kept.push(...lines.slice(i, end + 1));
+    if (rows >= STRUCTURED_BLOCK_LIMIT) {
+      // Not spread into one `push`: a long enough table is too many arguments.
+      for (const row of lines.slice(i, end + 1)) kept.push(row);
+    }
     i = end + 1;
   }
   return kept.join('\n');
@@ -154,24 +126,23 @@ export function detectDegenerateRepetition(text: string): CorruptOutputMatch | n
   const rawClauses = prose.split(/[.!?\n;]+/);
   let runCount = 0;
   const runFreq = new Map<string, number>();
+  // How often the run's most repeated clause appears in it.
+  let maxSingle = 0;
   for (const raw of rawClauses) {
     const normalized = normalizeClause(raw);
     if (normalized === '') continue;
     const wordCount = normalized.split(' ').length;
     if (wordCount >= 1 && wordCount <= 3 && normalized.length <= 24) {
       runCount += 1;
-      runFreq.set(normalized, (runFreq.get(normalized) ?? 0) + 1);
-      if (runCount >= 18) {
-        let maxSingle = 0;
-        for (const count of runFreq.values()) {
-          if (count > maxSingle) maxSingle = count;
-        }
-        if (runFreq.size <= Math.floor(runCount * 0.42) && maxSingle >= 4) {
-          return { kind: 'runaway-repetition', detail: 'short-clause-barrage' };
-        }
+      const count = (runFreq.get(normalized) ?? 0) + 1;
+      runFreq.set(normalized, count);
+      maxSingle = Math.max(maxSingle, count);
+      if (runCount >= 18 && runFreq.size <= Math.floor(runCount * 0.42) && maxSingle >= 4) {
+        return { kind: 'runaway-repetition', detail: 'short-clause-barrage' };
       }
     } else {
       runCount = 0;
+      maxSingle = 0;
       runFreq.clear();
     }
   }
@@ -281,6 +252,8 @@ interface SpeechScanner {
  * tag exactly as a scan of the whole text does.
  */
 const MAX_TAG_CHARS = 160;
+/** How long a tool-call opener may be for a stream to wait for what follows it. */
+const MAX_TOOL_OPENER_CHARS = 4096;
 /**
  * How far past its opening backtick run a code span's closing run may start.
  * A stream waits for the closer, so without a bound one stray backtick would
@@ -472,12 +445,13 @@ function createSpeechScanner(initial = ''): SpeechScanner {
     if (!final) {
       // Hold a possible tag until its `>` arrives, so the guard sees a hidden
       // tag or a tool-call opener whole before any of it streams.
-      if (!buffer.includes('>') && buffer.length < MAX_TAG_CHARS && isPotentialTagPrefix(buffer)) {
+      // The length goes first, so a long text is not searched from every `<`.
+      if (buffer.length < MAX_TAG_CHARS && !buffer.includes('>') && isPotentialTagPrefix(buffer)) {
         return false;
       }
       // After `<tool_call>` or `<tool_use>`, the next character tells a prose
       // mention from a payload.
-      if (/^<(?:tool_call|tool_use)(?:\s[^>]*)?>\s*$/i.test(buffer)) return false;
+      if (endsWithToolOpener(buffer)) return false;
     }
     emit('prose', '<');
     buffer = buffer.slice(1);
@@ -615,16 +589,15 @@ function createSpeechScanner(initial = ''): SpeechScanner {
         if (open[1] !== '/') state.depth += 1;
         return true;
       }
-      const lower = rest.toLowerCase();
-      const couldBeTag =
-        !rest.includes('>') &&
-        rest.length < MAX_TAG_CHARS &&
-        [`<${state.name}`, `</${state.name}`].some(
+      if (!final && rest.length < MAX_TAG_CHARS && !rest.includes('>')) {
+        const lower = rest.toLowerCase();
+        const couldBeTag = [`<${state.name}`, `</${state.name}`].some(
           (tag) => tag.startsWith(lower) || lower.startsWith(tag),
         );
-      if (!final && couldBeTag) {
-        buffer = rest;
-        return false;
+        if (couldBeTag) {
+          buffer = rest;
+          return false;
+        }
       }
       from = at + 1;
     }
@@ -715,11 +688,6 @@ function opensWithToolCall(text: string): boolean {
   return START_TOOL_OPENERS.some((opener) => trimmed.startsWith(opener));
 }
 
-function hasToolMarkup(prose: string): boolean {
-  MID_TEXT_TOOL_MARKUP_RE.lastIndex = 0;
-  return MID_TEXT_TOOL_MARKUP_RE.test(prose);
-}
-
 /**
  * Makes whitespace that renders the same either way canonical, so that every
  * path to a reply gives one string: blank lines before it, runs of blank
@@ -731,7 +699,7 @@ function normalizeSpeech(pieces: ReadonlyArray<VisiblePiece>): string {
       if (piece.kind === 'code') return piece.text;
       let text = piece.text.replace(/\n[ \t\r]*\n(?:[ \t\r]*\n)+/g, '\n\n');
       if (index === 0) text = text.replace(/^(?:[ \t\r]*\n)+/, '');
-      if (index === pieces.length - 1) text = text.replace(/\s+$/, '');
+      if (index === pieces.length - 1) text = text.trimEnd();
       return text;
     })
     .join('');
@@ -756,6 +724,13 @@ export function detectCorruptPublicOutput(text: string): CorruptOutputMatch | nu
   }
   return detectDegenerateRepetition(visible);
 }
+
+/**
+ * How often markup may turn up only once other markup is gone. A reply that
+ * goes on past this was built out of tags split around tags, one round for
+ * each, and has no speech in it to save.
+ */
+const MAX_STRIP_ROUNDS = 16;
 
 /**
  * Canonical projection from stored/raw assistant text to safe public speech.
@@ -787,16 +762,15 @@ export function projectPublicSpeech(text: string): string {
   // end of its prose takes the line break before a fence with it, or the blank
   // line that kept a stray backtick from pairing. So the result is read again
   // until removing markup changes nothing. Every round shortens the text.
-  for (;;) {
+  for (let round = 0; ; round += 1) {
     const current = joinPieces(pieces);
     const stripped = joinPieces(
-      pieces.map((piece) => {
-        if (piece.kind === 'code') return piece;
-        MID_TEXT_TOOL_MARKUP_RE.lastIndex = 0;
-        return { kind: piece.kind, text: piece.text.replace(MID_TEXT_TOOL_MARKUP_RE, '') };
-      }),
+      pieces.map((piece) =>
+        piece.kind === 'code' ? piece : { kind: piece.kind, text: stripToolMarkup(piece.text) },
+      ),
     );
     if (stripped === current) break;
+    if (round === MAX_STRIP_ROUNDS) return '';
     pieces = visibleSpeech(stripped);
   }
   const cleaned = normalizeSpeech(pieces);
@@ -882,6 +856,19 @@ const STREAM_OPENER_PREFIXES = [
 ] as const;
 
 const REPETITION_TAIL_LIMIT = 4096;
+/**
+ * How much new prose the guard lets by before it judges repetition again within
+ * one step. Judging reads the whole tail, so judging after each of the many
+ * short runs that code cuts a large step into would read it thousands of times.
+ */
+const REPETITION_STRIDE = 1024;
+
+/** Whether the text is `<tool_call>` or `<tool_use>`, with nothing after it but spaces. */
+function endsWithToolOpener(text: string): boolean {
+  if (!/^<(?:tool_call|tool_use)[\s>]/i.test(text)) return false;
+  const end = text.slice(0, MAX_TOOL_OPENER_CHARS).indexOf('>');
+  return end !== -1 && /^\s*$/.test(text.slice(end + 1));
+}
 
 function isPotentialTagPrefix(fragment: string): boolean {
   const lower = fragment.toLowerCase();
@@ -938,8 +925,10 @@ function hasSuspiciousTrailingClauses(tailProse: string): boolean {
 export function createPublicOutputGuard(): PublicOutputGuard {
   const scanner = createSpeechScanner();
   let pendingRepeatHold = '';
-  // Prose emitted recently, with code regions as line breaks, for repetition.
+  // Prose emitted recently, with code regions as line breaks, for repetition,
+  // and how much of its end has not been judged yet.
   let recentProse = '';
+  let unjudged = 0;
   // Prose since the last code region: tool markup is judged within one prose
   // run, as `detectCorruptPublicOutput` judges it, so a prose mention of a tag
   // never pairs with a closing tag inside code.
@@ -952,6 +941,7 @@ export function createPublicOutputGuard(): PublicOutputGuard {
   // state that judges what comes next.
   let runEmitted = 0;
   let recentProseAtRunStart = '';
+  let unjudgedAtRunStart = 0;
   let hasEmittedAtRunStart = false;
 
   const trip = (match: CorruptOutputMatch): string => {
@@ -960,21 +950,32 @@ export function createPublicOutputGuard(): PublicOutputGuard {
     return '';
   };
 
+  // What has not been judged stays, along with as much before it as any
+  // judgement looks at.
+  const remember = (text: string): void => {
+    recentProse = (recentProse + text).slice(-(REPETITION_TAIL_LIMIT + unjudged));
+  };
+
   const inspectCode = (chunk: string): string => {
     // Code is emitted immediately, without repetition or markup checks.
     const out = pendingRepeatHold + chunk;
-    recentProse = `${recentProse}${pendingRepeatHold}\n`.slice(-REPETITION_TAIL_LIMIT);
+    remember(`${pendingRepeatHold}\n`);
     pendingRepeatHold = '';
     proseRun = '';
     // Code pieces are never empty, so code always counts as shown.
     hasEmitted = true;
     runEmitted = 0;
     recentProseAtRunStart = recentProse;
+    unjudgedAtRunStart = unjudged;
     hasEmittedAtRunStart = hasEmitted;
     return out;
   };
 
-  const inspectProse = (chunk: string, final: boolean): string => {
+  /**
+   * `last` is whether this prose ends the step. Prose with code after it goes
+   * out with that code whatever it says, so only the last is ever held back.
+   */
+  const inspectProse = (chunk: string, last: boolean, final: boolean): string => {
     const combinedTail = recentProse + pendingRepeatHold + chunk;
 
     // Check for leaked tool markup at the very start of speech or mid-text.
@@ -985,18 +986,27 @@ export function createPublicOutputGuard(): PublicOutputGuard {
       return trip({ kind: 'leaked-tool-markup', detail: 'mid-text-tool-markup' });
     }
 
-    const rep = detectDegenerateRepetition(combinedTail);
-    if (rep !== null) return trip(rep);
+    unjudged += chunk.length;
+    if (last || unjudged >= REPETITION_STRIDE) {
+      const rep = detectDegenerateRepetition(combinedTail);
+      if (rep !== null) return trip(rep);
+      unjudged = 0;
+    }
 
     // Hold suspicious short repetitive bursts until either normal prose resumes or it trips.
-    if (!final && hasSuspiciousTrailingClauses(combinedTail) && pendingRepeatHold.length < 400) {
+    if (
+      last &&
+      !final &&
+      pendingRepeatHold.length < 400 &&
+      hasSuspiciousTrailingClauses(combinedTail)
+    ) {
       pendingRepeatHold += chunk;
       return '';
     }
 
     const emitNow = pendingRepeatHold + chunk;
     pendingRepeatHold = '';
-    recentProse = (recentProse + emitNow).slice(-REPETITION_TAIL_LIMIT);
+    remember(emitNow);
     proseRun = (proseRun + emitNow).slice(-REPETITION_TAIL_LIMIT);
     runEmitted += emitNow.length;
     if (emitNow.trim() !== '') hasEmitted = true;
@@ -1013,6 +1023,7 @@ export function createPublicOutputGuard(): PublicOutputGuard {
     pendingRepeatHold = '';
     proseRun = '';
     recentProse = recentProseAtRunStart;
+    unjudged = unjudgedAtRunStart;
     hasEmitted = hasEmittedAtRunStart;
     return { emitted: emitted.slice(0, emitted.length - inStep), earlier };
   };
@@ -1020,17 +1031,24 @@ export function createPublicOutputGuard(): PublicOutputGuard {
   const feed = (pieces: ReadonlyArray<SpeechPiece>, final: boolean): PublicOutputGuardStep => {
     let emitted = '';
     let withdraw = 0;
-    for (const piece of pieces) {
+    for (const [index, piece] of pieces.entries()) {
       if (corruptMatch !== null) break;
       if (piece.kind === 'code') emitted += inspectCode(piece.text);
-      else if (piece.kind === 'prose') emitted += inspectProse(piece.text, false);
-      else {
+      else if (piece.kind === 'prose') {
+        emitted += inspectProse(piece.text, index === pieces.length - 1, false);
+      } else {
         const taken = withdrawRun(emitted);
         emitted = taken.emitted;
         withdraw += taken.earlier;
       }
     }
-    if (final && corruptMatch === null) emitted += inspectProse('', true);
+    // The step can end in code, with the prose before it not judged yet.
+    if (corruptMatch === null && unjudged > 0) {
+      const rep = detectDegenerateRepetition(recentProse);
+      if (rep !== null) trip(rep);
+      unjudged = 0;
+    }
+    if (final && corruptMatch === null) emitted += inspectProse('', true, true);
     if (corruptMatch !== null) return { withdraw: 0, emit: '', corrupt: corruptMatch };
     return { withdraw, emit: emitted, corrupt: null };
   };
@@ -1080,11 +1098,10 @@ export function isHiddenOperatorMessage(author: string, content: string): boolea
   return false;
 }
 
+/**
+ * One search for any of them: asking for each in turn would read to the end of
+ * the text for the ones that are not there, at every one that is.
+ */
 function findNextSpecial(text: string): number {
-  let best = -1;
-  for (const needle of ['<', '[', '`', '~']) {
-    const idx = text.indexOf(needle);
-    if (idx !== -1 && (best === -1 || idx < best)) best = idx;
-  }
-  return best;
+  return text.search(/[<[`~]/);
 }

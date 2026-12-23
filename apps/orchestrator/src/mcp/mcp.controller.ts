@@ -38,6 +38,14 @@ import {
   MCP_OAUTH_CALLBACK_HEADERS,
   renderMcpOAuthCallbackPage,
 } from './mcp-oauth-callback-page.js';
+import type { McpOAuthCallbackOutcome } from './mcp-oauth.js';
+import {
+  clearConnectReturn,
+  CONNECT_SIGN_IN_URL,
+  keepConnectReturn,
+  readConnectReturn,
+  type ConnectReturn,
+} from './mcp-connect-return.js';
 import { BotPluginsService } from './bot-plugins.service.js';
 import { McpServersService } from './mcp-servers.service.js';
 import { Public } from '../auth/public.decorator.js';
@@ -58,16 +66,15 @@ import { Public } from '../auth/public.decorator.js';
  * a PKCE challenge, both worthless without the verifier that stays in the
  * database.
  *
- * The one route here that cannot be authenticated
+ * The three routes a person's browser lands on
  *
- * `GET /mcp/oauth/callback` is the redirect target, so the caller is a browser
- * that was never signed in and carries no session — its entire authority is
- * the `state` value minted by `connect` and consumed exactly once. Its handler
- * is marked `@Public()`, like the health probe and the webhooks, and for the
- * same reason: a guard that cannot be satisfied on a route that must be
- * reachable. This is the ONLY route in the codebase whose
- * authorization is a single-use row rather than a Principal, which is why its
- * handler reads nothing from `@CurrentUser`.
+ * `oauth/callback` and `composio/verify` are redirect targets, and
+ * `connect/finish` is where a browser returns after signing in. They are
+ * `@Public()` only because the guard's refusal is a JSON 401, which nobody can
+ * act on in a browser tab. None of them trusts the redirect alone: the link that
+ * led here can have been sent to somebody else, whose approval would connect
+ * THEIR account to the sender's Crewaid. So each resolves the browser's own
+ * session, and a connection completes only for the account that started it.
  */
 @Controller('mcp')
 export class McpController {
@@ -172,7 +179,7 @@ export class McpController {
    * who has no idea what an orchestrator is) and an `X-Crewaid-Mcp-Connect`
    * header for a caller that needs the verdict without parsing prose.
    *
-   * 200 IS THE ANSWER TO EVERY OUTCOME, AND THE HEADER IS THE VERDICT.
+   * 200 IS THE ANSWER TO EVERY FINAL OUTCOME, AND THE HEADER IS THE VERDICT.
    * A refusal page served as a 400 or a 502 is a page a reverse proxy
    * or a CDN in front of this orchestrator is entitled to replace with an
    * error body of its own — and then the person who just pressed "authorize"
@@ -180,10 +187,13 @@ export class McpController {
    * happened and what to do next. The refusal's own status is therefore not in
    * the response at all: the code travels in `X-Crewaid-Mcp-Connect`, where
    * nothing between here and the caller rewrites it, and `no-store` keeps the
-   * URL — which holds a state and possibly a code — out of a disk cache.
+   * URL — which holds a state and possibly a code — out of a disk cache. The
+   * one redirect is not an outcome yet: a browser signed in to nobody is sent to
+   * sign in, and `connect/finish` answers for it.
    */
-  // The proxy address can be shared by every browser. Let the single-use
-  // state gate the callback independently of the proxy's request budget.
+  // The proxy address can be shared by every browser, so a budget per address
+  // would let one caller's requests refuse another's. The same holds for the
+  // two routes below.
   @SkipThrottle()
   @Public()
   @Get('oauth/callback')
@@ -192,26 +202,76 @@ export class McpController {
     @Req() req: IncomingMessage,
     @Res() res: CallbackResponse,
   ): Promise<void> {
-    // Not authentication — the route has none to require (the provider
-    // redirects a browser that may never have signed in here). A session the
-    // browser does carry is a fact about who is approving, and a different
-    // account's is refused (`other-account`).
+    await this.arrive({ kind: 'oauth', query }, req, res);
+  }
+
+  /** Composio's callback identity verifier; see `ComposioService.confirm`. */
+  @SkipThrottle()
+  @Public()
+  @Get('composio/verify')
+  async composioVerify(
+    @Query() query: Record<string, unknown>,
+    @Req() req: IncomingMessage,
+    @Res() res: CallbackResponse,
+  ): Promise<void> {
+    await this.arrive({ kind: 'composio', query }, req, res);
+  }
+
+  /** Where the sign-in page returns a browser that arrived with no session. */
+  @SkipThrottle()
+  @Public()
+  @Get('connect/finish')
+  async finish(@Req() req: IncomingMessage, @Res() res: CallbackResponse): Promise<void> {
+    const arrival = readConnectReturn(req.headers.cookie);
+    res.setHeader('Set-Cookie', clearConnectReturn());
+    // A browser still signed in to nobody gets the page, not another redirect:
+    // one that refuses cookies would otherwise go round for ever.
+    answer(
+      res,
+      arrival === undefined
+        ? { ok: false, code: 'unknown-state' }
+        : await this.complete(arrival, req),
+    );
+  }
+
+  private async arrive(
+    arrival: ConnectReturn,
+    req: IncomingMessage,
+    res: CallbackResponse,
+  ): Promise<void> {
+    const outcome = await this.complete(arrival, req);
+    const kept =
+      !outcome.ok && outcome.code === 'sign-in-required' ? keepConnectReturn(arrival) : undefined;
+    if (kept === undefined) return answer(res, outcome);
+    res.setHeader('Set-Cookie', kept);
+    answer(res, outcome, CONNECT_SIGN_IN_URL);
+  }
+
+  private async complete(
+    { kind, query }: ConnectReturn,
+    req: IncomingMessage,
+  ): Promise<McpOAuthCallbackOutcome> {
     const browserUserId = await auth.api
       .getSession({ headers: fromNodeHeaders(req.headers) })
       .then((session) => session?.user.id ?? null)
       .catch(() => null);
-    return this.servers.completeOAuthCallback(query, browserUserId).then((outcome) => {
-      const nonce = randomUUID();
-      res.status(HttpStatus.OK);
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      for (const [name, value] of Object.entries(MCP_OAUTH_CALLBACK_HEADERS)) {
-        res.setHeader(name, value);
-      }
-      res.setHeader('Content-Security-Policy', callbackContentSecurityPolicy(nonce));
-      res.setHeader('X-Crewaid-Mcp-Connect', outcome.ok ? 'ok' : `failed:${outcome.code}`);
-      res.send(renderMcpOAuthCallbackPage(outcome, nonce));
-    });
+    return kind === 'oauth'
+      ? this.servers.completeOAuthCallback(query, browserUserId)
+      : this.servers.verifyComposioConnection(query, browserUserId);
   }
+}
+
+function answer(res: CallbackResponse, outcome: McpOAuthCallbackOutcome, location?: string): void {
+  const nonce = randomUUID();
+  res.status(location === undefined ? HttpStatus.OK : HttpStatus.FOUND);
+  if (location !== undefined) res.setHeader('Location', location);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  for (const [name, value] of Object.entries(MCP_OAUTH_CALLBACK_HEADERS)) {
+    res.setHeader(name, value);
+  }
+  res.setHeader('Content-Security-Policy', callbackContentSecurityPolicy(nonce));
+  res.setHeader('X-Crewaid-Mcp-Connect', outcome.ok ? 'ok' : `failed:${outcome.code}`);
+  res.send(renderMcpOAuthCallbackPage(outcome, nonce));
 }
 
 /**

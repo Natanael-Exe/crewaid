@@ -37,12 +37,21 @@ const HEADER_BYTES = 5;
 const MAX_FRAME_BYTES = 1024 * 1024;
 /** A response head larger than this is not the bridge answering. */
 const MAX_HEAD_BYTES = 16 * 1024;
+/** The bridge packs the exit code as one signed 32-bit integer. */
+const EXIT_PAYLOAD_BYTES = 4;
+/**
+ * How long a killed exec may take to report its exit. The bridge answers a kill
+ * with SIGKILL, so only a machine that is not really stopping takes this long.
+ */
+const KILL_GRACE_MS = 10_000;
 
 export interface BridgeExecTarget {
   readonly host: string;
   readonly port: number;
   /** Seam for tests. Defaults to `node:net`'s `connect`. */
   readonly connect?: (port: number, host: string) => Socket;
+  /** Seam for tests. Defaults to `KILL_GRACE_MS`. */
+  readonly killGraceMs?: number;
 }
 
 /** Thrown when the bridge refuses the exec or the connection breaks mid-run. */
@@ -104,9 +113,13 @@ export async function bridgeExec(
   const stdout = readable((c) => (stdoutController = c));
   const stderr = readable((c) => (stderrController = c));
 
+  let buffer: Buffer = Buffer.alloc(0);
+  let killTimer: NodeJS.Timeout | undefined;
+
   const finish = (outcome: { exitCode: number } | Error) => {
     if (settled) return;
     settled = true;
+    clearTimeout(killTimer);
     for (const controller of [stdoutController, stderrController]) {
       try {
         if (outcome instanceof Error) controller.error(outcome);
@@ -117,10 +130,13 @@ export async function bridgeExec(
     }
     if (outcome instanceof Error) rejectWait(outcome);
     else resolveWait(outcome);
-    socket.end();
+    // The machine decides when it stops sending, so a half-close is not enough:
+    // whatever arrived after the exit would keep collecting here for nobody.
+    socket.off('data', onData);
+    buffer = Buffer.alloc(0);
+    socket.destroy();
   };
 
-  let buffer: Buffer = Buffer.alloc(0);
   const onData = (chunk: Buffer) => {
     buffer = buffer.byteLength === 0 ? chunk : Buffer.concat([buffer, chunk]);
     while (!settled && buffer.byteLength >= HEADER_BYTES) {
@@ -155,7 +171,15 @@ export async function bridgeExec(
         return;
       }
       case FRAME.exit:
-        finish({ exitCode: Buffer.from(payload).readInt32BE(0) });
+        // Checked before it is read: `readInt32BE` throws on a short payload,
+        // and a throw in a socket listener ends the whole server.
+        finish(
+          payload.byteLength === EXIT_PAYLOAD_BYTES
+            ? { exitCode: Buffer.from(payload).readInt32BE(0) }
+            : new BridgeExecError(
+                `bridge sent a ${payload.byteLength}-byte exit frame; expected ${EXIT_PAYLOAD_BYTES}`,
+              ),
+        );
         return;
       case FRAME.error: {
         let detail = Buffer.from(payload).toString('utf8');
@@ -187,8 +211,23 @@ export async function bridgeExec(
         resolve();
         return;
       }
-      socket.write(frame(kind, payload), (error) => (error ? reject(error) : resolve()));
+      // A write still in flight when the process exits fails with the socket,
+      // and by then the exit code is the answer the caller wants.
+      socket.write(frame(kind, payload), (error) =>
+        error && !settled ? reject(error) : resolve(),
+      );
     });
+
+  const kill = async (): Promise<void> => {
+    if (!settled && killTimer === undefined) {
+      killTimer = setTimeout(
+        () => finish(new BridgeExecError('bridge did not confirm that the process was killed')),
+        target.killGraceMs ?? KILL_GRACE_MS,
+      );
+      killTimer.unref();
+    }
+    await send(FRAME.kill);
+  };
 
   const specJson = {
     argv: [...spec.command],
@@ -209,7 +248,7 @@ export async function bridgeExec(
             }
           },
           close: () => send(FRAME.stdinEnd),
-          abort: () => send(FRAME.kill),
+          abort: kill,
         })
       : null;
 
@@ -218,7 +257,7 @@ export async function bridgeExec(
     stderr,
     stdin,
     wait: () => exited,
-    kill: () => send(FRAME.kill),
+    kill,
   };
 }
 

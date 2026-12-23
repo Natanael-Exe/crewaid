@@ -38,6 +38,14 @@ export interface SharedDocument {
   readonly maxChars: number;
 }
 
+/**
+ * The most of a document's file that is read into this process.
+ *
+ * The file is on the bot's machine, where anything can have written to it.
+ * Several times `maxChars`, so a document somebody let grow is still readable.
+ */
+export const DOCUMENT_READ_MAX_BYTES = 256 * 1024;
+
 /** What happened, in terms the calling tool can phrase for its own document. */
 export type DocumentOutcome =
   | { readonly kind: 'read'; readonly text: string }
@@ -62,7 +70,10 @@ export async function readDocument(
 ): Promise<DocumentOutcome> {
   try {
     const session = await context.session();
-    const text = await session.readTextFile({ path: document.path });
+    const text = await session.readTextFile({
+      path: document.path,
+      maxBytes: DOCUMENT_READ_MAX_BYTES,
+    });
     if (text === null) return { kind: 'absent' };
     return text === '' ? { kind: 'empty' } : { kind: 'read', text };
   } catch (error) {
@@ -92,7 +103,11 @@ export async function appendToDocument(
 ): Promise<DocumentOutcome> {
   try {
     const session = await context.session();
-    const before = (await session.readTextFile({ path: document.path })) ?? '';
+    const before =
+      (await session.readTextFile({
+        path: document.path,
+        maxBytes: DOCUMENT_READ_MAX_BYTES,
+      })) ?? '';
     const next = before === '' ? `${entry}\n` : `${before.replace(/\n*$/, '\n')}${entry}\n`;
     if (next.length > document.maxChars) {
       return { kind: 'too-large', would: next.length, limit: document.maxChars };
@@ -126,7 +141,10 @@ export async function replaceInDocument(
 ): Promise<DocumentOutcome> {
   try {
     const session = await context.session();
-    const before = await session.readTextFile({ path: document.path });
+    const before = await session.readTextFile({
+      path: document.path,
+      maxBytes: DOCUMENT_READ_MAX_BYTES,
+    });
     if (before === null) return { kind: 'absent' };
 
     const first = before.indexOf(find);

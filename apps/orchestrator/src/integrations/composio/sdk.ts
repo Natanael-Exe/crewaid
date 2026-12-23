@@ -37,6 +37,12 @@ export interface ComposioPort {
     authConfigId: string,
     signal: AbortSignal,
   ): Promise<{ id: string; redirectUrl: string }>;
+  /**
+   * Completes a consent Composio is holding for this server's verifier, and
+   * returns the account it activated. Composio refuses with 400 when `userId`
+   * did not start it, and with 404 when the session is unknown, used or expired.
+   */
+  completeAuth(userId: string, sessionUri: string, signal: AbortSignal): Promise<string>;
   account(
     userId: string,
     toolkit: string,
@@ -226,6 +232,14 @@ export class ComposioSdk implements ComposioPort {
     if (url.protocol !== 'https:' || url.username || url.password)
       throw new ComposioFailure('SERVICE');
     return { id: link.id, redirectUrl: url.toString() };
+  }
+
+  async completeAuth(userId: string, sessionUri: string, signal: AbortSignal) {
+    const { connectedAccountId } = await this.client.connectedAccounts.completeAuth(
+      { userId, sessionUri },
+      requestOptions(signal),
+    );
+    return connectedAccountId;
   }
 
   async account(

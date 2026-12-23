@@ -26,19 +26,17 @@ function makeHarness() {
 
   const prisma = {
     localConnector: {
-      findMany: vi.fn(async ({ where }: { where: { userId: string; status?: { not: string } } }) => {
-        return [...rows.values()].filter(
-          (row) =>
-            row.userId === where.userId &&
-            (where.status?.not === undefined || row.status !== where.status.not),
-        );
-      }),
+      findMany: vi.fn(
+        async ({ where }: { where: { userId: string; status?: { not: string } } }) => {
+          return [...rows.values()].filter(
+            (row) =>
+              row.userId === where.userId &&
+              (where.status?.not === undefined || row.status !== where.status.not),
+          );
+        },
+      ),
       findFirst: vi.fn(
-        async ({
-          where,
-        }: {
-          where: { id: string; userId: string; status?: { not: string } };
-        }) => {
+        async ({ where }: { where: { id: string; userId: string; status?: { not: string } } }) => {
           const row = rows.get(where.id);
           if (row === undefined || row.userId !== where.userId) return null;
           if (where.status?.not !== undefined && row.status === where.status.not) return null;
@@ -101,6 +99,7 @@ function makeHarness() {
           where: {
             id?: string;
             userId?: string;
+            tokenHash?: string;
             status?: string | { not: string };
             connectedInstanceId?: string;
           };
@@ -110,6 +109,7 @@ function makeHarness() {
           for (const [id, row] of rows) {
             if (where.id !== undefined && row.id !== where.id) continue;
             if (where.userId !== undefined && row.userId !== where.userId) continue;
+            if (where.tokenHash !== undefined && row.tokenHash !== where.tokenHash) continue;
             if (typeof where.status === 'string' && row.status !== where.status) continue;
             if (
               typeof where.status === 'object' &&
@@ -189,6 +189,7 @@ describe('ConnectorsService', () => {
       connectorId: created.connector.id,
       userId: USER_A,
       name: 'Work Laptop',
+      tokenHash: hashConnectorSecret(created.secret),
     });
 
     expect(await service.authenticateBearer('bad_prefix_token_1234567890')).toBeNull();
@@ -223,6 +224,32 @@ describe('ConnectorsService', () => {
     await expect(service.rotateSecret(USER_B, created.connector.id)).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  it('lets a connector go online only with the secret that is current when it says hello', async () => {
+    const { service, rows } = makeHarness();
+    const created = await service.create(USER_A, { name: 'Repo Box' });
+    const goOnline = async (secret: string, signIn = service.authenticateBearer(secret)) => {
+      const auth = await signIn;
+      if (auth === null) throw new Error('the secret did not sign in');
+      return service.markOnline({
+        ...auth,
+        workspaceName: 'repo',
+        hostName: 'mac',
+        harnesses: ['codex'],
+        defaultHarness: 'codex',
+        reportMode: 'summary',
+        busy: false,
+      });
+    };
+    // Signed in before the rotation, said hello after it.
+    const early = Promise.resolve(await service.authenticateBearer(created.secret));
+    const rotated = await service.rotateSecret(USER_A, created.connector.id);
+
+    expect(await goOnline(created.secret, early)).toBe(false);
+    expect(rows.get(created.connector.id)?.status).toBe('OFFLINE');
+    expect(await goOnline(rotated.secret)).toBe(true);
+    expect(rows.get(created.connector.id)?.status).toBe('ONLINE');
   });
 
   it('revokes connector, kicks live socket with 4001, and excludes it from list()', async () => {

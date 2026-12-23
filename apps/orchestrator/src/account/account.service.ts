@@ -146,7 +146,8 @@ export class AccountService {
       select: { id: true },
     });
 
-    // Bot deletion alone would detach these skills and make them globally visible.
+    // Deleting a bot takes its skills with it. Named here for the skills whose
+    // bot is already gone, which only their recording still ties to this account.
     await tx.skill.deleteMany({
       where: {
         OR: [{ bot: { userId } }, { botId: null, sourceRecording: { bot: { userId } } }],

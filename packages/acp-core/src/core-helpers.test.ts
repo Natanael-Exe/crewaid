@@ -73,6 +73,13 @@ describe('privacy helpers', () => {
     expect(sanitizeOneLine('a'.repeat(50), 10)).toBe('aaaaaaaaa…');
   });
 
+  it('strips the characters that move a cursor or reorder text from titles', () => {
+    expect(sanitizeOneLine('rm -rf ~\u001b[2K\u009b1Aread \u202efile\u0007')).toBe(
+      'rm -rf ~ [2K 1Aread file',
+    );
+    expect(sanitizeOneLine('Run 👩‍💻 build')).toBe('Run 👩‍💻 build');
+  });
+
   it('keeps code out of a summary-only final message, and caps it', () => {
     const message =
       'Fixed the token refresh.\n```ts\nconst SECRET = "sk-live-123";\n```\nTests pass.\n~~~\nleft open';

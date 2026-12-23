@@ -453,6 +453,9 @@ export function computerTools(deps: { machines: MachineSeatPort }): RegisteredTo
               ].filter((part): part is string => part !== null);
               return bounded(parts.join('\n'));
             } catch (error) {
+              // `run` can give up on a command that is still going, and it can
+              // only stop the process it started, not the session under it.
+              stopIt();
               return failure(`shell ${JSON.stringify(command)}`, error);
             } finally {
               abortSignal?.removeEventListener('abort', stopIt);

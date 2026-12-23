@@ -3,6 +3,7 @@ import readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { AcpPermissionDecision, AcpPermissionRequest } from '@crewaid/acp-core';
 import type { LocalConnectorHarnessId, LocalConnectorReportMode } from '@crewaid/shared';
+import { terminalLine, terminalLines } from './terminal-text.js';
 
 export interface LocalTaskConfirmRequest {
   readonly botName: string;
@@ -50,7 +51,12 @@ export function notifyLocal(
     }
   } else if (process.platform === 'linux') {
     try {
-      const child = execFile('notify-send', [cleanTitle, cleanBody], { timeout: 2_000 }, () => undefined);
+      const child = execFile(
+        'notify-send',
+        [cleanTitle, cleanBody],
+        { timeout: 2_000 },
+        () => undefined,
+      );
       child.unref();
     } catch {
       // Best-effort only.
@@ -109,29 +115,34 @@ export class TerminalPrompter {
 
   /**
    * Default-ON local confirmation before launching a harness. Displays the
-   * requesting bot, target folder, report mode, and full verbatim prompt.
+   * requesting bot, target folder, report mode, and full prompt, verbatim but
+   * for characters the terminal would act on, which are spelled out.
    */
   confirmTask(req: LocalTaskConfirmRequest, signal?: AbortSignal): Promise<boolean> {
     return this.enqueue(async () => {
       if (signal?.aborted === true) return false;
+      const botName = terminalLine(req.botName);
+      const workspaceName = terminalLine(req.workspaceName);
       const lines = [
         '',
         '────────────────────────────────────────────────────────────',
         `Incoming Crewaid local coding task`,
-        `  Bot:         ${req.botName}`,
-        `  Workspace:   ${req.workspaceName} (${req.relativeCwd})`,
+        `  Bot:         ${botName}`,
+        `  Workspace:   ${workspaceName} (${terminalLine(req.relativeCwd)})`,
         `  Harness:     ${req.harness}`,
         `  Report mode: ${req.reportMode}`,
-        ...(req.verifyCommand === undefined ? [] : [`  Verify cmd:  ${req.verifyCommand}`]),
+        ...(req.verifyCommand === undefined
+          ? []
+          : [`  Verify cmd:  ${terminalLine(req.verifyCommand)}`]),
         '  Prompt (verbatim):',
-        ...req.prompt.split('\n').map((line) => `    ${line}`),
+        ...terminalLines(req.prompt).map((line) => `    ${line}`),
         '────────────────────────────────────────────────────────────',
         '',
       ];
       this.output.write(lines.join('\n'));
       this.notify(
-        `Crewaid task from ${req.botName}`,
-        `Confirm local ${req.harness} task in ${req.workspaceName}`,
+        `Crewaid task from ${botName}`,
+        `Confirm local ${req.harness} task in ${workspaceName}`,
       );
       const answer = await readLineWithAbort(
         this.input,
@@ -157,15 +168,20 @@ export class TerminalPrompter {
       if (signal?.aborted === true || req.options.length === 0) {
         return { outcome: 'cancelled' };
       }
+      const title = terminalLine(req.title);
       const lines = [
         '',
-        `[Local permission required] ${req.title} (${req.toolKind})`,
-        ...(req.locations.length > 0 ? [`  Files: ${req.locations.join(', ')}`] : []),
-        ...req.options.map((opt, idx) => `  [${String(idx + 1)}] ${opt.name} (${opt.kind})`),
+        `[Local permission required] ${title} (${terminalLine(req.toolKind)})`,
+        ...(req.locations.length > 0
+          ? [`  Files: ${req.locations.map(terminalLine).join(', ')}`]
+          : []),
+        ...req.options.map(
+          (opt, idx) => `  [${String(idx + 1)}] ${terminalLine(opt.name)} (${opt.kind})`,
+        ),
         `  [0] Deny / Cancel`,
       ];
       this.output.write(`${lines.join('\n')}\n`);
-      this.notify('Crewaid local permission required', req.title);
+      this.notify('Crewaid local permission required', title);
 
       const answer = await readLineWithAbort(
         this.input,

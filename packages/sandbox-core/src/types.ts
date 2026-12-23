@@ -215,6 +215,9 @@ export type SandboxReadTextRange = (
 export type ToolSandboxSession = HarnessV1RestrictedSandboxSession & {
   readonly git?: GitProcessRunner;
   readonly readTextFileRange?: SandboxReadTextRange;
+  readonly readTextFile: (
+    options: SandboxReadTextFileOptions & { readonly maxBytes?: number },
+  ) => ReturnType<HarnessV1RestrictedSandboxSession['readTextFile']>;
   readonly readBinaryFile: (
     options: SandboxReadFileOptions & {
       readonly maxBytes?: number;

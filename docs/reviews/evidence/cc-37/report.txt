@@ -1,7 +1,7 @@
 CC-37 — memory eval report
 ============================================================
 
-generated: 2026-11-23T13:07:04.052Z
+generated: 2026-12-21T23:20:26.830Z
 model:     NONE — every number below is measured without a provider
 
 SELECTION (layer 1, the CC-27 corpus)

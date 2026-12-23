@@ -524,6 +524,21 @@ describe('ScreenStreamHub', () => {
       expect(latest().calls.at(-1)).toBe('resume:0');
     });
 
+    it('drops a machine that keeps sending updates nobody asked for', async () => {
+      // The pump is what paces a stream, and it only holds back a server that
+      // waits to be asked. Each update is remembered until a viewer confirms it.
+      const watching = viewer();
+      watching.autoAck = false;
+      await hub.attach(KEY, watching, FULLSCREEN);
+      const upstream = latest();
+      upstream.ready();
+      upstream.emit('FULL', true);
+      for (let n = 0; n < 1_000; n += 1) upstream.emit('unasked', false);
+
+      expect(upstream.closed).toBe(true);
+      expect(watching.marks.length).toBeLessThan(100);
+    });
+
     it('cuts a silent viewer that holds up viewers who keep up', async () => {
       const silent = viewer();
       const live = viewer();

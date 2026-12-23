@@ -194,12 +194,21 @@ export function toolInputJsonSchema(schema: ToolInputSchema): Record<string, Jso
 }
 
 const MAX_SCHEMA_REF_DEPTH = 4;
+/**
+ * The most nodes inlining may add to one schema.
+ *
+ * Depth alone bounds nothing: a definition that names the next one 150 times,
+ * three times over, is a few kilobytes that inline into millions of nodes, and
+ * the schema is the plugin server's to write.
+ */
+const MAX_INLINED_SCHEMA_NODES = 20_000;
 
 /**
  * Inlines internal `#/definitions/*` and `#/$defs/*` `$ref` pointers and strips
  * top-level `definitions`/`$defs` so provider adapters that drop those keys
  * (notably `@tanstack/ai-anthropic`) never send dangling `$ref` schemas.
- * Self-recursive or deeply nested cycles resolve cleanly to `{}` (any JSON).
+ * Self-recursive or deeply nested cycles resolve cleanly to `{}` (any JSON), as
+ * does every reference past `MAX_INLINED_SCHEMA_NODES`.
  */
 export function inlineJsonSchemaRefs(schema: Record<string, Json>): Record<string, Json> {
   const defs = new Map<string, Json>();
@@ -215,7 +224,9 @@ export function inlineJsonSchemaRefs(schema: Record<string, Json>): Record<strin
     return schema;
   }
 
+  let inlined = 0;
   const expand = (node: Json, stack: ReadonlySet<string>, depth: number): Json => {
+    if (stack.size > 0) inlined += 1;
     if (Array.isArray(node)) {
       return node.map((item) => expand(item, stack, depth));
     }
@@ -225,7 +236,12 @@ export function inlineJsonSchemaRefs(schema: Record<string, Json>): Record<strin
     const ref = node['$ref'];
     if (typeof ref === 'string') {
       const target = defs.get(ref);
-      if (target === undefined || stack.has(ref) || depth >= MAX_SCHEMA_REF_DEPTH) {
+      if (
+        target === undefined ||
+        stack.has(ref) ||
+        depth >= MAX_SCHEMA_REF_DEPTH ||
+        inlined >= MAX_INLINED_SCHEMA_NODES
+      ) {
         // Cyclic or unresolved ref falls back to an unconstrained JSON value,
         // preserving sibling metadata such as `description`.
         const fallback: Record<string, Json> = {};

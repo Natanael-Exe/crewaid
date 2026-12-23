@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { createServer, type Server } from 'node:net';
+import { createServer, type Server, type Socket } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
@@ -157,6 +157,96 @@ describe.skipIf(!HAS_PYTHON)('bridgeExec against the real agent-bridge', () => {
     expect(run).toEqual({ exitCode: 0, stdout: 'ok', stderr: '' });
     spawnSync('rm', ['-rf', dir]);
   });
+
+  /** A session whose every exec runs through the real bridge on this host. */
+  function bridgedSession(): ContainerSandboxSession {
+    const container: SandboxContainer = {
+      id: 'bridge-test',
+      start: () => Promise.resolve(),
+      stop: () => Promise.resolve(),
+      remove: () => Promise.resolve(),
+      inspect: (): Promise<ContainerStatus> =>
+        Promise.resolve({
+          running: true,
+          exitCode: null,
+          portBindings: {},
+          mounts: [],
+          labels: {},
+        }),
+      spawn: (spec) => bridgeExec(target(), spec),
+    };
+    return new ContainerSandboxSession({
+      sessionId: 'bridge-test',
+      container,
+      containerId: 'bridge-test',
+      screen: { widthPx: 1280, heightPx: 800 },
+    });
+  }
+
+  it('refuses to read a device or a pipe behind an ordinary-looking path', async () => {
+    // Both report zero bytes to `stat`, so a size check alone lets them through:
+    // the device never ends and the pipe never starts.
+    const dir = spawnSync('mktemp', ['-d']).stdout.toString().trim();
+    try {
+      spawnSync('ln', ['-s', '/dev/zero', `${dir}/notes.md`]);
+      spawnSync('mkfifo', [`${dir}/pipe.md`]);
+      const session = bridgedSession();
+      for (const name of ['notes.md', 'pipe.md']) {
+        const path = `${dir}/${name}`;
+        await expect(session.readBinaryFile({ path })).rejects.toThrow(/not a regular file/);
+        await expect(session.readBinaryFile({ path, maxBytes: 1024 })).rejects.toThrow(
+          /not a regular file/,
+        );
+        await expect(session.readTextFileRange({ path })).rejects.toThrow(/not a regular file/);
+      }
+    } finally {
+      spawnSync('rm', ['-rf', dir]);
+    }
+  });
+
+  it('still reads through a symlink to a regular file, and still names a directory', async () => {
+    const dir = spawnSync('mktemp', ['-d']).stdout.toString().trim();
+    try {
+      spawnSync('sh', [
+        '-c',
+        `printf 'one\\ntwo\\n' > ${dir}/real.md && ln -s real.md ${dir}/link.md`,
+      ]);
+      const session = bridgedSession();
+      expect(await session.readTextFile({ path: `${dir}/link.md` })).toBe('one\ntwo\n');
+      expect(
+        await session.readTextFileRange({ path: `${dir}/link.md`, startLine: 2 }),
+      ).toMatchObject({
+        text: 'two',
+        totalLines: 2,
+      });
+      await expect(session.readBinaryFile({ path: dir })).rejects.toThrow(/Is a directory/i);
+      await expect(session.readTextFileRange({ path: dir })).rejects.toThrow(/Is a directory/i);
+    } finally {
+      spawnSync('rm', ['-rf', dir]);
+    }
+  });
+
+  it('stops a command that never stops printing', async () => {
+    const marker = `crewaid-flood-${process.pid}-${Date.now()}`;
+    await expect(
+      bridgedSession().run({
+        // Finite, so a missing ceiling fails this test rather than the machine.
+        command: `export MARK=${marker}; head -c 48000000 /dev/zero; exec sleep 20`,
+        workingDirectory: '/',
+      }),
+    ).rejects.toThrow(/printed more than .* MiB/);
+    // Refusing the output is half of it: the command itself has to end too.
+    await expect
+      .poll(
+        () =>
+          spawnSync('sh', [
+            '-c',
+            `grep -lsz 'MARK=${marker}' /proc/[0-9]*/environ`,
+          ]).stdout.toString(),
+        { timeout: 5000 },
+      )
+      .toBe('');
+  });
 });
 
 describe('bridgeExec refusals', () => {
@@ -187,6 +277,88 @@ describe('bridgeExec refusals', () => {
     answer = '';
     await expect(bridgeExec({ host: '127.0.0.1', port }, { command: ['true'] })).rejects.toThrow(
       /closed before the upgrade was answered/,
+    );
+  });
+});
+
+/**
+ * The far end is a machine a bot controls, so it may answer with anything:
+ * these drive the client from a server that speaks the framing and lies.
+ */
+describe('bridgeExec against a hostile bridge', () => {
+  const EXIT = 0x13;
+  const STDOUT = 0x11;
+  const UPGRADED = 'HTTP/1.1 101 Switching Protocols\r\n\r\n';
+
+  const wire = (kind: number, payload: Uint8Array): Buffer => {
+    const header = Buffer.alloc(5);
+    header.writeUInt8(kind, 0);
+    header.writeUInt32BE(payload.byteLength, 1);
+    return Buffer.concat([header, payload]);
+  };
+
+  async function against<T>(
+    behave: (socket: Socket) => void,
+    use: (port: number, sockets: Socket[]) => Promise<T>,
+  ): Promise<T> {
+    const sockets: Socket[] = [];
+    const server = createServer((socket) => {
+      sockets.push(socket);
+      socket.on('error', () => undefined);
+      socket.once('data', () => {
+        socket.write(UPGRADED);
+        behave(socket);
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      return await use((server.address() as { port: number }).port, sockets);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  }
+
+  it.each([0, 1, 3, 5])('rejects an exit frame carrying %i bytes', async (length) => {
+    // Thrown from a socket listener this would take the whole server down, so
+    // it has to come back as this one exec's failure.
+    await against(
+      (socket) => socket.write(wire(EXIT, new Uint8Array(length))),
+      async (port) => {
+        const running = await bridgeExec({ host: '127.0.0.1', port }, { command: ['true'] });
+        await expect(running.wait()).rejects.toThrow(/exit frame/);
+        await expect(collect(running.stdout)).rejects.toBeInstanceOf(BridgeExecError);
+      },
+    );
+  });
+
+  it('hangs up once the exec has ended, whatever the machine keeps sending', async () => {
+    await against(
+      (socket) => {
+        socket.write(wire(EXIT, Buffer.from([0, 0, 0, 0])));
+        const flood = setInterval(() => socket.write(wire(STDOUT, new Uint8Array(64 * 1024))), 1);
+        socket.once('close', () => clearInterval(flood));
+      },
+      async (port, sockets) => {
+        const running = await bridgeExec({ host: '127.0.0.1', port }, { command: ['true'] });
+        await expect(running.wait()).resolves.toEqual({ exitCode: 0 });
+        await expect.poll(() => sockets[0]?.destroyed, { timeout: 2000 }).toBe(true);
+      },
+    );
+  });
+
+  it('gives up on a killed exec the machine never confirms', async () => {
+    await against(
+      () => undefined,
+      async (port, sockets) => {
+        const running = await bridgeExec(
+          { host: '127.0.0.1', port, killGraceMs: 50 },
+          { command: ['sleep', '30'] },
+        );
+        await running.kill();
+        await expect(running.wait()).rejects.toThrow(/did not confirm/);
+        await expect.poll(() => sockets[0]?.destroyed, { timeout: 2000 }).toBe(true);
+      },
     );
   });
 });

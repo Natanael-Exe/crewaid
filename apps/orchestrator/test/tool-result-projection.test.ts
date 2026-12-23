@@ -155,6 +155,23 @@ describe('M5-BE-12 the ceiling on what one tool result may spend', () => {
     expect(capToolOutput(denied)).toBe(denied);
   });
 
+  it('drops file parts past the media ceiling, whole, and says so', () => {
+    const picture = (mib: number) => ({
+      type: 'file' as const,
+      mediaType: 'image/jpeg',
+      data: ascii(mib * 1024 * 1024),
+    });
+    const small = picture(1);
+    const capped = capToolOutput({ type: 'content', value: [small, picture(40), small] });
+
+    if (capped.type !== 'content') throw new Error('expected content');
+    // Whole or not at all: a picture cut short is a corrupt one.
+    expect(capped.value.map((item) => item.type)).toEqual(['file', 'file', 'text']);
+    expect(capped.value[0]).toBe(small);
+    expect(capped.value[1]).toBe(small);
+    expect(JSON.stringify(capped.value[2])).toContain('1 additional media item omitted');
+  });
+
   it('caps the text of a content result and leaves a file part whole', () => {
     // `screenshot` is the live case: a PNG cut to 100 KB is not a smaller
     // picture, it is a corrupt one, so the image must survive untouched while

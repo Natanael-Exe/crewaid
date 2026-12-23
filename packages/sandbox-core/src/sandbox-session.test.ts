@@ -19,8 +19,8 @@ import { SANDBOX_INFRA_SURFACE } from './types.js';
  * out — the second being where the injection-safety property lives.
  */
 interface ExecOutcome {
-  readonly stdout?: string | Uint8Array;
-  readonly stderr?: string;
+  readonly stdout?: string | Uint8Array | ReadableStream<Uint8Array>;
+  readonly stderr?: string | ReadableStream<Uint8Array>;
   readonly exitCode: number;
 }
 
@@ -99,7 +99,28 @@ class FakeContainer implements SandboxContainer {
   };
 }
 
-function streamOf(payload: string | Uint8Array): ReadableStream<Uint8Array> {
+/**
+ * A process that writes far past any ceiling here, counting what was taken.
+ * It does end, so a missing ceiling fails the test rather than the machine.
+ */
+function flooding(): { stream: ReadableStream<Uint8Array>; sent: () => number } {
+  let sent = 0;
+  return {
+    stream: new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1024 * 1024;
+        controller.enqueue(new Uint8Array(1024 * 1024));
+        if (sent >= 64 * 1024 * 1024) controller.close();
+      },
+    }),
+    sent: () => sent,
+  };
+}
+
+function streamOf(
+  payload: string | Uint8Array | ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  if (payload instanceof ReadableStream) return payload;
   const bytes = typeof payload === 'string' ? new TextEncoder().encode(payload) : payload;
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -442,6 +463,56 @@ describe('the reduced view (R4)', () => {
 
     for (const forbidden of SANDBOX_INFRA_SURFACE) {
       expect(restricted).not.toHaveProperty(forbidden);
+    }
+  });
+});
+
+describe('a machine that answers with more than it was asked for', () => {
+  // What a bot's machine sends is the bot's to choose, and every byte of it is
+  // held in the memory all accounts share.
+  const MAX_HELD = 40 * 1024 * 1024;
+  /** Drops the answer, so a missing ceiling is reported without printing 64 MiB. */
+  const quietly = (answer: Promise<unknown>): Promise<void> => answer.then(() => undefined);
+
+  it.each(['stdout', 'stderr'] as const)('stops a command that floods %s', async (name) => {
+    const flood = flooding();
+    const container = new FakeContainer(() => ({ exitCode: 0, [name]: flood.stream }));
+    await expect(quietly(sessionOver(container).run({ command: 'yes' }))).rejects.toThrow(
+      new RegExp(`printed more than 16 MiB to ${name}`),
+    );
+    expect(flood.sent()).toBeLessThan(MAX_HELD);
+    expect(container.lifecycle).toContain('kill');
+  });
+
+  it('bounds a read whose caller named no limit', async () => {
+    for (const read of [
+      (s: ContainerSandboxSession) => s.readBinaryFile({ path: '/home/bot/a.bin' }),
+      (s: ContainerSandboxSession) => s.readTextFile({ path: '/home/bot/a.md' }),
+      (s: ContainerSandboxSession) => s.readFile({ path: '/home/bot/a.md' }),
+      (s: ContainerSandboxSession) => s.readTextFileRange({ path: '/home/bot/a.md' }),
+    ]) {
+      const flood = flooding();
+      const container = new FakeContainer(() => ({ exitCode: 0, stdout: flood.stream }));
+      await expect(quietly(read(sessionOver(container)))).rejects.toThrow(
+        /exceeded the .*-byte ceiling/,
+      );
+      expect(flood.sent()).toBeLessThan(MAX_HELD);
+      expect(container.lifecycle).toContain('kill');
+    }
+  });
+
+  it('bounds the error text of a read and a write', async () => {
+    for (const act of [
+      (s: ContainerSandboxSession) => s.readBinaryFile({ path: '/home/bot/a.bin' }),
+      (s: ContainerSandboxSession) => s.writeTextFile({ path: '/home/bot/a.md', content: 'x' }),
+    ]) {
+      const flood = flooding();
+      const container = new FakeContainer(() => ({ exitCode: 1, stderr: flood.stream }));
+      await expect(quietly(act(sessionOver(container)))).rejects.toThrow(
+        /exceeded the .*-byte ceiling/,
+      );
+      expect(flood.sent()).toBeLessThan(MAX_HELD);
+      expect(container.lifecycle).toContain('kill');
     }
   });
 });

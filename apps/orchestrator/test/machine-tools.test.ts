@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ToolDefinition as Tool } from '../src/agent/tool-contract.js';
 import { machineTools } from '../src/agent/machine-tools.js';
 import type { ToolContext } from '../src/agent/tool-registry.js';
+import { MAX_SCREENSHOT_BYTES } from '../src/recordings/png-crop.js';
 import { MACHINE_HOME } from '../src/agent/workspace-paths.js';
 import type { Seat } from '../src/sandbox/seat.service.js';
 
@@ -40,7 +41,7 @@ type Ran = {
 function context(
   overrides: {
     run?: (options: Ran) => { exitCode: number; stdout: string; stderr: string };
-    readBinaryFile?: (options: { path: string }) => Uint8Array | null;
+    readBinaryFile?: (options: { path: string; maxBytes?: number }) => Uint8Array | null;
   } = {},
 ): { context: ToolContext; ran: Ran[]; attached: Array<{ filename: string; bytes: number }> } {
   const ran: Ran[] = [];
@@ -50,7 +51,7 @@ function context(
       ran.push(options);
       return overrides.run?.(options) ?? { exitCode: 0, stdout: '', stderr: '' };
     },
-    readBinaryFile: async (options: { path: string }) =>
+    readBinaryFile: async (options: { path: string; maxBytes?: number }) =>
       overrides.readBinaryFile === undefined
         ? new Uint8Array([1, 2, 3])
         : overrides.readBinaryFile(options),
@@ -128,6 +129,18 @@ describe('capture_screen', () => {
 
     expect(ran[0]?.command).toContain('scrot ');
     expect(ran[0]?.env).toEqual({ DISPLAY: DISPLAY, DBUS_SESSION_BUS_ADDRESS: '' });
+  });
+
+  it('reads no more than a screenshot, because the bot can replace the file first', async () => {
+    const limits: Array<number | undefined> = [];
+    const { context: ctx } = tools({
+      readBinaryFile: ({ maxBytes }) => {
+        limits.push(maxBytes);
+        return new Uint8Array([1]);
+      },
+    });
+    await run('capture_screen', ctx);
+    expect(limits).toEqual([MAX_SCREENSHOT_BYTES]);
   });
 
   it('answers with the image and the coordinate space it was taken in', async () => {
