@@ -447,8 +447,17 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/ee/billing/voice-calls.service.ts',
-    scope: 'VoiceCallsService.start',
-    receiver: 'prisma',
+    scope: 'VoiceCallsService.record',
+    receiver: 'tx',
+    model: 'voiceCall',
+    operation: 'count',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/ee/billing/voice-calls.service.ts',
+    scope: 'VoiceCallsService.record',
+    receiver: 'tx',
     model: 'voiceCall',
     operation: 'create',
     policy: 'scoped',
@@ -467,6 +476,25 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
 
 const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   {
+    file: 'apps/orchestrator/src/ee/billing/voice-calls.service.ts',
+    scope: 'VoiceCallsService.record',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$transaction',
+    policy: 'exempt',
+    reason:
+      'The wrapper touches no row; the open-call count and the insert inside it are listed separately, both scoped by the caller.',
+  },
+  {
+    file: 'apps/orchestrator/src/ee/billing/voice-calls.service.ts',
+    scope: 'VoiceCallsService.record',
+    receiver: 'tx',
+    model: '$client',
+    operation: '$executeRaw',
+    policy: 'exempt',
+    reason: "Locks the caller's own user row so calls started together are admitted one at a time.",
+  },
+  {
     file: 'apps/orchestrator/src/ee/billing/billing.service.ts',
     scope: 'BillingService.customerFor',
     receiver: 'prisma',
@@ -477,7 +505,7 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/ee/billing/subscription-sync.service.ts',
-    scope: 'SubscriptionSyncService.sync',
+    scope: 'SubscriptionSyncService.write',
     receiver: 'prisma',
     model: '$client',
     operation: '$transaction',
@@ -487,7 +515,7 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/ee/billing/subscription-sync.service.ts',
-    scope: 'SubscriptionSyncService.sync',
+    scope: 'SubscriptionSyncService.write',
     receiver: 'tx',
     model: '$client',
     operation: '$queryRaw',
@@ -547,7 +575,7 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/ee/billing/subscription-sync.service.ts',
-    scope: 'SubscriptionSyncService.sync',
+    scope: 'SubscriptionSyncService.write',
     receiver: 'tx',
     model: 'subscription',
     operation: 'upsert',
