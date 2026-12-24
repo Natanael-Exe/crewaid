@@ -70,6 +70,7 @@ import {
   beginOAuthConnect,
   completeOAuthCallback as redeemOAuthCallback,
   McpRefreshRefusedError,
+  McpRefreshUnavailableError,
   renewOAuthCredential,
 } from './mcp-oauth-flow.js';
 import type { McpOAuthCallbackOutcome } from './mcp-oauth.js';
@@ -730,6 +731,9 @@ export class McpServersService {
       );
     } catch (error: unknown) {
       if (error instanceof HttpException || error instanceof KeyringConfigError) throw error;
+      // A brief outage counts like any other failed call. Only a refusal costs the grant,
+      // because undoing that takes a person.
+      if (error instanceof McpRefreshUnavailableError) throw error;
       if (error instanceof McpRefreshRefusedError) return this.refuseReauth(server, error.message);
       // Never echo raw Prisma transaction errors that may quote credential arguments.
       return this.refuseReauth(server, 'the renewed credential could not be saved');

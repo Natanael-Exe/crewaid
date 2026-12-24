@@ -15,6 +15,8 @@ import {
   discoverAuthorizationServer,
   discoverConfiguredAuthorizationServer,
   exchangeAuthorizationCode,
+  McpOAuthError,
+  McpOAuthUnavailableError,
   oauthCallbackUrl,
   OAUTH_FLOW_TTL_MS,
   refreshAccessToken,
@@ -27,6 +29,9 @@ import {
 
 /** A safe refusal carried out of the credential transaction before status is written. */
 export class McpRefreshRefusedError extends Error {}
+
+/** The renewal got no answer. The stored grant is untouched, so a later call may renew it. */
+export class McpRefreshUnavailableError extends Error {}
 
 const REDEEMED_STATE_PREFIX = 'redeemed:';
 /** Covers token exchange (25s) + tool listing (10s) with margin; bounds crash leftovers. */
@@ -140,6 +145,11 @@ export async function renewOAuthCredential(
       connectionDeps,
     );
   } catch (error: unknown) {
+    if (!(error instanceof McpOAuthError) || error instanceof McpOAuthUnavailableError) {
+      throw new McpRefreshUnavailableError(
+        `its sign-in could not be renewed right now (${describeFailure(error)})`,
+      );
+    }
     throw new McpRefreshRefusedError(
       `the authorization server refused to refresh it (${describeFailure(error)})`,
     );

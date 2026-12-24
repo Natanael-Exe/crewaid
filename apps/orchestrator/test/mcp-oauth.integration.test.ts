@@ -1386,6 +1386,41 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         expect(statuses(window)).toHaveLength(1);
       });
 
+      it.each([
+        ['answers 503', () => void (behavior.refuseRefreshWith = 503)],
+        [
+          'cannot be reached',
+          () =>
+            servers.setMcpFetchForTests((input, init) =>
+              String(input).endsWith('/tenant/token')
+                ? Promise.reject(new TypeError('fetch failed'))
+                : stub.fetch(input, init),
+            ),
+        ],
+      ])('keeps the grant when the authorization server %s', async (_case, breakRenewal) => {
+        const server = await seedOAuthServer({ status: 'CONNECTED' });
+        await seedCredential(server.id, { expiresInMs: 5_000 });
+        const window = await watch();
+        const call = () =>
+          servers.callTool(ACTOR.userId, server.id, 'create_issue', { title: 'x' }, 5_000);
+
+        breakRenewal();
+        try {
+          await expect(call()).rejects.toThrow(/could not be renewed right now/);
+        } finally {
+          servers.setMcpFetchForTests(stub.fetch);
+        }
+
+        // Nobody refused the grant, so there is nothing for a person to redo.
+        expect((await row(server.id))?.status).toBe('CONNECTED');
+        await settle(window);
+        expect(statuses(window)).toHaveLength(0);
+
+        behavior.refuseRefreshWith = undefined;
+        await refreshToolList(server.id).expect(200);
+        expect(behavior.sawAuthorization).toContain(REFRESHED_ACCESS_TOKEN);
+      });
+
       it('announces nothing when the status could not be written', async () => {
         const server = await seedOAuthServer();
         await seedCredential(server.id, { expiresInMs: 5_000 });

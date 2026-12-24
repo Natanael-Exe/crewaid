@@ -160,6 +160,12 @@ export class McpOAuthError extends Error {
   }
 }
 
+/**
+ * The authorization server gave no verdict: it could not be reached, or it was
+ * failing or overloaded. The grant it was asked about may still be good.
+ */
+export class McpOAuthUnavailableError extends McpOAuthError {}
+
 /** The authorization server, resolved and checked, as connect needs it. */
 export type McpOAuthEndpoints = {
   readonly issuer: string;
@@ -749,7 +755,7 @@ export async function exchangeAuthorizationCode(
     );
   }
 
-  const document = await parseTokenResponse(response, endpoint, 'code exchange');
+  const document = await parseTokenResponse(response, endpoint, 'code exchange', body);
 
   return {
     accessToken: readBearer(document, response, endpoint),
@@ -833,13 +839,13 @@ export async function refreshAccessToken(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (error: unknown) {
-    throw new McpOAuthError(
+    throw new McpOAuthUnavailableError(
       'OAUTH_REFRESH',
       `the token endpoint ${endpoint.origin} could not be reached to refresh: ${reasonFor(error)}`,
     );
   }
 
-  const document = await parseTokenResponse(response, endpoint, 'refresh', 'OAUTH_REFRESH');
+  const document = await parseTokenResponse(response, endpoint, 'refresh', body, 'OAUTH_REFRESH');
 
   return {
     accessToken: readBearer(document, response, endpoint, 'OAUTH_REFRESH'),
@@ -926,10 +932,13 @@ async function parseJsonObject(response: Response, what: string): Promise<Record
   }
 }
 
+/** What a token request carries that no message may repeat. */
+const SECRET_TOKEN_FIELDS = ['refresh_token', 'client_secret', 'code', 'code_verifier'] as const;
+
 /**
  * A token response — JSON, or the form encoding RFC 6749's own example used
  * and some servers still send. Refusals quote only the standard `error` and
- * `error_description` fields.
+ * `error_description` fields, without the secrets this request sent.
  *
  * Both grants share this because they share the response format and the
  * refusal rule. `what` and `code` are parameters so "refused the refresh"
@@ -941,6 +950,7 @@ async function parseTokenResponse(
   response: Response,
   endpoint: URL,
   what: string,
+  sent: URLSearchParams,
   code: McpOAuthErrorCode = 'OAUTH_EXCHANGE',
 ): Promise<Record<string, unknown>> {
   const text = await response.text();
@@ -963,10 +973,16 @@ async function parseTokenResponse(
 
   if (response.ok) return document;
 
-  const described = [document['error'], document['error_description']]
+  let described = [document['error'], document['error_description']]
     .filter((entry): entry is string => typeof entry === 'string' && entry !== '')
     .join(': ');
-  throw new McpOAuthError(
+  // Some servers quote the grant they refuse, and this sentence is stored and shown.
+  for (const field of SECRET_TOKEN_FIELDS) {
+    const secret = sent.get(field);
+    if (secret !== null && secret !== '') described = described.replaceAll(secret, '[hidden]');
+  }
+  const gaveNoVerdict = response.status >= 500 || [408, 429].includes(response.status);
+  throw new (gaveNoVerdict ? McpOAuthUnavailableError : McpOAuthError)(
     code,
     `${endpoint.origin} refused the ${what} (${response.status})${described === '' ? '' : `: ${described}`}.`,
   );
