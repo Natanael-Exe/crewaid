@@ -302,6 +302,46 @@ describe('installCaptureScript — reading interactions', () => {
     }
   });
 
+  it('keeps a password out of the trace after a "show password" button makes it text', () => {
+    // Showing a password turns the field into `type="text"`, and it still holds
+    // a password. The report must say `password`, because that is also what
+    // makes the server drop the keys that typed it.
+    const typedThenShown = element(
+      { id: 'typed-then-shown', type: 'password' },
+      { tag: 'input', text: '', value: 'hunter2' },
+    );
+    const shownThenTyped = element(
+      { id: 'shown-then-typed', type: 'password' },
+      { tag: 'input', text: '', value: 'hunter2' },
+    );
+    const alwaysText = element(
+      { id: 'always-text', type: 'text', autocomplete: 'section-login current-password' },
+      { tag: 'input', text: '', value: 'hunter2' },
+    );
+    const { window, reports, fire } = fakeWindow();
+    window['document'] = { querySelectorAll: () => [shownThenTyped] };
+    installCaptureScript(window, options(), generateSelectorCandidates);
+    const show = (field: CaptureScriptElement) =>
+      Object.assign(field, {
+        getAttribute: (name: string) => (name === 'type' ? 'text' : name === 'id' ? 'shown' : null),
+      });
+
+    fire('input', { target: typedThenShown });
+    fire('click', { target: element({ id: 'eye' }) });
+    reports.length = 0;
+    for (const field of [show(typedThenShown), show(shownThenTyped), alwaysText]) {
+      fire('input', { target: field });
+      fire('change', { target: field });
+    }
+
+    expect(reports).toHaveLength(6);
+    for (const raw of reports) {
+      const report = JSON.parse(raw) as Record<string, unknown>;
+      expect(report).toMatchObject({ inputType: 'password' });
+      expect(report).not.toHaveProperty('value');
+    }
+  });
+
   it('judges the real target of an event retargeted out of a shadow root', () => {
     const { window, reports, fire } = fakeWindow();
     installCaptureScript(window, options(), generateSelectorCandidates);
@@ -419,9 +459,9 @@ describe('installCaptureScript — the main-frame fence (M4-BE-06 fix wave)', ()
     installCaptureScript(window, options(), generateSelectorCandidates);
 
     expect(window[CAPTURE_DECLINED_KEY]).toBe(true);
-    expect(listeners).toHaveLength(1);
-    expect(listeners[0]?.type).toBe('input');
-    expect(listeners[0]?.capture).toBe(true);
+    // `click` is only watched to notice a password field before it is shown.
+    expect(listeners.map((entry) => entry.type)).toEqual(['click', 'input']);
+    expect(listeners.every((entry) => entry.capture)).toBe(true);
     expect(window[CAPTURE_TEARDOWN_KEY]).toBeTypeOf('function');
 
     fire('click', { target: element({ id: 'inner' }) });
@@ -440,13 +480,29 @@ describe('installCaptureScript — the main-frame fence (M4-BE-06 fix wave)', ()
       subframe: true,
     });
 
-    // Reinstalling in the same subframe replaces the listener instead of doubling it.
+    // Reinstalling in the same subframe replaces the listeners instead of doubling them.
     installCaptureScript(window, options(), generateSelectorCandidates);
-    expect(listeners).toHaveLength(1);
+    expect(listeners).toHaveLength(2);
     fire('input', {
       target: element({ id: 'pw', type: 'password' }, { tag: 'input', value: 'hunter22' }),
     });
     expect(reports).toHaveLength(2);
+  });
+
+  it('in a subframe, still knows a password field a button has since shown', () => {
+    const field = element({ id: 'pw', type: 'password' }, { tag: 'input', value: 'hunter22' });
+    const { window, reports, fire } = fakeWindow({ subframe: true });
+    window['document'] = { querySelectorAll: () => [field] };
+    installCaptureScript(window, options(), generateSelectorCandidates);
+
+    fire('click', { target: element({ id: 'eye' }) });
+    expect(reports).toEqual([]);
+    Object.assign(field, { getAttribute: (name: string) => (name === 'type' ? 'text' : null) });
+    fire('input', { target: field });
+
+    expect(reports.map((raw) => JSON.parse(raw) as unknown)).toEqual([
+      { type: 'input', inputType: 'password', subframe: true },
+    ]);
   });
 
   it('still installs in the main frame — the window whose top is itself', () => {
