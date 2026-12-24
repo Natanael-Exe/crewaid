@@ -423,8 +423,9 @@ export type ChatAction =
   /** Updates the bot's stored read cursor once `markBotRead` settles on the server. */
   | { type: 'thread/read'; botId: string; lastReadAt: Date }
   /**
-   * The socket came back. Any `*.changed` frame sent while it was down
-   * is lost, so every Work view refetches rather than trusting it saw them all.
+   * The socket came back. Any `*.changed` frame sent while it was down is
+   * lost, so everything that refetches on one refetches now: the Work views,
+   * the connectors and the Chief of Staff's initiatives.
    */
   | { type: 'work/resync' }
   | { type: 'ws/frame'; frame: ServerFrame };
@@ -699,7 +700,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
 
     case 'work/resync':
-      return bumpWork(state, ALL_WORK_KINDS);
+      return {
+        ...bumpWork(state, ALL_WORK_KINDS),
+        connectorsVersion: state.connectorsVersion + 1,
+        proactiveVersion: state.proactiveVersion + 1,
+      };
 
     case 'ws/frame': {
       const next = applyFrame(state, action.frame);

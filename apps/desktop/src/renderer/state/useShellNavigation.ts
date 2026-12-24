@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { DeliverableView, SandboxState } from '@crewaid/shared';
-import { listDeliverables, type ApiClient } from '../api';
+import { getDeliverable, type ApiClient } from '../api';
 import type { SearchTarget } from '../work/SearchPalette';
 import { ALL_PROJECTS, type ProjectScope, type WorkView } from '../work/workState';
 
@@ -22,6 +22,24 @@ export type ReturnPosition = {
   readonly botName: string;
   readonly messageId: string;
 };
+
+/**
+ * The Work records open in the rail. It shows the first there is of task,
+ * deliverable and goal; the ones beneath are what closing it goes back to.
+ *
+ * One value rather than a state for each, so a move says everything that is
+ * open afterwards and cannot leave a record from before it on top.
+ */
+type WorkDetail = {
+  readonly taskId: string | null;
+  readonly deliverable: DeliverableView | null;
+  readonly goalId: string | null;
+};
+const NOTHING_OPEN: WorkDetail = { taskId: null, deliverable: null, goalId: null };
+
+/** The Work page on screen, and the one bot it was opened for, if any. */
+type WorkPage = { readonly view: WorkView | null; readonly botId: string | null };
+const NO_WORK_PAGE: WorkPage = { view: null, botId: null };
 
 /**
  * Where the right rail starts when the user has not chosen for themselves.
@@ -131,14 +149,12 @@ export function useShellNavigation({
     setProfileBotIdState(botId);
     if (botId !== null) setOpened(true);
   }, []);
-  const [workView, setWorkView] = useState<WorkView | null>(null);
+  const [workPage, setWorkPage] = useState(NO_WORK_PAGE);
   const [workScope, setWorkScope] = useState<ProjectScope>(ALL_PROJECTS);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
-  const [selectedDeliverable, setSelectedDeliverable] = useState<DeliverableView | null>(null);
+  const [detail, setDetail] = useState(NOTHING_OPEN);
+  /** The deliverable being fetched to open, until any other move replaces it. */
+  const awaited = useRef<string | null>(null);
   const [workActions, setWorkActions] = useState<ReactNode>(null);
-  const [tasksBotFilter, setTasksBotFilter] = useState<string | null>(null);
-  const [deliverablesBotFilter, setDeliverablesBotFilter] = useState<string | null>(null);
   const [focus, setFocus] = useState<MessageFocus | null>(null);
   const [exchangeFocus, setExchangeFocus] = useState<ExchangeFocus | null>(null);
   const [returnBack, setReturnBack] = useState<ReturnPosition | null>(null);
@@ -159,42 +175,69 @@ export function useShellNavigation({
     }
   }, [railCollapsed, railKey]);
 
+  const showDetail = useCallback((next: WorkDetail | ((open: WorkDetail) => WorkDetail)) => {
+    awaited.current = null;
+    setDetail(next);
+  }, []);
+  /** Leaves any Work page for the conversation. */
+  const showChat = useCallback(() => {
+    awaited.current = null;
+    setWorkPage(NO_WORK_PAGE);
+  }, []);
+
   const selectBot = useCallback(
     (botId: string) => {
       setSelectedId(botId);
       setProfileBotId(null);
-      setWorkView(null);
+      showChat();
       setExchangeFocus(null);
       setReturnBack(null);
     },
-    [setProfileBotId],
+    [setProfileBotId, showChat],
+  );
+
+  /** Another task in place of the one open, or `null` to go back to what is beneath it. */
+  const selectTask = useCallback(
+    (taskId: string | null) => showDetail((open) => ({ ...open, taskId })),
+    [showDetail],
   );
 
   const openTask = useCallback(
     (taskId: string) => {
-      setSelectedTaskId(taskId);
+      selectTask(taskId);
       setRailCollapsed(false);
     },
-    [setRailCollapsed],
+    [selectTask, setRailCollapsed],
   );
 
   const openGoal = useCallback(
     (goalId: string) => {
-      setSelectedTaskId(null);
-      setSelectedGoalId(goalId);
+      showDetail({ ...NOTHING_OPEN, goalId });
       setRailCollapsed(false);
     },
-    [setRailCollapsed],
+    [showDetail, setRailCollapsed],
+  );
+  const closeGoal = useCallback(
+    () => showDetail((open) => ({ ...open, goalId: null })),
+    [showDetail],
   );
 
   const openDeliverable = useCallback(
     (deliverable: DeliverableView, switchView = false) => {
-      setSelectedTaskId(null);
+      showDetail((open) => ({ ...open, taskId: null, deliverable }));
       setRailCollapsed(false);
-      if (switchView) setWorkView('deliverables');
-      setSelectedDeliverable(deliverable);
+      if (switchView) {
+        // Already there, the page keeps the bot it is filtered to.
+        setWorkPage((page) =>
+          page.view === 'deliverables' ? page : { view: 'deliverables', botId: null },
+        );
+      }
     },
-    [setRailCollapsed],
+    [showDetail, setRailCollapsed],
+  );
+  const closeDeliverable = useCallback(
+    () => showDetail((open) => ({ ...open, deliverable: null })),
+    [showDetail],
   );
 
   const openConversation = useCallback(
@@ -209,12 +252,12 @@ export function useShellNavigation({
     (target: ExchangeFocus, returnTo: ReturnPosition) => {
       setSelectedId(target.botId);
       setProfileBotId(null);
-      setWorkView(null);
+      showChat();
       setFocus(null);
       setExchangeFocus(target);
       setReturnBack(returnTo);
     },
-    [setProfileBotId],
+    [setProfileBotId, showChat],
   );
 
   const returnToPrevious = useCallback(() => {
@@ -224,9 +267,9 @@ export function useShellNavigation({
     setExchangeFocus(null);
     setSelectedId(dest.botId);
     setProfileBotId(null);
-    setWorkView(null);
+    showChat();
     setFocus({ botId: dest.botId, messageId: dest.messageId, pages: 0 });
-  }, [returnBack, setProfileBotId]);
+  }, [returnBack, setProfileBotId, showChat]);
 
   const clearFocus = useCallback(() => {
     setFocus(null);
@@ -234,85 +277,67 @@ export function useShellNavigation({
   }, []);
 
   const closeWorkDetail = useCallback(() => {
-    setSelectedTaskId(null);
-    setSelectedDeliverable(null);
-    setSelectedGoalId(null);
+    showDetail(NOTHING_OPEN);
     setOpened(false);
-  }, []);
+  }, [showDetail]);
 
-  const openWorkView = useCallback(
-    (view: WorkView | null) => {
+  const openWorkPage = useCallback(
+    (view: WorkView | null, botId: string | null = null) => {
       closeWorkDetail();
-      setTasksBotFilter(null);
-      setDeliverablesBotFilter(null);
-      setWorkView(view);
+      setWorkPage({ view, botId });
     },
     [closeWorkDetail],
   );
-
-  const seeAllBotTasks = useCallback((botId: string) => {
-    setTasksBotFilter(botId);
-    setWorkView('tasks');
-  }, []);
-
+  const openWorkView = useCallback((view: WorkView | null) => openWorkPage(view), [openWorkPage]);
+  const seeAllBotTasks = useCallback(
+    (botId: string) => openWorkPage('tasks', botId),
+    [openWorkPage],
+  );
   const seeAllBotDeliverables = useCallback(
-    (botId: string | null) => {
-      closeWorkDetail();
-      setDeliverablesBotFilter(botId);
-      setWorkView('deliverables');
-    },
-    [closeWorkDetail],
+    (botId: string | null) => openWorkPage('deliverables', botId),
+    [openWorkPage],
   );
 
   const goTo = useCallback(
     (target: SearchTarget) => {
-      setSelectedTaskId(null);
+      showDetail(NOTHING_OPEN);
       setRailCollapsed(false);
       switch (target.kind) {
         case 'message':
           openConversation(target.botId, target.id);
           return;
         case 'task':
-          setWorkView('tasks');
-          setSelectedTaskId(target.id);
+          setWorkPage({ view: 'tasks', botId: null });
+          showDetail({ ...NOTHING_OPEN, taskId: target.id });
           return;
         case 'goal':
-          setWorkView('goals');
-          setSelectedGoalId(target.id);
+          setWorkPage({ view: 'goals', botId: null });
+          showDetail({ ...NOTHING_OPEN, goalId: target.id });
           return;
         case 'project':
-          setWorkView('tasks');
+          setWorkPage({ view: 'tasks', botId: null });
           setWorkScope({ kind: 'project', projectId: target.id });
           return;
         case 'deliverable':
-          setWorkView('deliverables');
-          void listDeliverables(client, {
-            ...(target.taskId !== null
-              ? { taskId: target.taskId }
-              : target.goalId !== null
-                ? { goalId: target.goalId }
-                : target.botId !== null
-                  ? { botId: target.botId }
-                  : {}),
-            limit: 100,
-          })
-            .then((page) => {
-              const found = page.items.find((item) => item.id === target.id);
-              if (found !== undefined) setSelectedDeliverable(found);
+          setWorkPage({ view: 'deliverables', botId: null });
+          awaited.current = target.id;
+          void getDeliverable(client, target.id)
+            .then((deliverable) => {
+              if (awaited.current === target.id) showDetail({ ...NOTHING_OPEN, deliverable });
             })
             .catch(() => undefined);
           return;
       }
     },
-    [client, openConversation, setRailCollapsed],
+    [client, openConversation, setRailCollapsed, showDetail],
   );
 
   // In a Work view the rail only appears while a Work record is open.
   // In chat view, an opened deliverable also closes on Escape.
   const workDetailOpen =
-    selectedTaskId !== null ||
-    selectedDeliverable !== null ||
-    (workView === 'goals' && selectedGoalId !== null);
+    detail.taskId !== null ||
+    detail.deliverable !== null ||
+    (workPage.view === 'goals' && detail.goalId !== null);
 
   useEffect(() => {
     if (!workDetailOpen) return;
@@ -338,19 +363,19 @@ export function useShellNavigation({
     toggleRail,
     profileBotId,
     setProfileBotId,
-    workView,
+    workView: workPage.view,
     workScope,
     setWorkScope,
-    selectedTaskId,
-    setSelectedTaskId,
-    selectedGoalId,
-    setSelectedGoalId,
-    selectedDeliverable,
-    setSelectedDeliverable,
+    selectedTaskId: detail.taskId,
+    selectTask,
+    selectedGoalId: detail.goalId,
+    closeGoal,
+    selectedDeliverable: detail.deliverable,
+    closeDeliverable,
     workActions,
     setWorkActions,
-    tasksBotFilter,
-    deliverablesBotFilter,
+    tasksBotFilter: workPage.view === 'tasks' ? workPage.botId : null,
+    deliverablesBotFilter: workPage.view === 'deliverables' ? workPage.botId : null,
     focus,
     exchangeFocus,
     returnBack,

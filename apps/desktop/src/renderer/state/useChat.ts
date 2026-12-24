@@ -36,7 +36,6 @@ import {
   updateGroup,
   useApiClient,
   requestScreenGrant,
-  type ApiFailure,
 } from '../api';
 import { credentialsProvider } from '../bridge';
 import type { WsConnectionState } from '../connection/wsClient';
@@ -46,6 +45,7 @@ import {
   type ScreenStreamHandle,
   type ScreenStreamOptions,
 } from '../screen/screenStreamClient';
+import { runMutation, type BotMutation } from './botMutation';
 import { chatReducer, initialChatState, type ChatState } from './chatReducer';
 import { initialResyncMemory, stepResync } from './reconnectResync';
 import { toBotRowView, type BotRowView } from './viewTypes';
@@ -66,17 +66,7 @@ import { toBotRowView, type BotRowView } from './viewTypes';
  * fetch returning and the socket attaching is lost with no trace.
  */
 
-/**
- * A write's outcome, as data.
- *
- * The four bot mutations are the first calls whose failure the operator must
- * see in place — a create dialog has to keep its draft and say why, where a
- * failed list refetch can simply leave the last good list on screen. Throwing
- * would make every call site a try/catch that has to remember `failureOf`;
- * returning the failure makes handling it the obvious path.
- */
-export type BotMutation<T> =
-  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly failure: ApiFailure };
+export type { BotMutation };
 
 export type SeatControlRequest =
   { readonly action: 'take' } | { readonly action: 'renew' | 'release'; readonly epoch: number };
@@ -206,19 +196,29 @@ export function useChat(selectedBotId: string | null): ChatController {
 
   const dismissUsageNotice = useCallback(() => dispatch({ type: 'usage/dismissed' }), []);
 
+  // Reads overlap (several frames each ask for one), and the answers can land
+  // out of order. One that was asked for before the roster on screen is older
+  // than it, and must neither replace it nor report its own failure over it.
+  const rosterReads = useRef({ started: 0, shown: 0 });
   const reloadBots = useCallback(async () => {
+    const reads = rosterReads.current;
+    const read = (reads.started += 1);
     dispatch({ type: 'bots/loading' });
     // the groups ride along, and never decide whether the roster
     // loads. An orchestrator from before groups answers 404 here, and the
     // right sidebar for it is the flat one it always had.
     const groups = listGroups(client).catch(() => null);
     try {
-      dispatch({ type: 'bots/loaded', bots: await listBots(client) });
+      const bots = await listBots(client);
+      if (read < reads.shown) return;
+      reads.shown = read;
+      dispatch({ type: 'bots/loaded', bots });
     } catch (error: unknown) {
+      if (read < reads.shown) return;
       dispatch({ type: 'bots/failed', error: failureOf(error) });
     }
     const loaded = await groups;
-    if (loaded !== null) dispatch({ type: 'groups/loaded', groups: loaded });
+    if (loaded !== null && read >= reads.shown) dispatch({ type: 'groups/loaded', groups: loaded });
   }, [client]);
 
   /**
@@ -409,6 +409,9 @@ export function useChat(selectedBotId: string | null): ChatController {
     resyncMemory.current = memory;
     if (!refetch) return;
     dispatch({ type: 'work/resync' });
+    // A run that ended while the socket was down said so in a frame nobody
+    // heard, and the roster is where the server keeps the same fact.
+    void reloadBots();
     // A recording in flight needs the same repair, and needs it more.
     // `starting` and `stopping` are settled by their own REST response, but
     // `compiling` is settled ONLY by a `recording.state` / `skill.compiled`
@@ -425,7 +428,7 @@ export function useChat(selectedBotId: string | null): ChatController {
       if (view.kind === 'starting' || view.kind === 'ready' || view.kind === 'failed') continue;
       void refreshRecordingStatus(botId, view.recordingId);
     }
-  }, [connection.status, recordingsRef, refreshRecordingStatus]);
+  }, [connection.status, recordingsRef, refreshRecordingStatus, reloadBots]);
 
   const watchScreen = useCallback(
     (botId: string): (() => void) => {
@@ -491,14 +494,6 @@ export function useChat(selectedBotId: string | null): ChatController {
    * in place, because `bot/patched` merges fields into the row that already
    * has its sandbox.
    */
-  const runMutation = useCallback(async <T>(work: () => Promise<T>): Promise<BotMutation<T>> => {
-    try {
-      return { ok: true, value: await work() };
-    } catch (error: unknown) {
-      return { ok: false, failure: failureOf(error) };
-    }
-  }, []);
-
   const createNewBot = useCallback(
     (body: CreateBotBody): Promise<BotMutation<Bot>> =>
       runMutation(async () => {
@@ -506,7 +501,7 @@ export function useChat(selectedBotId: string | null): ChatController {
         await reloadBots();
         return bot;
       }),
-    [client, reloadBots, runMutation],
+    [client, reloadBots],
   );
 
   const saveBot = useCallback(
@@ -516,7 +511,7 @@ export function useChat(selectedBotId: string | null): ChatController {
         dispatch({ type: 'bot/patched', bot });
         return bot;
       }),
-    [client, runMutation],
+    [client],
   );
 
   const duplicateExistingBot = useCallback(
@@ -526,7 +521,7 @@ export function useChat(selectedBotId: string | null): ChatController {
         await reloadBots();
         return bot;
       }),
-    [client, reloadBots, runMutation],
+    [client, reloadBots],
   );
 
   const removeBot = useCallback(
@@ -535,7 +530,7 @@ export function useChat(selectedBotId: string | null): ChatController {
         await deleteBot(client, botId);
         await reloadBots();
       }),
-    [client, reloadBots, runMutation],
+    [client, reloadBots],
   );
 
   const createNewGroup = useCallback(
@@ -545,7 +540,7 @@ export function useChat(selectedBotId: string | null): ChatController {
         dispatch({ type: 'group/saved', group });
         return group;
       }),
-    [client, runMutation],
+    [client],
   );
 
   const saveGroup = useCallback(
@@ -555,7 +550,7 @@ export function useChat(selectedBotId: string | null): ChatController {
         dispatch({ type: 'group/saved', group });
         return group;
       }),
-    [client, runMutation],
+    [client],
   );
 
   const removeGroup = useCallback(
@@ -564,7 +559,7 @@ export function useChat(selectedBotId: string | null): ChatController {
         await deleteGroup(client, groupId);
         dispatch({ type: 'group/removed', groupId });
       }),
-    [client, runMutation],
+    [client],
   );
 
   const markUnread = useCallback(
@@ -573,7 +568,7 @@ export function useChat(selectedBotId: string | null): ChatController {
         const { unreadCount, lastReadAt } = await markBotRead(client, botId, true);
         dispatch({ type: 'unread/set', botId, count: unreadCount, lastReadAt });
       }),
-    [client, runMutation],
+    [client],
   );
 
   const deleteMessage = useCallback(
@@ -583,7 +578,7 @@ export function useChat(selectedBotId: string | null): ChatController {
       forget: boolean,
     ): Promise<BotMutation<DeleteMessagesResponse>> =>
       runMutation(() => requestDeleteMessage(client, botId, messageId, forget)),
-    [client, runMutation],
+    [client],
   );
 
   const clearChat = useCallback(
@@ -593,13 +588,13 @@ export function useChat(selectedBotId: string | null): ChatController {
         dispatch({ type: 'unread/set', botId, count: 0 });
         return result;
       }),
-    [client, runMutation],
+    [client],
   );
 
   const startTopic = useCallback(
     (botId: string): Promise<BotMutation<MessageWithAttachments>> =>
       runMutation(() => requestStartTopic(client, botId)),
-    [client, runMutation],
+    [client],
   );
 
   /**
@@ -637,7 +632,7 @@ export function useChat(selectedBotId: string | null): ChatController {
   const releaseIdentity = useCallback(
     (botId: string): Promise<BotMutation<void>> =>
       runMutation(() => requestReleaseIdentity(client, botId)),
-    [client, runMutation],
+    [client],
   );
 
   // One start per bot at a time, for the same reason `wakingRef` exists: a
