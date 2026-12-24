@@ -941,6 +941,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/agent/persistence/owned-tanstack-persistence.ts',
+    scope: 'toolCallRecorded',
+    receiver: 'prisma',
+    model: 'toolDispatch',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'lease.userId',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/owned-tanstack-persistence.ts',
     scope: 'progress',
     receiver: 'tx',
     model: 'agentTurn',
