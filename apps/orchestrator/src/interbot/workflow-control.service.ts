@@ -257,6 +257,10 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    // Delegation is paused from here on, so whatever fails below, something
+    // has to end the wait.
+    if (deadline !== null) this.scheduleDeadline(userId, chainId, this.deadlineMs);
+
     // A user-requested wrap-up acknowledges immediately in chat. A budget
     // closeout pauses delegation quietly in the background (logged under
     // `workflow.budget.reached`) and lets the coordinator deliver one clean
@@ -290,7 +294,6 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     // A budget closeout collects the results of turns already running rather
     // than starting another turn for each teammate.
     if (budget === undefined) await this.requestOwnerCloseouts({ userId, chainId, bot, ownerBots });
-    this.scheduleDeadline(userId, chainId, this.deadlineMs);
     this.logger.info('workflow.wrapup.started', {
       userId,
       botId: bot.id,
@@ -695,7 +698,9 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
   }
 
   private scheduleDeadline(userId: string, chainId: string, delayMs: number): void {
-    this.clearTimer(chainId);
+    // The durable queue replaces an earlier job itself; cancelling it here as
+    // well would race the new one, which has the same id.
+    this.clearLocalTimer(chainId);
     const boundedDelay = Math.max(0, delayMs);
     // D-250: prefer durable BullMQ delayed jobs when Redis is configured so
     // wrap-up deadlines survive restarts and multi-replica failovers; fall back
@@ -730,12 +735,13 @@ export class WorkflowControlService implements OnModuleInit, OnModuleDestroy {
     this.timers.set(chainId, timer);
   }
 
+  private clearLocalTimer(chainId: string): void {
+    clearTimeout(this.timers.get(chainId));
+    this.timers.delete(chainId);
+  }
+
   private clearTimer(chainId: string): void {
-    const existing = this.timers.get(chainId);
-    if (existing !== undefined) {
-      clearTimeout(existing);
-      this.timers.delete(chainId);
-    }
+    this.clearLocalTimer(chainId);
     if (this.deadlines !== undefined) {
       trackWorkerTask(
         chainId,

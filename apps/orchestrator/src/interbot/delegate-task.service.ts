@@ -322,12 +322,12 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
    * it free. A specialist waiting on a decision is refused too, since the run
    * that answer resumes needs the key.
    */
-  private claimSpecialist(
+  private async claimSpecialist(
     userId: string,
     botId: string,
     delegatedByRunId: string,
   ): Promise<SpecialistClaim> {
-    return this.prisma.$transaction(async (tx) => {
+    const claim = await this.prisma.$transaction(async (tx): Promise<SpecialistClaim> => {
       const bots = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM "Bot" WHERE id = ${botId} AND "userId" = ${userId} FOR UPDATE`;
       const conversation = await tx.conversation.findFirst({
@@ -365,6 +365,8 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         startedAt: run.startedAt,
       };
     });
+    if (claim.kind === 'claimed') this.events?.emitBotStatus(botId, 'ACTING');
+    return claim;
   }
 
   /**
@@ -702,6 +704,23 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     readonly stagedAttachments?: StagedPrepAttachment[] | undefined;
     readonly signal?: AbortSignal | undefined;
   }): Promise<DelegateTaskHandoff> {
+    // Opened beside the model and memory lookups, and any of those can fail
+    // first, so the connections are closed here whichever way the run ends.
+    const plugins = this.plugins
+      .toolsForBot(params.userId, params.specialist.id)
+      .then((loaded): BotPluginTools => ({ ...NO_PLUGIN_TOOLS, ...loaded }))
+      .catch((): BotPluginTools => NO_PLUGIN_TOOLS);
+    try {
+      return await this.runWithPlugins(params, plugins);
+    } finally {
+      await (await plugins).dispose?.().catch(() => undefined);
+    }
+  }
+
+  private async runWithPlugins(
+    params: Parameters<DelegateTaskService['executeScopedRun']>[0],
+    plugins: Promise<BotPluginTools>,
+  ): Promise<DelegateTaskHandoff> {
     const { specialist, claim, mode } = params;
     const specialistLogger = this.logger.child({
       botId: specialist.id,
@@ -722,10 +741,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         });
         return undefined;
       }),
-      this.plugins
-        .toolsForBot(params.userId, specialist.id)
-        .then((loaded): BotPluginTools => ({ ...NO_PLUGIN_TOOLS, ...loaded }))
-        .catch((): BotPluginTools => NO_PLUGIN_TOOLS),
+      plugins,
       this.prisma.bot.findMany({
         where: { userId: params.userId, id: { not: specialist.id } },
         select: { id: true, name: true, role: true, sandboxId: true, groupId: true },
@@ -1090,13 +1106,9 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
       };
     } finally {
       try {
-        await pluginTools.dispose?.().catch(() => undefined);
+        await browser.dispose();
       } finally {
-        try {
-          await browser.dispose();
-        } finally {
-          await computer.dispose();
-        }
+        await computer.dispose();
       }
     }
   }

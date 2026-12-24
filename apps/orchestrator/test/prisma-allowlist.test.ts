@@ -3954,7 +3954,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/interbot/delegate-task.service.ts',
-    scope: 'DelegateTaskService.executeScopedRun',
+    scope: 'DelegateTaskService.runWithPlugins',
     receiver: 'prisma',
     model: 'bot',
     operation: 'findMany',

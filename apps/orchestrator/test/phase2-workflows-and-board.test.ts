@@ -8,7 +8,10 @@ import type { StructuredLogger } from '../src/logging/structured-logger.js';
 import { BoardStoreService, MANAGED_BOARD_PATH } from '../src/agent/board-store.service.js';
 import { boardTools } from '../src/agent/board-tools.js';
 import { BotMessageDeliveryService } from '../src/interbot/bot-message.delivery.service.js';
-import type { BotMessageJobData } from '../src/interbot/bot-message.queue.js';
+import type {
+  BotMessageJobData,
+  WorkflowDeadlineQueue,
+} from '../src/interbot/bot-message.queue.js';
 import { sendMessageTool } from '../src/interbot/send-message.tool.js';
 import { WorkflowControlService } from '../src/interbot/workflow-control.service.js';
 import type { MessagesService } from '../src/messages/messages.service.js';
@@ -333,7 +336,11 @@ describe('Phase 2 — BotMessageDeliveryService durable FYI, idempotency, and st
 });
 
 describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles', () => {
-  function makeWorkflowHarness(deadlineMs = 120, running?: readonly string[]) {
+  function makeWorkflowHarness(
+    deadlineMs = 120,
+    running?: readonly string[],
+    deadlines?: WorkflowDeadlineQueue,
+  ) {
     process.env['WORKFLOW_WRAP_UP_DEADLINE_MS'] = String(deadlineMs);
     const states = new Map<
       string,
@@ -572,10 +579,12 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
       events,
       { enqueue: async (job) => void enqueued.push(job) },
       logger,
+      deadlines,
     );
 
     return {
       service,
+      messages,
       states,
       enqueued,
       cancelledRuns,
@@ -760,6 +769,36 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     } finally {
       service.onModuleDestroy();
     }
+  });
+
+  it('still closes at the deadline when the wrap-up could not be announced', async () => {
+    const { service, messages, states } = makeWorkflowHarness(120);
+    vi.mocked(messages.createSystemMessage).mockRejectedValueOnce(new Error('database restarting'));
+    try {
+      await expect(service.wrapUpWorkflow('usr_1', 'bot_gideon', 'chain_a')).rejects.toThrow(
+        'database restarting',
+      );
+      // Delegation is already paused by now, so something has to end the wait.
+      expect(states.get('chain_a')?.status).toBe('WRAPPING_UP');
+      await vi.waitFor(() => expect(states.get('chain_a')?.status).toBe('CLOSED'));
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+
+  it('arms a durable deadline without a cancel that could land after it', async () => {
+    const armed = new Set<string>();
+    const { service } = makeWorkflowHarness(10_000, undefined, {
+      scheduleDeadline: async (_userId, chainId) => void armed.add(chainId),
+      cancelDeadline: async (chainId) => {
+        await new Promise((resolve) => setImmediate(resolve));
+        armed.delete(chainId);
+      },
+    });
+    await service.wrapUpWorkflow('usr_1', 'bot_gideon', 'chain_a');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect([...armed]).toEqual(['chain_a']);
+    service.onModuleDestroy();
   });
 
   it('Wrap up acknowledges immediately, prompts each owner once, and publishes closeout on deadline naming missing owners', async () => {
