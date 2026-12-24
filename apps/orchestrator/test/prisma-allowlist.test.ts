@@ -3453,6 +3453,24 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     scope: 'GitHubGitService.clone',
     receiver: 'prisma',
     model: 'gitCheckout',
+    operation: 'deleteMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/integrations/github-git/github-git.service.ts',
+    scope: 'GitHubGitService.clone',
+    receiver: 'prisma',
+    model: 'gitCheckout',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/integrations/github-git/github-git.service.ts',
+    scope: 'GitHubGitService.clone',
+    receiver: 'prisma',
+    model: 'gitCheckout',
     operation: 'updateMany',
     policy: 'scoped',
     ownershipToken: 'userId',
@@ -10819,6 +10837,16 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'Trusted startup reconciliation enumerates bot ids only to distinguish live runtimes from container orphans; no row is returned to a caller.',
+  },
+  {
+    file: 'apps/orchestrator/src/sandbox/sandbox-reconciliation.service.ts',
+    scope: 'SandboxReconciliationService.isComputer',
+    receiver: 'prisma',
+    model: 'sandbox',
+    operation: 'count',
+    policy: 'exempt',
+    reason:
+      'Startup reconciliation asks whether a container label names a computer before removing the container as an orphan; no request principal exists and nothing is returned to a caller.',
   },
   {
     file: 'apps/orchestrator/src/sandbox/sandbox-reconciliation.service.ts',

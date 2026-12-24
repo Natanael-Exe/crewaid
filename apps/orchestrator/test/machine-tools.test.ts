@@ -318,7 +318,8 @@ describe('screen recording', () => {
     expect(start?.command).toContain(`-i '${DISPLAY}'`);
     expect(start?.command).toContain('-video_size 1280x800');
     expect(start?.command).toContain('-t 600');
-    expect(start?.command).toContain('& echo $! >');
+    // The stop reads both back: which process to end, and which file it wrote.
+    expect(start?.command).toMatch(/& printf '%s\\n' "\$!" '[^']+\/screen-[^']+\.mp4' > '/);
     expect(start?.env).toEqual({ DISPLAY: DISPLAY, DBUS_SESSION_BUS_ADDRESS: '' });
     expect(result).toContain('Recording started');
   });
@@ -339,16 +340,14 @@ describe('screen recording', () => {
     const { context: ctx, ran } = tools({
       run: (options) =>
         options.command.includes('kill -INT')
-          ? { exitCode: 0, stdout: 'STOPPED', stderr: '' }
-          : options.command.includes('ls -t')
-            ? { exitCode: 0, stdout: `/home/bot/agents/${BOT}/recordings/screen-1.mp4`, stderr: '' }
-            : options.command.includes('stat')
-              ? {
-                  exitCode: 0,
-                  stdout: `123 1000\n/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`,
-                  stderr: '',
-                }
-              : { exitCode: 0, stdout: '', stderr: '' },
+          ? { exitCode: 0, stdout: `/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`, stderr: '' }
+          : options.command.includes('stat')
+            ? {
+                exitCode: 0,
+                stdout: `123 1000\n/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`,
+                stderr: '',
+              }
+            : { exitCode: 0, stdout: '', stderr: '' },
     });
     const execute = runWithAttachments(async (input) => ({
       id: 'att-1',
@@ -367,16 +366,14 @@ describe('screen recording', () => {
     const { context: ctx } = tools({
       run: (options) =>
         options.command.includes('kill -INT')
-          ? { exitCode: 0, stdout: 'STOPPED', stderr: '' }
-          : options.command.includes('ls -t')
-            ? { exitCode: 0, stdout: `/home/bot/agents/${BOT}/recordings/screen-1.mp4`, stderr: '' }
-            : options.command.includes('stat')
-              ? {
-                  exitCode: 0,
-                  stdout: `123 1000\n/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`,
-                  stderr: '',
-                }
-              : { exitCode: 0, stdout: '', stderr: '' },
+          ? { exitCode: 0, stdout: `/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`, stderr: '' }
+          : options.command.includes('stat')
+            ? {
+                exitCode: 0,
+                stdout: `123 1000\n/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`,
+                stderr: '',
+              }
+            : { exitCode: 0, stdout: '', stderr: '' },
     });
     const execute = runWithAttachments(async (input) => {
       attached.push({ filename: input.filename, messageId: 'message-under-test' });
@@ -392,16 +389,14 @@ describe('screen recording', () => {
     const { context: ctx } = tools({
       run: (options) =>
         options.command.includes('kill -INT')
-          ? { exitCode: 0, stdout: 'STOPPED', stderr: '' }
-          : options.command.includes('ls -t')
-            ? { exitCode: 0, stdout: `/home/bot/agents/${BOT}/recordings/screen-1.mp4`, stderr: '' }
-            : options.command.includes('stat')
-              ? {
-                  exitCode: 0,
-                  stdout: `${64 * 1024 * 1024} 1000\n/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`,
-                  stderr: '',
-                }
-              : { exitCode: 0, stdout: '', stderr: '' },
+          ? { exitCode: 0, stdout: `/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`, stderr: '' }
+          : options.command.includes('stat')
+            ? {
+                exitCode: 0,
+                stdout: `${64 * 1024 * 1024} 1000\n/home/bot/agents/${BOT}/recordings/screen-1.mp4\n`,
+                stderr: '',
+              }
+            : { exitCode: 0, stdout: '', stderr: '' },
     });
     const execute = runWithAttachments(async () => {
       throw new Error('store must not be called for an over-cap file');
@@ -412,14 +407,38 @@ describe('screen recording', () => {
     expect(result).toContain('Compress');
   });
 
-  it('says so when nothing was recording', async () => {
+  const EARLIER = `/home/bot/agents/${BOT}/recordings/screen-earlier.mp4`;
+  const noAttachment = async () => {
+    throw new Error('nothing may be attached');
+  };
+
+  it('says so when nothing was recording, even with an earlier recording on the machine', async () => {
     const { context: ctx } = tools({
       run: (options) =>
         options.command.includes('ls -t')
-          ? { exitCode: 0, stdout: '', stderr: '' }
-          : { exitCode: 0, stdout: 'STOPPED', stderr: '' },
+          ? { exitCode: 0, stdout: EARLIER, stderr: '' }
+          : options.command.includes('stat')
+            ? { exitCode: 0, stdout: `123 1000\n${EARLIER}\n`, stderr: '' }
+            : { exitCode: 0, stdout: '', stderr: '' },
     });
-    const result = await run('record_screen_stop', ctx);
-    expect(result).toContain('no recording was found');
+    const result = await runWithAttachments(noAttachment)('record_screen_stop', ctx);
+    expect(result).toContain('nothing was being recorded');
+  });
+
+  it('never passes an earlier recording off as one whose recorder died', async () => {
+    const wanted = `/home/bot/agents/${BOT}/recordings/screen-new.mp4`;
+    const { context: ctx } = tools({
+      run: (options) =>
+        options.command.includes('ls -t')
+          ? { exitCode: 0, stdout: EARLIER, stderr: '' }
+          : options.command.includes('kill -INT')
+            ? { exitCode: 0, stdout: `${wanted}\n`, stderr: '' }
+            : options.command.includes('stat') && options.command.includes('screen-earlier')
+              ? { exitCode: 0, stdout: `123 1000\n${EARLIER}\n`, stderr: '' }
+              : { exitCode: 1, stdout: '', stderr: 'No such file or directory' },
+    });
+    const result = await runWithAttachments(noAttachment)('record_screen_stop', ctx);
+    expect(result).toContain('failed');
+    expect(result).toContain('screen-new.mp4');
   });
 });
