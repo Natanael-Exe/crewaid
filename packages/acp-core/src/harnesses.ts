@@ -73,9 +73,13 @@ export interface DetectedHarness {
 
 /**
  * Splits a `--cmd` string into `[binary, ...args]` without invoking a shell.
- * Supports single quotes, double quotes, and backslash escapes.
+ * Supports single quotes, double quotes, and backslash escapes. On Windows a
+ * backslash separates folders, so there it escapes only a double quote.
  */
-export function parseCommandLine(raw: string): readonly string[] {
+export function parseCommandLine(
+  raw: string,
+  platform: NodeJS.Platform = process.platform,
+): readonly string[] {
   const tokens: string[] = [];
   let current = '';
   let inSingle = false;
@@ -83,14 +87,15 @@ export function parseCommandLine(raw: string): readonly string[] {
   let escaping = false;
   let started = false;
 
-  for (const ch of raw) {
+  const chars = [...raw];
+  for (const [index, ch] of chars.entries()) {
     if (escaping) {
       current += ch;
       escaping = false;
       started = true;
       continue;
     }
-    if (ch === '\\' && !inSingle) {
+    if (ch === '\\' && !inSingle && (platform !== 'win32' || chars[index + 1] === '"')) {
       escaping = true;
       started = true;
       continue;

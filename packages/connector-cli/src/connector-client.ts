@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import {
   computeLocalTaskPayloadHash,
@@ -22,12 +22,16 @@ import {
 } from '@crewaid/shared';
 import { WebSocket, type RawData } from 'ws';
 
+import { spawnHarness } from './harness-process.js';
 import type { LocalTaskConfirmRequest } from './local-prompts.js';
 import { terminalLine, terminalOutput } from './terminal-text.js';
 import { resolveConfinedCwd } from './path-guard.js';
 
 const WS_OPEN = 1;
 const MAX_STDERR_TAIL_BYTES = 4_096;
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
+/** Pings the server may miss before the connection is taken for dead. */
+const MISSED_HEARTBEATS = 3;
 const PERMANENT_CLOSE_CODES = new Set([4001, 4003]);
 
 /** Variables that belong to this CLI and must never reach a coding harness. */
@@ -68,6 +72,8 @@ export interface ConnectorClientOptions {
   readonly verbose?: boolean;
   readonly reconnectBaseMs?: number;
   readonly reconnectMaxMs?: number;
+  /** How long a server may take to answer the connection before it is tried again. */
+  readonly handshakeTimeoutMs?: number;
   /** Optional base environment passed to spawned harnesses (defaults to process.env). */
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly log?: (line: string) => void;
@@ -86,6 +92,7 @@ export interface ConnectorClientOptions {
 interface ActiveLocalTask {
   readonly sessionId: string;
   readonly abortController: AbortController;
+  harness: ChildProcess | undefined;
   graceTimer: NodeJS.Timeout | undefined;
   pendingResult: ConnectorTaskResultFrame | undefined;
 }
@@ -205,8 +212,12 @@ export class ConnectorClient {
 
   private socket: WebSocket | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
+  private heartbeatTimer: NodeJS.Timeout | undefined;
   private reconnectAttempt = 0;
   private stopped = false;
+  /** Both as the last welcome gave them. */
+  private connectorId: string | undefined;
+  private heartbeatMs: number | undefined;
   private activeTask: ActiveLocalTask | null = null;
   private resolveDone: ((exitCode: number) => void) | undefined;
   readonly done: Promise<number>;
@@ -237,9 +248,13 @@ export class ConnectorClient {
     if (this.stopped) return;
     this.stopped = true;
     clearTimeout(this.reconnectTimer);
+    clearTimeout(this.heartbeatTimer);
     if (this.activeTask !== null) {
       clearTimeout(this.activeTask.graceTimer);
       this.activeTask.abortController.abort();
+      // Our process exits as soon as `done` resolves, before the session could
+      // wait for the agent to cancel: left alone it would go on editing files.
+      this.activeTask.harness?.kill('SIGTERM');
     }
     const ws = this.socket;
     this.socket = undefined;
@@ -262,6 +277,7 @@ export class ConnectorClient {
       headers: {
         authorization: `Bearer ${this.options.token}`,
       },
+      handshakeTimeout: this.options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS,
     });
     this.socket = ws;
 
@@ -286,7 +302,7 @@ export class ConnectorClient {
 
     ws.on('message', (raw: RawData) => {
       if (this.socket !== ws) return;
-      this.handleRawMessage(raw);
+      this.handleRawMessage(ws, raw);
     });
 
     ws.on('unexpected-response', (_req, res) => {
@@ -299,7 +315,14 @@ export class ConnectorClient {
         this.stop(1);
       } else {
         this.log(`Server rejected WebSocket upgrade (HTTP ${String(status)}); retrying…`);
+        // Listening for this event takes the refusal over from `ws`: it closes
+        // nothing by itself, and only a close schedules the next attempt.
+        ws.terminate();
       }
+    });
+
+    ws.on('ping', () => {
+      if (this.socket === ws) this.watchHeartbeat(ws);
     });
 
     ws.on('error', (error: Error) => {
@@ -311,6 +334,7 @@ export class ConnectorClient {
       if (this.socket === ws) {
         this.socket = undefined;
       }
+      clearTimeout(this.heartbeatTimer);
       if (this.stopped) return;
       const reason = reasonBuf.toString('utf8');
       if (PERMANENT_CLOSE_CODES.has(code)) {
@@ -330,6 +354,21 @@ export class ConnectorClient {
       this.armDisconnectGraceIfBusy();
       this.scheduleReconnect();
     });
+  }
+
+  /**
+   * Expects the server's next ping in time. A connection whose other end is
+   * gone, as after a laptop wakes on another network, still looks open from
+   * here: this side only ever answers, so nothing it sends would fail.
+   */
+  private watchHeartbeat(ws: WebSocket): void {
+    clearTimeout(this.heartbeatTimer);
+    if (this.heartbeatMs === undefined) return;
+    this.heartbeatTimer = setTimeout(() => {
+      this.log('The server went quiet; reconnecting…');
+      ws.terminate();
+    }, this.heartbeatMs * MISSED_HEARTBEATS);
+    this.heartbeatTimer.unref();
   }
 
   private armDisconnectGraceIfBusy(): void {
@@ -371,7 +410,7 @@ export class ConnectorClient {
     }
   }
 
-  private handleRawMessage(raw: RawData): void {
+  private handleRawMessage(ws: WebSocket, raw: RawData): void {
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawDataToText(raw));
@@ -390,7 +429,9 @@ export class ConnectorClient {
     switch (frame.type) {
       case 'connector.welcome': {
         this.reconnectAttempt = 0;
-        this.captureConnectorId(frame.connectorId);
+        this.connectorId = frame.connectorId;
+        this.heartbeatMs = frame.heartbeatMs;
+        this.watchHeartbeat(ws);
         this.log(
           `Connected as "${frame.name}" (${this.options.workspaceName}, reportMode=${this.options.reportMode}, harnesses=${this.options.harnesses.join(', ')}).`,
         );
@@ -407,8 +448,14 @@ export class ConnectorClient {
           } else if (frame.resumeAccepted === false) {
             clearTimeout(task.graceTimer);
             task.graceTimer = undefined;
-            this.log(`Server expired session ${task.sessionId}; cancelling local harness.`);
-            task.abortController.abort();
+            if (task.pendingResult !== undefined) {
+              // It already ended, and nobody waits for how: holding on to it
+              // would refuse every later task as busy.
+              this.activeTask = null;
+            } else {
+              this.log(`Server expired session ${task.sessionId}; cancelling local harness.`);
+              task.abortController.abort();
+            }
           }
         }
         this.emitState({ state: this.activeTask !== null ? 'busy' : 'online' });
@@ -456,20 +503,26 @@ export class ConnectorClient {
 
   private async handleDispatch(frame: ConnectorTaskDispatchFrame): Promise<void> {
     const startedAt = Date.now();
+    /** The result of a task whose harness never ran. */
+    const notRun = (
+      status: 'failed' | 'cancelled',
+      summary: string,
+      error?: { readonly code: string; readonly message: string },
+    ): ConnectorTaskResultFrame => ({
+      type: 'task.result',
+      sessionId: frame.sessionId,
+      status,
+      acpSessionId: null,
+      reportMode: this.options.reportMode,
+      summary,
+      filesChanged: [],
+      commandsRun: [],
+      steps: 0,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      ...(error === undefined ? {} : { error }),
+    });
     const failImmediately = (code: string, message: string) => {
-      this.send({
-        type: 'task.result',
-        sessionId: frame.sessionId,
-        status: 'failed',
-        acpSessionId: null,
-        reportMode: this.options.reportMode,
-        summary: message,
-        filesChanged: [],
-        commandsRun: [],
-        steps: 0,
-        durationMs: Math.max(0, Date.now() - startedAt),
-        error: { code, message },
-      });
+      this.send(notRun('failed', message, { code, message }));
     };
 
     if (this.activeTask !== null) {
@@ -499,6 +552,7 @@ export class ConnectorClient {
     const task: ActiveLocalTask = {
       sessionId: frame.sessionId,
       abortController: new AbortController(),
+      harness: undefined,
       graceTimer: undefined,
       pendingResult: undefined,
     };
@@ -508,32 +562,23 @@ export class ConnectorClient {
     try {
       // Integrity check catching serialization/routing bugs between server and CLI.
       // Note: this does NOT defend against a compromised server (local confirmation does).
-      if (this.lastConnectorId !== undefined) {
+      if (this.connectorId !== undefined) {
         const computed = computeLocalTaskPayloadHash({
           botId: frame.botId,
-          connectorId: this.lastConnectorId,
+          connectorId: this.connectorId,
           relativeCwd: confined.normalizedRelative,
           harness: frame.harness,
           prompt: frame.prompt,
           ...(frame.verifyCommand === undefined ? {} : { verifyCommand: frame.verifyCommand }),
         });
         if (computed !== frame.payloadHash) {
-          this.sendOrQueueResult(task, {
-            type: 'task.result',
-            sessionId: frame.sessionId,
-            status: 'failed',
-            acpSessionId: null,
-            reportMode: this.options.reportMode,
-            summary: 'Task payload hash mismatch between orchestrator and connector CLI.',
-            filesChanged: [],
-            commandsRun: [],
-            steps: 0,
-            durationMs: Math.max(0, Date.now() - startedAt),
-            error: {
+          this.sendOrQueueResult(
+            task,
+            notRun('failed', 'Task payload hash mismatch between orchestrator and connector CLI.', {
               code: 'PAYLOAD_HASH_MISMATCH',
               message: 'Dispatched task payload hash did not match computed local hash.',
-            },
-          });
+            }),
+          );
           return;
         }
       }
@@ -552,28 +597,15 @@ export class ConnectorClient {
           task.abortController.signal,
         );
         if (!confirmed) {
-          this.sendOrQueueResult(task, {
-            type: 'task.result',
-            sessionId: frame.sessionId,
-            status: task.abortController.signal.aborted ? 'cancelled' : 'failed',
-            acpSessionId: null,
-            reportMode: this.options.reportMode,
-            summary: task.abortController.signal.aborted
-              ? 'Local task was cancelled before launch.'
-              : 'Task was declined in the local terminal.',
-            filesChanged: [],
-            commandsRun: [],
-            steps: 0,
-            durationMs: Math.max(0, Date.now() - startedAt),
-            ...(task.abortController.signal.aborted
-              ? {}
-              : {
-                  error: {
-                    code: 'LOCAL_TASK_DECLINED',
-                    message: 'Operator declined this task in the local terminal.',
-                  },
+          this.sendOrQueueResult(
+            task,
+            task.abortController.signal.aborted
+              ? notRun('cancelled', 'Local task was cancelled before launch.')
+              : notRun('failed', 'Task was declined in the local terminal.', {
+                  code: 'LOCAL_TASK_DECLINED',
+                  message: 'Operator declined this task in the local terminal.',
                 }),
-          });
+          );
           return;
         }
       }
@@ -586,28 +618,18 @@ export class ConnectorClient {
             : resolveHarnessCommand(frame.harness, this.options.customCommand);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
-        this.sendOrQueueResult(task, {
-          type: 'task.result',
-          sessionId: frame.sessionId,
-          status: 'failed',
-          acpSessionId: null,
-          reportMode: this.options.reportMode,
-          summary: message,
-          filesChanged: [],
-          commandsRun: [],
-          steps: 0,
-          durationMs: Math.max(0, Date.now() - startedAt),
-          error: { code: 'HARNESS_UNAVAILABLE', message },
-        });
+        this.sendOrQueueResult(
+          task,
+          notRun('failed', message, { code: 'HARNESS_UNAVAILABLE', message }),
+        );
         return;
       }
 
-      const child = spawn(resolvedCmd.command, [...resolvedCmd.args], {
+      const child = spawnHarness(resolvedCmd.command, resolvedCmd.args, {
         cwd: confined.absoluteCwd,
         env: harnessEnvironment(this.options.baseEnv ?? process.env),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        shell: false,
       });
+      task.harness = child;
 
       // Unconditionally drain harness stderr so a chatty harness can never fill
       // the OS pipe buffer and deadlock. Stream to terminal under `--verbose`
@@ -705,6 +727,14 @@ export class ConnectorClient {
         ...(output.diffExcerpt === undefined ? {} : { diffExcerpt: output.diffExcerpt }),
         ...(errorDetail === undefined ? {} : { error: errorDetail }),
       });
+    } catch (error: unknown) {
+      // Nothing awaits a dispatch, so a rejection would end the whole process
+      // and leave the server waiting for a result.
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
+      this.sendOrQueueResult(
+        task,
+        notRun('failed', message, { code: 'LOCAL_TASK_FAILED', message }),
+      );
     } finally {
       if (this.activeTask === task && task.pendingResult === undefined) {
         clearTimeout(task.graceTimer);
@@ -714,12 +744,5 @@ export class ConnectorClient {
         this.emitState({ state: 'online' });
       }
     }
-  }
-
-  private lastConnectorId: string | undefined;
-
-  /** Updated on welcome so `computeLocalTaskPayloadHash` binds the exact connectorId. */
-  private captureConnectorId(id: string): void {
-    this.lastConnectorId = id;
   }
 }
