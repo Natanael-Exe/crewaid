@@ -5258,9 +5258,18 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/routines/routine-runner.service.ts',
-    scope: 'RoutineRunnerService.runPrompt',
+    scope: 'RoutineRunnerService.turnStatus',
     receiver: 'prisma',
     model: 'agentTurn',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/routines/routine-runner.service.ts',
+    scope: 'RoutineRunnerService.runPosted',
+    receiver: 'prisma',
+    model: 'message',
     operation: 'findFirst',
     policy: 'scoped',
     ownershipToken: 'userId',
@@ -8348,7 +8357,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     };
   }),
   ...[
-    ...Array.from({ length: 10 }, (_, idx): number | undefined =>
+    ...Array.from({ length: 11 }, (_, idx): number | undefined =>
       idx === 0 ? undefined : idx + 1,
     ).map((occurrence) => ({
       model: 'proactiveSettings',
@@ -8441,6 +8450,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
       operation: 'findFirst',
       occurrence: 2,
     },
+    { scope: 'ProactiveService.reopen', model: 'initiative', operation: 'updateMany' },
     { scope: 'ProactiveService.handoffToSpecialist', model: 'initiative', operation: 'findFirst' },
     { scope: 'ProactiveService.handoffToSpecialist', model: 'bot', operation: 'findFirst' },
     {
@@ -8509,7 +8519,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
       model: 'proactiveSettings',
       operation: 'update',
     },
-    { scope: 'ProactiveService.triggerAcceptedTurn', model: 'bot', operation: 'findFirst' },
+    { scope: 'ProactiveService.postAcceptedMessage', model: 'bot', operation: 'findFirst' },
   ].map((entry): ScopedAllowlistEntry => ({
     file: 'apps/orchestrator/src/proactive/proactive.service.ts',
     receiver: 'prisma',

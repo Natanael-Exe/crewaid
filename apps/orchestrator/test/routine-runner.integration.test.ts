@@ -224,6 +224,48 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(after.lastRunAt?.getTime()).toBeGreaterThanOrEqual(before.getTime());
     });
 
+    describe('a firing the queue hands out again after a crash', () => {
+      const job = { jobId: 'stalled-job', source: 'SCHEDULED' as const };
+      const posted = (botId: string) =>
+        prisma.message.count({ where: { author: 'USER', conversation: { botId } } });
+
+      it('does not post the prompt again when it was already answered', async () => {
+        const bot = await makeBot();
+        const routine = await makeRoutine(bot.id, { prompt: 'email the investors' });
+        await runner.run(routine.id, job);
+        // What a worker that died before recording the outcome leaves behind.
+        await prisma.routineRun.updateMany({
+          where: { routineId: routine.id },
+          data: { status: 'RUNNING' },
+        });
+
+        const outcome = await runner.run(routine.id, job);
+
+        expect(outcome).toEqual({ kind: 'ran', status: 'SUCCEEDED' });
+        expect(await posted(bot.id)).toBe(1);
+        expect(await prisma.agentTurn.count({ where: { botId: bot.id } })).toBe(1);
+        expect(
+          await prisma.routineRun.findFirst({ where: { routineId: routine.id } }),
+        ).toMatchObject({ status: 'SUCCEEDED', messageId: expect.any(String) });
+      });
+
+      it('answers the posted prompt when the crash came before its turn', async () => {
+        const bot = await makeBot();
+        const routine = await makeRoutine(bot.id, { prompt: 'email the investors' });
+        await runner.run(routine.id, job);
+        await prisma.agentTurn.deleteMany({ where: { botId: bot.id } });
+        await prisma.message.deleteMany({
+          where: { author: 'BOT', conversation: { botId: bot.id } },
+        });
+
+        const outcome = await runner.run(routine.id, job);
+
+        expect(outcome).toEqual({ kind: 'ran', status: 'SUCCEEDED' });
+        expect(await posted(bot.id)).toBe(1);
+        expect(await prisma.message.count({ where: { conversation: { botId: bot.id } } })).toBe(2);
+      });
+    });
+
     describe('D-249 — a prompt routine wakes nothing it does not use', () => {
       /** Record each wake, then let the real start run. */
       function watchStarts() {

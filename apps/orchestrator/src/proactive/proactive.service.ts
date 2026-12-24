@@ -108,6 +108,17 @@ function isUniqueViolation(error: unknown): boolean {
   );
 }
 
+/** The green light as posted on MAIN, and what its turn starts from. */
+interface AcceptedMessage {
+  readonly botId: string;
+  readonly trigger: {
+    readonly id: string;
+    readonly content: string;
+    readonly chainId: string | null;
+    readonly hopCount: number;
+  };
+}
+
 @Injectable()
 export class ProactiveService {
   constructor(
@@ -373,19 +384,30 @@ export class ProactiveService {
       };
     }
 
-    await this.resetBackoffAndAdvanceOnSkip(userId, body.action === 'skip', now);
-
-    if (body.action === 'dismiss_angle') {
-      await this.memories.write({
-        userId,
-        botId: initiative.targetBotId ?? null,
-        kind: 'PREFERENCE',
-        text: buildDismissMemoryText(initiative.title, initiative.topicKey, body.note),
-        detail: dismissMemoryDetail(initiative.topicKey),
-      });
-    } else if (body.action === 'accept') {
-      await this.triggerAcceptedTurn(userId, initiative);
+    let accepted: AcceptedMessage | null = null;
+    try {
+      await this.resetBackoffAndAdvanceOnSkip(userId, body.action === 'skip', now);
+      if (body.action === 'dismiss_angle') {
+        await this.memories.write({
+          userId,
+          botId: initiative.targetBotId ?? null,
+          kind: 'PREFERENCE',
+          text: buildDismissMemoryText(initiative.title, initiative.topicKey, body.note),
+          detail: dismissMemoryDetail(initiative.topicKey),
+        });
+      } else if (body.action === 'accept') {
+        accepted = await this.postAcceptedMessage(userId, initiative);
+      }
+    } catch (error) {
+      // The answer was claimed before its work so two taps cannot both do it.
+      // A claim whose work never happened has to be given back, or the retry
+      // reads as already handled and the green light is silently lost.
+      await this.reopen(userId, initiative, nextStatus).catch(() => undefined);
+      throw error;
     }
+    // Past here the message is in the thread: a turn that fails to start is
+    // owed by the thread itself, and reopening would post a second message.
+    if (accepted !== null) await this.startAcceptedTurn(userId, accepted);
 
     this.events.emitProactiveUpdated(userId, {
       initiativeId: initiative.id,
@@ -660,15 +682,30 @@ export class ProactiveService {
     });
   }
 
-  private async triggerAcceptedTurn(
+  private async reopen(
+    userId: string,
+    initiative: Pick<Initiative, 'id' | 'resolvedAt' | 'feedbackNote'>,
+    from: InitiativeStatus,
+  ): Promise<void> {
+    await this.prisma.initiative.updateMany({
+      where: { id: initiative.id, userId, status: from },
+      data: {
+        status: 'PROPOSED',
+        resolvedAt: initiative.resolvedAt,
+        feedbackNote: initiative.feedbackNote,
+      },
+    });
+  }
+
+  private async postAcceptedMessage(
     userId: string,
     initiative: Initiative & { readonly targetBot?: { readonly id: string; readonly name: string } | null },
-  ): Promise<void> {
+  ): Promise<AcceptedMessage | null> {
     const mainBot = await this.prisma.bot.findFirst({
       where: { userId, kind: 'MAIN' },
       select: { id: true },
     });
-    if (mainBot === null) return;
+    if (mainBot === null) return null;
 
     const specialistHint =
       initiative.targetBot?.name !== undefined
@@ -688,20 +725,28 @@ export class ProactiveService {
       },
     );
     this.events.emitCreated(mainBot.id, created);
-
-    if (this.turns === undefined) return;
-    const trigger = {
-      id: created.id,
-      content: created.content,
-      chainId: created.chainId,
-      hopCount: 0,
+    return {
+      botId: mainBot.id,
+      trigger: {
+        id: created.id,
+        content: created.content,
+        chainId: created.chainId,
+        hopCount: 0,
+      },
     };
+  }
+
+  private async startAcceptedTurn(
+    userId: string,
+    { botId, trigger }: AcceptedMessage,
+  ): Promise<void> {
+    if (this.turns === undefined) return;
     if (typeof this.turns.dispatchStored === 'function') {
-      await this.turns.dispatchStored(userId, mainBot.id, trigger);
+      await this.turns.dispatchStored(userId, botId, trigger);
     } else {
       trackWorkerTask(
         trigger.id,
-        this.turns.startStored(userId, mainBot.id, trigger).catch(() => undefined),
+        this.turns.startStored(userId, botId, trigger).catch(() => undefined),
       );
     }
   }
