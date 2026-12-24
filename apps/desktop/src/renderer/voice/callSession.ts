@@ -202,43 +202,60 @@ export class CallSession {
     try {
       call = await this.deps.start(this.bot.id);
     } catch (failure) {
-      this.set({ ...IDLE_CALL, error: messageOf(failure) });
+      if (!this.closed) this.set({ ...IDLE_CALL, error: messageOf(failure) });
       return;
     }
     this.callId = call.callId;
+    // Hung up before the server had answered, so `finish` had no call to end.
+    // Left open, it would hold the minutes and refuse the next call.
+    if (this.closed) {
+      await this.report({ ended: true });
+      return;
+    }
+    // A line reports on itself until its session is really over, which can be
+    // well after the person hung up. Nothing it says then may bring the call back.
+    const listen =
+      <Args extends readonly unknown[]>(handler: (...args: Args) => void) =>
+      (...args: Args): void => {
+        if (!this.closed) handler(...args);
+      };
+    let connection: CallConnection;
     try {
       const line = callLineOf(call);
       this.set({
         maxDurationSeconds: call.maxDurationSeconds ?? call.overrides?.maxDurationSeconds ?? null,
       });
       const inputDeviceId = await this.deps.microphone?.();
-      this.connection = await this.deps.connect({
+      if (this.closed) return;
+      connection = await this.deps.connect({
         line,
         ...(inputDeviceId !== undefined && { inputDeviceId }),
         askBot: (request) => this.ask(request),
         events: {
-          connected: (conversationId) => this.connected(conversationId),
-          disconnected: () => void this.finish(false),
-          agentLine: (text) => this.set({ caption: captionOf(text) }),
-          userLine: () => {
+          connected: listen((conversationId) => this.connected(conversationId)),
+          disconnected: listen(() => void this.finish(false)),
+          agentLine: listen((text) => this.set({ caption: captionOf(text) })),
+          userLine: listen(() => {
             this.lineAt = this.deps.now();
-          },
-          userSpeech: (speaking) => {
+          }),
+          userSpeech: listen((speaking) => {
             // Scores arrive many times a second: only an edge is speech.
             if (speaking === this.userSpeaking) return;
             this.userSpeaking = speaking;
             this.lineAt = this.deps.now();
             if (!speaking) this.scheduleAnswers();
-          },
-          mode: (speaking) => {
+          }),
+          mode: listen((speaking) => {
             this.lineAt = this.deps.now();
             this.set({ speaking });
             if (!speaking) this.scheduleAnswers();
-          },
-          failed: (message) => this.set({ error: message }),
+          }),
+          failed: listen((message) => this.set({ error: message })),
         },
       });
     } catch (failure) {
+      // Hung up already: the call is ended, and why it failed to open is moot.
+      if (this.closed) return;
       // The line never opened: the server settles this call to nothing.
       await this.report({ ended: true });
       const connectionProblem = t('voice.callSession.connectionProblem');
@@ -252,7 +269,8 @@ export class CallSession {
       return;
     }
     // Hung up while the line was still opening.
-    if (this.closed) await this.connection.endSession().catch(() => undefined);
+    if (this.closed) await connection.endSession().catch(() => undefined);
+    else this.connection = connection;
   }
 
   /**

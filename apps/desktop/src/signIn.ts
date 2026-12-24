@@ -181,6 +181,13 @@ export type AuthExchange = {
   ) => Promise<{ readonly token: string; readonly user: SignInUser }>;
 };
 
+/**
+ * How long the orchestrator may take to answer. A refused connection fails at
+ * once, but a server that accepts it and then stalls would hold a sign-out,
+ * and the credential it is meant to clear, for as long as the stall lasts.
+ */
+const REQUEST_TIMEOUT_MS = 10_000;
+
 export type SignInControllerOptions = {
   /** Which build this is; decides the only scheme a callback may arrive on. */
   readonly edition: Edition;
@@ -188,6 +195,8 @@ export type SignInControllerOptions = {
   readonly exchange: AuthExchange;
   /** Injected so the status check can be driven without a server. */
   readonly fetch?: typeof globalThis.fetch;
+  /** Injected so a test need not wait for the real limit. */
+  readonly requestTimeoutMs?: number;
   /** Called after the stored credentials change, so the shell can reconnect. */
   readonly onChanged?: (status: AuthStatus) => void;
 };
@@ -218,7 +227,11 @@ function storedToken(store: SignInStore): string | null {
 }
 
 export function createSignInController(options: SignInControllerOptions): SignInController {
-  const doFetch = options.fetch ?? globalThis.fetch;
+  const doFetch: typeof globalThis.fetch = (input, init) =>
+    (options.fetch ?? globalThis.fetch)(input, {
+      ...init,
+      signal: AbortSignal.timeout(options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS),
+    });
 
   function announce(status: AuthStatus): AuthStatus {
     options.onChanged?.(status);

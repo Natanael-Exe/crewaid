@@ -192,6 +192,13 @@ export function resolveShellEnvironment(
   const baseEnv = options.baseEnv ?? process.env;
   const homeDir = options.homeDir ?? os.homedir();
   const merged: NodeJS.ProcessEnv = { ...baseEnv };
+  if (platform === 'win32') {
+    // Windows calls it `Path`, and unlike `process.env` a copy minds the case.
+    const spellings = Object.keys(merged).filter((key) => key.toUpperCase() === 'PATH');
+    const searchPath = spellings.map((key) => merged[key]).find((value) => value !== undefined);
+    for (const key of spellings) delete merged[key];
+    merged['PATH'] = searchPath;
+  }
 
   if (platform === 'darwin' || platform === 'linux') {
     const shell =

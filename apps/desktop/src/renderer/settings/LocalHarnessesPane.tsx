@@ -376,6 +376,17 @@ export interface LocalHarnessesViewProps {
   readonly onDismissIssued: () => void;
 }
 
+/** The one form open under the list: a folder on this computer, or another machine. */
+type ConnectForm = { readonly name: string; readonly nameMissing: boolean } & (
+  | {
+      readonly kind: 'folder';
+      readonly directory: string;
+      readonly reportMode: LocalConnectorReportMode;
+      readonly confirmInApp: boolean;
+    }
+  | { readonly kind: 'cli' }
+);
+
 /** Presentational view so every connector state can be unit-tested statically. */
 export function LocalHarnessesView({
   connectors,
@@ -398,19 +409,13 @@ export function LocalHarnessesView({
   onDismissIssued,
 }: LocalHarnessesViewProps) {
   const t = useT();
-  const [pickedFolder, setPickedFolder] = useState<PickedFolderDraft | null>(null);
-  const [pairName, setPairName] = useState('');
-  const [pairReportMode, setPairReportMode] = useState<LocalConnectorReportMode>('summary');
-  const [pairConfirmInApp, setPairConfirmInApp] = useState(true);
-  const [pairNameError, setPairNameError] = useState<string | null>(null);
-
-  const [addingCli, setAddingCli] = useState(false);
-  const [draftName, setDraftName] = useState('');
-  const [nameError, setNameError] = useState<string | null>(null);
-  const [revealSecret, setRevealSecret] = useState(false);
+  const [form, setForm] = useState<ConnectForm | null>(null);
+  // The token itself, not a flag: showing one must not unmask the next.
+  const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
+  const revealed = issued !== null && revealedSecret === issued.secret;
   const launchCommand = buildConnectorLaunchCommand(serverUrl);
   const managedById = new Map(managed.map((entry) => [entry.connectorId, entry]));
   const availableHarnessesCount =
@@ -428,56 +433,49 @@ export function LocalHarnessesView({
     });
   };
 
+  const folder = form?.kind === 'folder' ? form : null;
+  const cli = form?.kind === 'cli' ? form : null;
+  const nameForm = (name: string) =>
+    setForm((current) => (current === null ? null : { ...current, name }));
+  const openCli = () => setForm({ kind: 'cli', name: '', nameMissing: false });
+
   const startPickFolder = () => {
     if (!desktopSupported || onPickFolder === undefined) {
-      setAddingCli(true);
+      openCli();
       return;
     }
     void onPickFolder().then((picked) => {
       if (picked === null) return;
-      setPickedFolder(picked);
-      setPairName(picked.name);
-      setPairNameError(null);
-      setAddingCli(false);
+      // Another folder keeps the choices already made for the first.
+      setForm((current) => ({
+        kind: 'folder',
+        reportMode: 'summary',
+        confirmInApp: true,
+        ...(current?.kind === 'folder' ? current : {}),
+        directory: picked.directory,
+        name: picked.name,
+        nameMissing: false,
+      }));
     });
   };
 
-  const submitPairFolder = (event: FormEvent) => {
+  const submitForm = (event: FormEvent) => {
     event.preventDefault();
-    if (pickedFolder === null || onPairFolder === undefined) return;
-    const trimmed = pairName.trim();
-    if (trimmed === '') {
-      setPairNameError(t('settings.localHarnesses.nameRequired'));
-      return;
-    }
-    setPairNameError(null);
-    void onPairFolder({
-      directory: pickedFolder.directory,
-      name: trimmed,
-      reportMode: pairReportMode,
-      confirmInApp: pairConfirmInApp,
-    }).then((ok) => {
-      if (ok) {
-        setPickedFolder(null);
-        setPairName('');
-      }
-    });
-  };
-
-  const submitCreateCli = (event: FormEvent) => {
-    event.preventDefault();
-    const trimmed = draftName.trim();
-    if (trimmed === '') {
-      setNameError(t('settings.localHarnesses.nameRequired'));
-      return;
-    }
-    setNameError(null);
-    void onCreate(trimmed).then((ok) => {
-      if (ok) {
-        setDraftName('');
-        setAddingCli(false);
-        setRevealSecret(false);
-      }
+    if (form === null) return;
+    const name = form.name.trim();
+    setForm({ ...form, nameMissing: name === '' });
+    if (name === '') return;
+    const sent =
+      form.kind === 'cli'
+        ? onCreate(name)
+        : onPairFolder?.({
+            directory: form.directory,
+            name,
+            reportMode: form.reportMode,
+            confirmInApp: form.confirmInApp,
+          });
+    void sent?.then((ok) => {
+      if (ok) setForm(null);
     });
   };
 
@@ -659,14 +657,14 @@ export function LocalHarnessesView({
                 dir="ltr"
                 className="min-w-0 flex-1 break-all font-mono text-caption text-foreground"
               >
-                {revealSecret ? issued.secret : maskSecret(issued.secret)}
+                {revealed ? issued.secret : maskSecret(issued.secret)}
               </code>
               <Button
                 size="sm"
                 variant="secondary"
-                onPress={() => setRevealSecret((prev) => !prev)}
+                onPress={() => setRevealedSecret(revealed ? null : issued.secret)}
               >
-                {revealSecret
+                {revealed
                   ? t('settings.localHarnesses.hideToken')
                   : t('settings.localHarnesses.showToken')}
               </Button>
@@ -719,7 +717,7 @@ export function LocalHarnessesView({
             label={t('settings.localHarnesses.emptyTitle')}
             description={t('settings.localHarnesses.emptyBody')}
             control={
-              pickedFolder !== null || addingCli ? undefined : (
+              form !== null ? undefined : (
                 <Button
                   size="sm"
                   variant="primary"
@@ -917,7 +915,7 @@ export function LocalHarnessesView({
                 </div>
               );
             })}
-            {pickedFolder !== null || addingCli ? null : (
+            {form !== null ? null : (
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                 <Button
                   size="sm"
@@ -932,7 +930,7 @@ export function LocalHarnessesView({
                   <Button
                     size="sm"
                     variant="ghost"
-                    onPress={() => setAddingCli(true)}
+                    onPress={openCli}
                     className="gap-1.5 text-muted"
                   >
                     <IconTerminal2 className="size-3.5" stroke={1.8} aria-hidden />
@@ -944,12 +942,12 @@ export function LocalHarnessesView({
           </div>
         )}
 
-        {connectors.length === 0 && desktopSupported && pickedFolder === null && !addingCli ? (
+        {connectors.length === 0 && desktopSupported && form === null ? (
           <div className="border-t border-separator px-4 py-2.5">
             <Button
               size="sm"
               variant="ghost"
-              onPress={() => setAddingCli(true)}
+              onPress={openCli}
               className="gap-1.5 text-muted"
             >
               <IconTerminal2 className="size-3.5" stroke={1.8} aria-hidden />
@@ -958,9 +956,9 @@ export function LocalHarnessesView({
           </div>
         ) : null}
 
-        {pickedFolder === null ? null : (
+        {folder === null ? null : (
           <form
-            onSubmit={submitPairFolder}
+            onSubmit={submitForm}
             data-local-folder-pair-form
             className="space-y-4 border-t border-separator px-4 py-4"
           >
@@ -968,7 +966,7 @@ export function LocalHarnessesView({
               <div className="flex min-w-0 items-center gap-2">
                 <IconFolder className="size-4 shrink-0 text-muted" stroke={1.8} aria-hidden />
                 <span className="truncate font-mono text-caption text-foreground" dir="ltr">
-                  {pickedFolder.directory}
+                  {folder.directory}
                 </span>
               </div>
               <Button size="sm" variant="secondary" onPress={startPickFolder}>
@@ -986,15 +984,15 @@ export function LocalHarnessesView({
               <Input
                 id="pair-local-folder-name"
                 variant="secondary"
-                value={pairName}
+                value={folder.name}
                 placeholder={t('settings.localHarnesses.namePlaceholder')}
-                onChange={(event) => setPairName(event.target.value)}
+                onChange={(event) => nameForm(event.target.value)}
               />
-              {pairNameError === null ? null : (
+              {folder.nameMissing ? (
                 <p role="alert" className="text-caption text-danger">
-                  {pairNameError}
+                  {t('settings.localHarnesses.nameRequired')}
                 </p>
-              )}
+              ) : null}
             </div>
 
             <div className="space-y-1.5">
@@ -1004,9 +1002,9 @@ export function LocalHarnessesView({
               <Segment
                 size="sm"
                 aria-label={t('settings.localHarnesses.reportLabel')}
-                selectedKey={pairReportMode}
+                selectedKey={folder.reportMode}
                 onSelectionChange={(key) => {
-                  if (key === 'summary' || key === 'full') setPairReportMode(key);
+                  if (key === 'summary' || key === 'full') setForm({ ...folder, reportMode: key });
                 }}
               >
                 <Segment.Item id="summary">
@@ -1017,15 +1015,15 @@ export function LocalHarnessesView({
                 </Segment.Item>
               </Segment>
               <p className="text-caption leading-[17px] text-muted">
-                {pairReportMode === 'full'
+                {folder.reportMode === 'full'
                   ? t('settings.localHarnesses.reportFullHint')
                   : t('settings.localHarnesses.reportSummaryHint')}
               </p>
             </div>
 
             <Checkbox
-              isSelected={pairConfirmInApp}
-              onChange={setPairConfirmInApp}
+              isSelected={folder.confirmInApp}
+              onChange={(confirmInApp) => setForm({ ...folder, confirmInApp })}
               className="items-start"
             >
               <Checkbox.Content className="flex items-start gap-2.5">
@@ -1053,10 +1051,7 @@ export function LocalHarnessesView({
                 size="sm"
                 variant="ghost"
                 isDisabled={creating}
-                onPress={() => {
-                  setPickedFolder(null);
-                  setPairNameError(null);
-                }}
+                onPress={() => setForm(null)}
               >
                 {t('settings.localHarnesses.cancel')}
               </Button>
@@ -1064,8 +1059,8 @@ export function LocalHarnessesView({
           </form>
         )}
 
-        {addingCli ? (
-          <form onSubmit={submitCreateCli} className="border-t border-separator">
+        {cli === null ? null : (
+          <form onSubmit={submitForm} className="border-t border-separator">
             <SettingsRow
               htmlFor="new-local-connector-name"
               label={t('settings.localHarnesses.nameLabel')}
@@ -1075,15 +1070,15 @@ export function LocalHarnessesView({
                   <Input
                     id="new-local-connector-name"
                     variant="secondary"
-                    value={draftName}
+                    value={cli.name}
                     placeholder={t('settings.localHarnesses.namePlaceholder')}
-                    onChange={(event) => setDraftName(event.target.value)}
+                    onChange={(event) => nameForm(event.target.value)}
                   />
-                  {nameError === null ? null : (
+                  {cli.nameMissing ? (
                     <p role="alert" className="text-caption text-danger">
-                      {nameError}
+                      {t('settings.localHarnesses.nameRequired')}
                     </p>
-                  )}
+                  ) : null}
                   <div className="flex items-center gap-2">
                     <Button type="submit" size="sm" variant="primary" isDisabled={creating}>
                       {creating
@@ -1094,10 +1089,7 @@ export function LocalHarnessesView({
                       size="sm"
                       variant="ghost"
                       isDisabled={creating}
-                      onPress={() => {
-                        setAddingCli(false);
-                        setNameError(null);
-                      }}
+                      onPress={() => setForm(null)}
                     >
                       {t('settings.localHarnesses.cancel')}
                     </Button>
@@ -1106,7 +1098,7 @@ export function LocalHarnessesView({
               }
             />
           </form>
-        ) : null}
+        )}
       </SettingsSection>
 
       <SettingsSection title={t('settings.localHarnesses.boundaryTitle')}>
