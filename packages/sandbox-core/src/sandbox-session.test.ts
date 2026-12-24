@@ -376,6 +376,28 @@ describe('running commands', () => {
 
     expect(container.lifecycle).toContain('kill');
   });
+
+  it('survives an abort that cannot reach the process any more', async () => {
+    // An unhandled rejection here would end the server for every account.
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', note);
+    try {
+      const controller = new AbortController();
+      const container = new FakeContainer(() => FOUND);
+      const spawn = container.spawn;
+      container.spawn = async (spec) => ({
+        ...(await spawn(spec)),
+        kill: () => Promise.reject(new Error('write EPIPE')),
+      });
+      await sessionOver(container).spawn({ command: 'sleep 900', abortSignal: controller.signal });
+      controller.abort();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', note);
+    }
+  });
 });
 
 describe('port resolution (D-012)', () => {

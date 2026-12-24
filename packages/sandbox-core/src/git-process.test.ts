@@ -381,6 +381,36 @@ describe('a Git relay whose machine does not follow the protocol', () => {
     };
   }
 
+  it('fails the operation, and nothing else, when the machine goes away mid-way', async () => {
+    // What a dropped connection does to every part of the process at once. A
+    // rejection nobody handles would end the whole server, not this one clone.
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', note);
+    try {
+      const gone = new Error('bridge connection closed before the process exited');
+      const broken = () =>
+        new ReadableStream<Uint8Array>({
+          pull: (controller) => controller.error(gone),
+        });
+      const machine: ContainerProcess = {
+        stdout: broken(),
+        stderr: broken(),
+        stdin: new WritableStream<Uint8Array>(),
+        wait: () => new Promise((_, reject) => setTimeout(() => reject(gone), 20)),
+        kill: () => Promise.reject(gone),
+      };
+      const forward: GitHttpForward = () => Promise.reject(new Error('nothing was asked for'));
+      await expect(
+        relayGitProcess(machine, spec, forward, AbortSignal.timeout(4000)),
+      ).rejects.toThrow(gone.message);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', note);
+    }
+  });
+
   it('ends a request whose body is empty pieces without end', async () => {
     // Each counts for nothing against the transfer limit, so none of them may pass.
     const hostile = relay([head('POST')], wire(2));

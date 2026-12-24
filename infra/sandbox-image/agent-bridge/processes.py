@@ -164,13 +164,17 @@ class _ManagedProcess:
                     stream.close()
                 except OSError:
                     pass
-            returncode = self.proc.wait()
-            self._ttl_timer.cancel()
-            with self.condition:
-                self.status = "exited"
-                self.exit_code = _exit_code_of(returncode)
-                self.finished_at_mono = time.monotonic()
-                self.condition.notify_all()
+            self._settle(self.proc.wait())
+
+    def _settle(self, returncode: int) -> None:
+        self._ttl_timer.cancel()
+        with self.condition:
+            if self.status == "exited":
+                return
+            self.status = "exited"
+            self.exit_code = _exit_code_of(returncode)
+            self.finished_at_mono = time.monotonic()
+            self.condition.notify_all()
 
     def terminate(self, *, reason: str) -> None:
         with self.condition:
@@ -212,6 +216,13 @@ class _ManagedProcess:
             except subprocess.TimeoutExpired:
                 pass
         self._pump.join(timeout=2.0)
+        # A child that left the session is out of reach of the group signals and
+        # can hold the output pipe open for as long as it lives. The command
+        # itself is gone, so waiting for the pump would keep a stopped process
+        # "running", and its slot taken, for good.
+        returncode = self.proc.poll()
+        if returncode is not None:
+            self._settle(returncode)
 
     def _slice_locked(self, offset: int) -> tuple[bytes, int, bool]:
         clamped = max(0, offset)
@@ -286,6 +297,23 @@ class _ManagedProcess:
             "nextOffset": next_offset,
             "truncated": truncated,
         }
+
+
+def _terminate_together(entries: list[_ManagedProcess], *, reason: str) -> None:
+    """Stop every entry, for the price of the slowest one.
+
+    Each may use its whole grace period, and both callers are on a clock: a
+    container is killed a fixed time after it is asked to stop, and a cancelled
+    run's request gives up waiting.
+    """
+    threads = [
+        threading.Thread(target=entry.terminate, kwargs={"reason": reason}, daemon=True)
+        for entry in entries
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 class ProcessRegistry:
@@ -430,14 +458,10 @@ class ProcessRegistry:
                 and entry.run_id == run_id
                 and entry.status == "running"
             ]
-        stopped: list[str] = []
-        for entry in targets:
-            entry.terminate(reason="cancelled")
-            stopped.append(entry.process_id)
-        return stopped
+        _terminate_together(targets, reason="cancelled")
+        return [entry.process_id for entry in targets]
 
     def close_all(self) -> None:
         with self._lock:
             entries = list(self._entries.values())
-        for entry in entries:
-            entry.terminate(reason="shutdown")
+        _terminate_together(entries, reason="shutdown")

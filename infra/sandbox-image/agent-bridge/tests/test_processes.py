@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import signal
 import sys
 import tempfile
 import threading
@@ -151,6 +152,71 @@ class ProcessRegistryTests(unittest.TestCase):
                 os.kill(child_pid, 0)
         finally:
             reg.close_all()
+
+    def test_stop_settles_when_an_escaped_child_still_holds_the_output_open(self) -> None:
+        reg = proc_mod.ProcessRegistry(stop_grace_s=0.3, max_running=1)
+        pid_file = pathlib.Path(self.cwd) / "escaped.pid"
+        child_pid: int | None = None
+        try:
+            # A daemon that leaves the session is out of the group's reach and
+            # keeps the output pipe open after the command itself is gone.
+            started = reg.start(
+                bot_id="bot-a",
+                command=f"setsid sh -c 'echo $$ > {pid_file}; exec sleep 30' & wait",
+                cwd=self.cwd,
+            )
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not (
+                pid_file.exists() and pid_file.read_text().strip()
+            ):
+                time.sleep(0.02)
+            child_pid = int(pid_file.read_text().strip())
+
+            stopped = reg.stop("bot-a", str(started["processId"]))
+            assert stopped is not None
+            os.kill(child_pid, 0)  # The child did escape, so this is the case meant.
+            self.assertEqual(stopped["status"], "exited")
+            self.assertEqual(stopped["stopReason"], "stopped")
+
+            # The slot is free again.
+            reg.start(bot_id="bot-a", command="true", cwd=self.cwd)
+        finally:
+            if child_pid is not None:
+                os.kill(child_pid, signal.SIGKILL)
+            reg.close_all()
+
+    def test_stopping_many_processes_costs_one_grace_period_not_one_each(self) -> None:
+        # The container is killed a fixed time after it is asked to stop, and
+        # the browsers are closed after the processes: a grace period per
+        # process would leave none for saving a login.
+        def stubborn(reg: object, count: int) -> None:
+            for index in range(count):
+                ready = pathlib.Path(self.cwd) / f"ready-{index}"
+                ready.unlink(missing_ok=True)
+                reg.start(
+                    bot_id="bot-a",
+                    run_id="run-1",
+                    command=f"trap '' TERM; touch {ready}; while :; do sleep 0.1; done",
+                    cwd=self.cwd,
+                )
+                deadline = time.monotonic() + 5.0
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(ready.exists())
+
+        for stop_all in (
+            lambda reg: reg.close_all(),
+            lambda reg: self.assertEqual(len(reg.stop_run("bot-a", "run-1")), 4),
+        ):
+            reg = proc_mod.ProcessRegistry(stop_grace_s=1.0)
+            try:
+                stubborn(reg, 4)
+                began = time.monotonic()
+                stop_all(reg)
+                self.assertLess(time.monotonic() - began, 2.5)
+                self.assertEqual({p["status"] for p in reg.list("bot-a")}, {"exited"})
+            finally:
+                reg.close_all()
 
     def test_a_read_past_all_output_waits_for_exit_and_returns_no_bytes(self) -> None:
         # The orchestrator's exit watcher reads this way so a chatty dev server's

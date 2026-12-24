@@ -270,7 +270,8 @@ export class ContainerSandboxSession implements HarnessV1NetworkSandboxSession {
     // not the same as "stop listening" — a sandbox process left running after
     // its turn was cancelled keeps burning the bot's 1.0 CPU.
     if (options.abortSignal !== undefined) {
-      const onAbort = () => void process.kill();
+      // The connection may already be gone, and with it the process.
+      const onAbort = () => void process.kill().catch(() => undefined);
       if (options.abortSignal.aborted) onAbort();
       else options.abortSignal.addEventListener('abort', onAbort, { once: true });
     }
