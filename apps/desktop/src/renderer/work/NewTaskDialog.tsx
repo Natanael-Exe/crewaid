@@ -1,12 +1,13 @@
 import { Button, Input, Modal, Switch, TextArea, useOverlayState } from '@heroui/react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { BotWithSandbox, GoalWithProgress, ProjectWithCounts } from '@crewaid/shared';
 import { failureOf } from '../api';
 import type { ApiClient } from '../api/apiClient';
-import { createTask, startTask } from '../api/work';
+import { createTask, startTask, updateTask } from '../api/work';
 import { BotAvatar } from '../components/BotAvatar';
 import { EndsField, ScheduleField, TimezonePicker } from '../routines/RoutineScheduleFields';
 import { defaultTimezone } from '../settings/accountSettings';
+import { useJustOpened } from '../state/useJustOpened';
 import { FIELD_LABEL, Picker } from './Fields';
 import { workFailureText } from './workErrors';
 import { useT } from '../i18n/i18n';
@@ -20,6 +21,38 @@ export type NewTaskDefaults = {
   readonly title?: string;
   readonly brief?: string;
 };
+
+/** What the form holds, as one value: it is replaced whole when the dialog opens. */
+type TaskDraft = {
+  readonly title: string;
+  readonly brief: string;
+  readonly assignee: string | null;
+  readonly projectId: string | null;
+  readonly goalId: string | null;
+  readonly dueOn: string;
+  readonly repeats: boolean;
+  readonly cron: string;
+  readonly timezone: string;
+  readonly endsOn: string | null;
+  readonly startKey: string;
+  /** The task a press already added, when starting it then failed. */
+  readonly addedId: string | null;
+};
+
+const draftFrom = (defaults: NewTaskDefaults): TaskDraft => ({
+  title: defaults.title ?? '',
+  brief: defaults.brief ?? '',
+  assignee: defaults.assigneeBotId ?? null,
+  projectId: defaults.projectId,
+  goalId: defaults.goalId ?? null,
+  dueOn: '',
+  repeats: false,
+  cron: '',
+  timezone: defaultTimezone(),
+  endsOn: null,
+  startKey: crypto.randomUUID(),
+  addedId: null,
+});
 
 /**
  * Add a task: title, brief, assignee, project, goal, due date
@@ -49,35 +82,16 @@ export function NewTaskDialog({
 }) {
   const t = useT();
   const overlay = useOverlayState({ isOpen, onOpenChange });
-  const [title, setTitle] = useState('');
-  const [brief, setBrief] = useState('');
-  const [assignee, setAssignee] = useState<string | null>(null);
-  const [projectId, setProjectId] = useState<string | null>(null);
-  const [goalId, setGoalId] = useState<string | null>(null);
-  const [dueOn, setDueOn] = useState('');
-  const [repeats, setRepeats] = useState(false);
-  const [cron, setCron] = useState('');
-  const [timezone, setTimezone] = useState(defaultTimezone);
-  const [endsOn, setEndsOn] = useState<string | null>(null);
+  const [draft, setDraft] = useState(() => draftFrom(defaults));
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [startKey, setStartKey] = useState<string>(() => crypto.randomUUID());
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setTitle(defaults.title ?? '');
-    setBrief(defaults.brief ?? '');
-    setAssignee(defaults.assigneeBotId ?? null);
-    setProjectId(defaults.projectId);
-    setGoalId(defaults.goalId ?? null);
-    setDueOn('');
-    setRepeats(false);
-    setCron('');
-    setTimezone(defaultTimezone());
-    setEndsOn(null);
+  if (useJustOpened(isOpen)) {
+    setDraft(draftFrom(defaults));
     setFailure(null);
-    setStartKey(crypto.randomUUID());
-  }, [isOpen, defaults]);
+  }
+  const edit = (change: Partial<TaskDraft>) => setDraft((current) => ({ ...current, ...change }));
+  const { title, brief, assignee, projectId, goalId, dueOn } = draft;
+  const { repeats, cron, timezone, endsOn, startKey, addedId } = draft;
 
   const subtask = defaults.parentId != null;
   const problem =
@@ -92,16 +106,33 @@ export function NewTaskDialog({
     setSaving(true);
     setFailure(null);
     try {
-      const made = await createTask(client, {
-        title: title.trim(),
-        ...(brief.trim() !== '' && { brief: brief.trim() }),
-        ...(assignee !== null && { assigneeBotId: assignee }),
-        ...(subtask ? { parentId: defaults.parentId } : { projectId, goalId }),
-        ...(dueOn !== '' && !repeats && { dueOn }),
-        ...(repeats && { repeat: { cron, timezone, endsOn } }),
-      });
-      if (start && made.task !== null) await startTask(client, made.task.id, startKey);
-      onCreated(made.task?.id ?? null);
+      let taskId = addedId;
+      if (taskId === null) {
+        const made = await createTask(client, {
+          title: title.trim(),
+          ...(brief.trim() !== '' && { brief: brief.trim() }),
+          ...(assignee !== null && { assigneeBotId: assignee }),
+          ...(subtask ? { parentId: defaults.parentId } : { projectId, goalId }),
+          ...(dueOn !== '' && !repeats && { dueOn }),
+          ...(repeats && { repeat: { cron, timezone, endsOn } }),
+        });
+        taskId = made.task?.id ?? null;
+      } else {
+        // Added by an earlier press whose start failed. Adding again would
+        // leave two, so this one takes what was changed since.
+        await updateTask(client, taskId, {
+          title: title.trim(),
+          brief: brief.trim() === '' ? null : brief.trim(),
+          assigneeBotId: assignee,
+          dueOn: dueOn === '' ? null : dueOn,
+          ...(!subtask && { projectId, goalId }),
+        });
+      }
+      if (start && taskId !== null) {
+        edit({ addedId: taskId });
+        await startTask(client, taskId, startKey);
+      }
+      onCreated(taskId);
       onOpenChange(false);
     } catch (error) {
       setFailure(workFailureText(failureOf(error)));
@@ -132,7 +163,7 @@ export function NewTaskDialog({
                   value={title}
                   maxLength={200}
                   placeholder={t('work.newTaskDialog.apiAuth')}
-                  onChange={(event) => setTitle(event.target.value)}
+                  onChange={(event) => edit({ title: event.target.value })}
                   className="w-full"
                 />
               </div>
@@ -146,7 +177,7 @@ export function NewTaskDialog({
                   rows={4}
                   value={brief}
                   placeholder={t('work.newTaskDialog.whatNeedsDoingWhatIt')}
-                  onChange={(event) => setBrief(event.target.value)}
+                  onChange={(event) => edit({ brief: event.target.value })}
                   className="w-full resize-none"
                 />
               </div>
@@ -162,7 +193,7 @@ export function NewTaskDialog({
                       label: bot.name,
                       adornment: <BotAvatar bot={bot} size="sm" />,
                     }))}
-                    onChange={setAssignee}
+                    onChange={(id) => edit({ assignee: id })}
                   />
                 </div>
                 {repeats ? null : (
@@ -175,7 +206,7 @@ export function NewTaskDialog({
                       variant="secondary"
                       type="date"
                       value={dueOn}
-                      onChange={(event) => setDueOn(event.target.value)}
+                      onChange={(event) => edit({ dueOn: event.target.value })}
                       className="w-full tabular-nums"
                     />
                   </div>
@@ -200,7 +231,7 @@ export function NewTaskDialog({
                               />
                             ),
                           }))}
-                        onChange={setProjectId}
+                        onChange={(id) => edit({ projectId: id })}
                       />
                     </div>
                     <div>
@@ -212,16 +243,21 @@ export function NewTaskDialog({
                         options={goals
                           .filter((goal) => goal.status === 'ACTIVE')
                           .map((goal) => ({ id: goal.id, label: goal.title }))}
-                        onChange={setGoalId}
+                        onChange={(id) => edit({ goalId: id })}
                       />
                     </div>
                   </>
                 )}
               </div>
 
-              {subtask ? null : (
+              {subtask || addedId !== null ? null : (
                 <div className="flex flex-col gap-3 rounded-[10px] bg-background-secondary/50 p-3">
-                  <Switch size="sm" isSelected={repeats} onChange={setRepeats} className="w-full">
+                  <Switch
+                    size="sm"
+                    isSelected={repeats}
+                    onChange={(on) => edit({ repeats: on })}
+                    className="w-full"
+                  >
                     <Switch.Content className="flex w-full items-center justify-between gap-3">
                       <span className="text-footnote">{t('work.newTaskDialog.repeat')}</span>
                       <Switch.Control>
@@ -235,11 +271,18 @@ export function NewTaskDialog({
                         cron={cron}
                         timezone={timezone}
                         endsOn={endsOn}
-                        onCronChange={setCron}
-                        onEndsChange={setEndsOn}
+                        onCronChange={(next) => edit({ cron: next })}
+                        onEndsChange={(next) => edit({ endsOn: next })}
                       />
-                      <TimezonePicker value={timezone} onChange={setTimezone} />
-                      <EndsField endsOn={endsOn} timezone={timezone} onChange={setEndsOn} />
+                      <TimezonePicker
+                        value={timezone}
+                        onChange={(zone) => edit({ timezone: zone })}
+                      />
+                      <EndsField
+                        endsOn={endsOn}
+                        timezone={timezone}
+                        onChange={(next) => edit({ endsOn: next })}
+                      />
                       <p className="text-micro leading-4 text-muted">
                         {t('work.newTaskDialog.aFreshCopyLandsIn')}
                       </p>

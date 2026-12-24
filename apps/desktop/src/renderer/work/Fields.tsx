@@ -1,5 +1,5 @@
-import { ListBox, Select } from '@heroui/react';
-import type { ReactNode } from 'react';
+import { Input, ListBox, Select } from '@heroui/react';
+import { useRef, useState, type ReactNode } from 'react';
 import { InlineSelect } from '../components/ui';
 
 export const FIELD_LABEL = 'mb-1.5 block text-caption text-muted';
@@ -102,5 +102,60 @@ export function Picker({
         </ListBox>
       </Select.Popover>
     </Select>
+  );
+}
+
+/**
+ * A date that saves itself as it is edited. A pick from the calendar saves at
+ * once; typing saves when the field is left. A browser reports a whole date
+ * after every typed segment, so saving each report would store the wrong dates
+ * passed through on the way, and the answer to one would replace the next.
+ */
+export function DateField({
+  label,
+  value,
+  onSave,
+  className = '',
+}: {
+  label: string;
+  value: string | null;
+  onSave: (value: string | null) => void;
+  className?: string;
+}) {
+  const saved = value ?? '';
+  const [draft, setDraft] = useState(saved);
+  const [seen, setSeen] = useState(saved);
+  const typing = useRef(false);
+  if (seen !== saved) {
+    setSeen(saved);
+    setDraft(saved);
+  }
+  const save = (next: string) => {
+    if (next !== saved) onSave(next === '' ? null : next);
+  };
+  return (
+    <Input
+      variant="secondary"
+      aria-label={label}
+      type="date"
+      value={draft}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') setDraft(saved);
+        typing.current = event.key !== 'Escape';
+        if (event.key === 'Enter') event.currentTarget.blur();
+      }}
+      onChange={(event) => {
+        setDraft(event.target.value);
+        if (!typing.current) save(event.target.value);
+      }}
+      onBlur={(event) => {
+        if (!typing.current) return;
+        typing.current = false;
+        // Half a date reads as an empty one; only a cleared field means none.
+        if (event.currentTarget.validity.badInput) setDraft(saved);
+        else save(draft);
+      }}
+      className={`h-8 w-full tabular-nums ${className}`}
+    />
   );
 }
