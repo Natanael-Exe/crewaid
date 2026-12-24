@@ -30,7 +30,9 @@
   "devDependencies": {
     "@crewaid/acp-core": "workspace:*",
     "@crewaid/shared": "workspace:*",
+    "@types/cross-spawn": "6.0.6",
     "@types/ws": "8.18.1",
+    "cross-spawn": "7.1.2",
     "esbuild": "0.28.2",
     "typescript": "5.9.3",
     "vitest": "4.1.11",
