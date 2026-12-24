@@ -1,9 +1,12 @@
 import { strict as assert } from 'node:assert';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import {
   addressPlan,
   installConflict,
+  main,
   parseArgs,
   readiness,
   sandboxCpus,
@@ -209,4 +212,28 @@ test('a second install never takes over the first one', () => {
     installConflict({ dir: '/srv/crewaid', folders: [], dataVolume: true }),
     /crewaid_postgres-data/,
   );
+});
+
+test('an update that cannot be downloaded leaves the install on its old release', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'crewaid-selfhost-test-'));
+  const previousPath = process.env.PATH;
+  t.after(async () => {
+    process.env.PATH = previousPath;
+    await rm(dir, { recursive: true, force: true });
+  });
+  // Stands in for Docker: everything works except downloading images.
+  await writeFile(
+    path.join(dir, 'docker'),
+    '#!/bin/sh\ncase "$*" in *" pull") exit 1 ;; info*) echo 4 ;; *) echo 1.0.0 ;; esac\n',
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${dir}${path.delimiter}${previousPath}`;
+  const env = renderEnv({ CREWAID_VERSION: '0.1.0', ...generateSecrets() });
+  await writeFile(path.join(dir, '.env'), env);
+  await writeFile(path.join(dir, 'compose.yml'), 'services: {}\n');
+
+  assert.equal(await main(['update', '--dir', dir, '--version', '9.9.9']), 1);
+
+  assert.equal(await readFile(path.join(dir, '.env'), 'utf8'), env);
+  assert.equal(await readFile(path.join(dir, 'compose.yml'), 'utf8'), 'services: {}\n');
 });

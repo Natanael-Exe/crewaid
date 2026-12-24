@@ -1,6 +1,8 @@
+import { spawn } from 'node:child_process';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -328,4 +330,48 @@ describe('native replay seat binding', () => {
       'native attach fixture',
     );
   });
+});
+
+/** Lets plain Node run this package's sources, whose imports name the built `.js` files. */
+const SOURCES = `data:text/javascript,${encodeURIComponent(`
+  import { registerHooks } from 'node:module';
+  registerHooks({
+    resolve: (specifier, context, next) =>
+      next(
+        context.parentURL?.startsWith('${new URL('./', import.meta.url).href}')
+          ? specifier.replace(/^(\\.\\/.*)\\.js$/, '$1.ts')
+          : specifier,
+        context,
+      ),
+  });
+`)}`;
+
+describe('the runner process', () => {
+  it('ends with its run, whatever the script left waiting', async () => {
+    const outcomePath = join(await tempDir(), 'outcome.json');
+    const child = spawn(
+      process.execPath,
+      ['--import', SOURCES, fileURLToPath(new URL('./runner.ts', import.meta.url)), outcomePath],
+      { stdio: ['pipe', 'ignore', 'pipe'] },
+    );
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    // The losing side of a race is how a script usually leaves one behind.
+    const script = `export default () => Promise.race([
+      Promise.resolve('done'),
+      new Promise((_, reject) => setTimeout(reject, 600_000)),
+    ]);`;
+    child.stdin.end(JSON.stringify({ script, params: {} }));
+    const stuck = setTimeout(() => child.kill('SIGKILL'), 8_000);
+    const [code, signal] = await new Promise<[number | null, string | null]>((resolve) => {
+      child.once('exit', (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+    });
+    clearTimeout(stuck);
+
+    expect(JSON.parse(await readFile(outcomePath, 'utf8'))).toMatchObject({
+      ok: true,
+      result: 'done',
+    });
+    expect({ code, signal, stderr }).toMatchObject({ code: 0, signal: null });
+  }, 15_000);
 });
