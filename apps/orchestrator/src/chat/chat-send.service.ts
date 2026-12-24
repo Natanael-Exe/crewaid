@@ -764,12 +764,30 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       if (closed.count === 1) abortedPreModelRunId = aborted.runId;
     }
     // Cancel pending interrupts on aborted or parked runs that no longer have a producer.
+    // An aborted run counts only while something of it is still open: a bot keeps
+    // every run it was ever stopped in, and all but the last few are long settled.
     const settled = await this.prisma.agentTurn.findMany({
       where: {
         botId,
-        status: { in: ['interrupted', 'aborted'] },
         bot: { userId },
         continuations: { none: { status: 'running' } },
+        AND: [
+          {
+            OR: [
+              { status: 'interrupted' },
+              {
+                status: 'aborted',
+                interrupts: { some: { OR: [{ status: 'pending' }, { nativeStatus: 'pending' }] } },
+              },
+              ...(abortedPreModelRunId === undefined ? [] : [{ id: abortedPreModelRunId }]),
+            ],
+          },
+          // A targeted cancel closes that run and the parked one it was
+          // resuming. Whatever else the bot is waiting on was not asked about.
+          targetRunId === undefined
+            ? {}
+            : { OR: [{ id: targetRunId }, { continuations: { some: { id: targetRunId } } }] },
+        ],
       },
       select: { id: true, conversationId: true, status: true },
     });
