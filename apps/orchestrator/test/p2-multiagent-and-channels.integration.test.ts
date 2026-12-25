@@ -31,7 +31,7 @@ import {
   type ToolContext,
 } from '../src/agent/tool-registry.js';
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
-import { TurnPlugins } from '../src/agent/turn-plugins.js';
+import { NO_PLUGIN_TOOLS, TurnPlugins } from '../src/agent/turn-plugins.js';
 import type { DelegatedTurnInput } from '../src/agent/execution/delegated-turn-runner.js';
 import { BotMessageDeliveryService } from '../src/interbot/bot-message.delivery.service.js';
 import { ChainBudgetService } from '../src/interbot/chain-budget.service.js';
@@ -300,6 +300,51 @@ describe.skipIf(!DATABASE_URL)('D-250 multi-agent (real app, real db)', () => {
     expect(holding.map((run) => run.delegatedByRunId)).toEqual([context.runId, context.runId]);
     release();
     expect((await results).map((result) => result.ok)).toEqual([true, true]);
+  });
+
+  it('shows a delegated specialist working, then free', async () => {
+    const coordinator = await bot();
+    const specialist = await bot();
+    const shown = vi.spyOn(app.get(TurnEventBus, { strict: false }), 'emitBotStatus');
+    const during: unknown[] = [];
+    const ofSpecialist = () =>
+      shown.mock.calls.filter(([botId]) => botId === specialist.id).map(([, status]) => status);
+    try {
+      const service = delegation(async () => {
+        during.push(...ofSpecialist());
+        return finished('done');
+      });
+      await service.run(coordinatorContext(coordinator), {
+        botId: specialist.id,
+        goal: 'Audit competitors',
+      });
+      expect(during).toEqual(['ACTING']);
+      expect(ofSpecialist()).toEqual(['ACTING', 'IDLE']);
+    } finally {
+      shown.mockRestore();
+    }
+  });
+
+  it('closes the specialist’s plugin connections when its model cannot be resolved', async () => {
+    const coordinator = await bot();
+    const specialist = await bot();
+    const dispose = vi.fn(async () => undefined);
+    const plugins = vi
+      .spyOn(app.get(TurnPlugins, { strict: false }), 'toolsForBot')
+      .mockResolvedValue({ ...NO_PLUGIN_TOOLS, dispose });
+    const models = vi
+      .spyOn(app.get(ModelResolutionService, { strict: false }), 'resolveText')
+      .mockRejectedValue(new Error('no model is configured'));
+    try {
+      await delegation(async () => finished('never reached'))
+        .run(coordinatorContext(coordinator), { botId: specialist.id, goal: 'Audit' })
+        .catch(() => undefined);
+      expect(plugins).toHaveBeenCalledTimes(1);
+      expect(dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      plugins.mockRestore();
+      models.mockRestore();
+    }
   });
 
   it('holds the specialist’s key for the delegation, refuses a second one meanwhile, and frees it after', async () => {

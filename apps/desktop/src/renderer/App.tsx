@@ -1,13 +1,7 @@
 import { Button } from '@heroui/react';
 import { IconLayoutGrid } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  InitiativeSummary,
-  ProactiveRespondBody,
-  Skill,
-  ToolInfo,
-  WorkflowChainSummary,
-} from '@crewaid/shared';
+import type { InitiativeSummary, ProactiveRespondBody, Skill, ToolInfo } from '@crewaid/shared';
 import { welcomeCopy } from '@crewaid/shared';
 import {
   fetchModelCatalog,
@@ -16,13 +10,10 @@ import {
   listDeliverables,
   listProactiveInitiatives,
   listTools,
-  listWorkflows,
   respondToInitiative,
-  stopWorkflow,
   transcribe,
   useApiClient,
   voiceStatus,
-  wrapUpWorkflow,
 } from './api';
 import { writeFailureMessage } from './bots/botProfileForm';
 import { FirstBotWelcome } from './bots/FirstBotWelcome';
@@ -73,7 +64,9 @@ import { sectionOrder, sidebarSections } from './state/sidebarSections';
 import { textOfPart } from './state/transcriptRows';
 import { useShowBotWork } from './state/transcriptPrefs';
 import { useAppEdition } from './state/useAppEdition';
+import { runMutation } from './state/botMutation';
 import { useBotActions } from './state/useBotActions';
+import { useBotWorkflows } from './state/useBotWorkflows';
 import { useChat } from './state/useChat';
 import { useShellModals } from './state/useShellModals';
 import { useShellNavigation } from './state/useShellNavigation';
@@ -151,8 +144,6 @@ function AppShell({ session }: { session: LaunchSession }) {
   const [credentialRevision, setCredentialRevision] = useState(0);
   const [threadEpoch, setThreadEpoch] = useState(0);
   const [voiceConfigured, setVoiceConfigured] = useState(false);
-  const [workflows, setWorkflows] = useState<readonly WorkflowChainSummary[]>([]);
-  const [workflowBusyChainId, setWorkflowBusyChainId] = useState<string | null>(null);
   const [filedByAttachment, setFiledByAttachment] = useState<
     ReadonlyMap<string, { taskId: string; title: string }>
   >(new Map());
@@ -404,53 +395,7 @@ function AppShell({ session }: { session: LaunchSession }) {
   }, [workingThreadIds, threadStore]);
 
   const botStatusSignature = chat.bots.map((b) => `${b.id}:${b.status}`).join('|');
-  const refreshWorkflows = useCallback(
-    (botId: string, signal?: AbortSignal) => {
-      listWorkflows(client, botId, signal)
-        .then((res) => setWorkflows(res.chains))
-        .catch(() => undefined);
-    },
-    [client],
-  );
-  useEffect(() => {
-    if (nav.selectedId === null) {
-      setWorkflows([]);
-      return;
-    }
-    const controller = new AbortController();
-    refreshWorkflows(nav.selectedId, controller.signal);
-    return () => controller.abort();
-  }, [nav.selectedId, botStatusSignature, refreshWorkflows]);
-
-  const handleStopWorkflow = useCallback(
-    (chainId: string) => {
-      if (nav.selectedId === null) return;
-      const botId = nav.selectedId;
-      setWorkflowBusyChainId(chainId);
-      void stopWorkflow(client, botId, chainId)
-        .catch(() => undefined)
-        .finally(() => {
-          setWorkflowBusyChainId(null);
-          refreshWorkflows(botId);
-        });
-    },
-    [client, nav.selectedId, refreshWorkflows],
-  );
-
-  const handleWrapUpWorkflow = useCallback(
-    (chainId: string) => {
-      if (nav.selectedId === null) return;
-      const botId = nav.selectedId;
-      setWorkflowBusyChainId(chainId);
-      void wrapUpWorkflow(client, botId, chainId)
-        .catch(() => undefined)
-        .finally(() => {
-          setWorkflowBusyChainId(null);
-          refreshWorkflows(botId);
-        });
-    },
-    [client, nav.selectedId, refreshWorkflows],
-  );
+  const workflows = useBotWorkflows(client, nav.selectedId, botStatusSignature);
 
   const handleOpenDeliverableById = useCallback(
     (deliverableId: string, label?: string) => {
@@ -675,27 +620,29 @@ function AppShell({ session }: { session: LaunchSession }) {
   const handleRespondInitiative = useCallback(
     (initiativeId: string, body: ProactiveRespondBody) => {
       setBusyInitiativeId(initiativeId);
-      void respondToInitiative(client, initiativeId, body)
-        .then(() => loadProactiveInitiatives())
-        .catch(() => undefined)
-        .finally(() => setBusyInitiativeId(null));
+      void reportBotMutation(() =>
+        runMutation(async () => {
+          await respondToInitiative(client, initiativeId, body);
+          await loadProactiveInitiatives();
+        }),
+      ).finally(() => setBusyInitiativeId(null));
     },
-    [client, loadProactiveInitiatives],
+    [client, loadProactiveInitiatives, reportBotMutation],
   );
 
   const handleHandoffInitiative = useCallback(
     (initiativeId: string) => {
       setBusyInitiativeId(initiativeId);
-      void handoffInitiative(client, initiativeId)
-        .then(async (res) => {
+      void reportBotMutation(() =>
+        runMutation(async () => {
+          const { botId } = await handoffInitiative(client, initiativeId);
           await loadProactiveInitiatives();
           nav.closeWorkDetail();
-          nav.selectBot(res.botId);
-        })
-        .catch(() => undefined)
-        .finally(() => setBusyInitiativeId(null));
+          nav.selectBot(botId);
+        }),
+      ).finally(() => setBusyInitiativeId(null));
     },
-    [client, loadProactiveInitiatives, nav],
+    [client, loadProactiveInitiatives, nav, reportBotMutation],
   );
 
   const proactiveProps = useMemo(
@@ -953,10 +900,14 @@ function AppShell({ session }: { session: LaunchSession }) {
                           }
                         : null
                     }
-                    workflows={workflows}
-                    workflowBusyChainId={workflowBusyChainId}
-                    onWrapUpWorkflow={handleWrapUpWorkflow}
-                    onStopWorkflow={handleStopWorkflow}
+                    workflows={workflows.chains}
+                    workflowBusyChainId={workflows.busyChainId}
+                    onWrapUpWorkflow={(chainId) =>
+                      void reportBotMutation(() => workflows.wrapUp(chainId))
+                    }
+                    onStopWorkflow={(chainId) =>
+                      void reportBotMutation(() => workflows.stop(chainId))
+                    }
                     historyLoaded={view.historyLoaded}
                     liveHydrated={view.liveHydrated}
                     hasOlderMessages={view.hasOlderMessages}
@@ -1098,10 +1049,10 @@ function AppShell({ session }: { session: LaunchSession }) {
               goalsRevision: chat.work.goals,
               bots: chat.bots,
               projects: work.projects,
-              onSelectTask: nav.setSelectedTaskId,
+              onSelectTask: nav.selectTask,
               onOpenTask: nav.openTask,
-              onCloseDeliverable: () => nav.setSelectedDeliverable(null),
-              onCloseGoal: () => nav.setSelectedGoalId(null),
+              onCloseDeliverable: nav.closeDeliverable,
+              onCloseGoal: nav.closeGoal,
               onOpenConversation: nav.openConversation,
               onSeeAllBotTasks: nav.seeAllBotTasks,
               onSeeAllBotDeliverables: nav.seeAllBotDeliverables,

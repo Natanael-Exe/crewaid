@@ -369,6 +369,16 @@ export class ProactiveRunnerService {
 
     if (visibleReply === null || triggerTurn?.status !== 'completed') {
       await this.rollbackTentativeDelivery(userId, mainBot.conversationId, initiative.id, triggerId, stagedList);
+      // A turn that ran and came to nothing has already paid for the gate, the
+      // prep and itself. Left due, the next sweep would pay for all three again,
+      // and keep doing so for as long as the turn fails. With no turn, the
+      // person's own message got there first, and trying again soon is right.
+      if (triggerTurn !== null) {
+        await this.prisma.proactiveSettings.update({
+          where: { userId },
+          data: { lastEvaluatedAt: now, nextDueAt: advanceSchedule(now) },
+        });
+      }
       return { outcome: 'busy' };
     }
 

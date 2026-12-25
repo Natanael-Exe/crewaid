@@ -5,6 +5,7 @@ import { WebSocket } from 'ws';
 import {
   CONNECTOR_PROTOCOL_VERSION,
   CONNECTOR_WS_PATH,
+  ConnectorServerFrameSchema,
   type ConnectorClientFrame,
   type ConnectorServerFrame,
 } from '@crewaid/shared';
@@ -207,6 +208,51 @@ describe('ConnectorWsHost (loopback WebSocket)', () => {
       });
       expect(statusCode).toBe(401);
     }
+  });
+
+  it('does not call a secret wrong when it could not be checked', async () => {
+    const srv = await startWsServer();
+    closers.push(srv.close);
+    srv.connectors.authenticateBearer.mockRejectedValueOnce(new Error('database is restarting'));
+
+    const statusCode = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${String(srv.port)}${CONNECTOR_WS_PATH}`, {
+        headers: { authorization: `Bearer ${VALID_TOKEN}` },
+      });
+      ws.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+      ws.once('open', () => {
+        ws.close();
+        reject(new Error('Expected the upgrade to be refused'));
+      });
+    });
+    // A connector told 401 stops for good and asks its owner for a new secret.
+    expect(statusCode).toBe(503);
+  });
+
+  it.each([
+    { limit: 0, means: 'no limit' },
+    { limit: 90 * 24 * 60 * 60 * 1000, means: 'longer than a timer can wait' },
+  ])('sends a time limit the connector accepts for $means', async ({ limit }) => {
+    const srv = await startWsServer();
+    closers.push(srv.close);
+    const { ws } = await connectCli(srv.port);
+    const dispatched = nextFrame(ws);
+    void srv.host.dispatchTask({
+      connectorId: CONNECTOR_ID,
+      sessionId: 'sess_long',
+      payloadHash: HASH_64,
+      botId: BOT_ID,
+      botName: 'Atlas',
+      relativeCwd: '.',
+      harness: 'claude-code',
+      prompt: 'Take your time',
+      maxDurationMs: limit,
+    });
+    const frame = ConnectorServerFrameSchema.parse(await dispatched);
+    expect(frame.type).toBe('task.dispatch');
+    // The connector hands it to setTimeout, which fires at once past this.
+    expect(frame.type === 'task.dispatch' && frame.maxDurationMs).toBe(2 ** 31 - 1);
+    ws.close();
   });
 
   it('rejects an outdated CLI protocol version with CLI_OUTDATED and close code 4003', async () => {

@@ -65,9 +65,9 @@ export type DispatchConnectorResolution =
     };
 
 /**
- * Stale `ONLINE` threshold cleared at process boot: covers hard crashes of a
- * previous single-orchestrator process without disturbing another live replica
- * that is actively sending 15s heartbeats.
+ * How long an `ONLINE` row outlives its last heartbeat (every 15 s): long
+ * enough never to disturb another live replica, short enough that a process
+ * which crashed stops vouching for its connectors.
  */
 const STALE_ONLINE_THRESHOLD_MS = 2 * 60_000;
 
@@ -192,6 +192,16 @@ export class ConnectorsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Whether an `ONLINE` row was left behind by a process that is gone. Boot
+   * clears such rows too, but a quick restart finds them still fresh.
+   */
+  private isLeftover(row: LocalConnector): boolean {
+    if (row.status !== 'ONLINE' || this.host?.isConnectedLocally(row.id) === true) return false;
+    const lastSeen = row.lastSeenAt?.getTime() ?? 0;
+    return lastSeen < Date.now() - STALE_ONLINE_THRESHOLD_MS;
+  }
+
   async list(userId: string): Promise<ListConnectorsResponse> {
     const prisma = this.prisma;
     const rows = await prisma.localConnector.findMany({
@@ -199,7 +209,12 @@ export class ConnectorsService implements OnModuleInit, OnModuleDestroy {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     return {
-      connectors: rows.map((row) => toConnectorView(row, this.host?.isBusy(row.id) ?? false)),
+      connectors: rows.map((row) =>
+        toConnectorView(
+          this.isLeftover(row) ? { ...row, status: 'OFFLINE' } : row,
+          this.host?.isBusy(row.id) ?? false,
+        ),
+      ),
     };
   }
 
@@ -306,6 +321,7 @@ export class ConnectorsService implements OnModuleInit, OnModuleDestroy {
     }
     if (
       row.status === 'ONLINE' &&
+      !this.isLeftover(row) &&
       row.connectedInstanceId !== null &&
       row.connectedInstanceId !== this.instanceId
     ) {

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DockerSandboxProvider } from './docker-sandbox-provider.js';
 
-import { readSupervisorOptions } from './supervisor-engine.js';
-import { NonceCache, signRequest, verifyRequest } from './supervisor-protocol.js';
+import { SupervisorEngine, readSupervisorOptions } from './supervisor-engine.js';
+import { NonceCache, SUPERVISOR_PATHS, signRequest, verifyRequest } from './supervisor-protocol.js';
 
 const SECRET = 'f'.repeat(64);
 afterEach(() => vi.unstubAllEnvs());
@@ -82,5 +82,35 @@ describe('D-200 a request signature', () => {
       ok: false,
       reason: 'malformed',
     });
+  });
+});
+
+describe('stopping a computer', () => {
+  /** What the supervisor is asked to do, for a stop of container `c1`. */
+  async function stopRequest(timeoutSeconds?: number): Promise<unknown> {
+    const bodies = new Map<string, unknown>();
+    const engine = new SupervisorEngine({
+      url: 'http://sandbox-supervisor:7300',
+      secret: SECRET,
+      fetch: (input, init) => {
+        const { pathname } = new URL(input instanceof Request ? input.url : input);
+        bodies.set(pathname, JSON.parse(init?.body as string));
+        return Promise.resolve(Response.json({ id: 'c1' }));
+      },
+    });
+    const container = await engine.findById('c1');
+    await container?.stop(timeoutSeconds);
+    return bodies.get(SUPERVISOR_PATHS.stop);
+  }
+
+  it('gives it longer than the 15 seconds it allows its browsers to save their logins', async () => {
+    const request = (await stopRequest()) as { timeoutSeconds?: number };
+    expect(request.timeoutSeconds).toBeGreaterThan(15);
+    // And less than the request's own deadline, or the stop reads as an outage.
+    expect(request.timeoutSeconds).toBeLessThan(60);
+  });
+
+  it('keeps a deadline the caller chose', async () => {
+    expect(await stopRequest(0)).toEqual({ id: 'c1', timeoutSeconds: 0 });
   });
 });

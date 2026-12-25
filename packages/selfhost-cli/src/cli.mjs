@@ -414,11 +414,17 @@ async function update(options) {
   console.log(`Updating ${dir} from ${current} to ${version}.`);
   // The compose file belongs to the release; .env belongs to the operator and
   // upgrade fills in missing defaults and retains operator settings.
-  await writeFile(path.join(dir, 'compose.yml'), await composeTemplate());
+  const composeFile = path.join(dir, 'compose.yml');
+  const previousCompose = await readFile(composeFile, 'utf8').catch(() => null);
+  await writeFile(composeFile, await composeTemplate());
   await writeFile(envFile, updateEnvironment(text, version, cpus), { mode: 0o600 });
   await returnOwnership(dir, ['compose.yml', '.env']);
   let code = await compose(dir, ['pull']);
   if (code !== 0) {
+    // The server still runs the old release, so its files must still describe
+    // it: a `docker compose up` here would otherwise ask for missing images.
+    await writeFile(envFile, text);
+    if (previousCompose !== null) await writeFile(composeFile, previousCompose);
     return fail(
       `Could not download Crewaid ${version}'s images (exit ${code}). Check the version exists ` +
         '(https://github.com/natanael-exe — crewaid-orchestrator) and that this machine is online.',

@@ -57,6 +57,9 @@ interface WorkerRuntime {
   error?: string;
 }
 
+/** How long a stopped worker has to exit by itself before it is killed. */
+const WORKER_STOP_GRACE_MS = 3_000;
+
 interface QueuedPrompt {
   readonly connectorId: string;
   readonly event: LocalConnectorPromptEvent;
@@ -213,11 +216,16 @@ export function createLocalConnectorManager(
     } catch {
       // Ignore postMessage failure on closing worker.
     }
-    try {
-      rt.handle.kill();
-    } catch {
-      // Ignore kill failure if already exited.
-    }
+    // Asked to stop, the worker ends its coding agent and then exits by itself.
+    // Killed right away it would leave the agent running, still editing files.
+    const force = setTimeout(() => {
+      try {
+        rt.handle.kill();
+      } catch {
+        // Ignore kill failure if already exited.
+      }
+    }, WORKER_STOP_GRACE_MS);
+    rt.handle.onExit(() => clearTimeout(force));
   }
 
   function spawnWorker(entry: StoredLocalConnector): void {

@@ -130,8 +130,10 @@ export async function relayGitProcess(
     } catch {
       /* Already closed. */
     }
-    void process.kill();
-    void reader.cancel();
+    // Both reject when the machine is already gone, which is one of the reasons
+    // to be here, and an unhandled rejection ends the whole server.
+    void process.kill().catch(() => undefined);
+    void reader.cancel().catch(() => undefined);
   };
   signal.addEventListener('abort', stop, { once: true });
   if (signal.aborted) stop();
@@ -147,6 +149,8 @@ export async function relayGitProcess(
       stream.releaseLock();
     }
   })();
+  // Read at the end, by which time a failure of its own would count as unhandled.
+  void stderr.catch(() => undefined);
   const transfer = (size: number) => {
     bytesTransferred += size;
     if (bytesTransferred > GIT_TRANSFER_LIMIT)

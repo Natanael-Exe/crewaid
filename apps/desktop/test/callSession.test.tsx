@@ -49,6 +49,9 @@ function harness(
     readonly startFails?: boolean;
     readonly started?: StartCallResponse;
     readonly sendToBot?: (text: string) => Promise<string | null>;
+    /** Held open until the test lets the server, or the line, answer. */
+    readonly beforeStarted?: Promise<void>;
+    readonly beforeConnected?: Promise<void>;
   } = {},
 ) {
   const said: string[] = [];
@@ -77,6 +80,7 @@ function harness(
           failure: { code: 'PLAN_REQUIRED', message: 'Calls come with Pro.' },
         });
       }
+      await options.beforeStarted;
       return options.started ?? STARTED;
     },
     update: async (_id, body) => {
@@ -86,6 +90,7 @@ function harness(
       connectedInput = input;
       events = input.events;
       askBot = input.askBot;
+      await options.beforeConnected;
       return {
         sendUserMessage: (text) => said.push(text),
         sendContextualUpdate: (text) => context.push(text),
@@ -141,6 +146,13 @@ function harness(
   };
 }
 
+/** A step the test finishes when it chooses. */
+function gate(): { readonly opened: Promise<void>; readonly open: () => void } {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { opened, open };
+}
+
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function settled(
@@ -157,6 +169,43 @@ async function live(options: Parameters<typeof harness>[0] = {}) {
   h.events().connected('conv_1');
   return h;
 }
+
+describe('a call hung up before it opened', () => {
+  it('ends on the server without opening a line, when hung up while the server starts it', async () => {
+    const server = gate();
+    const h = harness({ beforeStarted: server.opened });
+    const starting = h.session.start();
+    await h.session.hangUp();
+    expect(h.session.state.phase).toBe('idle');
+
+    server.open();
+    await starting;
+
+    // The microphone and the line belong to `connect`, so neither was opened.
+    expect(h.connected()).toBeNull();
+    expect(h.updates).toEqual([{ ended: true }]);
+    expect(h.session.state).toEqual(IDLE_CALL);
+  });
+
+  it('stays hung up when the line opens late', async () => {
+    const line = gate();
+    const h = harness({ beforeConnected: line.opened });
+    const starting = h.session.start();
+    await flush();
+    await h.session.hangUp();
+
+    // The vendor reports the line up before `connect` hands it over.
+    h.events().connected('conv_1');
+    h.events().failed('late');
+    line.open();
+    await starting;
+
+    expect(h.ended()).toBe(1);
+    expect(h.session.state).toEqual(IDLE_CALL);
+    expect(h.timers.filter((timer) => !timer.cleared)).toEqual([]);
+    expect(h.updates.at(-1)).toEqual({ ended: true });
+  });
+});
 
 describe('D-222 — a call is the bot’s voice, relayed', () => {
   it('connects, reports the conversation, and arms the hang-up at the call’s budget', async () => {

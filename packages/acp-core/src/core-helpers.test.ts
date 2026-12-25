@@ -156,6 +156,17 @@ describe('harnesses', () => {
     expect(() => parseCommandLine('   ')).toThrow(/binary name/);
   });
 
+  it('keeps the backslashes of a Windows path, and still escapes a quote', () => {
+    expect(parseCommandLine('C:\\Tools\\agent.exe acp', 'win32')).toEqual([
+      'C:\\Tools\\agent.exe',
+      'acp',
+    ]);
+    expect(
+      parseCommandLine('"C:\\Program Files\\agent.exe" --name "say \\"hi\\""', 'win32'),
+    ).toEqual(['C:\\Program Files\\agent.exe', '--name', 'say "hi"']);
+    expect(parseCommandLine('my\\ agent --flag', 'linux')).toEqual(['my agent', '--flag']);
+  });
+
   it('enforces Node >= 22', () => {
     expect(() => assertSupportedNodeVersion('22.0.0')).not.toThrow();
     expect(() => assertSupportedNodeVersion('24.20.0')).not.toThrow();

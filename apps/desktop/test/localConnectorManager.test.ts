@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -101,6 +101,19 @@ describe('shellEnvironment', () => {
     });
     expect(resolved['PATH']).toContain('/custom/tools');
     expect(resolved['CREWAID_CONNECTOR_TOKEN']).toBeUndefined();
+  });
+
+  it('keeps the search path Windows names "Path"', () => {
+    const resolved = resolveShellEnvironment({
+      platform: 'win32',
+      homeDir: 'C:\\Users\\me',
+      baseEnv: { Path: 'C:\\Windows\\System32;C:\\Program Files\\nodejs' },
+    });
+    expect(resolved['PATH']?.split(';')).toEqual(
+      expect.arrayContaining(['C:\\Windows\\System32', 'C:\\Program Files\\nodejs']),
+    );
+    // Two spellings of one variable leave it to chance which one a child gets.
+    expect(Object.keys(resolved).filter((key) => key.toLowerCase() === 'path')).toEqual(['PATH']);
   });
 
   it('detects installed harnesses from resolved PATH and returns OS-specific install commands', () => {
@@ -251,7 +264,7 @@ describe('createLocalConnectorStore + createLocalConnectorManager', () => {
     });
     expect(rotated.status).toBe('ok');
     expect(workers).toHaveLength(2);
-    expect(workers[0]!.killed).toBe(true);
+    expect(workers[0]!.sent.at(-1)).toEqual({ type: 'stop' });
     expect(workers[1]!.sent[0]).toMatchObject({
       type: 'start',
       config: { token: ROTATED_TOKEN },
@@ -260,7 +273,7 @@ describe('createLocalConnectorStore + createLocalConnectorManager', () => {
     // Pause stops worker and sets autoStart=false
     const paused = manager.pause('clconn000000000000000001');
     expect(paused.status).toBe('ok');
-    expect(workers[1]!.killed).toBe(true);
+    expect(workers[1]!.sent.at(-1)).toEqual({ type: 'stop' });
     expect(manager.list()).toMatchObject({
       status: 'ok',
       connectors: [{ state: 'paused', autoStart: false }],
@@ -269,6 +282,74 @@ describe('createLocalConnectorStore + createLocalConnectorManager', () => {
     // Unpair removes encrypted entry cleanly
     expect(manager.unpair('clconn000000000000000001')).toEqual({ status: 'ok' });
     expect(manager.list()).toEqual({ status: 'ok', connectors: [] });
+  });
+
+  it('can pair a folder again after its saved file became unreadable, keeping that file', () => {
+    const userDataPath = makeTempDir('crewaid-lc-unreadable-');
+    const store = createLocalConnectorStore({ safeStorage: new FakeSafeStorage(), userDataPath });
+    const file = path.join(userDataPath, 'local-connectors.encrypted');
+    // What a keychain reset, or a profile copied from another computer, leaves.
+    writeFileSync(file, 'sealed with a key this computer does not have');
+    expect(store.list()).toEqual({ status: 'error', code: 'STORAGE_ERROR' });
+
+    const entry = {
+      connectorId: 'clconn000000000000000001',
+      name: 'my-repo',
+      directory: userDataPath,
+      serverUrl: 'https://crewaid.example',
+      token: SAMPLE_TOKEN,
+      reportMode: 'summary' as const,
+      confirmInApp: true,
+      autoStart: true,
+    };
+    expect(store.upsert(entry)).toEqual({ status: 'saved' });
+    expect(store.list()).toEqual({ status: 'ok', connectors: [entry] });
+    expect(readFileSync(`${file}.unreadable`, 'utf8')).toBe(
+      'sealed with a key this computer does not have',
+    );
+  });
+
+  it('gives a stopped worker time to end its coding agent, and kills one that hangs', () => {
+    vi.useFakeTimers();
+    try {
+      const workers: MockWorker[] = [];
+      const manager = createLocalConnectorManager({
+        store: createLocalConnectorStore({
+          safeStorage: new FakeSafeStorage(),
+          userDataPath: makeTempDir('crewaid-lc-stop-'),
+        }),
+        workerPath: '/fake/localConnectorWorker.cjs',
+        appVersion: '0.1.6',
+        forkWorker: () => {
+          const w = createMockWorker();
+          workers.push(w);
+          return w.handle;
+        },
+        resolveEnv: () => ({ PATH: '/usr/bin' }),
+      });
+      manager.pair({
+        connectorId: 'clconn000000000000000001',
+        name: 'my-repo',
+        directory: makeTempDir('crewaid-lc-repo-'),
+        serverUrl: 'https://crewaid.example',
+        token: SAMPLE_TOKEN,
+        reportMode: 'summary',
+        confirmInApp: true,
+      });
+
+      manager.pause('clconn000000000000000001');
+      expect(workers[0]!.killed).toBe(false);
+      workers[0]!.emitExit(0);
+      vi.advanceTimersByTime(60_000);
+      expect(workers[0]!.killed).toBe(false);
+
+      manager.start('clconn000000000000000001');
+      manager.pause('clconn000000000000000001');
+      vi.advanceTimersByTime(60_000);
+      expect(workers[1]!.killed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('guards every local-connector IPC channel behind isTrustedSender', async () => {

@@ -9,6 +9,7 @@ import {
 import { projectPublicSpeech, type ReasoningEffort } from '@crewaid/shared';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import { withChildModelRetry } from './model-call-retry.js';
+import { ToolCallIds } from './tool-call-ids.js';
 import { createSessionSummarizer } from './session-summary.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
 import { normalizeModelError, normalizeRunError } from '../../models/normalize-error.js';
@@ -182,11 +183,7 @@ function buildDelegatedSystemPrompts(
   return prompts;
 }
 
-function handoffText(
-  text: string,
-  vault: PrivacyVault | undefined,
-  maxChars: number,
-): string {
+function handoffText(text: string, vault: PrivacyVault | undefined, maxChars: number): string {
   if (!vault || text === '') return text;
   const redacted = vault.redactText(text);
   const masked = vault.resolveText(redacted, { maskSecrets: true });
@@ -404,7 +401,9 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       estimateFixedOverhead(systemPrompts, eagerTools),
     );
     for await (const chunk of chat({
-      adapter: withChildModelRetry(input.resolved.adapter, input.resolved.modelId, input.logger),
+      adapter: new ToolCallIds().wrap(
+        withChildModelRetry(input.resolved.adapter, input.resolved.modelId, input.logger),
+      ),
       debug: false,
       // A delegated turn is a conversation of its own, started fresh and never stored.
       threadId,

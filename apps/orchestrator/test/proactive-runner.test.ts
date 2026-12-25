@@ -324,6 +324,23 @@ describe('ProactiveRunnerService & RunProducerService proactive delivery (Review
     expect(partialFailed.events.emitProactiveUpdated).not.toHaveBeenCalled();
   });
 
+  it('waits for the next scheduled time after a delivery turn ran and failed, instead of repeating it every sweep', async () => {
+    const now = new Date('2026-12-10T10:00:00Z');
+    const failed = makeRunnerHarness({ triggerTurnStatus: 'failed' });
+    await failed.runner.runForUser('user-1', { now });
+    const written = failed.prisma.proactiveSettings.update.mock.calls.at(-1)?.[0].data;
+    expect(written?.['nextDueAt']).toBeInstanceOf(Date);
+    expect((written?.['nextDueAt'] as Date).getTime()).toBeGreaterThan(now.getTime());
+
+    // The person got there first, so no turn ran: the next sweep may try again.
+    const deferred = makeRunnerHarness({
+      triggerTurnStatus: null,
+      startStoredBehavior: async () => undefined,
+    });
+    await deferred.runner.runForUser('user-1', { now });
+    expect(deferred.prisma.proactiveSettings.update).not.toHaveBeenCalled();
+  });
+
   it('aborts silently and cleans up if MAIN becomes busy mid-prep or delivery produces no visible reply', async () => {
     const busyMidPrep = makeRunnerHarness({
       mainStatusAfterPrep: 'THINKING',

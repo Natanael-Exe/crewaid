@@ -342,6 +342,33 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         expect(row).toMatchObject({ cron: '0 9 * * 1-5', name: 'Morning digest' });
       });
 
+      it('restores every field of the edit when the scheduler refuses, not only the schedule', async () => {
+        const goals = await Promise.all(
+          ['Before', 'After'].map((title) =>
+            prisma.goal.create({ data: { userId: ACTOR.userId, title } }),
+          ),
+        );
+        const { id } = await existing({
+          preCheckPrompt: 'Only on weekdays.',
+          silentOnNoAction: true,
+          goalId: goals[0]!.id,
+        });
+        const before = await prisma.routine.findUniqueOrThrow({ where: { id } });
+        refuse = true;
+        await http()
+          .patch(api(`/routines/${id}`))
+          .set(ACTOR.headers)
+          .send({
+            cron: '0 10 * * *',
+            preCheckPrompt: 'Every day.',
+            silentOnNoAction: false,
+            goalId: goals[1]!.id,
+          })
+          .expect(503);
+        const after = await prisma.routine.findUniqueOrThrow({ where: { id } });
+        expect({ ...after, updatedAt: null }).toEqual({ ...before, updatedAt: null });
+      });
+
       it('answers 404 for a routine that is not the caller’s', async () => {
         const foreignBot = await makeBot(FOREIGN);
         const theirs = (await create(FOREIGN, promptBody(foreignBot)).expect(201)).body as {

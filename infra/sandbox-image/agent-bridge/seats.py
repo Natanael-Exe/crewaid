@@ -746,8 +746,12 @@ class SeatRegistry:
             # own, so the operator would watch one bot and drive another. Chrome
             # makes that failure silent; naming it here makes it a sentence the
             # model can act on (D-060).
+            #
+            # Only whether the holder's desktop runs matters here. Repairing its
+            # screen is for the bot that opens it: doing that now would make one
+            # bot's broken screen server refuse a desktop to every other bot.
             for seat in list(self._seats.values()):
-                if not self._ensure_screen(seat):
+                if not seat.desktop_alive():
                     self._reap(seat)
                     continue
                 if seat.profile == wanted:
@@ -1193,6 +1197,10 @@ class SeatRegistry:
         display that is gone, and not all of them exit when that happens.
         """
         _flush_browser(seat)
+        self._stop_parts(seat)
+
+    @staticmethod
+    def _stop_parts(seat: Seat) -> None:
         for _, process in reversed(seat.parts()):
             _stop(process)
 
@@ -1218,10 +1226,20 @@ class SeatRegistry:
     def close_all(self) -> None:
         """Try every seat, retaining any reservation whose shutdown is uncertain."""
         with self._lock:
+            # All at once: a flush can take seconds, and the container is killed
+            # a fixed time after it is asked to stop.
+            flushes = [
+                threading.Thread(target=_flush_browser, args=(seat,), daemon=True)
+                for seat in self._seats.values()
+            ]
+            for flush in flushes:
+                flush.start()
+            for flush in flushes:
+                flush.join()
             failures = []
             for seat in list(self._seats.values()):
                 try:
-                    self._teardown(seat)
+                    self._stop_parts(seat)
                     self._seats.pop(seat.seat_id, None)
                 except SeatError:
                     failures.append(seat.seat_id)

@@ -4,8 +4,8 @@ import type { StructuredLogger } from '../../logging/structured-logger.js';
 import { isRetryableModelCode, normalizeRunError } from '../../models/normalize-error.js';
 import { modelCallRetryDelayMs, waitUnlessAborted } from '../turn-retry.js';
 
-type ChatStreamOptions = Parameters<AnyTextAdapter['chatStream']>[0];
-type AdapterChunk =
+export type ChatStreamOptions = Parameters<AnyTextAdapter['chatStream']>[0];
+export type AdapterChunk =
   ReturnType<AnyTextAdapter['chatStream']> extends AsyncIterable<infer C> ? C : never;
 export type ModelCallFailure = Extract<AdapterChunk, { type: typeof EventType.RUN_ERROR }>;
 
@@ -79,6 +79,14 @@ export function withModelCallRetry<A extends AnyTextAdapter>(
     }
   }
 
+  return withChatStream(adapter, chatStream);
+}
+
+/** The adapter with its model calls going through `chatStream`. */
+export function withChatStream<A extends AnyTextAdapter>(
+  adapter: A,
+  chatStream: (options: ChatStreamOptions) => AsyncIterable<AdapterChunk>,
+): A {
   return new Proxy(adapter, {
     get(target, key) {
       if (key === 'chatStream') return chatStream;

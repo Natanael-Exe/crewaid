@@ -293,6 +293,7 @@ describe('ConnectorsService', () => {
       ...row,
       status: 'ONLINE',
       connectedInstanceId: 'other-orchestrator-replica',
+      lastSeenAt: new Date(),
       harnesses: ['claude-code'],
       defaultHarness: 'claude-code',
       workspaceName: 'crewaid-public',
@@ -322,5 +323,28 @@ describe('ConnectorsService', () => {
       expect(ready.connector.workspaceName).toBe('crewaid-public');
       expect(ready.connector.harnesses).toEqual(['claude-code']);
     }
+  });
+
+  it('reads a connector as offline once the server it was connected to has gone silent', async () => {
+    const { service, rows } = makeHarness();
+    const { connector } = await service.create(USER_A, { name: 'Dev Laptop' });
+    const onDeadServer = (lastSeenAt: Date) =>
+      rows.set(connector.id, {
+        ...rows.get(connector.id)!,
+        status: 'ONLINE',
+        connectedInstanceId: 'crashed-orchestrator',
+        lastSeenAt,
+      });
+
+    onDeadServer(new Date(Date.now() - 10 * 60_000));
+    expect((await service.list(USER_A)).connectors[0]?.status).toBe('OFFLINE');
+    expect(await service.resolveForDispatch(USER_A, connector.id)).toMatchObject({
+      ok: false,
+      code: 'CONNECTOR_OFFLINE',
+    });
+
+    // Another server that still sends heartbeats is left alone.
+    onDeadServer(new Date());
+    expect((await service.list(USER_A)).connectors[0]?.status).toBe('ONLINE');
   });
 });

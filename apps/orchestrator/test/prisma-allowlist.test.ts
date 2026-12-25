@@ -941,6 +941,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/agent/persistence/owned-tanstack-persistence.ts',
+    scope: 'toolCallRecorded',
+    receiver: 'prisma',
+    model: 'toolDispatch',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'lease.userId',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/owned-tanstack-persistence.ts',
     scope: 'progress',
     receiver: 'tx',
     model: 'agentTurn',
@@ -3444,6 +3453,24 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     scope: 'GitHubGitService.clone',
     receiver: 'prisma',
     model: 'gitCheckout',
+    operation: 'deleteMany',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/integrations/github-git/github-git.service.ts',
+    scope: 'GitHubGitService.clone',
+    receiver: 'prisma',
+    model: 'gitCheckout',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/integrations/github-git/github-git.service.ts',
+    scope: 'GitHubGitService.clone',
+    receiver: 'prisma',
+    model: 'gitCheckout',
     operation: 'updateMany',
     policy: 'scoped',
     ownershipToken: 'userId',
@@ -3945,7 +3972,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/interbot/delegate-task.service.ts',
-    scope: 'DelegateTaskService.executeScopedRun',
+    scope: 'DelegateTaskService.runWithPlugins',
     receiver: 'prisma',
     model: 'bot',
     operation: 'findMany',
@@ -5249,9 +5276,18 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
   },
   {
     file: 'apps/orchestrator/src/routines/routine-runner.service.ts',
-    scope: 'RoutineRunnerService.runPrompt',
+    scope: 'RoutineRunnerService.turnStatus',
     receiver: 'prisma',
     model: 'agentTurn',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
+    file: 'apps/orchestrator/src/routines/routine-runner.service.ts',
+    scope: 'RoutineRunnerService.runPosted',
+    receiver: 'prisma',
+    model: 'message',
     operation: 'findFirst',
     policy: 'scoped',
     ownershipToken: 'userId',
@@ -8339,7 +8375,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     };
   }),
   ...[
-    ...Array.from({ length: 10 }, (_, idx): number | undefined =>
+    ...Array.from({ length: 11 }, (_, idx): number | undefined =>
       idx === 0 ? undefined : idx + 1,
     ).map((occurrence) => ({
       model: 'proactiveSettings',
@@ -8432,6 +8468,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
       operation: 'findFirst',
       occurrence: 2,
     },
+    { scope: 'ProactiveService.reopen', model: 'initiative', operation: 'updateMany' },
     { scope: 'ProactiveService.handoffToSpecialist', model: 'initiative', operation: 'findFirst' },
     { scope: 'ProactiveService.handoffToSpecialist', model: 'bot', operation: 'findFirst' },
     {
@@ -8500,7 +8537,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
       model: 'proactiveSettings',
       operation: 'update',
     },
-    { scope: 'ProactiveService.triggerAcceptedTurn', model: 'bot', operation: 'findFirst' },
+    { scope: 'ProactiveService.postAcceptedMessage', model: 'bot', operation: 'findFirst' },
   ].map((entry): ScopedAllowlistEntry => ({
     file: 'apps/orchestrator/src/proactive/proactive.service.ts',
     receiver: 'prisma',
@@ -10800,6 +10837,16 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'Trusted startup reconciliation enumerates bot ids only to distinguish live runtimes from container orphans; no row is returned to a caller.',
+  },
+  {
+    file: 'apps/orchestrator/src/sandbox/sandbox-reconciliation.service.ts',
+    scope: 'SandboxReconciliationService.isComputer',
+    receiver: 'prisma',
+    model: 'sandbox',
+    operation: 'count',
+    policy: 'exempt',
+    reason:
+      'Startup reconciliation asks whether a container label names a computer before removing the container as an orphan; no request principal exists and nothing is returned to a caller.',
   },
   {
     file: 'apps/orchestrator/src/sandbox/sandbox-reconciliation.service.ts',

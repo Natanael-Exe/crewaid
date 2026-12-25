@@ -119,6 +119,15 @@ const CALL_SELECT = {
   settledAt: true,
 } as const;
 
+/** A call nobody ended still counts as open until the longest one possible would be over. */
+function openSince(now: Date): Date {
+  return new Date(now.getTime() - CALL_CEILING_SECONDS * 1000);
+}
+
+function alreadyOnCall(): ConflictException {
+  return new ConflictException('You are already on a call. Hang up first.');
+}
+
 /**
  * Calls with a bot on the hosted service, and the minutes they use.
  *
@@ -195,10 +204,12 @@ export class VoiceCallsService {
     }
 
     const used = await this.usedSeconds(userId, entitlement.period.start, now);
+    // Asked here to answer without opening a vendor line; `record` is what
+    // actually keeps it to one.
     const open = (await this.rows(userId, { endedAt: null })).some(
-      (row) => now.getTime() - row.startedAt.getTime() < CALL_CEILING_SECONDS * 1000,
+      (row) => row.startedAt > openSince(now),
     );
-    if (open) throw new ConflictException('You are already on a call. Hang up first.');
+    if (open) throw alreadyOnCall();
 
     const remaining = limit === null ? null : Math.max(0, limit - used);
     if (remaining === 0) {
@@ -238,9 +249,9 @@ export class VoiceCallsService {
       throw this.unreachable(error);
     }
 
-    const call = await this.prisma.voiceCall.create({
-      data: {
-        userId,
+    let call: { readonly id: string };
+    try {
+      call = await this.record(userId, {
         botId,
         provider: VOICE_KIND[this.active.provider],
         periodStart: entitlement.period.start,
@@ -249,9 +260,14 @@ export class VoiceCallsService {
         // Bound here, from the vendor, never from the client's report: the
         // minted line starts this conversation and no other.
         conversationId: started.conversationId,
-      },
-      select: { id: true },
-    });
+      });
+    } catch (error) {
+      // No row will ever settle this line, so nobody may be left able to talk on it.
+      await this.active.end(started.conversationId).catch((failure: unknown) => {
+        this.logger.warn(`call end failed (${errorKind(failure)})`);
+      });
+      throw error;
+    }
     this.scheduleEnd(this.active, started, maxDurationSeconds);
     return {
       callId: call.id,
@@ -264,6 +280,33 @@ export class VoiceCallsService {
         overrides: started.line.overrides,
       }),
     };
+  }
+
+  /**
+   * Records a call, unless another one is open by now. Opening the vendor's
+   * line takes seconds, and every call reserves all the minutes that are left,
+   * so starts that arrive together would each be granted the whole allowance.
+   * The account's row is locked so they are counted one after another.
+   */
+  private record(
+    userId: string,
+    call: {
+      readonly botId: string;
+      readonly provider: DbProviderKind;
+      readonly periodStart: Date;
+      readonly reservedSeconds: number;
+      readonly startedAt: Date;
+      readonly conversationId: string;
+    },
+  ): Promise<{ readonly id: string }> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "User" WHERE id = ${userId} FOR NO KEY UPDATE`;
+      const open = await tx.voiceCall.count({
+        where: { userId, endedAt: null, startedAt: { gt: openSince(call.startedAt) } },
+      });
+      if (open > 0) throw alreadyOnCall();
+      return tx.voiceCall.create({ data: { userId, ...call }, select: { id: true } });
+    });
   }
 
   /**

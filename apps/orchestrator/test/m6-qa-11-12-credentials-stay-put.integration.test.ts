@@ -254,22 +254,35 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         const bus = app.get(TurnEventBus);
         const emitted = vi.spyOn(bus, 'emitMcpStatus');
 
-        // A credential with coordinates but an unreachable endpoint: the
-        // refresh is refused, which is the path that writes NEEDS_REAUTH and
-        // announces it (D-103).
+        // An authorization server that refuses the refresh and quotes what it
+        // was sent: that is the path that writes NEEDS_REAUTH and announces it
+        // (D-103), and the sentence it announces is built from that answer.
         await prisma.mcpCredential.update({
           where: { serverId: server.id },
           data: {
             expiresAt: new Date(Date.now() - 1_000),
             authMetadata: {
-              tokenEndpoint: `https://token.invalid.test/${ACCESS_MARKER}`,
+              tokenEndpoint: `https://token.example.test/${ACCESS_MARKER}`,
               clientId: 'client-under-test',
               resource: 'https://leaky.example.test/mcp',
             },
           },
         });
-
-        await expect(servers.refreshTools(ACTOR.userId, server.id)).rejects.toThrow();
+        servers.setMcpFetchForTests(() =>
+          Promise.resolve(
+            Response.json(
+              { error: 'invalid_grant', error_description: `Unknown token ${REFRESH_MARKER}` },
+              { status: 400 },
+            ),
+          ),
+        );
+        try {
+          await expect(servers.refreshTools(ACTOR.userId, server.id)).rejects.toThrow(
+            /invalid_grant/,
+          );
+        } finally {
+          servers.setMcpFetchForTests(undefined);
+        }
 
         expect(emitted).toHaveBeenCalled();
         const [owner, serverId, status, toolCount, lastError] = emitted.mock.calls[0] ?? [];

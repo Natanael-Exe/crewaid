@@ -31,6 +31,7 @@ import { z } from 'zod';
 import { createDispatchLedger } from '../src/agent/policy/dispatch-ledger.js';
 import { readMaxSteps } from '../src/agent/agent-loop.config.js';
 import { waitUnlessAborted } from '../src/agent/turn-retry.js';
+import { TanStackTurns } from '../src/agent/tanstack-turns.js';
 import { TurnControlService } from '../src/agent/turn-control.service.js';
 import { PolicyProposalSchema } from '../src/agent/policy/proposal-store.js';
 import { ownedThread, produceOwned } from './mod-ai06-owned-harness.js';
@@ -672,6 +673,52 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
         vi.mocked(waitUnlessAborted).mockImplementation(immediateWait);
       spy.mockRestore();
     }
+  });
+
+  it('cancels the run it names and leaves another run’s approval waiting', async () => {
+    const f = await thread();
+    /** A run parked on an approval, as `resumesRunId` chains and restarts leave them. */
+    const parked = async (resumesRunId: string | null = null) => {
+      const run = await prisma.agentTurn.create({
+        data: {
+          id: `run-${randomUUID()}`,
+          botId: f.bot.id,
+          conversationId: f.threadId,
+          triggerMessageId: `u-${randomUUID()}`,
+          status: 'interrupted',
+          resumesRunId,
+        },
+      });
+      const interrupt = await prisma.runInterrupt.create({
+        data: {
+          runId: run.id,
+          conversationId: f.threadId,
+          userId: owner.userId,
+          payload: { kind: 'fixture' },
+        },
+      });
+      return { runId: run.id, interruptId: interrupt.id };
+    };
+    const stateOf = async ({ runId, interruptId }: Awaited<ReturnType<typeof parked>>) => ({
+      run: (await prisma.agentTurn.findUniqueOrThrow({ where: { id: runId } })).status,
+      approval: (await prisma.runInterrupt.findUniqueOrThrow({ where: { id: interruptId } }))
+        .status,
+    });
+    const other = await parked();
+    const parent = await parked();
+    const target = await parked(parent.runId);
+
+    app.get(TanStackTurns).cancelRun(owner.userId, f.bot.id, target.runId);
+
+    const cancelled = { run: 'aborted', approval: 'cancelled' };
+    await vi.waitFor(async () => expect(await stateOf(target)).toEqual(cancelled));
+    // The run it resumed has nothing left to wait for once it is gone.
+    expect(await stateOf(parent)).toEqual(cancelled);
+    expect(await stateOf(other)).toEqual({ run: 'interrupted', approval: 'pending' });
+
+    // Stop on the bot is still everything on it.
+    app.get(TurnControlService).cancelTurn(owner.userId, f.bot.id);
+    await vi.waitFor(async () => expect(await stateOf(other)).toEqual(cancelled));
   });
 
   describe('carrying on after a failed run', () => {

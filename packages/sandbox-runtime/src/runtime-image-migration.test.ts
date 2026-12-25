@@ -169,6 +169,50 @@ describe('upgrades across Runtime servers', () => {
     expect(api.calls).not.toContain('create');
   });
 
+  it('lists every other computer while one upgrade cannot be recovered', async () => {
+    // Health checks, bot deletion, reconciliation and retention all read this list.
+    const rename = api.rename;
+    vi.spyOn(api, 'rename').mockImplementation(async (id, name, labels) => {
+      if (name === sandboxNameFor('computer-1')) throw new Error('controller disconnected');
+      return rename(id, name, labels);
+    });
+    await expect(migration().migrate(source, image, 'computer-1')).rejects.toThrow();
+    source.state = 'running'; // Woken by hand, so the stage no longer verifies.
+    api.addMachine(sandboxNameFor('computer-2'));
+
+    const listed = await provider().listManagedSessions();
+    expect(listed.map((session) => session.sessionId)).toEqual(['computer-2']);
+    expect(await provider().listWorkspaces()).toEqual([{ botId: 'computer-2' }]);
+    await expect(migration().find('computer-1')).rejects.toThrow('upgrade recovery is incomplete');
+  });
+
+  it('lets orphan cleanup pause a computer whose upgrade was cut off before its rename', async () => {
+    const rename = api.rename;
+    vi.spyOn(api, 'rename').mockImplementation(async (id, name, labels) => {
+      if (name === sandboxNameFor('computer-1')) throw new Error('controller disconnected');
+      return rename(id, name, labels);
+    });
+    await expect(migration().migrate(source, image, 'computer-1')).rejects.toThrow();
+    const [listed] = await provider().listManagedSessions();
+    expect(listed).toMatchObject({ sessionId: 'computer-1', running: true });
+
+    await provider().removeManagedSession({ containerId: listed?.containerId ?? '' });
+    expect(api.machines.get(listed?.containerId ?? '')?.state).toBe('paused');
+  });
+
+  it('reports why an upgrade failed even when the lookup after it fails too', async () => {
+    api.failCopy = true;
+    const findByName = api.findByName;
+    vi.spyOn(api, 'findByName').mockImplementation(async (name) => {
+      if (name === sandboxNameFor('computer-1')) throw new Error('lookup refused');
+      return findByName(name);
+    });
+    await expect(migration().migrate(source, image, 'computer-1')).rejects.toThrow(
+      'archive was truncated',
+    );
+    expect(source.state).toBe('paused');
+  });
+
   it('retains paused backups for the workspace grace period and never deletes a woken backup', async () => {
     await migration().migrate(source, image, 'computer-1');
     const since = Number(source.labels[ORPHANED_AT_LABEL]);

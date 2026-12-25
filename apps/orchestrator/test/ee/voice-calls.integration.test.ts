@@ -319,6 +319,44 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')('D-222 — ca
     expect((await refusal(calls.start(owner, botId, at(30)))).status).toBe(409);
   });
 
+  it('admits one of several calls started at the same moment, and ends the lines of the rest', async () => {
+    const starts = 4;
+    const ended = vi.spyOn(agent, 'end');
+    // Every start waits at the vendor for the others, so all of them have
+    // looked for an open call before any of them has recorded one.
+    const openLine = agent.startLine.bind(agent);
+    let arrived = 0;
+    let letGo = () => {};
+    const everyone = new Promise<void>((resolve) => (letGo = resolve));
+    const line = vi.spyOn(agent, 'startLine').mockImplementation(async (input) => {
+      const started = await openLine(input);
+      arrived += 1;
+      if (arrived === starts) letGo();
+      await everyone;
+      return started;
+    });
+    try {
+      const results = await Promise.allSettled(
+        Array.from({ length: starts }, () => calls.start(owner, botId, NOW)),
+      );
+      const admitted = results.filter((result) => result.status === 'fulfilled');
+      const refusals = results.flatMap((result) =>
+        result.status === 'rejected' ? [result.reason as HttpException] : [],
+      );
+      expect(admitted).toHaveLength(1);
+      expect(refusals.map((error) => error.getStatus())).toEqual([409, 409, 409]);
+
+      const rows = await prisma.voiceCall.findMany({ where: { userId: owner } });
+      expect(rows).toHaveLength(1);
+      // Every line that was opened and lost the race is hung up, and the one in use is not.
+      expect(ended.mock.calls.map(([id]) => id)).not.toContain(rows[0]?.conversationId);
+      expect(ended).toHaveBeenCalledTimes(starts - 1);
+    } finally {
+      line.mockRestore();
+      ended.mockRestore();
+    }
+  });
+
   it('settles an ended call to ElevenLabs’ own count, not the time the client saw', async () => {
     const started = await calls.start(owner, botId, NOW);
     durations.set(conversation, 21);

@@ -5,11 +5,31 @@ import {
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
+import type { Subscription } from '@prisma/client';
 import type Stripe from 'stripe';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import type { BillingConfig } from './billing.config.js';
 import { BILLING_CONFIG, STRIPE_CLIENT } from './billing.tokens.js';
 import { registerStripeEventHandler } from './stripe-events.js';
+
+/** Reads per event before giving up: one to write, one to confirm, and room for a change between. */
+const MAX_SYNC_READS = 5;
+
+/** The columns Stripe decides. */
+type SubscriptionRow = Pick<
+  Subscription,
+  | 'plan'
+  | 'status'
+  | 'periodStart'
+  | 'periodEnd'
+  | 'trialStart'
+  | 'trialEnd'
+  | 'cancelAtPeriodEnd'
+  | 'cancelAt'
+  | 'canceledAt'
+  | 'endedAt'
+  | 'billingInterval'
+> & { readonly referenceId: string; readonly stripeCustomerId: string };
 
 /**
  * Keeps the `Subscription` table in step with Stripe.
@@ -53,8 +73,31 @@ export class SubscriptionSyncService implements OnModuleInit, OnModuleDestroy {
     await this.sync(subscriptionId);
   }
 
-  /** Write one subscription's row from Stripe's current state. */
+  /**
+   * Write one subscription's row from Stripe's current state.
+   *
+   * Stripe sends the events of one checkout almost together, so two deliveries
+   * can be in here at once, and the one that read "incomplete" can write after
+   * the one that read "active". No further event would correct that until the
+   * next renewal. So a write counts only once a read made after it says the
+   * same thing: whoever writes last then finds out if it wrote old news.
+   */
   async sync(subscriptionId: string): Promise<void> {
+    let written: string | null = null;
+    for (let read = 0; read < MAX_SYNC_READS; read += 1) {
+      const row = await this.currentRow(subscriptionId);
+      if (row === null) return;
+      const state = JSON.stringify(row);
+      if (state === written) return;
+      await this.write(subscriptionId, row);
+      written = state;
+    }
+    // Thrown so Stripe delivers the event again, once things have settled.
+    throw new Error(`Stripe subscription ${subscriptionId} kept changing while it was read`);
+  }
+
+  /** What our row should say, as Stripe has it now; null when there is nothing to record. */
+  private async currentRow(subscriptionId: string): Promise<SubscriptionRow | null> {
     const subscription = await this.stripe.subscriptions.retrieve(subscriptionId);
     const item = subscription.items.data.find((candidate) =>
       [this.config.prices.starter, this.config.prices.pro].includes(candidate.price.id),
@@ -63,7 +106,7 @@ export class SubscriptionSyncService implements OnModuleInit, OnModuleDestroy {
       // Not one of our plans — something sold from the dashboard, say. Nothing
       // here entitles anyone to it, so there is nothing to record.
       this.logger.warn(`Stripe subscription ${subscription.id} has no Crewaid plan price; ignored`);
-      return;
+      return null;
     }
 
     const customer =
@@ -72,14 +115,14 @@ export class SubscriptionSyncService implements OnModuleInit, OnModuleDestroy {
     if (userId === null) {
       // The cancellation webhook can arrive after account erasure.
       if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired')
-        return;
+        return null;
       // Thrown, not ignored: the checkout that made this subscription wrote
       // the customer to its user first, so a miss is a race with that write or
       // a real fault, and either way a later delivery should try again.
       throw new Error(`no user for Stripe subscription ${subscription.id} (customer ${customer})`);
     }
 
-    const fields = {
+    return {
       plan: item.price.id === this.config.prices.pro ? 'pro' : 'starter',
       referenceId: userId,
       stripeCustomerId: customer,
@@ -94,6 +137,10 @@ export class SubscriptionSyncService implements OnModuleInit, OnModuleDestroy {
       endedAt: fromUnix(subscription.ended_at),
       billingInterval: item.price.recurring?.interval ?? null,
     };
+  }
+
+  private async write(subscriptionId: string, row: SubscriptionRow): Promise<void> {
+    const { referenceId: userId, stripeCustomerId: customer } = row;
     // Keyed by Stripe's id, which is unique in the table, so two deliveries
     // racing for a new subscription make one row.
     await this.prisma.$transaction(async (tx) => {
@@ -103,9 +150,9 @@ export class SubscriptionSyncService implements OnModuleInit, OnModuleDestroy {
       `;
       if (owners.length === 0) return;
       await tx.subscription.upsert({
-        where: { stripeSubscriptionId: subscription.id },
-        create: { id: subscription.id, stripeSubscriptionId: subscription.id, ...fields },
-        update: fields,
+        where: { stripeSubscriptionId: subscriptionId },
+        create: { id: subscriptionId, stripeSubscriptionId: subscriptionId, ...row },
+        update: row,
       });
     });
   }

@@ -250,5 +250,7 @@ const invokedDirectly =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (invokedDirectly) {
-  process.exitCode = await main(process.argv.slice(2), readFileSync(0, 'utf8'));
+  // Ended here, not when the event loop empties: a timer the script left behind
+  // would hold the seat, and turn a finished run into a timeout at the bridge.
+  process.exit(await main(process.argv.slice(2), readFileSync(0, 'utf8')));
 }

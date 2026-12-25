@@ -263,6 +263,36 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(provider.workspaces.has(deletedBotId)).toBe(true);
     });
 
+    it('spares the container of a computer created while the inventory was being read', async () => {
+      let rowsRead = (): void => undefined;
+      const read = new Promise<void>((resolve) => (rowsRead = resolve));
+      vi.mocked(prisma.sandbox.findMany).mockImplementationOnce((() => {
+        rowsRead();
+        return Promise.resolve([]);
+      }) as unknown as typeof prisma.sandbox.findMany);
+      vi.spyOn(provider, 'listManagedSessions').mockImplementationOnce(async () => {
+        await read;
+        // Another process creates this computer between the two reads.
+        await prisma.sandbox.create({
+          data: {
+            id: botId,
+            state: 'STARTING',
+            lastStartedAt: new Date(),
+            userId: USER_ID,
+            bots: { connect: { id: botId } },
+          },
+        });
+        return [runtimeFor(botId)];
+      });
+
+      await reconciliation.sweep();
+
+      expect(provider.removedContainerIds).toEqual([]);
+      await expect(
+        prisma.sandbox.findUniqueOrThrow({ where: { id: botId } }),
+      ).resolves.toMatchObject({ state: 'STARTING' });
+    });
+
     it('finishes partial teardown by stopping, not removing, the recorded container', async () => {
       await prisma.sandbox.create({
         data: {

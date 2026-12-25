@@ -1575,6 +1575,21 @@ def validate_process_start_request(value: dict[str, object]) -> dict[str, object
     }
 
 
+def close_everything() -> None:
+    """Stop the managed processes and close the desktops, side by side.
+
+    Closing a desktop is what writes a fresh login to disk, and the container is
+    killed a fixed time after it is asked to stop: a process that ignores its
+    stop signal must not use that time up first.
+    """
+    processes = threading.Thread(target=PROCESSES.close_all)
+    processes.start()
+    try:
+        SEATS.close_all()
+    finally:
+        processes.join()
+
+
 def main() -> None:
     server = BridgeServer(("0.0.0.0", PORT), BridgeHandler)
     server.daemon_threads = True
@@ -1588,8 +1603,7 @@ def main() -> None:
         server.serve_forever()
     finally:
         server.server_close()
-        PROCESSES.close_all()
-        SEATS.close_all()
+        close_everything()
 
 
 if __name__ == "__main__":

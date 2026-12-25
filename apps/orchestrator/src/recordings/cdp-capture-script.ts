@@ -273,6 +273,33 @@ export function installCaptureScript(
     return typeof node.tagName === 'string' && node.tagName.length > 0 ? node : null;
   };
 
+  /**
+   * The fields known to hold a password, whatever their type says now.
+   *
+   * A "show password" button turns the field into `type="text"`, and what is
+   * in it is still a password. So a field counts once it was seen as one. The
+   * recorder sees a click before the page does, which is the moment to look:
+   * the button has not changed anything yet.
+   */
+  const passwordFields = new WeakSet<object>();
+  const notePasswordFields = (): void => {
+    try {
+      const page = w['document'] as
+        { querySelectorAll?(selector: string): Iterable<object> } | undefined;
+      for (const field of page?.querySelectorAll?.('input[type="password" i]') ?? []) {
+        passwordFields.add(field);
+      }
+    } catch {
+      // A page that broke its own lookup must not cost the click.
+    }
+  };
+  const isPasswordField = (el: CaptureScriptElement): boolean => {
+    if (isPasswordType(attribute(el, 'type'))) passwordFields.add(el);
+    if (passwordFields.has(el)) return true;
+    const purpose = attribute(el, 'autocomplete');
+    return purpose !== null && /(?:^|\s)(?:current|new)-password(?:\s|$)/i.test(purpose);
+  };
+
   // Subframes stay excluded from normal capture, except for one bare signal
   // when a password field receives input so X11 keystrokes are redacted.
   if (isSubframe) {
@@ -280,15 +307,17 @@ export function installCaptureScript(
     const listener = (event: CaptureScriptEvent): void => {
       try {
         const el = elementOf(realTarget(event));
-        if (el === null || !isPasswordType(attribute(el, 'type'))) return;
+        if (el === null || !isPasswordField(el)) return;
         report(JSON.stringify({ type: 'input', inputType: 'password', subframe: true }));
       } catch {
         // Nothing this script does may throw into the page.
       }
     };
     w['__crewaidCaptureTeardown'] = (): void => {
+      w.removeEventListener?.('click', notePasswordFields, true);
       w.removeEventListener?.('input', listener, true);
     };
+    w.addEventListener('click', notePasswordFields, true);
     w.addEventListener('input', listener, true);
     return;
   }
@@ -372,17 +401,14 @@ export function installCaptureScript(
 
   const handle = (type: string, event: CaptureScriptEvent): void => {
     try {
+      if (type === 'click') notePasswordFields();
       const body: Record<string, unknown> = { type };
       const url = bounded(w.location?.href, options.limits.url);
       if (url !== null) body['url'] = url;
 
       const el = elementOf(realTarget(event));
-      let inputType: string | null = null;
       if (el !== null) {
-        const facts = describe(el);
-        for (const [key, value] of Object.entries(facts)) body[key] = value;
-        const reported = facts['inputType'];
-        inputType = typeof reported === 'string' ? reported : null;
+        for (const [key, value] of Object.entries(describe(el))) body[key] = value;
         // The selector ladder, generated here because this is the only moment
         // the element and its live document both exist. A generator that
         // throws loses the candidates, never the interaction: the facts were
@@ -397,15 +423,21 @@ export function installCaptureScript(
       if (type === 'click') {
         for (const [key, value] of Object.entries(geometry(event))) body[key] = value;
       }
-      if (el !== null && (type === 'input' || type === 'change') && !isPasswordType(inputType)) {
+      if (el !== null && (type === 'input' || type === 'change')) {
         // A password field's contents never enter the trace. The trace is
         // stored, rendered to the operator and sent to a model when the
         // recording compiles; there is no step of that journey a password
         // should make. The field's identity is still recorded, which is what
         // a generated skill needs.
-        const value = bounded(el.value, options.limits.value);
-        if (value !== null) body['value'] = value;
-        if (typeof el.checked === 'boolean') body['checked'] = el.checked;
+        if (isPasswordField(el)) {
+          // Said even when the field now shows its text: this word is what
+          // makes the server drop the keys that typed it.
+          if (!isPasswordType(attribute(el, 'type'))) body['inputType'] = 'password';
+        } else {
+          const value = bounded(el.value, options.limits.value);
+          if (value !== null) body['value'] = value;
+          if (typeof el.checked === 'boolean') body['checked'] = el.checked;
+        }
       }
 
       report(JSON.stringify(body));

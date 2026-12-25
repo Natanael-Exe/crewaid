@@ -99,6 +99,12 @@ const DEFAULT_BRIDGE_TIMEOUT_MS = 15_000;
 const WATCH_WAIT_MS = 25_000;
 const WATCH_MIN_INTERVAL_MS = 2_000;
 /**
+ * How long a watch keeps asking a bridge that does not answer. Long enough for
+ * a bridge restart or a network fault to pass; after it the lease is given back,
+ * so a machine nobody can reach is not kept running for a process nobody can see.
+ */
+const WATCH_UNREACHABLE_MS = 5 * 60_000;
+/**
  * The offset the exit watcher reads from: past any output a process can write.
  * The bridge then waits for exit (or `waitMs`) and sends no bytes, so a chatty
  * dev server's logs never cross the bridge only to learn it is still running.
@@ -166,6 +172,7 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
   private exitWakeupHandler: ProcessExitWakeupHandler | undefined;
   private watchWaitMs = WATCH_WAIT_MS;
   private watchMinIntervalMs = WATCH_MIN_INTERVAL_MS;
+  private watchUnreachableMs = WATCH_UNREACHABLE_MS;
   private fetchImpl: typeof fetch = fetch;
 
   constructor(
@@ -184,11 +191,14 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
   configureForTests(options: {
     readonly watchWaitMs?: number;
     readonly watchMinIntervalMs?: number;
+    readonly watchUnreachableMs?: number;
     readonly fetchImpl?: typeof fetch;
   }): void {
     if (options.watchWaitMs !== undefined) this.watchWaitMs = options.watchWaitMs;
     if (options.watchMinIntervalMs !== undefined)
       this.watchMinIntervalMs = options.watchMinIntervalMs;
+    if (options.watchUnreachableMs !== undefined)
+      this.watchUnreachableMs = options.watchUnreachableMs;
     if (options.fetchImpl !== undefined) this.fetchImpl = options.fetchImpl;
   }
 
@@ -275,7 +285,19 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     if (reply === null || reply.process === undefined) return null;
     const result = reply.process as ManagedProcessOutput;
     if (result.status === 'exited') {
-      await this.releaseWatcher(watcherKey(input.botId, input.processId));
+      const key = watcherKey(input.botId, input.processId);
+      // The bot has just read the exit for itself, so the watch ends here with
+      // nobody to wake. Settled before the watcher goes, or the row stays
+      // ACTIVE and the next start reports an exit the bot already knows about.
+      const userId = this.watchers.get(key)?.userId;
+      await this.settleWatch(
+        input.botId,
+        input.processId,
+        userId,
+        'EXITED',
+        result.exitCode,
+      );
+      await this.releaseWatcher(key);
     }
     return result;
   }
@@ -450,6 +472,7 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     const { botId, userId, command, notifyOnExit } = entry;
     const signal = entry.controller.signal;
     let exitedProc: ManagedProcessOutput | undefined;
+    let unreachableSince: number | undefined;
     try {
       while (!signal.aborted) {
         const startedAt = Date.now();
@@ -458,16 +481,48 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
           offset: String(WATCH_OFFSET),
           waitMs: String(this.watchWaitMs),
         });
-        const reply = await this.bridge(
-          sessionId,
-          `/processes/${encodeURIComponent(processId)}?${params.toString()}`,
-          {
-            allowNoSuchProcess: true,
-            timeoutMs: this.watchWaitMs + 5_000,
-            abortSignal: signal,
-          },
-        );
-        if (reply === null || reply.process === undefined) break;
+        let reply: BridgeResponse | null;
+        try {
+          reply = await this.bridge(
+            sessionId,
+            `/processes/${encodeURIComponent(processId)}?${params.toString()}`,
+            {
+              allowNoSuchProcess: true,
+              timeoutMs: this.watchWaitMs + 5_000,
+              abortSignal: signal,
+            },
+          );
+        } catch (error) {
+          if (signal.aborted) break;
+          // One unanswered poll says nothing about the process. Ending the watch
+          // on it would drop the wakeup the bot is waiting for and let the
+          // computer idle-stop under a process that is still running.
+          if (await this.computerStopped(botId)) {
+            await this.settleWatch(botId, processId, userId, 'STOPPED', null);
+            break;
+          }
+          unreachableSince ??= startedAt;
+          if (Date.now() - unreachableSince >= this.watchUnreachableMs) {
+            // The row stays ACTIVE: the process may well be alive, and the next
+            // start watches it again.
+            this.logger.warn('sandbox.process.watch.unreachable', {
+              botId,
+              processId,
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            break;
+          }
+          await abortableDelay(this.watchMinIntervalMs, signal);
+          continue;
+        }
+        unreachableSince = undefined;
+        if (reply === null || reply.process === undefined) {
+          // The bridge keeps an exited process readable for a while, so one it
+          // does not know went with a bridge that restarted, or exited while
+          // nobody was reading it. Either way nothing is left to watch.
+          await this.settleWatch(botId, processId, userId, 'STOPPED', null);
+          break;
+        }
         const proc = reply.process as ManagedProcessOutput;
         if (proc.status === 'exited') {
           exitedProc = proc;
@@ -478,8 +533,6 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
           await abortableDelay(this.watchMinIntervalMs - elapsed, signal);
         }
       }
-    } catch {
-      // Container stopped, bridge restarted, or watcher aborted — release lease below.
     } finally {
       // Only the watcher that moves the row out of ACTIVE reports the exit.
       // Every orchestrator process re-watches every ACTIVE row at boot, so
@@ -502,7 +555,7 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
           });
         }
       }
-      await this.releaseWatcher(key);
+      await this.releaseWatcher(key, entry);
     }
   }
 
@@ -631,9 +684,13 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     }
   }
 
-  private async releaseWatcher(key: string): Promise<void> {
+  /**
+   * Ends the watch on `key`. A watcher ending itself passes `only`: by then a
+   * newer watch may hold the key, with its own lease, and that one stays.
+   */
+  private async releaseWatcher(key: string, only?: ActiveWatcher): Promise<void> {
     const watcher = this.watchers.get(key);
-    if (watcher === undefined) return;
+    if (watcher === undefined || (only !== undefined && watcher !== only)) return;
     this.watchers.delete(key);
     watcher.controller.abort();
     await watcher.lease.release();
@@ -647,6 +704,16 @@ export class MachineProcessService implements MachineProcessPort, OnModuleDestro
     });
     if (computer === null || computer.state !== 'RUNNING') return null;
     return computer.sessionId ?? computer.id;
+  }
+
+  /** Only a computer known to be down counts: a failed lookup answers nothing. */
+  private async computerStopped(botId: string): Promise<boolean> {
+    try {
+      const computer = await computerOfBot(this.prisma, botId, { state: true });
+      return computer === null || computer.state === 'STOPPED';
+    } catch {
+      return false;
+    }
   }
 
   private async requireSessionId(botId: string): Promise<string> {

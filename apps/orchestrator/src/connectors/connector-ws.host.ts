@@ -20,6 +20,9 @@ export const DEFAULT_CONNECTOR_DISCONNECT_GRACE_MS = 60_000;
 export const DEFAULT_CONNECTOR_HELLO_TIMEOUT_MS = 10_000;
 export const DEFAULT_CONNECTOR_CANCEL_GRACE_MS = 5_000;
 
+/** The longest a timer can wait: Node fires one set for longer at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 export const CONNECTOR_WS_OPTIONS = Symbol('CONNECTOR_WS_OPTIONS');
 
 export interface ConnectorWsHostOptions {
@@ -189,8 +192,10 @@ export class ConnectorWsHost implements OnModuleDestroy {
             done(true);
           })
           .catch(() => {
+            // Not 401: a connector told its secret is wrong stops for good, and
+            // this says only that nobody could check it.
             this.logger.warn('connector.ws.rejected', { reason: 'auth_error' });
-            done(false, 401, 'Unauthorized');
+            done(false, 503, 'Service Unavailable');
           });
       },
     });
@@ -318,7 +323,10 @@ export class ConnectorWsHost implements OnModuleDestroy {
       harness: input.harness,
       prompt: input.prompt,
       ...(input.verifyCommand === undefined ? {} : { verifyCommand: input.verifyCommand }),
-      maxDurationMs: input.maxDurationMs,
+      // The connector takes a positive limit only, and drops a frame that says
+      // 0 without a word, which would leave this task waiting for good.
+      maxDurationMs:
+        input.maxDurationMs === 0 ? MAX_TIMER_MS : Math.min(input.maxDurationMs, MAX_TIMER_MS),
     };
 
     return new Promise<ConnectorTaskResultFrame>((resolve, reject) => {
@@ -363,12 +371,15 @@ export class ConnectorWsHost implements OnModuleDestroy {
       // Server-side safety bound when a positive duration limit is configured.
       // `maxDurationMs === 0` means unlimited duration and must not arm a 30s kill timer.
       if (input.maxDurationMs > 0) {
-        pending.deadlineTimer = setTimeout(() => {
-          this.requestTaskCancel(pending, 'TIMEOUT', 'interrupted', {
-            code: 'TIMEOUT',
-            message: 'Local connector task exceeded the allowed execution duration.',
-          });
-        }, input.maxDurationMs + 30_000);
+        pending.deadlineTimer = setTimeout(
+          () => {
+            this.requestTaskCancel(pending, 'TIMEOUT', 'interrupted', {
+              code: 'TIMEOUT',
+              message: 'Local connector task exceeded the allowed execution duration.',
+            });
+          },
+          Math.min(input.maxDurationMs + 30_000, MAX_TIMER_MS),
+        );
         pending.deadlineTimer.unref();
       }
     });

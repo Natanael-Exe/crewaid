@@ -279,6 +279,23 @@ describe('bridgeExec refusals', () => {
       /closed before the upgrade was answered/,
     );
   });
+
+  it('gives up on a machine that accepts the connection and never answers', async () => {
+    // A frozen machine does this, and a tool call waits on it without a limit.
+    const silent = createServer((socket) => void socket.on('error', () => undefined).resume());
+    await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+    const { port: silentPort } = silent.address() as { port: number };
+    try {
+      await expect(
+        bridgeExec(
+          { host: '127.0.0.1', port: silentPort, answerTimeoutMs: 50 },
+          { command: ['true'] },
+        ),
+      ).rejects.toThrow(/did not answer/);
+    } finally {
+      await new Promise<void>((r) => silent.close(() => r()));
+    }
+  });
 });
 
 /**

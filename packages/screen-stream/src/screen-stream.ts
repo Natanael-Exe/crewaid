@@ -165,6 +165,7 @@ export class ScreenStream {
   /** Connect once, even if several viewers arrive while the socket opens. */
   async ensureUpstream(open: () => Promise<ScreenUpstream>): Promise<void> {
     if (this.closed || this.recovering) return;
+    const replacing = this.upstream !== null;
     if (this.upstream !== null) {
       if (this.resetPending || [...this.viewers.values()].every((viewer) => viewer.attached)) {
         this.applyQuality();
@@ -184,7 +185,14 @@ export class ScreenStream {
     if (this.opening !== null) return this.opening;
 
     this.opening = (async () => {
-      const upstream = await open();
+      const upstream = await open().catch((error: unknown) => {
+        // The caller hears about its own viewer. The ones already watching just
+        // lost their connection to this join, and nothing else would open one.
+        if (replacing) {
+          this.scheduleRecovery(error instanceof Error ? error : new Error(String(error)));
+        }
+        throw error;
+      });
       if (this.closed) {
         upstream.close();
         return;

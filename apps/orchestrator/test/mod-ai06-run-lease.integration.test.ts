@@ -431,6 +431,44 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-06 producer leases (real db)', () => {
     renew.mockRestore();
   });
 
+  it('heartbeat rides out a renewal the database did not answer', async () => {
+    const service = new RunLeaseService(prisma, { leaseMs: 2000, heartbeatMs: 30 });
+    const lease = await claim(await fixture(), service);
+    const renew = vi
+      .spyOn(service, 'renew')
+      .mockRejectedValueOnce(new Error('connection terminated'));
+    const lost = vi.fn();
+    const heart = service.heartbeat(lease, lost);
+    try {
+      await vi.waitFor(() => expect(renew.mock.calls.length).toBeGreaterThanOrEqual(3), {
+        timeout: 1500,
+      });
+      expect(lost).not.toHaveBeenCalled();
+      await service.assertLive(lease);
+    } finally {
+      await heart.stop();
+      renew.mockRestore();
+    }
+  });
+
+  it('heartbeat gives the run up before the lease it cannot renew runs out', async () => {
+    const service = new RunLeaseService(prisma, { leaseMs: 600, heartbeatMs: 100 });
+    const lease = await claim(await fixture(), service);
+    const renew = vi.spyOn(service, 'renew').mockRejectedValue(new Error('connection terminated'));
+    const started = Date.now();
+    let lostAfter = Number.POSITIVE_INFINITY;
+    const heart = service.heartbeat(lease, () => {
+      lostAfter = Date.now() - started;
+    });
+    try {
+      await vi.waitFor(() => expect(lostAfter).toBeLessThan(600), { timeout: 1500 });
+      expect(renew.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      await heart.stop();
+      renew.mockRestore();
+    }
+  });
+
   it('refuses malformed leases and a legacy active producer with no lease', async () => {
     const input = await fixture();
     await prisma.agentTurn.create({

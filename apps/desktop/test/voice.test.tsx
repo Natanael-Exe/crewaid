@@ -115,6 +115,35 @@ describe('D-221 — the recorder', () => {
     expect(recorder.state).toBe('stopping');
   });
 
+  it.each(['createRecorder', 'start'] as const)(
+    'lets go of the microphone when the browser cannot record from it (%s)',
+    async (step) => {
+      const media = fakeMedia();
+      let broken = true;
+      const refuse = () => {
+        if (broken) throw Object.assign(new Error('no encoder'), { name: 'NotSupportedError' });
+      };
+      const deps: RecorderDeps = {
+        ...media.deps,
+        createRecorder: (stream, type) => {
+          if (step === 'createRecorder') refuse();
+          const recorder = media.deps.createRecorder(stream, type);
+          return { ...recorder, start: () => (step === 'start' ? refuse() : undefined) };
+        },
+      };
+      const recorder = new VoiceRecorder(deps, { maxDurationMs: 60_000 });
+
+      await expect(recorder.start()).rejects.toMatchObject({ code: 'FAILED' });
+      expect(media.stoppedTracks).toHaveLength(1);
+      expect(recorder.state).toBe('idle');
+
+      // And the next press of the button works.
+      broken = false;
+      await recorder.start();
+      expect(recorder.state).toBe('recording');
+    },
+  );
+
   it('names a refused microphone apart from a missing one', async () => {
     for (const [name, code] of [
       ['NotAllowedError', 'PERMISSION_DENIED'],

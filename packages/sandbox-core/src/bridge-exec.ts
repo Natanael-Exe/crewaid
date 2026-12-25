@@ -44,6 +44,12 @@ const EXIT_PAYLOAD_BYTES = 4;
  * with SIGKILL, so only a machine that is not really stopping takes this long.
  */
 const KILL_GRACE_MS = 10_000;
+/**
+ * How long a machine may take to accept an exec. The bridge answers before it
+ * starts anything, so a longer silence is a frozen machine, and whoever asked
+ * would wait on it without a limit.
+ */
+const ANSWER_TIMEOUT_MS = 30_000;
 
 export interface BridgeExecTarget {
   readonly host: string;
@@ -52,6 +58,8 @@ export interface BridgeExecTarget {
   readonly connect?: (port: number, host: string) => Socket;
   /** Seam for tests. Defaults to `KILL_GRACE_MS`. */
   readonly killGraceMs?: number;
+  /** Seam for tests. Defaults to `ANSWER_TIMEOUT_MS`. */
+  readonly answerTimeoutMs?: number;
 }
 
 /** Thrown when the bridge refuses the exec or the connection breaks mid-run. */
@@ -269,7 +277,13 @@ export async function bridgeExec(
 function upgrade(socket: Socket, target: BridgeExecTarget): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
     let head: Buffer = Buffer.alloc(0);
+    const answerTimeoutMs = target.answerTimeoutMs ?? ANSWER_TIMEOUT_MS;
+    const timer = setTimeout(
+      () => fail(`the machine did not answer within ${answerTimeoutMs} ms`),
+      answerTimeoutMs,
+    );
     const cleanup = () => {
+      clearTimeout(timer);
       socket.off('data', onData);
       socket.off('error', onError);
       socket.off('close', onClose);

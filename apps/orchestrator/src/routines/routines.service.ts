@@ -255,8 +255,11 @@ export class RoutinesService {
         timezone: current.timezone,
         endsOn: current.endsOn,
         prompt: current.prompt,
+        preCheckPrompt: current.preCheckPrompt,
+        silentOnNoAction: current.silentOnNoAction,
         skillId: current.skillId,
         skillParams: jsonOrNull(current.skillParams),
+        goalId: current.goalId,
         enabled: current.enabled,
       });
       throw httpError(error);
