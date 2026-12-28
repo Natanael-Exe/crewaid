@@ -377,6 +377,7 @@
   "tools.title.captureScreen": "擷取畫面",
   "tools.title.mouseMove": "移動游標",
   "tools.title.mouseClick": "點擊畫面",
+  "tools.title.mouseDrag": "拖曳畫面",
   "tools.title.mouseScroll": "捲動",
   "tools.title.keyboard": "在電腦上輸入",
   "tools.title.recordStart": "錄製畫面",

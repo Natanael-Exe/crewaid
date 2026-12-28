@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "Kaappaa näyttö",
   "tools.title.mouseMove": "Siirrä osoitinta",
   "tools.title.mouseClick": "Klikkaa näyttöä",
+  "tools.title.mouseDrag": "Vedä näytöllä",
   "tools.title.mouseScroll": "Vieritä",
   "tools.title.keyboard": "Kirjoita tietokoneella",
   "tools.title.recordStart": "Nauhoita näyttö",

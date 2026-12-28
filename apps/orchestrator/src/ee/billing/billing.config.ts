@@ -1,11 +1,13 @@
 import { Logger } from '@nestjs/common';
 import {
+  REASONING_EFFORT_ORDER,
   ReasoningEffortSchema,
   UpstreamModelIdSchema,
   type Edition,
   type ReasoningEffort,
 } from '@crewaid/shared';
 import type { VoiceProviderId } from '../../models/voice/voice-provider.js';
+import type { ModelPriceRates } from '../../telemetry/ai-telemetry.js';
 import {
   DEFAULT_INCLUDED_UPSTREAM_MODEL,
   DEFAULT_UTILITY_UPSTREAM_MODEL,
@@ -33,10 +35,22 @@ export type BillingConfig = {
    * its own model keys. Never read anywhere but the included-models service.
    */
   readonly openrouterKey: string | null;
-  /** OpenRouter model backing the hidden built-in Crewaid model. */
+  /** OpenRouter or custom upstream model backing the hidden built-in Crewaid model (cloud edition). */
   readonly includedModel: string;
   /** Optional inline `:<effort>` override parsed from `CREWAID_INCLUDED_MODEL`. */
   readonly includedReasoningEffort: ReasoningEffort | null;
+  /**
+   * Optional custom OpenAI-compatible upstream base URL for `crewaid/default`
+   * (cloud edition only). When set, `crewaid/default` routes here instead of
+   * OpenRouter while utility calls stay on `openrouterKey`.
+   */
+  readonly includedBaseUrl: string | null;
+  /** Bearer API key for `includedBaseUrl`; required whenever `includedBaseUrl` is set. */
+  readonly includedApiKey: string | null;
+  /** Optional canonical list of supported reasoning efforts for the custom included endpoint. */
+  readonly includedSupportedEfforts: readonly ReasoningEffort[] | null;
+  /** Internal per-1M-token USD rates for metering `includedBaseUrl`; required when set. */
+  readonly includedPriceRates: ModelPriceRates | null;
   /** OpenRouter model backing hidden background utility calls (compaction, distillation). */
   readonly utilityModel: string;
   /** Optional inline `:<effort>` override parsed from `CREWAID_UTILITY_MODEL`. */
@@ -70,6 +84,10 @@ export type WorkerBillingConfig = Pick<
   | 'openrouterKey'
   | 'includedModel'
   | 'includedReasoningEffort'
+  | 'includedBaseUrl'
+  | 'includedApiKey'
+  | 'includedSupportedEfforts'
+  | 'includedPriceRates'
   | 'utilityModel'
   | 'utilityReasoningEffort'
   | 'elevenlabsKey'
@@ -115,6 +133,102 @@ function readConfiguredModel(
   return { model: parsed.data, reasoningEffort };
 }
 
+function readIncludedBaseUrl(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(
+      `CREWAID_INCLUDED_BASE_URL must be an absolute http or https URL, got ${JSON.stringify(raw)}`,
+    );
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.hostname === '') {
+    throw new Error(
+      `CREWAID_INCLUDED_BASE_URL must be an absolute http or https URL, got ${JSON.stringify(raw)}`,
+    );
+  }
+  return raw;
+}
+
+function readSupportedEfforts(raw: string): readonly ReasoningEffort[] | null {
+  if (raw === '') return null;
+  const seen = new Set<ReasoningEffort>();
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    const parsed = ReasoningEffortSchema.safeParse(trimmed);
+    if (!parsed.success) {
+      throw new Error(
+        `CREWAID_INCLUDED_SUPPORTED_EFFORTS contains invalid reasoning effort ${JSON.stringify(trimmed)}`,
+      );
+    }
+    seen.add(parsed.data);
+  }
+  return REASONING_EFFORT_ORDER.filter((effort) => seen.has(effort));
+}
+
+function readPriceRate(
+  value: (name: string) => string,
+  envVar: string,
+  requirement: 'positive' | 'nonnegative-optional',
+): number | undefined {
+  const raw = value(envVar);
+  if (raw === '') {
+    if (requirement === 'positive') {
+      throw new Error(
+        `CREWAID_INCLUDED_BASE_URL is set, so ${envVar} is required and must be a positive number`,
+      );
+    }
+    return undefined;
+  }
+  const parsed = Number(raw);
+  const valid =
+    Number.isFinite(parsed) && (requirement === 'positive' ? parsed > 0 : parsed >= 0);
+  if (!valid) {
+    throw new Error(
+      `${envVar} must be a ${requirement === 'positive' ? 'positive' : 'non-negative'} finite number, got ${JSON.stringify(raw)}`,
+    );
+  }
+  return parsed;
+}
+
+function readCustomIncludedConfig(value: (name: string) => string): Pick<
+  WorkerBillingConfig,
+  'includedBaseUrl' | 'includedApiKey' | 'includedSupportedEfforts' | 'includedPriceRates'
+> {
+  const rawBaseUrl = value('CREWAID_INCLUDED_BASE_URL');
+  if (rawBaseUrl === '') {
+    return {
+      includedBaseUrl: null,
+      includedApiKey: null,
+      includedSupportedEfforts: null,
+      includedPriceRates: null,
+    };
+  }
+  const includedBaseUrl = readIncludedBaseUrl(rawBaseUrl);
+  const includedApiKey = value('CREWAID_INCLUDED_API_KEY');
+  if (includedApiKey === '') {
+    throw new Error('CREWAID_INCLUDED_BASE_URL is set, so CREWAID_INCLUDED_API_KEY is required');
+  }
+  const includedSupportedEfforts = readSupportedEfforts(value('CREWAID_INCLUDED_SUPPORTED_EFFORTS'));
+  const input = readPriceRate(value, 'CREWAID_INCLUDED_PRICE_INPUT_PER_M', 'positive')!;
+  const cached = readPriceRate(
+    value,
+    'CREWAID_INCLUDED_PRICE_CACHED_PER_M',
+    'nonnegative-optional',
+  );
+  const output = readPriceRate(value, 'CREWAID_INCLUDED_PRICE_OUTPUT_PER_M', 'positive')!;
+  return {
+    includedBaseUrl,
+    includedApiKey,
+    includedSupportedEfforts,
+    includedPriceRates: {
+      input,
+      output,
+      ...(cached !== undefined ? { cacheRead: cached } : {}),
+    },
+  };
+}
+
 function meteringConfig(value: (name: string) => string): WorkerBillingConfig {
   const included = readConfiguredModel(
     value,
@@ -130,6 +244,7 @@ function meteringConfig(value: (name: string) => string): WorkerBillingConfig {
     openrouterKey: value('CREWAID_OPENROUTER_API_KEY') || null,
     includedModel: included.model,
     includedReasoningEffort: included.reasoningEffort,
+    ...readCustomIncludedConfig(value),
     utilityModel: utility.model,
     utilityReasoningEffort: utility.reasoningEffort,
     elevenlabsKey: value('CREWAID_ELEVENLABS_API_KEY') || null,

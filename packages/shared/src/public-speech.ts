@@ -44,6 +44,10 @@ const START_TOOL_OPENERS = [
   // into a call; the ASCII bars are the same tag typed without the full-width ones.
   '<｜DSML｜',
   '<|DSML|',
+  // ATEM structured tool-call markup and channel framing.
+  '<atem:function_calls>',
+  '<atem:invoke ',
+  '<|start|>assistant to=',
   '[TOOL_CALLS]',
 ] as const;
 
@@ -447,6 +451,11 @@ function createSpeechScanner(initial = ''): SpeechScanner {
       // tag or a tool-call opener whole before any of it streams.
       // The length goes first, so a long text is not searched from every `<`.
       if (buffer.length < MAX_TAG_CHARS && !buffer.includes('>') && isPotentialTagPrefix(buffer)) {
+        return false;
+      }
+      // Hold `<|start|>assistant to=` past the `>` in `<|start|>` so the guard
+      // sees the whole channel header before any of it streams.
+      if (buffer.length < MAX_TAG_CHARS && isPotentialChannelPrefix(buffer)) {
         return false;
       }
       // After `<tool_call>` or `<tool_use>`, the next character tells a prose
@@ -868,6 +877,15 @@ function endsWithToolOpener(text: string): boolean {
   if (!/^<(?:tool_call|tool_use)[\s>]/i.test(text)) return false;
   const end = text.slice(0, MAX_TOOL_OPENER_CHARS).indexOf('>');
   return end !== -1 && /^\s*$/.test(text.slice(end + 1));
+}
+
+const CHANNEL_OPENER = '<|start|>assistant to=';
+
+function isPotentialChannelPrefix(fragment: string): boolean {
+  const lower = fragment.toLowerCase();
+  if (!lower.startsWith('<|start|>')) return false;
+  if (CHANNEL_OPENER.startsWith(lower) && lower.length < CHANNEL_OPENER.length) return true;
+  return /^<\|start\|>assistant\s+(?:t(?:o)?)?$/.test(lower);
 }
 
 function isPotentialTagPrefix(fragment: string): boolean {

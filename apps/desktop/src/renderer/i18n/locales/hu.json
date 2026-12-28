@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "Képernyőkép készítése",
   "tools.title.mouseMove": "Mutató mozgatása",
   "tools.title.mouseClick": "Kattintás a képernyőn",
+  "tools.title.mouseDrag": "Húzás a képernyőn",
   "tools.title.mouseScroll": "Görgetés",
   "tools.title.keyboard": "Gépelés a számítógépen",
   "tools.title.recordStart": "Képernyő felvétele",

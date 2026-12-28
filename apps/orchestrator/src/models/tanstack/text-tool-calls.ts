@@ -3,14 +3,25 @@ import { Logger } from '@nestjs/common';
 import { EventType, type AdapterYieldChunk } from '@tanstack/ai';
 
 /**
- * DeepSeek's own tool-call syntax, DSML. The provider turns it into a call only
- * when it parses it against a tool the request declared; otherwise it arrives
- * as reply text, the call never runs, and the person sees the markup. In live
- * weeks this happened in 1 of 112 turns at default settings. With deferred
- * tools it started with a call to a tool not yet loaded, then the model copied
- * its own earlier reply in 10 of the next 23 turns, and 19 actions never ran.
+ * Text-encoded tool-call markup emitted by models when the upstream provider
+ * does not parse it into structured tool calls:
+ * - DeepSeek DSML (`<｜DSML｜` / `<|DSML|>`)
+ * - ATEM structured tool calls (`<atem:function_calls>` / `<atem:invoke>` /
+ *   `<atem:parameter>`), optionally wrapped in channel-framing tokens
+ *   (`<|start|>assistant to=...<|message|>` ... `<|eom|>`)
+ *
+ * When leaked as reply text, the call never runs and the person sees raw
+ * markup. In live DeepSeek weeks this happened in 1 of 112 turns at default
+ * settings, and with deferred tools it snowballed into 10 of the next 23 turns.
  */
-const MARKERS = ['<｜DSML｜', '<|DSML|'] as const;
+const MARKERS = [
+  '<｜DSML｜',
+  '<|DSML|',
+  '<atem:function_calls',
+  '<atem:invoke',
+  '<|start|>assistant',
+] as const;
+const DSML_MARKER = /<[｜|]DSML[｜|]/;
 const INVOKE_OPENER = /<[｜|]DSML[｜|]\s*invoke\b/g;
 const INVOKE_HEAD = /^<[｜|]DSML[｜|]\s*invoke\s+name="([^"]*)"\s*>/;
 const INVOKE_CLOSER = /<\/[｜|]DSML[｜|]\s*invoke\s*>/;
@@ -19,6 +30,21 @@ const PARAMETER_HEAD = /^<[｜|]DSML[｜|]\s*parameter\s+name="([^"]*)"((?:\s+[a
 const PARAMETER_CLOSER = /<\/[｜|]DSML[｜|]\s*parameter\s*>/g;
 /** The longest opening tag of a parameter that is read, attributes included. */
 const MAX_PARAMETER_HEAD_CHARS = 4096;
+const SELF_CHANNEL_BLOCK =
+  /<\|start\|>assistant\s+to=self\s*<\|message\|>(?:(?!<\|start\|>)[\s\S])*?(?:<\|eom\|>|<\|eot\|>)/g;
+const SELF_CHANNEL_OPENER = /<\|start\|>assistant\s+to=self\b/;
+const ATEM_MARKER = /<atem:(?:function_calls|invoke)\b/;
+const ATEM_BLOCK_OPENER = /<atem:function_calls\b/g;
+const ATEM_BLOCK_CLOSER = /<\/atem:function_calls\s*>/g;
+const ATEM_BLOCK = /<atem:function_calls\s*>([\s\S]*?)<\/atem:function_calls\s*>/g;
+const ATEM_INVOKE_OPENER = /<atem:invoke\b/g;
+const ATEM_INVOKE_CLOSER = /<\/atem:invoke\s*>/g;
+const ATEM_INVOKE = /<atem:invoke\s+name="([^"]*)"\s*>([\s\S]*?)<\/atem:invoke\s*>/g;
+const ATEM_PARAMETER_OPENER = /<atem:parameter\b/g;
+const ATEM_PARAMETER_CLOSER = /<\/atem:parameter\s*>/g;
+const ATEM_PARAMETER =
+  /<atem:parameter\s+name="([^"]*)"((?:\s+[a-z_]+="[^"]*")*)\s*>([\s\S]*?)<\/atem:parameter\s*>/g;
+const ATEM_INNER_TAG = /<\/?atem:(?:invoke|parameter)\b/;
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 const LONGEST_MARKER = Math.max(...MARKERS.map((marker) => marker.length));
 
@@ -28,14 +54,32 @@ export interface TextToolCall {
 }
 
 /**
- * The calls written as DSML in `markup`, or none when any of it cannot be
- * read: a call that is cut off or badly named fails the whole reply, so a
- * partial reading never runs some of what the model meant and drops the rest.
+ * The calls written as DSML or ATEM in `markup`, or none when any of it cannot
+ * be read: a call that is cut off, unbalanced, or badly named fails the whole
+ * reply, so a partial reading never runs some of what the model meant and drops
+ * the rest.
  *
- * Each call is looked for only up to the next call's opener, and each closing
- * tag only once, so the time this takes follows the length of the markup.
+ * Each DSML call is looked for only up to the next call's opener, and each
+ * closing tag only once, so the time this takes follows the length of the markup.
  */
 export function parseTextToolCalls(markup: string): TextToolCall[] {
+  if (DSML_MARKER.test(markup)) {
+    return parseDsmlToolCalls(markup);
+  }
+  const withoutSelf = stripSelfChannelBlocks(markup);
+  if (withoutSelf === null) return [];
+  if (ATEM_MARKER.test(withoutSelf)) {
+    return parseAtemToolCalls(withoutSelf);
+  }
+  return [];
+}
+
+function stripSelfChannelBlocks(markup: string): string | null {
+  const stripped = markup.replace(SELF_CHANNEL_BLOCK, '');
+  return SELF_CHANNEL_OPENER.test(stripped) ? null : stripped;
+}
+
+function parseDsmlToolCalls(markup: string): TextToolCall[] {
   const openers = Array.from(markup.matchAll(INVOKE_OPENER), (match) => match.index);
   const calls: TextToolCall[] = [];
   for (const [index, at] of openers.entries()) {
@@ -80,6 +124,76 @@ function readParameters(body: string): Record<string, unknown> | null {
   return Object.fromEntries(entries);
 }
 
+function parseAtemToolCalls(markup: string): TextToolCall[] {
+  const wrapperOpen = markup.match(ATEM_BLOCK_OPENER)?.length ?? 0;
+  const wrapperClose = markup.match(ATEM_BLOCK_CLOSER)?.length ?? 0;
+  if (wrapperOpen !== wrapperClose) return [];
+
+  let scopes: string[];
+  if (wrapperOpen > 0) {
+    const blocks = [...markup.matchAll(ATEM_BLOCK)];
+    if (blocks.length !== wrapperOpen) return [];
+    const outsideBlocks = markup.replace(ATEM_BLOCK, '');
+    if (ATEM_INNER_TAG.test(outsideBlocks)) return [];
+    scopes = blocks.map((block) => block[1] ?? '');
+  } else {
+    scopes = [markup];
+  }
+
+  const calls: TextToolCall[] = [];
+  let totalOpened = 0;
+  let totalClosed = 0;
+  let totalParamsOpened = 0;
+  let totalParamsClosed = 0;
+  let totalEntries = 0;
+
+  for (const scope of scopes) {
+    const opened = scope.match(ATEM_INVOKE_OPENER)?.length ?? 0;
+    const closed = scope.match(ATEM_INVOKE_CLOSER)?.length ?? 0;
+    if (opened !== closed) return [];
+    totalOpened += opened;
+    totalClosed += closed;
+    totalParamsOpened += scope.match(ATEM_PARAMETER_OPENER)?.length ?? 0;
+    totalParamsClosed += scope.match(ATEM_PARAMETER_CLOSER)?.length ?? 0;
+
+    let scopeCalls = 0;
+    for (const invoke of scope.matchAll(ATEM_INVOKE)) {
+      const name = invoke[1] ?? '';
+      if (!TOOL_NAME.test(name)) return [];
+      const body = invoke[2] ?? '';
+      const paramsOpened = body.match(ATEM_PARAMETER_OPENER)?.length ?? 0;
+      const paramsClosed = body.match(ATEM_PARAMETER_CLOSER)?.length ?? 0;
+      if (paramsOpened !== paramsClosed) return [];
+      const entries: Array<[string, unknown]> = [];
+      for (const parameter of body.matchAll(ATEM_PARAMETER)) {
+        const key = parameter[1] ?? '';
+        if (key === '') return [];
+        const raw = parameter[3] ?? '';
+        // `string="true"` marks the value as text; anything else is JSON.
+        entries.push([key, /\bstring="true"/.test(parameter[2] ?? '') ? raw : readJson(raw)]);
+      }
+      if (entries.length !== paramsOpened || entries.length !== paramsClosed) return [];
+      totalEntries += entries.length;
+      // `fromEntries` defines each key as an own property, so a parameter named
+      // `__proto__` stays a plain argument.
+      calls.push({ name, input: Object.fromEntries(entries) });
+      scopeCalls += 1;
+    }
+    if (scopeCalls !== opened) return [];
+  }
+
+  if (
+    totalOpened === 0 ||
+    calls.length !== totalOpened ||
+    calls.length !== totalClosed ||
+    totalParamsOpened !== totalEntries ||
+    totalParamsClosed !== totalEntries
+  ) {
+    return [];
+  }
+  return calls;
+}
+
 function readJson(raw: string): unknown {
   try {
     return JSON.parse(raw.trim()) as unknown;
@@ -112,7 +226,7 @@ export interface TextToolCallHooks {
 }
 
 /**
- * Turns DSML calls written into a model step's text back into tool calls.
+ * Turns DSML or ATEM calls written into a model step's text back into tool calls.
  *
  * Text before the first marker streams as usual; a marker split across deltas
  * is held until it is known. From the marker on, the step's text is held. At
@@ -242,7 +356,7 @@ export async function* recoverTextToolCalls(
 const logger = new Logger('TextToolCalls');
 
 /**
- * A step's stream with DSML calls recovered, when its request declared tools.
+ * A step's stream with DSML or ATEM calls recovered, when its request declared tools.
  * With none declared there is nothing a call could run, so markup stays text
  * and the reply guard handles it.
  */

@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "Tag et skærmbillede",
   "tools.title.mouseMove": "Flyt markøren",
   "tools.title.mouseClick": "Klik på skærmen",
+  "tools.title.mouseDrag": "Træk på skærmen",
   "tools.title.mouseScroll": "Rul",
   "tools.title.keyboard": "Skriv på computeren",
   "tools.title.recordStart": "Optag skærmen",

@@ -153,7 +153,7 @@ export class ModelResolutionService {
       if (this.included === undefined) throw new IncludedModelsUnavailableError();
       const resolved = await this.included.textAdapter(userId, row.upstreamModelId);
       built = {
-        kind: 'openrouter',
+        kind: resolved.kind ?? 'openrouter',
         adapter: resolved.adapter,
       };
       upstreamModelId = resolved.upstreamModelId;

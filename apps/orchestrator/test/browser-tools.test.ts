@@ -153,6 +153,7 @@ describe('M5-BE-04 the four tools reach a real turn', () => {
       'record_screen_stop',
       'mouse_move',
       'mouse_click',
+      'mouse_drag',
       'mouse_scroll',
       'keyboard',
       'copy_file_to_computer',

@@ -15,6 +15,7 @@ import { IncludedModelsService } from './included-models.service.js';
 
 /** Both process roles expose the same metering ports for the configured providers. */
 export function meteringProviders(config: WorkerBillingConfig, voice: VoiceConfig) {
+  const includedModelsOn = config.openrouterKey !== null || config.includedBaseUrl !== null;
   const speechOn = hostedSpeechKey(config, voice.speech) !== null;
   return {
     providers: [
@@ -23,19 +24,16 @@ export function meteringProviders(config: WorkerBillingConfig, voice: VoiceConfi
       EntitlementLedgerService,
       BillingComputePolicy,
       { provide: COMPUTE_POLICY, useExisting: BillingComputePolicy },
-      ...(config.openrouterKey === null
-        ? []
-        : [
-            IncludedModelsService,
-            { provide: INCLUDED_MODELS, useExisting: IncludedModelsService },
-          ]),
+      ...(includedModelsOn
+        ? [IncludedModelsService, { provide: INCLUDED_MODELS, useExisting: IncludedModelsService }]
+        : []),
       ...(speechOn
         ? [HostedVoiceService, { provide: HOSTED_VOICE, useExisting: HostedVoiceService }]
         : []),
     ],
     exports: [
       COMPUTE_POLICY,
-      ...(config.openrouterKey === null ? [] : [INCLUDED_MODELS]),
+      ...(includedModelsOn ? [INCLUDED_MODELS] : []),
       ...(speechOn ? [HOSTED_VOICE] : []),
     ],
   };

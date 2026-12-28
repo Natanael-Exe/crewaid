@@ -11,10 +11,11 @@ import { ModelSetupError } from './model-setup-error.js';
  * the model layer carries no notion of a plan and a self-hosted server never
  * has a model it does not pay for itself.
  */
-/** A resolved included model adapter alongside the real upstream OpenRouter model id. */
+/** A resolved included model adapter alongside the real upstream model id. */
 export type IncludedTextResolution = {
   readonly adapter: AnyTextAdapter;
   readonly upstreamModelId: string;
+  readonly kind?: 'openrouter' | 'custom';
   readonly vision?: boolean;
   readonly reasoning?: boolean;
   readonly reasoningEffort?: ReasoningEffort | null;

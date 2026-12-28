@@ -377,6 +377,7 @@
   "tools.title.captureScreen": "截取屏幕",
   "tools.title.mouseMove": "移动指针",
   "tools.title.mouseClick": "点击屏幕",
+  "tools.title.mouseDrag": "拖动屏幕",
   "tools.title.mouseScroll": "滚动",
   "tools.title.keyboard": "在电脑上输入",
   "tools.title.recordStart": "录制屏幕",

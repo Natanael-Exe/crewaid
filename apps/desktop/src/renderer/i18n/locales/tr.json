@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "Ekran görüntüsü al",
   "tools.title.mouseMove": "İmleci taşı",
   "tools.title.mouseClick": "Ekrana tıkla",
+  "tools.title.mouseDrag": "Ekranda sürükle",
   "tools.title.mouseScroll": "Kaydır",
   "tools.title.keyboard": "Bilgisayarda yaz",
   "tools.title.recordStart": "Ekranı kaydet",

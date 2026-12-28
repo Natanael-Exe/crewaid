@@ -36,6 +36,10 @@ const listStatus = z
 const KIND = z.enum(['preference', 'convention', 'fact', 'decision', 'task_state', 'resource']);
 const SCOPE = z.enum(['workspace', 'group', 'mine']);
 const MAX_CONTENT_CHARS = 8000;
+const CAPTURE_AFTER = z
+  .boolean()
+  .describe('Wait ~400ms and return a fresh full-screen capture after the action. Default false.')
+  .optional();
 const profileFields = {
   name: z.string().min(1).max(64).describe('The teammate’s display name, e.g. "Quill".'),
   role: z
@@ -367,10 +371,20 @@ export const NativeToolInputs = {
       .enum(['left', 'middle', 'right', 'double'])
       .describe('Which click. Default left.')
       .optional(),
+    captureAfter: CAPTURE_AFTER,
+  }),
+  mouse_drag: z.object({
+    fromX: z.number().int().describe('Starting pixels from the left edge of the screen'),
+    fromY: z.number().int().describe('Starting pixels from the top edge of the screen'),
+    toX: z.number().int().describe('Ending pixels from the left edge of the screen'),
+    toY: z.number().int().describe('Ending pixels from the top edge of the screen'),
+    button: z.enum(['left', 'right']).describe('Which button to hold. Default left.').optional(),
+    captureAfter: CAPTURE_AFTER,
   }),
   mouse_scroll: z.object({
     direction: z.enum(['up', 'down']).describe('Which way to scroll.'),
     amount: z.number().int().min(1).max(10).describe('Wheel clicks to send. Default 3.').optional(),
+    captureAfter: CAPTURE_AFTER,
   }),
   keyboard: z.object({
     text: z.string().describe('Text to type, including newlines as \\n.').optional(),
@@ -381,6 +395,7 @@ export const NativeToolInputs = {
           'Modifiers are spelled out: ctrl, alt, shift, super.',
       )
       .optional(),
+    captureAfter: CAPTURE_AFTER,
   }),
   create_bot: z.object({ ...profileFields }),
   edit_bot: z.object({

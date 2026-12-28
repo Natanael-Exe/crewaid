@@ -43,6 +43,10 @@ describe('D-156 — readBillingConfig', () => {
       openrouterKey: null,
       includedModel: 'openai/gpt-6.1-terra',
       includedReasoningEffort: null,
+      includedBaseUrl: null,
+      includedApiKey: null,
+      includedSupportedEfforts: null,
+      includedPriceRates: null,
       utilityModel: 'openai/gpt-6-luna',
       utilityReasoningEffort: null,
       elevenlabsKey: null,
@@ -247,6 +251,83 @@ describe('D-156 — readBillingConfig', () => {
     });
     expect(config?.automaticTax).toBe(true);
     expect(config?.returnUrl).toBe('https://example.test/done');
+  });
+
+  it('parses custom included model upstream settings (cloud edition) and canonicalizes supported efforts', () => {
+    const config = readBillingConfig('cloud', {
+      ...STRIPE,
+      CREWAID_INCLUDED_BASE_URL: '  https://vllm.crewaid.internal/v1  ',
+      CREWAID_INCLUDED_API_KEY: '  sk-vllm-internal  ',
+      CREWAID_INCLUDED_SUPPORTED_EFFORTS: 'xhigh, low, high, medium',
+      CREWAID_INCLUDED_PRICE_INPUT_PER_M: '0.2',
+      CREWAID_INCLUDED_PRICE_CACHED_PER_M: '0.05',
+      CREWAID_INCLUDED_PRICE_OUTPUT_PER_M: '0.8',
+    });
+    expect(config).toMatchObject({
+      includedBaseUrl: 'https://vllm.crewaid.internal/v1',
+      includedApiKey: 'sk-vllm-internal',
+      includedSupportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+      includedPriceRates: { input: 0.2, cacheRead: 0.05, output: 0.8 },
+    });
+
+    const httpWithoutCached = readBillingConfig('cloud', {
+      ...STRIPE,
+      CREWAID_INCLUDED_BASE_URL: 'http://vllm.internal:8000/v1',
+      CREWAID_INCLUDED_API_KEY: 'sk-vllm-http',
+      CREWAID_INCLUDED_PRICE_INPUT_PER_M: '0.25',
+      CREWAID_INCLUDED_PRICE_OUTPUT_PER_M: '1',
+    });
+    expect(httpWithoutCached).toMatchObject({
+      includedBaseUrl: 'http://vllm.internal:8000/v1',
+      includedApiKey: 'sk-vllm-http',
+      includedSupportedEfforts: null,
+      includedPriceRates: { input: 0.25, output: 1 },
+    });
+    expect(httpWithoutCached?.includedPriceRates).not.toHaveProperty('cacheRead');
+  });
+
+  it('refuses CREWAID_INCLUDED_BASE_URL without key, valid URL, valid efforts, or positive price rates', () => {
+    const validCustom = {
+      ...STRIPE,
+      CREWAID_INCLUDED_BASE_URL: 'https://vllm.crewaid.internal/v1',
+      CREWAID_INCLUDED_API_KEY: 'sk-vllm-internal',
+      CREWAID_INCLUDED_PRICE_INPUT_PER_M: '0.2',
+      CREWAID_INCLUDED_PRICE_OUTPUT_PER_M: '0.8',
+    };
+
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_BASE_URL: 'ftp://vllm/v1' }),
+    ).toThrow(/CREWAID_INCLUDED_BASE_URL/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_BASE_URL: 'not-a-url' }),
+    ).toThrow(/CREWAID_INCLUDED_BASE_URL/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_API_KEY: '   ' }),
+    ).toThrow(/CREWAID_INCLUDED_API_KEY/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_PRICE_INPUT_PER_M: '' }),
+    ).toThrow(/CREWAID_INCLUDED_PRICE_INPUT_PER_M/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_PRICE_INPUT_PER_M: '0' }),
+    ).toThrow(/CREWAID_INCLUDED_PRICE_INPUT_PER_M/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_PRICE_INPUT_PER_M: '-0.1' }),
+    ).toThrow(/CREWAID_INCLUDED_PRICE_INPUT_PER_M/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_PRICE_OUTPUT_PER_M: '0' }),
+    ).toThrow(/CREWAID_INCLUDED_PRICE_OUTPUT_PER_M/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_PRICE_OUTPUT_PER_M: 'NaN' }),
+    ).toThrow(/CREWAID_INCLUDED_PRICE_OUTPUT_PER_M/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_PRICE_CACHED_PER_M: '-0.01' }),
+    ).toThrow(/CREWAID_INCLUDED_PRICE_CACHED_PER_M/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_SUPPORTED_EFFORTS: 'low,turbo' }),
+    ).toThrow(/CREWAID_INCLUDED_SUPPORTED_EFFORTS/);
+    expect(() =>
+      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_SUPPORTED_EFFORTS: 'low,,high' }),
+    ).toThrow(/CREWAID_INCLUDED_SUPPORTED_EFFORTS/);
   });
 });
 

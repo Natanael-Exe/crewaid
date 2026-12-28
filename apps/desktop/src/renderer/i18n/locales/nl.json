@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "Het scherm vastleggen",
   "tools.title.mouseMove": "De aanwijzer verplaatsen",
   "tools.title.mouseClick": "Op het scherm klikken",
+  "tools.title.mouseDrag": "Op het scherm slepen",
   "tools.title.mouseScroll": "Scrollen",
   "tools.title.keyboard": "Op de computer typen",
   "tools.title.recordStart": "Het scherm opnemen",

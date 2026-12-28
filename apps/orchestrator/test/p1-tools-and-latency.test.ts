@@ -139,7 +139,7 @@ describe('PR 1.3 — role-scoped tools, prompt tightening & compact visual schem
       'they never arrive inside a memory',
       'a convention about the work is usually "workspace"',
       // Evidence and the visual blocks the app renders.
-      'capture again to confirm what changed before you claim it worked',
+      'pass captureAfter: true on mouse_click, mouse_drag, mouse_scroll, or keyboard (or capture again) to confirm what changed before you claim it worked',
       'record it: start recording, do the thing, stop',
       'a compact checks block',
       'a handoff block (Outcome, Ready to review, Still open, Waiting on you)',

@@ -110,13 +110,25 @@ export async function projectToolHistory(
  * A turn that works a screen takes a picture every step, and each later call
  * re-sends every recent one — a run that scrolled through a landing page
  * carried tens of thousands of tokens per step and died to provider timeouts
- * no faster model could have avoided. The NEWEST screenshot stays verbatim (it
- * is what the next action targets); older ones become a note telling the model
- * how to see the screen again. The canonical rows keep every image; this is
- * the provider's copy only, the same boundary `clearToolResults` works behind.
+ * no faster model could have avoided. The newest screenshots stay verbatim (so
+ * the model can target the current screen and compare recent before/after
+ * states); older ones become a note telling the model how to see the screen
+ * again. The canonical rows keep every image; this is the provider's copy only,
+ * the same boundary `clearToolResults` works behind.
  */
 const SCREENSHOT_STUB =
   '[an earlier screenshot was removed to save context — take a new screenshot if you need to see the screen now]';
+
+export const RETAINED_SCREENSHOTS = 3;
+
+const SCREENSHOT_PRODUCING_TOOLS = new Set([
+  'capture_screen',
+  'screenshot',
+  'mouse_click',
+  'mouse_scroll',
+  'mouse_drag',
+  'keyboard',
+]);
 
 /**
  * Where a tool result's images can go in this provider's request.
@@ -203,8 +215,9 @@ export function screenshotCallIds(messages: readonly ModelMessage[]): Set<string
   const ids = new Set<string>();
   for (const message of messages) {
     for (const call of message.toolCalls ?? []) {
-      if (call.function.name === 'capture_screen' || call.function.name === 'screenshot')
+      if (SCREENSHOT_PRODUCING_TOOLS.has(call.function.name)) {
         ids.add(call.id);
+      }
     }
   }
   return ids;
@@ -235,12 +248,13 @@ export function countRetainedScreenshots(
 export function stubOlderScreenshots(
   messages: readonly ModelMessage[],
   screenshotCalls?: ReadonlySet<string>,
+  keepCount = RETAINED_SCREENSHOTS,
 ): ModelMessage[] {
   let remaining = countRetainedScreenshots(messages, screenshotCalls);
   return messages.map((message) => {
-    if (remaining <= 1 || !Array.isArray(message.content)) return message;
+    if (remaining <= keepCount || !Array.isArray(message.content)) return message;
     const content = message.content.map((part): ContentPart =>
-      isScreenshot(message, part, screenshotCalls) && --remaining > 0
+      isScreenshot(message, part, screenshotCalls) && --remaining >= keepCount
         ? { type: 'text', content: SCREENSHOT_STUB }
         : part,
     );

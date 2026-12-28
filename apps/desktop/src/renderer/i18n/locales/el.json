@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "Στιγμιότυπο οθόνης",
   "tools.title.mouseMove": "Μετακίνηση δείκτη",
   "tools.title.mouseClick": "Κλικ στην οθόνη",
+  "tools.title.mouseDrag": "Σύρσιμο στην οθόνη",
   "tools.title.mouseScroll": "Κύλιση",
   "tools.title.keyboard": "Πληκτρολόγηση στον υπολογιστή",
   "tools.title.recordStart": "Καταγραφή οθόνης",

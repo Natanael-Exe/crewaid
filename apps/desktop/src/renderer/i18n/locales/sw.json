@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "Piga picha ya skrini",
   "tools.title.mouseMove": "Sogeza kiashiria",
   "tools.title.mouseClick": "Bofya kwenye skrini",
+  "tools.title.mouseDrag": "Buruta kwenye skrini",
   "tools.title.mouseScroll": "Sogeza",
   "tools.title.keyboard": "Andika kwenye kompyuta",
   "tools.title.recordStart": "Rekodi skrini",

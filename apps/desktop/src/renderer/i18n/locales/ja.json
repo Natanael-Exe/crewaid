@@ -377,6 +377,7 @@
   "tools.title.captureScreen": "画面をキャプチャ",
   "tools.title.mouseMove": "ポインターを移動",
   "tools.title.mouseClick": "画面をクリック",
+  "tools.title.mouseDrag": "画面をドラッグ",
   "tools.title.mouseScroll": "スクロール",
   "tools.title.keyboard": "コンピューターで入力",
   "tools.title.recordStart": "画面を録画",
