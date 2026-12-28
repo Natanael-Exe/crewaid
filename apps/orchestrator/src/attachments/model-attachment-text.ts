@@ -20,6 +20,12 @@ export const PDF_RENDER_WIDTH_PX = 1280;
 /** Rendered page height cap; a taller page is scaled down whole. */
 export const PDF_RENDER_MAX_HEIGHT_PX = 4096;
 const PDF_RENDER_JPEG_QUALITY = 80;
+/**
+ * The most memory reading one PDF may take outside the worker's heap. An A4
+ * page scanned in color at 600 dpi takes 220 MB.
+ */
+const PDF_MAX_BUFFER_BYTES = 512 * 1024 * 1024;
+const PDF_MEMORY_CHECK_MS = 100;
 
 const TEXT_MIME_TYPES = new Set(['text/plain', 'text/markdown', 'text/csv', 'application/json']);
 
@@ -114,87 +120,100 @@ export function assemblePdfMarkdown(
   return { text, truncated, pagesWithoutText: pages.textless.length };
 }
 
-export async function extractPdfPages(data: Uint8Array, signal?: AbortSignal): Promise<PdfPages> {
-  if (signal?.aborted) throw new Error('PDF text extraction aborted');
-  // End parsing on timeout without blocking the orchestrator's event loop.
-  const bytes = Uint8Array.from(data);
-  const worker = new Worker(PDF_WORKER_URL, {
-    workerData: { bytes, maxChars: MAX_ATTACHMENT_TEXT_CHARS },
-    transferList: [bytes.buffer],
+/**
+ * Runs one PDF job in its own worker, which bounds what a hostile or huge file
+ * can cost: it never blocks the event loop, and it ends on a timeout, on
+ * cancellation, or when it takes too much memory.
+ *
+ * The worker's heap limit does not see that memory. pdf.js unpacks streams and
+ * pictures into buffers outside the heap, and a megabyte of PDF can unpack to
+ * gigabytes, so the buffers are measured from here while the worker runs.
+ */
+async function runPdfWorker<T>(
+  url: URL,
+  job: { readonly bytes: Uint8Array<ArrayBuffer> } & Readonly<Record<string, unknown>>,
+  what: string,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  const worker = new Worker(url, {
+    workerData: job,
+    transferList: [job.bytes.buffer],
     execArgv: [],
     resourceLimits: { maxOldGenerationSizeMb: 128 },
   });
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let watch: ReturnType<typeof setInterval> | undefined;
   let onAbort: (() => void) | undefined;
   try {
-    return await new Promise<PdfPages>((resolve, reject) => {
-      timeout = setTimeout(
-        () => reject(new Error('PDF text extraction timed out')),
-        PDF_EXTRACTION_TIMEOUT_MS,
-      );
+    return await new Promise<T>((resolve, reject) => {
+      timeout = setTimeout(() => reject(new Error(`${what} timed out`)), timeoutMs);
+      let measuring = false;
+      watch = setInterval(() => {
+        if (measuring) return;
+        measuring = true;
+        worker
+          .getHeapStatistics()
+          .then(
+            ({ external_memory: bytes }) => {
+              if (bytes > PDF_MAX_BUFFER_BYTES) reject(new Error(`${what} took too much memory`));
+            },
+            // Not started yet, or already gone; its own events say which.
+            () => undefined,
+          )
+          .finally(() => {
+            measuring = false;
+          });
+      }, PDF_MEMORY_CHECK_MS);
       if (signal !== undefined) {
-        onAbort = () => reject(new Error('PDF text extraction aborted'));
+        onAbort = () => reject(new Error(`${what} aborted`));
         signal.addEventListener('abort', onAbort, { once: true });
       }
       worker.once('message', resolve);
       // Keep an error listener attached until termination so a late error cannot go uncaught.
       worker.on('error', reject);
-      worker.once('exit', () => reject(new Error('PDF worker exited before producing text')));
+      worker.once('exit', () => reject(new Error(`${what} ended without a result`)));
     });
   } finally {
     clearTimeout(timeout);
+    clearInterval(watch);
     if (signal !== undefined && onAbort !== undefined) signal.removeEventListener('abort', onAbort);
     await worker.terminate();
   }
 }
 
-/**
- * JPEGs of the listed pages that exist, in page order.
- *
- * Rendering runs in its own worker for the same reason extraction does: a
- * hostile or huge PDF must not block the event loop, and the worker's heap
- * limit and timeout bound what one file can cost.
- */
+export async function extractPdfPages(data: Uint8Array, signal?: AbortSignal): Promise<PdfPages> {
+  if (signal?.aborted) throw new Error('PDF text extraction aborted');
+  return runPdfWorker<PdfPages>(
+    PDF_WORKER_URL,
+    { bytes: Uint8Array.from(data), maxChars: MAX_ATTACHMENT_TEXT_CHARS },
+    'PDF text extraction',
+    PDF_EXTRACTION_TIMEOUT_MS,
+    signal,
+  );
+}
+
+/** JPEGs of the listed pages that exist, in page order. */
 export async function renderPdfPages(
   data: Uint8Array,
   pages: readonly number[],
   signal?: AbortSignal,
 ): Promise<RenderedPdfPage[]> {
   if (signal?.aborted) throw new Error('PDF page rendering aborted');
-  const bytes = Uint8Array.from(data);
-  const timeoutMs = Math.min(
-    PDF_RENDER_MAX_TIMEOUT_MS,
-    Math.max(PDF_RENDER_TIMEOUT_MS, pages.length * PDF_RENDER_MS_PER_PAGE),
-  );
-  const worker = new Worker(PDF_RENDER_WORKER_URL, {
-    workerData: {
-      bytes,
+  return runPdfWorker<RenderedPdfPage[]>(
+    PDF_RENDER_WORKER_URL,
+    {
+      bytes: Uint8Array.from(data),
       pages: [...pages],
       widthPx: PDF_RENDER_WIDTH_PX,
       maxHeightPx: PDF_RENDER_MAX_HEIGHT_PX,
       quality: PDF_RENDER_JPEG_QUALITY,
     },
-    transferList: [bytes.buffer],
-    execArgv: [],
-    resourceLimits: { maxOldGenerationSizeMb: 128 },
-  });
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  try {
-    return await new Promise<RenderedPdfPage[]>((resolve, reject) => {
-      timeout = setTimeout(() => reject(new Error('PDF page rendering timed out')), timeoutMs);
-      if (signal !== undefined) {
-        onAbort = () => reject(new Error('PDF page rendering aborted'));
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      worker.once('message', resolve);
-      // Keep an error listener attached until termination so a late error cannot go uncaught.
-      worker.on('error', reject);
-      worker.once('exit', () => reject(new Error('PDF worker exited before rendering pages')));
-    });
-  } finally {
-    clearTimeout(timeout);
-    if (signal !== undefined && onAbort !== undefined) signal.removeEventListener('abort', onAbort);
-    await worker.terminate();
-  }
+    'PDF page rendering',
+    Math.min(
+      PDF_RENDER_MAX_TIMEOUT_MS,
+      Math.max(PDF_RENDER_TIMEOUT_MS, pages.length * PDF_RENDER_MS_PER_PAGE),
+    ),
+    signal,
+  );
 }

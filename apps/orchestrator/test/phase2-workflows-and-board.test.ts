@@ -8,7 +8,10 @@ import type { StructuredLogger } from '../src/logging/structured-logger.js';
 import { BoardStoreService, MANAGED_BOARD_PATH } from '../src/agent/board-store.service.js';
 import { boardTools } from '../src/agent/board-tools.js';
 import { BotMessageDeliveryService } from '../src/interbot/bot-message.delivery.service.js';
-import type { BotMessageJobData } from '../src/interbot/bot-message.queue.js';
+import type {
+  BotMessageJobData,
+  WorkflowDeadlineQueue,
+} from '../src/interbot/bot-message.queue.js';
 import { sendMessageTool } from '../src/interbot/send-message.tool.js';
 import { WorkflowControlService } from '../src/interbot/workflow-control.service.js';
 import type { MessagesService } from '../src/messages/messages.service.js';
@@ -73,8 +76,10 @@ describe('Phase 2 — send_message FYI, duplicate suppression, and workflow gate
     };
     return {
       sent,
-      call: (input: { toBot: string; content: string; expectReply?: boolean }, toolCallId = 'tc1') =>
-        built.execute(input, { toolCallId }),
+      call: (
+        input: { toBot: string; content: string; expectReply?: boolean },
+        toolCallId = 'tc1',
+      ) => built.execute(input, { toolCallId }),
     };
   }
 
@@ -115,7 +120,10 @@ describe('Phase 2 — send_message FYI, duplicate suppression, and workflow gate
 
   it("lets an owner's wrap-up reply through a spent token budget", async () => {
     const exhausted = { spentTokens: 5_000, maxTokens: 1_000 };
-    const wrapping = makeTool({ ...exhausted, canSend: async () => ({ allowed: true, wrapUp: true }) });
+    const wrapping = makeTool({
+      ...exhausted,
+      canSend: async () => ({ allowed: true, wrapUp: true }),
+    });
     const reply = await wrapping.call({ toBot: 'Diana', content: 'Done: pricing.csv' }, 'tc_reply');
     expect(reply).toContain('queued for Diana');
     expect(wrapping.sent).toHaveLength(1);
@@ -160,23 +168,21 @@ describe('Phase 2 — BotMessageDeliveryService durable FYI, idempotency, and st
       findInboundBotMessage: vi.fn(
         async (_toBotId: string, deliveryKey: string) => storedByKey.get(deliveryKey) ?? null,
       ),
-      createInboundBotMessage: vi.fn(async (input: {
-        content: string;
-        expectReply?: boolean;
-        deliveryKey?: string | null;
-      }) => {
-        if (input.deliveryKey && storedByKey.has(input.deliveryKey)) {
-          const existing = storedByKey.get(input.deliveryKey)!;
-          return { ...existing, attachments: [], deduplicated: true };
-        }
-        const row = {
-          id: `msg_${storedByKey.size + 1}`,
-          content: input.content,
-          expectReply: input.expectReply ?? true,
-        };
-        if (input.deliveryKey) storedByKey.set(input.deliveryKey, row);
-        return { ...row, attachments: [] };
-      }),
+      createInboundBotMessage: vi.fn(
+        async (input: { content: string; expectReply?: boolean; deliveryKey?: string | null }) => {
+          if (input.deliveryKey && storedByKey.has(input.deliveryKey)) {
+            const existing = storedByKey.get(input.deliveryKey)!;
+            return { ...existing, attachments: [], deduplicated: true };
+          }
+          const row = {
+            id: `msg_${storedByKey.size + 1}`,
+            content: input.content,
+            expectReply: input.expectReply ?? true,
+          };
+          if (input.deliveryKey) storedByKey.set(input.deliveryKey, row);
+          return { ...row, attachments: [] };
+        },
+      ),
     } as unknown as MessagesService;
 
     const turns = {
@@ -201,17 +207,23 @@ describe('Phase 2 — BotMessageDeliveryService durable FYI, idempotency, and st
     } as unknown as ChainBudgetService;
 
     const workflow = {
-      canDeliver: vi.fn(async (_u: string, _c: string, _from: string, _to: string, wrapUpKind?: 'request') => {
-        const status = opts?.chainStatus ?? 'ACTIVE';
-        if (status === 'STOPPED' || status === 'CLOSED') {
-          return { allowed: false as const, status, reason: `chain-${status.toLowerCase()}` };
-        }
-        if (status === 'WRAPPING_UP' && wrapUpKind !== 'request') {
-          return { allowed: false as const, status: 'WRAPPING_UP' as const, reason: 'chain-wrapping-up' };
-        }
-        if (status === 'WRAPPING_UP') return { allowed: true as const, wrapUp: true as const };
-        return { allowed: true as const };
-      }),
+      canDeliver: vi.fn(
+        async (_u: string, _c: string, _from: string, _to: string, wrapUpKind?: 'request') => {
+          const status = opts?.chainStatus ?? 'ACTIVE';
+          if (status === 'STOPPED' || status === 'CLOSED') {
+            return { allowed: false as const, status, reason: `chain-${status.toLowerCase()}` };
+          }
+          if (status === 'WRAPPING_UP' && wrapUpKind !== 'request') {
+            return {
+              allowed: false as const,
+              status: 'WRAPPING_UP' as const,
+              reason: 'chain-wrapping-up',
+            };
+          }
+          if (status === 'WRAPPING_UP') return { allowed: true as const, wrapUp: true as const };
+          return { allowed: true as const };
+        },
+      ),
       recordOwnerResponse: vi.fn(async (_u: string, chainId: string, ownerBotId: string) => {
         recordedResponses.push({ chainId, ownerBotId });
       }),
@@ -324,7 +336,11 @@ describe('Phase 2 — BotMessageDeliveryService durable FYI, idempotency, and st
 });
 
 describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles', () => {
-  function makeWorkflowHarness(deadlineMs = 120, running?: readonly string[]) {
+  function makeWorkflowHarness(
+    deadlineMs = 120,
+    running?: readonly string[],
+    deadlines?: WorkflowDeadlineQueue,
+  ) {
     process.env['WORKFLOW_WRAP_UP_DEADLINE_MS'] = String(deadlineMs);
     const states = new Map<
       string,
@@ -362,8 +378,18 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     ];
     const chainMessages = [
       { id: 'chain_a', chainId: null, fromBotId: null, conversation: { botId: 'bot_gideon' } },
-      { id: 'msg_a1', chainId: 'chain_a', fromBotId: 'bot_gideon', conversation: { botId: 'bot_diana' } },
-      { id: 'msg_a2', chainId: 'chain_a', fromBotId: 'bot_gideon', conversation: { botId: 'bot_julian' } },
+      {
+        id: 'msg_a1',
+        chainId: 'chain_a',
+        fromBotId: 'bot_gideon',
+        conversation: { botId: 'bot_diana' },
+      },
+      {
+        id: 'msg_a2',
+        chainId: 'chain_a',
+        fromBotId: 'bot_gideon',
+        conversation: { botId: 'bot_julian' },
+      },
       { id: 'chain_b', chainId: null, fromBotId: null, conversation: { botId: 'bot_clara' } },
     ];
     const liveRuns = [
@@ -374,29 +400,38 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
 
     const prisma = {
       bot: {
-        findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
-          bots.find((b) => b.id === where.id) ?? null,
+        findFirst: vi.fn(
+          async ({ where }: { where: { id: string } }) =>
+            bots.find((b) => b.id === where.id) ?? null,
         ),
-        findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] }; groupId?: string } }) => {
-          if (where.id?.in) return bots.filter((b) => where.id!.in.includes(b.id));
-          if (where.groupId) return bots.filter((b) => b.groupId === where.groupId);
-          return bots;
-        }),
+        findMany: vi.fn(
+          async ({ where }: { where: { id?: { in: string[] }; groupId?: string } }) => {
+            if (where.id?.in) return bots.filter((b) => where.id!.in.includes(b.id));
+            if (where.groupId) return bots.filter((b) => b.groupId === where.groupId);
+            return bots;
+          },
+        ),
       },
       message: {
-        findMany: vi.fn(async ({ where }: { where: { OR?: Array<{ id?: string; chainId?: string }>; fromBotId?: { in: string[] } } }) => {
-          if (where.OR) {
-            const target = where.OR[0]?.id ?? where.OR[1]?.chainId;
-            return chainMessages.filter((m) => m.id === target || m.chainId === target);
-          }
-          if (where.fromBotId?.in) {
-            return where.fromBotId.in.map((id) => ({
-              fromBotId: id,
-              content: `Finished deliverables from ${id}.`,
-            }));
-          }
-          return [];
-        }),
+        findMany: vi.fn(
+          async ({
+            where,
+          }: {
+            where: { OR?: Array<{ id?: string; chainId?: string }>; fromBotId?: { in: string[] } };
+          }) => {
+            if (where.OR) {
+              const target = where.OR[0]?.id ?? where.OR[1]?.chainId;
+              return chainMessages.filter((m) => m.id === target || m.chainId === target);
+            }
+            if (where.fromBotId?.in) {
+              return where.fromBotId.in.map((id) => ({
+                fromBotId: id,
+                content: `Finished deliverables from ${id}.`,
+              }));
+            }
+            return [];
+          },
+        ),
         findFirst: vi.fn(
           async ({
             where,
@@ -411,7 +446,8 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
               }>;
             };
           }) => {
-            if (where.id !== undefined) return chainMessages.find((row) => row.id === where.id) ?? null;
+            if (where.id !== undefined)
+              return chainMessages.find((row) => row.id === where.id) ?? null;
             // The remaining chain scope lookup searches via OR.
             if (where.OR === undefined) return null;
             const hit = chainMessages.find((m) =>
@@ -463,28 +499,51 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
           states.set(data.chainId, next as typeof states extends Map<string, infer V> ? V : never);
           return next;
         }),
-        findFirst: vi.fn(async ({ where }: { where: { chainId: string; userId?: string; status?: string } }) => {
-          const row = states.get(where.chainId) ?? null;
-          if (row === null) return null;
-          if (where.userId !== undefined && row.userId !== where.userId) return null;
-          if (where.status !== undefined && row.status !== where.status) return null;
-          return row;
-        }),
+        findFirst: vi.fn(
+          async ({ where }: { where: { chainId: string; userId?: string; status?: string } }) => {
+            const row = states.get(where.chainId) ?? null;
+            if (row === null) return null;
+            if (where.userId !== undefined && row.userId !== where.userId) return null;
+            if (where.status !== undefined && row.status !== where.status) return null;
+            return row;
+          },
+        ),
         findMany: vi.fn(async () => [...states.values()]),
-        updateMany: vi.fn(async ({ where, data }: { where: { chainId: string; userId?: string; closeoutPublished?: boolean; status?: string | { in: string[] } }; data: Record<string, unknown> }) => {
-          const row = states.get(where.chainId);
-          if (!row) return { count: 0 };
-          if (where.userId !== undefined && row.userId !== where.userId) return { count: 0 };
-          if (where.closeoutPublished !== undefined && row.closeoutPublished !== where.closeoutPublished) {
-            return { count: 0 };
-          }
-          if (typeof where.status === 'string' && row.status !== where.status) return { count: 0 };
-          if (typeof where.status === 'object' && where.status !== null && !where.status.in.includes(row.status)) {
-            return { count: 0 };
-          }
-          Object.assign(row, data, { updatedAt: new Date() });
-          return { count: 1 };
-        }),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: {
+              chainId: string;
+              userId?: string;
+              closeoutPublished?: boolean;
+              status?: string | { in: string[] };
+            };
+            data: Record<string, unknown>;
+          }) => {
+            const row = states.get(where.chainId);
+            if (!row) return { count: 0 };
+            if (where.userId !== undefined && row.userId !== where.userId) return { count: 0 };
+            if (
+              where.closeoutPublished !== undefined &&
+              row.closeoutPublished !== where.closeoutPublished
+            ) {
+              return { count: 0 };
+            }
+            if (typeof where.status === 'string' && row.status !== where.status)
+              return { count: 0 };
+            if (
+              typeof where.status === 'object' &&
+              where.status !== null &&
+              !where.status.in.includes(row.status)
+            ) {
+              return { count: 0 };
+            }
+            Object.assign(row, data, { updatedAt: new Date() });
+            return { count: 1 };
+          },
+        ),
       },
     } as unknown as PrismaService;
 
@@ -520,10 +579,12 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
       events,
       { enqueue: async (job) => void enqueued.push(job) },
       logger,
+      deadlines,
     );
 
     return {
       service,
+      messages,
       states,
       enqueued,
       cancelledRuns,
@@ -547,12 +608,12 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     expect(systemMessages.at(-1)?.content).toContain('Workflow stopped');
 
     // Delivery gate blocks retries for chain_a while allowing chain_b.
-    expect(
-      (await service.canDeliver('usr_1', 'chain_a', 'bot_gideon', 'bot_diana')).allowed,
-    ).toBe(false);
-    expect(
-      (await service.canDeliver('usr_1', 'chain_b', 'bot_clara', 'bot_gideon')).allowed,
-    ).toBe(true);
+    expect((await service.canDeliver('usr_1', 'chain_a', 'bot_gideon', 'bot_diana')).allowed).toBe(
+      false,
+    );
+    expect((await service.canDeliver('usr_1', 'chain_b', 'bot_clara', 'bot_gideon')).allowed).toBe(
+      true,
+    );
     service.onModuleDestroy();
   });
 
@@ -672,9 +733,9 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
       expect(
         await service.canDeliver('usr_1', 'chain_a', 'bot_julian', 'bot_gideon', 'result'),
       ).toMatchObject({ allowed: true, budgetWrapUp: true });
-      expect(await service.canDeliver('usr_1', 'chain_a', 'bot_julian', 'bot_gideon')).toMatchObject(
-        { allowed: false, status: 'CLOSED' },
-      );
+      expect(
+        await service.canDeliver('usr_1', 'chain_a', 'bot_julian', 'bot_gideon'),
+      ).toMatchObject({ allowed: false, status: 'CLOSED' });
     } finally {
       service.onModuleDestroy();
     }
@@ -708,6 +769,36 @@ describe('Phase 2 — WorkflowControlService Stop workflow vs Wrap up lifecycles
     } finally {
       service.onModuleDestroy();
     }
+  });
+
+  it('still closes at the deadline when the wrap-up could not be announced', async () => {
+    const { service, messages, states } = makeWorkflowHarness(120);
+    vi.mocked(messages.createSystemMessage).mockRejectedValueOnce(new Error('database restarting'));
+    try {
+      await expect(service.wrapUpWorkflow('usr_1', 'bot_gideon', 'chain_a')).rejects.toThrow(
+        'database restarting',
+      );
+      // Delegation is already paused by now, so something has to end the wait.
+      expect(states.get('chain_a')?.status).toBe('WRAPPING_UP');
+      await vi.waitFor(() => expect(states.get('chain_a')?.status).toBe('CLOSED'));
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+
+  it('arms a durable deadline without a cancel that could land after it', async () => {
+    const armed = new Set<string>();
+    const { service } = makeWorkflowHarness(10_000, undefined, {
+      scheduleDeadline: async (_userId, chainId) => void armed.add(chainId),
+      cancelDeadline: async (chainId) => {
+        await new Promise((resolve) => setImmediate(resolve));
+        armed.delete(chainId);
+      },
+    });
+    await service.wrapUpWorkflow('usr_1', 'bot_gideon', 'chain_a');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect([...armed]).toEqual(['chain_a']);
+    service.onModuleDestroy();
   });
 
   it('Wrap up acknowledges immediately, prompts each owner once, and publishes closeout on deadline naming missing owners', async () => {
@@ -787,13 +878,14 @@ describe('Phase 2 — BoardStoreService owner protection, initial snapshot, and 
 
     const dbOps = {
       boardEntry: {
-        findMany: vi.fn(async ({ where }: { where: { userId: string; scopeKey: string; deleted?: boolean } }) =>
-          entries.filter(
-            (e) =>
-              e.userId === where.userId &&
-              e.scopeKey === where.scopeKey &&
-              (where.deleted === undefined || e.deleted === where.deleted),
-          ),
+        findMany: vi.fn(
+          async ({ where }: { where: { userId: string; scopeKey: string; deleted?: boolean } }) =>
+            entries.filter(
+              (e) =>
+                e.userId === where.userId &&
+                e.scopeKey === where.scopeKey &&
+                (where.deleted === undefined || e.deleted === where.deleted),
+            ),
         ),
         create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
           const row = {
@@ -810,23 +902,32 @@ describe('Phase 2 — BoardStoreService owner protection, initial snapshot, and 
           entries.push(row);
           return row;
         }),
-        updateMany: vi.fn(async ({ where, data }: { where: { id: string }; data: { content?: string; deleted?: boolean } }) => {
-          const row = entries.find((e) => e.id === where.id);
-          if (!row) return { count: 0 };
-          if (data.content !== undefined) row.content = data.content;
-          if (data.deleted !== undefined) row.deleted = data.deleted;
-          row.version += 1;
-          return { count: 1 };
-        }),
+        updateMany: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: { id: string };
+            data: { content?: string; deleted?: boolean };
+          }) => {
+            const row = entries.find((e) => e.id === where.id);
+            if (!row) return { count: 0 };
+            if (data.content !== undefined) row.content = data.content;
+            if (data.deleted !== undefined) row.deleted = data.deleted;
+            row.version += 1;
+            return { count: 1 };
+          },
+        ),
       },
       boardRevision: {
-        findFirst: vi.fn(async ({ where }: { where: { userId: string; scopeKey: string; id?: string } }) =>
-          revisions.find(
-            (r) =>
-              r.userId === where.userId &&
-              r.scopeKey === where.scopeKey &&
-              (where.id === undefined || r.id === where.id),
-          ) ?? null,
+        findFirst: vi.fn(
+          async ({ where }: { where: { userId: string; scopeKey: string; id?: string } }) =>
+            revisions.find(
+              (r) =>
+                r.userId === where.userId &&
+                r.scopeKey === where.scopeKey &&
+                (where.id === undefined || r.id === where.id),
+            ) ?? null,
         ),
         create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
           const row = {
@@ -862,9 +963,13 @@ describe('Phase 2 — BoardStoreService owner protection, initial snapshot, and 
         sandboxId: 'sb_1',
         attachmentHost: () => Promise.resolve('msg_1'),
         session: async () => ({
-          readTextFile: async ({ path }: { path: string }) => {
+          readTextFile: async ({ path, maxBytes }: { path: string; maxBytes?: number }) => {
             if (path !== MANAGED_BOARD_PATH) throw new Error(path);
             if (!diskReachable) throw new Error('computer unreachable');
+            if (maxBytes === undefined) throw new Error('read without a limit');
+            if (disk !== null && Buffer.byteLength(disk) > maxBytes) {
+              throw new Error(`file is over the ${maxBytes}-byte read limit`);
+            }
             return disk;
           },
           writeTextFile: async ({ path, content }: { path: string; content: string }) => {
@@ -876,7 +981,9 @@ describe('Phase 2 — BoardStoreService owner protection, initial snapshot, and 
 
     const runTool = (name: string, ctx: ToolContext, input: unknown): Promise<string> => {
       const def = tools.find((t) => t.name === name)!;
-      const built = def.build(ctx) as Tool & { execute: (args: unknown, opts: unknown) => Promise<string> };
+      const built = def.build(ctx) as Tool & {
+        execute: (args: unknown, opts: unknown) => Promise<string>;
+      };
       return built.execute(input, {});
     };
 
@@ -922,6 +1029,27 @@ describe('Phase 2 — BoardStoreService owner protection, initial snapshot, and 
     const before = h.revisions.length;
     await h.runTool('board_read', diana, {});
     expect(h.revisions).toHaveLength(before);
+  });
+
+  it('neither loads nor stores a board file swollen from inside the machine', async () => {
+    const h = makeBoardHarness(null);
+    const diana = h.ctxFor('bot_diana', 'Diana');
+    await h.runTool('board_add', diana, { entry: '- [ ] Real task' });
+    const saved = h.revisions.length;
+
+    h.overwriteDiskViaShell('x'.repeat(5 * 1024 * 1024));
+    await h.runTool('board_add', diana, { entry: '- [ ] Second task' });
+    expect(h.revisions.slice(saved).every((row) => row.snapshot.length < 100_000)).toBe(true);
+    // The board kept on this side is the real one, so it simply goes back.
+    expect(h.getDisk()).toContain('Second task');
+  });
+
+  it('says why it could not adopt a board file that is too large', async () => {
+    const h = makeBoardHarness('x'.repeat(5 * 1024 * 1024));
+    const answer = await h.runTool('board_add', h.ctxFor('bot_diana', 'Diana'), {
+      entry: '- [ ] New entry',
+    });
+    expect(answer).toContain('read limit');
   });
 
   it('does not skip adopting a legacy board when the first read of it fails', async () => {

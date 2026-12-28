@@ -26,6 +26,10 @@ import { SandboxReadinessService } from '../../sandbox/sandbox-readiness.service
 import { policyHash, type CommitAdapter } from '../../agent/policy/policy.js';
 import type { RegisteredTool } from '../../agent/tool-registry.js';
 import { mcpResultText } from '../../mcp/mcp-tool-binding.js';
+import { isUniqueViolation } from '../../mcp/mcp-helpers.js';
+
+/** How long one operation may hold a checkout; past this its process is gone. */
+const CHECKOUT_HOLD_MS = GIT_TIMEOUT_MS + 30_000;
 
 const Id = z.union([z.number().int().nonnegative(), z.string().min(1)]).transform(String);
 const Account = z.object({
@@ -300,7 +304,7 @@ export class GitHubGitService {
       },
       data: {
         activeOperationId: operation,
-        activeUntil: new Date(Date.now() + GIT_TIMEOUT_MS + 30_000),
+        activeUntil: new Date(Date.now() + CHECKOUT_HOLD_MS),
       },
     });
     if (claim.count !== 1) throw new Error('Another Git operation is using this checkout.');
@@ -346,17 +350,46 @@ export class GitHubGitService {
     const directory = args.directory ?? `repos/${repo.full_name}`;
     const destination = path.posix.resolve(root, directory);
     if (!destination.startsWith(root + '/')) throw new Error('Invalid clone destination.');
-    const row = await this.prisma.gitCheckout.create({
-      data: {
+    // An attempt that never became a checkout must not hold its directory for good.
+    // Whether the directory itself is free is the helper's to decide: it refuses
+    // one that exists.
+    await this.prisma.gitCheckout.deleteMany({
+      where: {
         userId,
         botId,
-        serverId,
-        repository: repo.full_name,
-        repositoryId: repo.id,
-        defaultBranch: repo.default_branch,
         path: destination,
+        OR: [
+          { status: 'FAILED' },
+          { status: 'CREATING', createdAt: { lt: new Date(Date.now() - CHECKOUT_HOLD_MS) } },
+        ],
       },
     });
+    const row = await this.prisma.gitCheckout
+      .create({
+        data: {
+          userId,
+          botId,
+          serverId,
+          repository: repo.full_name,
+          repositoryId: repo.id,
+          defaultBranch: repo.default_branch,
+          path: destination,
+        },
+      })
+      .catch(async (error: unknown) => {
+        // `(botId, path)` is the only unique pair this write can collide on.
+        if (!isUniqueViolation(error)) throw error;
+        const holder = await this.prisma.gitCheckout.findFirst({
+          where: { userId, botId, path: destination },
+          select: { id: true, repository: true, status: true },
+        });
+        throw new Error(
+          holder?.status === 'READY'
+            ? `${destination} already holds checkout ${holder.id} of ${holder.repository}. ` +
+                'Use that checkout, or clone into a new directory.'
+            : `Another clone is using ${destination}. Wait for it, or clone into a new directory.`,
+        );
+      });
     try {
       const forward = await this.readForward(userId, botId, serverId, repo.full_name);
       const result = await this.locked(row, () =>

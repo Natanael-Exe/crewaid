@@ -258,3 +258,22 @@ describe('D-152 — the self-hosted sign-in page', () => {
     expect(hosted).not.toContain('/sign-up/email');
   });
 });
+
+describe('the sign-in page when a browser is finishing a plugin connection', () => {
+  const pages = {
+    cloud: renderDesktopSignInPage(
+      { ...CLOUD, providers: ['google'], magicLink: true },
+      BASE,
+      NONCE,
+    ),
+    selfhosted: renderDesktopSignInPage(SELF_HOSTED, BASE, NONCE),
+  };
+
+  it.each(Object.entries(pages))('returns to one fixed place on this server: %s', (_name, html) => {
+    // The page is told THAT it is finishing a connection, never where to go
+    // next: a destination taken from the URL would make sign-in an open redirect.
+    expect(config(html)['connectPath']).toBe('/api/v1/mcp/connect/finish');
+    expect(html).toContain("q.get('continue') === 'connect'");
+    expect(html).toContain('If you did not start this, close this page.');
+  });
+});

@@ -702,7 +702,8 @@ export class RuntimeSandboxProvider implements HarnessV1SandboxProvider {
     this.#mapped(async () => {
       const machine = await this.#api.get(options.containerId);
       if (machine === null) return;
-      if (!isComputer(machine)) {
+      // The inventory also names the stage of an upgrade cut off before its rename.
+      if (!isComputer(machine) && machine.labels[COMPUTER_LABEL.key] !== UPGRADE_STAGE_ROLE) {
         throw new HarnessError({
           message: `Runtime sandbox ${options.containerId} is not a Crewaid computer`,
         });
@@ -1033,7 +1034,7 @@ export class RuntimeSandboxProvider implements HarnessV1SandboxProvider {
     abortSignal?: AbortSignal,
   ): Promise<void> {
     const deadline = Date.now() + this.#readyTimeoutMs;
-    const { url } = await session.getPortEndpoint({ port: SANDBOX_PORTS.bridge });
+    let { url } = await session.getPortEndpoint({ port: SANDBOX_PORTS.bridge });
     let lastLaunch = Number.NEGATIVE_INFINITY;
     for (;;) {
       abortSignal?.throwIfAborted();
@@ -1062,6 +1063,12 @@ export class RuntimeSandboxProvider implements HarnessV1SandboxProvider {
         });
       }
       await delay(250);
+      // A tunnel the sandbox ended took its listener with it, and the old
+      // address would then stay silent until the deadline.
+      url = await session.getPortEndpoint({ port: SANDBOX_PORTS.bridge }).then(
+        (endpoint) => endpoint.url,
+        () => url,
+      );
     }
   }
 

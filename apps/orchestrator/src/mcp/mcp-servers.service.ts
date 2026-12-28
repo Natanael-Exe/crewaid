@@ -70,6 +70,7 @@ import {
   beginOAuthConnect,
   completeOAuthCallback as redeemOAuthCallback,
   McpRefreshRefusedError,
+  McpRefreshUnavailableError,
   renewOAuthCredential,
 } from './mcp-oauth-flow.js';
 import type { McpOAuthCallbackOutcome } from './mcp-oauth.js';
@@ -329,7 +330,7 @@ export class McpServersService {
 
   async completeOAuthCallback(
     query: Record<string, unknown>,
-    browserUserId: string | null = null,
+    browserUserId: string | null,
   ): Promise<McpOAuthCallbackOutcome> {
     return redeemOAuthCallback(this.prisma, query, browserUserId, {
       connectionDeps: buildConnectionDeps(this.mcpFetch, this.resolver),
@@ -337,6 +338,23 @@ export class McpServersService {
       storeCredential: (input) => storeMcpCredential(this.prisma, input),
       refreshTools: (userId, serverId) => this.refreshTools(userId, serverId),
     });
+  }
+
+  /** Finishes a consent Composio is holding, as the person this browser is signed in as. */
+  async verifyComposioConnection(
+    query: Record<string, unknown>,
+    browserUserId: string | null,
+  ): Promise<McpOAuthCallbackOutcome> {
+    const sessionUri = query['session_uri'];
+    if (typeof sessionUri !== 'string' || sessionUri === '') {
+      return {
+        ok: false,
+        code: 'invalid-request',
+        detail: 'The redirect carried no session_uri parameter.',
+      };
+    }
+    if (browserUserId === null) return { ok: false, code: 'sign-in-required' };
+    return this.composio.confirm(browserUserId, sessionUri);
   }
 
   async remove(userId: string, serverId: string): Promise<void> {
@@ -713,6 +731,9 @@ export class McpServersService {
       );
     } catch (error: unknown) {
       if (error instanceof HttpException || error instanceof KeyringConfigError) throw error;
+      // A brief outage counts like any other failed call. Only a refusal costs the grant,
+      // because undoing that takes a person.
+      if (error instanceof McpRefreshUnavailableError) throw error;
       if (error instanceof McpRefreshRefusedError) return this.refuseReauth(server, error.message);
       // Never echo raw Prisma transaction errors that may quote credential arguments.
       return this.refuseReauth(server, 'the renewed credential could not be saved');

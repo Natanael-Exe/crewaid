@@ -165,6 +165,19 @@ describe('Composio provider and project boundary', () => {
     expect(execute).toHaveBeenCalledTimes(2);
   });
 
+  it('completes a held consent as the signed-in user, once', async () => {
+    const sdk = new ComposioSdk('test-key');
+    const complete = vi
+      .spyOn(sdk.client.getClient().connectedAccounts, 'completeAuth')
+      .mockResolvedValue({ connected_account_id: 'ca1', toolkit_slug: 'gmail' } as never);
+    const signal = new AbortController().signal;
+    expect(await sdk.completeAuth('u1', 'session-1', signal)).toBe('ca1');
+    expect(complete).toHaveBeenCalledWith(
+      { user_id: 'u1', session_uri: 'session-1' },
+      { signal, maxRetries: 0, timeout: 30_000 },
+    );
+  });
+
   it('enables an uncurated toolkit as a whole, vendor-side', async () => {
     const sdk = new ComposioSdk('test-key');
     const client = sdk.client.getClient();

@@ -1,4 +1,4 @@
-import { Button, Chip, Input, TextArea } from '@heroui/react';
+import { Button, Chip, TextArea } from '@heroui/react';
 import { IconExternalLink, IconFlag, IconRepeat, IconTrash } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import type {
@@ -15,7 +15,7 @@ import { BotAvatar } from '../components/BotAvatar';
 import { ExternalLink, isOpenableLink } from '../components/ExternalLink';
 import { lastRunView, scheduleText } from '../routines/routinesState';
 import { BOARD_COLUMNS, STATUS_LABELS, columnCards } from './boardState';
-import { Picker } from './Fields';
+import { DateField, Picker } from './Fields';
 import { percent, progressText, rateText, readyToClose } from './goalsState';
 import { WorkDetailRail } from './WorkDetailRail';
 import { workFailureText } from './workErrors';
@@ -144,15 +144,10 @@ export function GoalDetailsPane({
 
           <div className="grid grid-cols-[88px_1fr] items-center gap-x-3 gap-y-2 text-footnote">
             <span className="text-muted">{t('work.goalDetailsPane.target')}</span>
-            <Input
-              variant="secondary"
-              aria-label={t('work.goalDetailsPane.targetDate')}
-              type="date"
-              value={goal.targetOn ?? ''}
-              onChange={(event) =>
-                void patch({ targetOn: event.target.value === '' ? null : event.target.value })
-              }
-              className="h-8 w-full tabular-nums"
+            <DateField
+              label={t('work.goalDetailsPane.targetDate')}
+              value={goal.targetOn}
+              onSave={(targetOn) => void patch({ targetOn })}
             />
             <span className="text-muted">{t('work.deliverablePane.project')}</span>
             <Picker

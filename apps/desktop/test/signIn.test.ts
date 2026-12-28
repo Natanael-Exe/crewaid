@@ -288,6 +288,28 @@ describe('V1-11 — the sign-in controller', () => {
     expect(writes).toEqual([{ orchestratorBaseUrl: BASE }]);
   });
 
+  it('signs out locally, and answers a status check, when the orchestrator accepts and then says nothing', async () => {
+    /** A connection that opens and never answers: only the caller can end it. */
+    const silent = vi.fn(
+      (_url: unknown, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const { store, writes } = storeWith({ baseUrl: 'https://server.example', token: 'tok' });
+    const controller = createSignInController({
+      edition: 'cloud',
+      store,
+      exchange: exchangeThat(),
+      fetch: silent as unknown as typeof fetch,
+      requestTimeoutMs: 20,
+    });
+
+    await expect(controller.status()).resolves.toEqual({ status: 'error', code: 'NETWORK' });
+    await expect(controller.signOut()).resolves.toEqual({ status: 'signed-out' });
+    expect(writes.at(-1)).toEqual({ orchestratorBaseUrl: 'https://server.example' });
+  }, 2_000);
+
   it('skips the server sign-out request when localOnly is set', async () => {
     const { store, writes } = storeWith({ baseUrl: BASE, token: 'sess_old' });
     const fetched: string[] = [];

@@ -88,8 +88,8 @@
       "precision": 1,
       "recall": 1,
       "returned": [
-        "r-deploy-root",
-        "r-deploy-friday"
+        "r-deploy-friday",
+        "r-deploy-root"
       ],
       "relevant": [
         "r-deploy-root",

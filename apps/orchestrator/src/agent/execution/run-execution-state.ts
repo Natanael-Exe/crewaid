@@ -64,6 +64,8 @@ export type TanStackExecutionPersistence = {
    * at a `beforeModel` step boundary (D-248).
    */
   readonly drainSteeredMessages?: () => Promise<readonly ModelMessage[]>;
+  /** Whether a call with this id was ever dispatched in the thread, loaded or not. */
+  readonly toolCallRecorded?: (toolCallId: string) => Promise<boolean>;
 };
 
 /**

@@ -36,11 +36,14 @@ export interface AuthenticatedConnector {
   readonly connectorId: string;
   readonly userId: string;
   readonly name: string;
+  /** Which secret it signed in with, for `markOnline` to check is still the current one. */
+  readonly tokenHash: string;
 }
 
 export interface MarkConnectorOnlineInput {
   readonly userId: string;
   readonly connectorId: string;
+  readonly tokenHash: string;
   readonly workspaceName: string;
   readonly hostName: string;
   readonly harnesses: readonly LocalConnectorHarnessId[];
@@ -62,9 +65,9 @@ export type DispatchConnectorResolution =
     };
 
 /**
- * Stale `ONLINE` threshold cleared at process boot: covers hard crashes of a
- * previous single-orchestrator process without disturbing another live replica
- * that is actively sending 15s heartbeats.
+ * How long an `ONLINE` row outlives its last heartbeat (every 15 s): long
+ * enough never to disturb another live replica, short enough that a process
+ * which crashed stops vouching for its connectors.
  */
 const STALE_ONLINE_THRESHOLD_MS = 2 * 60_000;
 
@@ -189,6 +192,16 @@ export class ConnectorsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Whether an `ONLINE` row was left behind by a process that is gone. Boot
+   * clears such rows too, but a quick restart finds them still fresh.
+   */
+  private isLeftover(row: LocalConnector): boolean {
+    if (row.status !== 'ONLINE' || this.host?.isConnectedLocally(row.id) === true) return false;
+    const lastSeen = row.lastSeenAt?.getTime() ?? 0;
+    return lastSeen < Date.now() - STALE_ONLINE_THRESHOLD_MS;
+  }
+
   async list(userId: string): Promise<ListConnectorsResponse> {
     const prisma = this.prisma;
     const rows = await prisma.localConnector.findMany({
@@ -196,7 +209,12 @@ export class ConnectorsService implements OnModuleInit, OnModuleDestroy {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     return {
-      connectors: rows.map((row) => toConnectorView(row, this.host?.isBusy(row.id) ?? false)),
+      connectors: rows.map((row) =>
+        toConnectorView(
+          this.isLeftover(row) ? { ...row, status: 'OFFLINE' } : row,
+          this.host?.isBusy(row.id) ?? false,
+        ),
+      ),
     };
   }
 
@@ -303,6 +321,7 @@ export class ConnectorsService implements OnModuleInit, OnModuleDestroy {
     }
     if (
       row.status === 'ONLINE' &&
+      !this.isLeftover(row) &&
       row.connectedInstanceId !== null &&
       row.connectedInstanceId !== this.instanceId
     ) {
@@ -319,16 +338,14 @@ export class ConnectorsService implements OnModuleInit, OnModuleDestroy {
       return {
         ok: false,
         code: 'CONNECTOR_OFFLINE',
-        message:
-          `Local connector "${row.name}" is currently offline. Start crewaid-connect on your machine and try again (no action was dispatched).`,
+        message: `Local connector "${row.name}" is currently offline. Start crewaid-connect on your machine and try again (no action was dispatched).`,
       };
     }
     if (this.host?.isBusy(row.id) === true) {
       return {
         ok: false,
         code: 'CONNECTOR_BUSY',
-        message:
-          `Local connector "${row.name}" is already running a task; only one task per connector may run at a time (no action was dispatched).`,
+        message: `Local connector "${row.name}" is already running a task; only one task per connector may run at a time (no action was dispatched).`,
       };
     }
     return { ok: true, connector: toConnectorView(row, false) };
@@ -350,7 +367,14 @@ export class ConnectorsService implements OnModuleInit, OnModuleDestroy {
     const prisma = this.prisma;
     const row = await prisma.localConnector.findUnique({
       where: { tokenHash: candidateHash },
-      select: { id: true, userId: true, name: true, status: true, revokedAt: true, tokenHash: true },
+      select: {
+        id: true,
+        userId: true,
+        name: true,
+        status: true,
+        revokedAt: true,
+        tokenHash: true,
+      },
     });
     if (row === null || row.status === 'REVOKED' || row.revokedAt !== null) {
       return null;
@@ -360,15 +384,26 @@ export class ConnectorsService implements OnModuleInit, OnModuleDestroy {
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
       return null;
     }
-    return { connectorId: row.id, userId: row.userId, name: row.name };
+    return {
+      connectorId: row.id,
+      userId: row.userId,
+      name: row.name,
+      tokenHash: row.tokenHash,
+    };
   }
 
+  /**
+   * Whether the connector may go online, and records that it has. The secret is
+   * checked again here: a socket signs in when it opens and says hello later,
+   * and the owner can rotate the secret in between.
+   */
   async markOnline(input: MarkConnectorOnlineInput): Promise<boolean> {
     const prisma = this.prisma;
     const result = await prisma.localConnector.updateMany({
       where: {
         id: input.connectorId,
         userId: input.userId,
+        tokenHash: input.tokenHash,
         status: { not: 'REVOKED' },
       },
       data: {

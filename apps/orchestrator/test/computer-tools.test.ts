@@ -319,6 +319,23 @@ describe('shell', () => {
     expect(matcher.test(`crewaid-shell:${id}`)).toBe(true);
     expect(matcher.test(cleanup)).toBe(false);
   });
+
+  it('ends the command on the machine when the answer to it is given up', async () => {
+    // The command runs in a session of its own, so stopping the process this
+    // server started leaves the command itself running until its time limit.
+    let calls = 0;
+    const { context: ctx, ran } = context({
+      run: () => {
+        calls += 1;
+        if (calls === 1) throw new Error('the command printed more than 16 MiB to stdout');
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    expect(await run('shell', ctx, { command: 'yes' })).toContain('printed more than 16 MiB');
+    await Promise.resolve();
+    expect(ran[1]?.command).toContain('pgrep -f');
+  });
 });
 
 describe('fs_read', () => {

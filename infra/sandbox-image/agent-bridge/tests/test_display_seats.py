@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -40,6 +41,24 @@ class DisplaySeatTests(unittest.TestCase):
                 registry.find('bot-a')
             teardown.assert_not_called()
         self.assertIs(registry._seats['a'], seat)
+
+    def test_another_bots_broken_screen_does_not_block_a_new_desktop(self):
+        registry = seats.SeatRegistry()
+        other = _live_seat(seats, seat_id='a', bot_id='bot-a', port=5901)
+        other.profile = 'company-google'
+        other._vnc = mock.Mock(poll=mock.Mock(return_value=1))
+        registry._seats['a'] = other
+        with mock.patch.object(registry, '_start_vnc', side_effect=seats.SeatError('unavailable')), \
+             mock.patch.object(registry, '_start'), \
+             mock.patch.object(registry, '_teardown') as teardown, \
+             mock.patch.object(seats, '_check_capacity'):
+            created = registry.create(bot_id='bot-b', profile='company-mail')
+            # Its desktop still runs, so the login it holds stays exclusive.
+            with self.assertRaises(seats.SeatError) as refused:
+                registry.create(bot_id='bot-c', profile='company-google')
+            teardown.assert_not_called()
+        self.assertEqual(created['botId'], 'bot-b')
+        self.assertEqual(refused.exception.holder_bot_id, 'bot-a')
 
     def test_start_paints_the_image_owned_wallpaper_on_the_new_display(self):
         seat = _live_seat(seats, seat_id='a', bot_id='bot-a', port=5901)
@@ -129,6 +148,26 @@ class DisplaySeatTests(unittest.TestCase):
                 marker.write_text(value)
                 with self.assertRaises(seats.SeatError):
                     seats.SeatRegistry()._reserve_browser_generation(seat, Path(directory))
+
+    def test_closing_every_seat_costs_one_browser_flush_not_one_each(self):
+        # The container is killed a fixed time after it is asked to stop, so
+        # one flush after another would lose the logins of the last bots.
+        registry = seats.SeatRegistry()
+        for index in range(4):
+            name = f'bot-{index}'
+            registry._seats[name] = _live_seat(seats, seat_id=name, bot_id=name, port=5901 + index)
+        flushed = []
+        def flush(seat):
+            time.sleep(0.3)
+            flushed.append(seat.bot_id)
+            seat._chrome = None
+        began = time.monotonic()
+        with mock.patch.object(seats, '_flush_browser', side_effect=flush), \
+             mock.patch.object(seats, '_stop'):
+            registry.close_all()
+        self.assertLess(time.monotonic() - began, 0.9)
+        self.assertEqual(set(flushed), {'bot-0', 'bot-1', 'bot-2', 'bot-3'})
+        self.assertEqual(registry.list(), [])
 
     def test_close_flushes_chrome_before_stopping_the_display(self):
         seat = _live_seat(seats, seat_id='a', bot_id='bot-a', port=5901)

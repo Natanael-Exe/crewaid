@@ -73,6 +73,13 @@ describe('privacy helpers', () => {
     expect(sanitizeOneLine('a'.repeat(50), 10)).toBe('aaaaaaaaa…');
   });
 
+  it('strips the characters that move a cursor or reorder text from titles', () => {
+    expect(sanitizeOneLine('rm -rf ~\u001b[2K\u009b1Aread \u202efile\u0007')).toBe(
+      'rm -rf ~ [2K 1Aread file',
+    );
+    expect(sanitizeOneLine('Run 👩‍💻 build')).toBe('Run 👩‍💻 build');
+  });
+
   it('keeps code out of a summary-only final message, and caps it', () => {
     const message =
       'Fixed the token refresh.\n```ts\nconst SECRET = "sk-live-123";\n```\nTests pass.\n~~~\nleft open';
@@ -147,6 +154,17 @@ describe('harnesses', () => {
     });
     expect(() => parseCommandLine('my-agent "unterminated')).toThrow(/unterminated/);
     expect(() => parseCommandLine('   ')).toThrow(/binary name/);
+  });
+
+  it('keeps the backslashes of a Windows path, and still escapes a quote', () => {
+    expect(parseCommandLine('C:\\Tools\\agent.exe acp', 'win32')).toEqual([
+      'C:\\Tools\\agent.exe',
+      'acp',
+    ]);
+    expect(
+      parseCommandLine('"C:\\Program Files\\agent.exe" --name "say \\"hi\\""', 'win32'),
+    ).toEqual(['C:\\Program Files\\agent.exe', '--name', 'say "hi"']);
+    expect(parseCommandLine('my\\ agent --flag', 'linux')).toEqual(['my agent', '--flag']);
   });
 
   it('enforces Node >= 22', () => {

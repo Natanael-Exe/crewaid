@@ -5,6 +5,7 @@ import type {
   BotWithSandbox,
   DeliverableView,
   GoalWithProgress,
+  ListDeliverablesResponse,
   ProjectWithCounts,
 } from '@crewaid/shared';
 import { failureOf } from '../api';
@@ -56,9 +57,7 @@ export function DeliverablesView({
   onHeaderActions: (actions: React.ReactNode) => void;
 }) {
   const t = useT();
-  const [items, setItems] = useState<readonly DeliverableView[] | null>(null);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [total, setTotal] = useState(0);
+  const [list, setList] = useState<ListDeliverablesResponse | null>(null);
   const [goals, setGoals] = useState<readonly GoalWithProgress[]>([]);
   const [goalId, setGoalId] = useState<string | null>(null);
   const [botId, setBotId] = useState<string | null>(initialBotId);
@@ -93,9 +92,7 @@ export function DeliverablesView({
     listDeliverables(client, { ...filter, limit: PAGE })
       .then((page) => {
         if (!live) return;
-        setItems(page.items);
-        setCursor(page.nextCursor);
-        setTotal(page.total);
+        setList(page);
         setFailure(null);
       })
       .catch((error: unknown) => {
@@ -113,11 +110,19 @@ export function DeliverablesView({
   }, [client]);
 
   const more = async () => {
-    if (cursor === null) return;
+    if (list === null || list.nextCursor === null) return;
     try {
-      const page = await listDeliverables(client, { ...filter, before: cursor, limit: PAGE });
-      setItems((current) => [...(current ?? []), ...page.items]);
-      setCursor(page.nextCursor);
+      const page = await listDeliverables(client, {
+        ...filter,
+        before: list.nextCursor,
+        limit: PAGE,
+      });
+      // Only onto the list it continues: by now another filter, a refresh or
+      // the same page asked for twice may have replaced that list.
+      setList((current) =>
+        current === list ? { ...page, items: [...list.items, ...page.items] } : current,
+      );
+      setFailure(null);
     } catch (error) {
       setFailure(workFailureText(failureOf(error)));
     }
@@ -202,7 +207,7 @@ export function DeliverablesView({
     () => new Map(projects.map((project) => [project.id, project])),
     [projects],
   );
-  if (items === null) {
+  if (list === null) {
     return failure === null ? (
       <WorkLoading view="deliverables" className={DELIVERABLES_GRID}>
         <div aria-hidden className="col-span-full px-2 pb-1">
@@ -232,38 +237,55 @@ export function DeliverablesView({
     unfiled ||
     scope.kind !== 'all' ||
     search !== '';
-  if (items.length === 0) {
-    return filtered ? <WorkNoMatch query={search} /> : <WorkEmptyState view="deliverables" />;
+  const problem =
+    failure === null ? null : (
+      <p
+        role="alert"
+        className="mx-4 mt-3 rounded-lg bg-danger/10 px-3 py-2 text-caption text-danger"
+      >
+        {failure}
+      </p>
+    );
+  if (list.items.length === 0) {
+    return (
+      <>
+        {problem}
+        {filtered ? <WorkNoMatch query={search} /> : <WorkEmptyState view="deliverables" />}
+      </>
+    );
   }
 
   return (
-    <div className={DELIVERABLES_GRID}>
-      <span className="col-span-full px-2 pb-1 text-micro tabular-nums text-muted">
-        {t('work.deliverables.count', { count: total })}
-      </span>
-      {items.map((item) => (
-        <DeliverableRow
-          key={item.id}
-          item={item}
-          bot={item.botId === null ? undefined : botById.get(item.botId)}
-          project={item.projectId === null ? undefined : projectById.get(item.projectId)}
-          selected={selectedId === item.id}
-          onOpen={() => onOpen(item)}
-        />
-      ))}
-      {cursor === null ? null : (
-        <div className="col-span-full flex justify-center pt-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            onPress={() => void more()}
-            className="h-8 rounded-[10px] text-caption"
-          >
-            {t('work.deliverablesView.loadMore')}
-          </Button>
-        </div>
-      )}
-    </div>
+    <>
+      {problem}
+      <div className={DELIVERABLES_GRID}>
+        <span className="col-span-full px-2 pb-1 text-micro tabular-nums text-muted">
+          {t('work.deliverables.count', { count: list.total })}
+        </span>
+        {list.items.map((item) => (
+          <DeliverableRow
+            key={item.id}
+            item={item}
+            bot={item.botId === null ? undefined : botById.get(item.botId)}
+            project={item.projectId === null ? undefined : projectById.get(item.projectId)}
+            selected={selectedId === item.id}
+            onOpen={() => onOpen(item)}
+          />
+        ))}
+        {list.nextCursor === null ? null : (
+          <div className="col-span-full flex justify-center pt-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              onPress={() => void more()}
+              className="h-8 rounded-[10px] text-caption"
+            >
+              {t('work.deliverablesView.loadMore')}
+            </Button>
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 

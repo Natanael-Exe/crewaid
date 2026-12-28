@@ -524,6 +524,21 @@ describe('ScreenStreamHub', () => {
       expect(latest().calls.at(-1)).toBe('resume:0');
     });
 
+    it('drops a machine that keeps sending updates nobody asked for', async () => {
+      // The pump is what paces a stream, and it only holds back a server that
+      // waits to be asked. Each update is remembered until a viewer confirms it.
+      const watching = viewer();
+      watching.autoAck = false;
+      await hub.attach(KEY, watching, FULLSCREEN);
+      const upstream = latest();
+      upstream.ready();
+      upstream.emit('FULL', true);
+      for (let n = 0; n < 1_000; n += 1) upstream.emit('unasked', false);
+
+      expect(upstream.closed).toBe(true);
+      expect(watching.marks.length).toBeLessThan(100);
+    });
+
     it('cuts a silent viewer that holds up viewers who keep up', async () => {
       const silent = viewer();
       const live = viewer();
@@ -623,6 +638,41 @@ describe('ScreenStreamHub', () => {
   });
 
   describe('losing the upstream', () => {
+    it('tells the viewers already there when a late join finds the computer stopped', async () => {
+      vi.useFakeTimers();
+      const early = viewer();
+      await hub.attach(KEY, early, 6);
+      latest().ready();
+      latest().emit('FULL', true);
+      running = false;
+
+      // The join has replaced the connection the early viewer was fed from.
+      await expect(hub.attach(KEY, viewer(), 6)).rejects.toBeInstanceOf(ScreenNotRunningError);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(early.ended).toMatchObject({ code: 'SCREEN_NOT_RUNNING' });
+      expect(hub.streamCount()).toBe(0);
+    });
+
+    it('reconnects the viewers already there when a late join could not open the display', async () => {
+      vi.useFakeTimers();
+      const early = viewer();
+      await hub.attach(KEY, early, 6);
+      latest().ready();
+      latest().emit('FULL', true);
+      const open = connect;
+      connect = () => {
+        connect = open;
+        return Promise.reject(new Error('tunnel is reconnecting'));
+      };
+
+      await expect(hub.attach(KEY, viewer(), 6)).rejects.toThrow('tunnel is reconnecting');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(opened).toHaveLength(2);
+      latest().ready();
+      latest().emit('FULL-2', true);
+      expect(early.pictures).toEqual(['FULL', 'FULL-2']);
+    });
+
     it('tells its viewers after three unsuccessful reconnects, without looping forever', async () => {
       const client = viewer();
       await hub.attach(KEY, client, 5);

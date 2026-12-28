@@ -1059,8 +1059,9 @@ enum CaptureLayer {
 
 model Skill {
   id                String      @id @default(cuid())
-  botId             String? // null = available to all bots
-  bot               Bot?        @relation(fields: [botId], references: [id], onDelete: SetNull)
+  botId             String? // null = available to all bots of EVERY account
+  // Cascade, never SetNull: detaching a private skill would share it with everyone.
+  bot               Bot?        @relation(fields: [botId], references: [id], onDelete: Cascade)
   name              String // snake_case
   description       String      @db.Text
   paramsSchema      Json // JSON Schema for the skill's arguments

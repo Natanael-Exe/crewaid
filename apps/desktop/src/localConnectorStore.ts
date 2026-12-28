@@ -155,7 +155,10 @@ export function createLocalConnectorStore(options: {
     }
   }
 
-  function writeAll(entries: readonly StoredLocalConnector[]): LocalConnectorStoreWriteResult {
+  function writeAll(
+    entries: readonly StoredLocalConnector[],
+    replacingUnreadable = false,
+  ): LocalConnectorStoreWriteResult {
     const availability = checkAvailability();
     if (availability === 'unavailable') {
       return { status: 'unavailable', code: 'ENCRYPTION_UNAVAILABLE' };
@@ -178,6 +181,9 @@ export function createLocalConnectorStore(options: {
       const encrypted = options.safeStorage.encryptString(JSON.stringify(entries));
       fs.mkdirSync(options.userDataPath);
       fs.writeFileSync(tmpPath, encrypted, { flag: 'w', mode: FILE_MODE });
+      if (replacingUnreadable && fs.existsSync(filePath)) {
+        fs.renameSync(filePath, `${filePath}.unreadable`);
+      }
       fs.renameSync(tmpPath, filePath);
       tmpPath = undefined;
       return { status: 'saved' };
@@ -199,7 +205,9 @@ export function createLocalConnectorStore(options: {
     if (validated === null) return { status: 'error', code: 'STORAGE_ERROR' };
     const current = list();
     if (current.status === 'unavailable') return current;
-    if (current.status === 'error') return current;
+    // A file this computer can no longer open (a reset keychain, a copied
+    // profile) must not stop folders from being paired again. It is set aside.
+    if (current.status === 'error') return writeAll([validated], true);
     const next = current.connectors.filter((item) => item.connectorId !== validated.connectorId);
     next.push(validated);
     return writeAll(next);

@@ -90,6 +90,14 @@ const TONE_CHIP: Record<RunTone, 'success' | 'danger' | 'accent' | 'default'> = 
   default: 'default',
 };
 
+/** A write that failed, whose panel it failed in, and how to try it again. */
+type FailedAction = {
+  readonly botId: string | null;
+  readonly key: string;
+  readonly act: () => Promise<unknown>;
+  readonly message: string;
+};
+
 type Editing = { readonly kind: 'new' } | { readonly kind: 'edit'; readonly routine: Routine };
 
 export type RoutinesPanelProps = {
@@ -114,7 +122,7 @@ export function RoutinesPanel({
   const t = useT();
   const [all, setAll] = useState<readonly Routine[] | null>(initial ?? null);
   /** A write the operator made failed: interrupting them is right. */
-  const [problem, setProblem] = useState<string | null>(null);
+  const [failed, setFailed] = useState<FailedAction | null>(null);
   /**
    * The background read failed. Not an alert: nobody asked for it, it repeats
    * on every poll, and an assistive-tech announcement per poll about a panel
@@ -127,10 +135,6 @@ export function RoutinesPanel({
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [managing, setManaging] = useState(false);
   const kickedAt = useRef(0);
-  const lastFailedAction = useRef<{
-    readonly key: string;
-    readonly act: () => Promise<unknown>;
-  } | null>(null);
   const [goals, setGoals] = useState<readonly GoalWithProgress[]>([]);
   useEffect(() => {
     // Goals are optional here: without any, the form has no Goal field and
@@ -163,7 +167,7 @@ export function RoutinesPanel({
     setEditing(null);
     setManaging(false);
     setConfirmDelete(null);
-    lastFailedAction.current = null;
+    setFailed(null);
     void refresh();
   }, [botId, refresh]);
 
@@ -180,26 +184,22 @@ export function RoutinesPanel({
     setBusy(key);
     try {
       await act();
-      lastFailedAction.current = null;
-      setProblem(null);
+      setFailed(null);
       await refresh();
       return true;
     } catch (error: unknown) {
-      lastFailedAction.current = { key, act };
-      setProblem(failureOf(error).message);
+      setFailed({ botId, key, act, message: failureOf(error).message });
       return false;
     } finally {
       setBusy(null);
     }
   };
 
-  const retryLastAction = async () => {
-    const failed = lastFailedAction.current;
-    if (failed === null || busy !== null) return;
-    await run(failed.key, failed.act);
-  };
-
   if (botId === null) return null;
+
+  // An action can be refused after the operator moved to another bot, whose
+  // panel this is by then.
+  const problem = failed?.botId === botId ? failed : null;
 
   const form =
     editing === null ? null : (
@@ -269,20 +269,20 @@ export function RoutinesPanel({
         <Alert status="danger" role="alert" className="items-center py-2 text-caption">
           <Alert.Indicator />
           <Alert.Content className="min-w-0 flex-1">
-            <Alert.Description className="text-caption leading-4">{problem}</Alert.Description>
+            <Alert.Description className="text-caption leading-4">
+              {problem.message}
+            </Alert.Description>
           </Alert.Content>
-          {lastFailedAction.current === null ? null : (
-            <Button
-              variant="secondary"
-              size="sm"
-              isDisabled={busy !== null}
-              onPress={() => void retryLastAction()}
-              data-routines-action-retry
-              className="h-7 shrink-0 rounded-full px-3 text-caption font-medium"
-            >
-              {t('routines.tryAgain')}
-            </Button>
-          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            isDisabled={busy !== null}
+            onPress={() => void run(problem.key, problem.act)}
+            data-routines-action-retry
+            className="h-7 shrink-0 rounded-full px-3 text-caption font-medium"
+          >
+            {t('routines.tryAgain')}
+          </Button>
         </Alert>
       ) : null}
 
@@ -401,7 +401,7 @@ export function RoutinesPanel({
                 )}
                 {problem === null ? null : (
                   <p role="alert" className="mt-3 text-sm text-danger">
-                    {problem}
+                    {problem.message}
                   </p>
                 )}
               </Modal.Body>

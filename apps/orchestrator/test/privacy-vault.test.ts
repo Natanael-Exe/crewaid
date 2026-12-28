@@ -181,6 +181,9 @@ describe('PrivacyVault', () => {
     expect(persisted[0]?.toolCalls?.[0]?.function.arguments).toBe(
       JSON.stringify({ recipient_email: 'blackexe9@gmail.com' }),
     );
+
+    // A stored token would be read by a later run, whose vault numbers values afresh.
+    expect(vault.resolveMessages(providerCopy)).toEqual(canonical);
   });
 
   it('rehydrates streamed deltas cleanly across arbitrary chunk splits', () => {

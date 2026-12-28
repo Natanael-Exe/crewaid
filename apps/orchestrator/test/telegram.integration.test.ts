@@ -585,6 +585,20 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       });
       expect(topic!.createdAt.getTime()).toBeLessThanOrEqual(opened[0]!.createdAt.getTime());
     });
+    it('applies a tap Telegram no longer accepts an answer for, once', async () => {
+      const connection = await connect();
+      const crew = await crewMember();
+      // What Telegram says when the tap waited in the queue past its deadline.
+      api.answer.mockRejectedValueOnce(new TelegramApiError(400));
+      await expect(handle(callback(`b:${crew.id}`))).resolves.toBeTruthy();
+      expect(
+        await prisma.telegramConnection.findUniqueOrThrow({ where: { id: connection.id } }),
+      ).toMatchObject({ selectedBotId: crew.id });
+
+      // An outage is still a reason to try the update again.
+      api.answer.mockRejectedValueOnce(new TelegramApiError(502));
+      await expect(handle(callback(`b:${crew.id}`))).rejects.toMatchObject({ status: 502 });
+    });
     it('ignores group chats and never selects another account’s bot', async () => {
       const connection = await connect();
       const foreign = await crewMember(stranger);

@@ -5,6 +5,7 @@ import { WebSocket } from 'ws';
 import {
   CONNECTOR_PROTOCOL_VERSION,
   CONNECTOR_WS_PATH,
+  ConnectorServerFrameSchema,
   type ConnectorClientFrame,
   type ConnectorServerFrame,
 } from '@crewaid/shared';
@@ -46,7 +47,12 @@ async function startWsServer(options?: ConnectorWsHostOptions): Promise<TestServ
   const connectors = {
     authenticateBearer: vi.fn(async (token: string): Promise<AuthenticatedConnector | null> => {
       if (token === VALID_TOKEN) {
-        return { connectorId: CONNECTOR_ID, userId: USER_ID, name: 'Test MacBook' };
+        return {
+          connectorId: CONNECTOR_ID,
+          userId: USER_ID,
+          name: 'Test MacBook',
+          tokenHash: HASH_64,
+        };
       }
       return null;
     }),
@@ -128,10 +134,10 @@ function nextClose(ws: WebSocket): Promise<{ code: number; reason: string }> {
   });
 }
 
-async function connectCli(
-  port: number,
-  helloOverrides: Partial<Extract<ConnectorClientFrame, { type: 'connector.hello' }>> = {},
-): Promise<{ ws: WebSocket; firstFrame: ConnectorServerFrame }> {
+type HelloFrame = Extract<ConnectorClientFrame, { type: 'connector.hello' }>;
+
+/** A socket that has signed in and not said hello. */
+async function openSocket(port: number): Promise<WebSocket> {
   const ws = new WebSocket(`ws://127.0.0.1:${String(port)}${CONNECTOR_WS_PATH}`, {
     headers: { authorization: `Bearer ${VALID_TOKEN}` },
   });
@@ -139,7 +145,10 @@ async function connectCli(
     ws.once('open', () => resolve());
     ws.once('error', reject);
   });
-  const framePromise = nextFrame(ws);
+  return ws;
+}
+
+function sayHello(ws: WebSocket, helloOverrides: Partial<HelloFrame> = {}): void {
   const hello: ConnectorClientFrame = {
     type: 'connector.hello',
     protocolVersion: CONNECTOR_PROTOCOL_VERSION,
@@ -152,8 +161,16 @@ async function connectCli(
     ...helloOverrides,
   };
   ws.send(JSON.stringify(hello));
-  const firstFrame = await framePromise;
-  return { ws, firstFrame };
+}
+
+async function connectCli(
+  port: number,
+  helloOverrides: Partial<HelloFrame> = {},
+): Promise<{ ws: WebSocket; firstFrame: ConnectorServerFrame }> {
+  const ws = await openSocket(port);
+  const framePromise = nextFrame(ws);
+  sayHello(ws, helloOverrides);
+  return { ws, firstFrame: await framePromise };
 }
 
 describe('ConnectorWsHost (loopback WebSocket)', () => {
@@ -191,6 +208,51 @@ describe('ConnectorWsHost (loopback WebSocket)', () => {
       });
       expect(statusCode).toBe(401);
     }
+  });
+
+  it('does not call a secret wrong when it could not be checked', async () => {
+    const srv = await startWsServer();
+    closers.push(srv.close);
+    srv.connectors.authenticateBearer.mockRejectedValueOnce(new Error('database is restarting'));
+
+    const statusCode = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${String(srv.port)}${CONNECTOR_WS_PATH}`, {
+        headers: { authorization: `Bearer ${VALID_TOKEN}` },
+      });
+      ws.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+      ws.once('open', () => {
+        ws.close();
+        reject(new Error('Expected the upgrade to be refused'));
+      });
+    });
+    // A connector told 401 stops for good and asks its owner for a new secret.
+    expect(statusCode).toBe(503);
+  });
+
+  it.each([
+    { limit: 0, means: 'no limit' },
+    { limit: 90 * 24 * 60 * 60 * 1000, means: 'longer than a timer can wait' },
+  ])('sends a time limit the connector accepts for $means', async ({ limit }) => {
+    const srv = await startWsServer();
+    closers.push(srv.close);
+    const { ws } = await connectCli(srv.port);
+    const dispatched = nextFrame(ws);
+    void srv.host.dispatchTask({
+      connectorId: CONNECTOR_ID,
+      sessionId: 'sess_long',
+      payloadHash: HASH_64,
+      botId: BOT_ID,
+      botName: 'Atlas',
+      relativeCwd: '.',
+      harness: 'claude-code',
+      prompt: 'Take your time',
+      maxDurationMs: limit,
+    });
+    const frame = ConnectorServerFrameSchema.parse(await dispatched);
+    expect(frame.type).toBe('task.dispatch');
+    // The connector hands it to setTimeout, which fires at once past this.
+    expect(frame.type === 'task.dispatch' && frame.maxDurationMs).toBe(2 ** 31 - 1);
+    ws.close();
   });
 
   it('rejects an outdated CLI protocol version with CLI_OUTDATED and close code 4003', async () => {
@@ -491,5 +553,133 @@ describe('ConnectorWsHost (loopback WebSocket)', () => {
     const secondClosed = nextClose(secondWs);
     srv.host.kick(CONNECTOR_ID, 4001, 'Token rotated');
     expect((await secondClosed).code).toBe(4001);
+  });
+
+  it('kicks a socket that signed in and has not said hello yet', async () => {
+    const srv = await startWsServer();
+    closers.push(srv.close);
+    const ws = await openSocket(srv.port);
+    const closed = nextClose(ws);
+
+    srv.host.kick(CONNECTOR_ID, 4001, 'Token rotated');
+
+    expect(await closed).toEqual({ code: 4001, reason: 'Token rotated' });
+  });
+
+  it('keeps the live connector when another socket says hello with a secret that was rotated', async () => {
+    const srv = await startWsServer();
+    closers.push(srv.close);
+    const { ws: live } = await connectCli(srv.port);
+
+    let refuse = (): void => undefined;
+    srv.connectors.markOnline.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          refuse = () => resolve(false);
+        }),
+    );
+    const stale = await openSocket(srv.port);
+    const staleFrames: unknown[] = [];
+    stale.on('message', (data) => staleFrames.push(data));
+    const staleClosed = nextClose(stale);
+    sayHello(stale);
+    await vi.waitFor(() => expect(srv.connectors.markOnline).toHaveBeenCalledTimes(2));
+
+    // While its secret is being checked, a task still goes to the live one.
+    const dispatched = nextFrame(live);
+    void srv.host.dispatchTask({
+      connectorId: CONNECTOR_ID,
+      sessionId: 'lcode_session_1',
+      payloadHash: HASH_64,
+      botId: BOT_ID,
+      botName: 'Atlas',
+      relativeCwd: '.',
+      harness: 'codex',
+      prompt: 'Read the private notes',
+      maxDurationMs: 0,
+    });
+    expect(await dispatched).toMatchObject({ type: 'task.dispatch', sessionId: 'lcode_session_1' });
+
+    refuse();
+    expect((await staleClosed).code).toBe(4001);
+    expect(staleFrames).toEqual([]);
+    expect(live.readyState).toBe(WebSocket.OPEN);
+    expect(srv.host.isConnectedLocally(CONNECTOR_ID)).toBe(true);
+    expect(srv.connectors.markOffline).not.toHaveBeenCalled();
+  });
+
+  it('keeps a result that arrives while the reconnected socket is still being checked', async () => {
+    const srv = await startWsServer({ disconnectGraceMs: 2_000 });
+    closers.push(srv.close);
+    const { ws: first } = await connectCli(srv.port);
+    const task = srv.host.dispatchTask({
+      connectorId: CONNECTOR_ID,
+      sessionId: 'lcode_session_1',
+      payloadHash: HASH_64,
+      botId: BOT_ID,
+      botName: 'Atlas',
+      relativeCwd: '.',
+      harness: 'codex',
+      prompt: 'Fix the flaky test',
+      maxDurationMs: 0,
+    });
+    first.close();
+    await vi.waitFor(() => expect(srv.connectors.markOffline).toHaveBeenCalled());
+
+    let accept = (): void => undefined;
+    srv.connectors.markOnline.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          accept = () => resolve(true);
+        }),
+    );
+    const second = await openSocket(srv.port);
+    const welcome = nextFrame(second);
+    sayHello(second, { activeSessionId: 'lcode_session_1' });
+    second.send(
+      JSON.stringify({
+        type: 'task.result',
+        sessionId: 'lcode_session_1',
+        status: 'completed',
+        acpSessionId: null,
+        reportMode: 'summary',
+        summary: 'Done.',
+        filesChanged: [],
+        commandsRun: [],
+        steps: 1,
+        durationMs: 10,
+      }),
+    );
+    await vi.waitFor(() => expect(srv.connectors.markOnline).toHaveBeenCalledTimes(2));
+    accept();
+
+    expect(await welcome).toMatchObject({ type: 'connector.welcome', resumeAccepted: true });
+    expect(await task).toMatchObject({ status: 'completed', summary: 'Done.' });
+  });
+
+  it('stays online when the old socket closes while the new one is being checked', async () => {
+    const srv = await startWsServer();
+    closers.push(srv.close);
+    const { ws: first } = await connectCli(srv.port);
+
+    let accept = (): void => undefined;
+    srv.connectors.markOnline.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          accept = () => resolve(true);
+        }),
+    );
+    const second = await openSocket(srv.port);
+    const welcome = nextFrame(second);
+    sayHello(second);
+    await vi.waitFor(() => expect(srv.connectors.markOnline).toHaveBeenCalledTimes(2));
+    first.close();
+    await vi.waitFor(() => expect(srv.host.connectionCount()).toBe(0));
+    accept();
+
+    expect(await welcome).toMatchObject({ type: 'connector.welcome' });
+    expect(srv.connectors.markOffline).not.toHaveBeenCalled();
+    second.close();
+    await vi.waitFor(() => expect(srv.connectors.markOffline).toHaveBeenCalledTimes(1));
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MachineProcessError,
   MachineProcessService,
@@ -33,11 +33,27 @@ function makeInfo(overrides: Partial<ManagedProcessInfo> = {}): ManagedProcessIn
   };
 }
 
+interface WatchRow {
+  userId: string;
+  botId: string;
+  processId: string;
+  command: string;
+  notifyOnExit: boolean;
+  status: 'ACTIVE' | 'EXITED' | 'STOPPED';
+  exitCode: number | null;
+}
+
 function setup(options: {
   sandboxState?: 'RUNNING' | 'STOPPED';
   fetchHandler: (url: URL, init?: RequestInit) => Promise<Response> | Response;
   onRelease?: (botId: string) => Promise<void>;
+  /** Rows already ACTIVE when the server starts, as a restart leaves them. */
+  activeRows?: readonly WatchRow[];
 }) {
+  const box = { state: options.sandboxState ?? 'RUNNING' };
+  const rows = new Map<string, WatchRow>(
+    (options.activeRows ?? []).map((row) => [row.processId, { ...row }]),
+  );
   const acquired: Array<{ userId: string; botId: string; owner: ComputerOwner }> = [];
   let released = 0;
 
@@ -46,8 +62,23 @@ function setup(options: {
       findFirst: async () => ({
         id: 'sandbox-1',
         sessionId: 'session-1',
-        state: options.sandboxState ?? 'RUNNING',
+        state: box.state,
       }),
+    },
+    managedProcessWatch: {
+      upsert: async (args: { create: WatchRow }) => {
+        rows.set(args.create.processId, { ...args.create });
+      },
+      updateMany: async (args: {
+        where: { processId: string; status: WatchRow['status'] };
+        data: Pick<WatchRow, 'status' | 'exitCode'>;
+      }) => {
+        const row = rows.get(args.where.processId);
+        if (row === undefined || row.status !== args.where.status) return { count: 0 };
+        Object.assign(row, args.data);
+        return { count: 1 };
+      },
+      findMany: async () => [...rows.values()].filter((row) => row.status === 'ACTIVE'),
     },
   } as unknown as PrismaService;
 
@@ -93,7 +124,11 @@ function setup(options: {
     fetchImpl: async (input, init) => options.fetchHandler(new URL(String(input)), init),
   });
 
-  return { service, acquired, released: () => released };
+  return { service, acquired, box, row: (id: string) => rows.get(id), released: () => released };
+}
+
+function output(overrides: Partial<ManagedProcessInfo> = {}): ManagedProcessOutput {
+  return { ...makeInfo(overrides), output: '', offset: 0, nextOffset: 0, truncated: false };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -316,5 +351,149 @@ describe('MachineProcessService', () => {
     const sizeErr = await oversized.service.list(BOT).catch((e: unknown) => e);
     expect(sizeErr).toBeInstanceOf(MachineProcessError);
     expect((sizeErr as MachineProcessError).message).toContain('BODY_TOO_LARGE');
+  });
+
+  describe('the exit watch', () => {
+    const begin = (service: MachineProcessService) =>
+      service.start({
+        userId: 'user-1',
+        botId: BOT,
+        runId: 'run-a',
+        command: 'pnpm build',
+        cwd: `/home/bot/agents/${BOT}`,
+        notifyOnExit: true,
+      });
+
+    it('reports the exit after a poll the bridge failed to answer', async () => {
+      let polls = 0;
+      const { service, row, released } = setup({
+        fetchHandler: (_url, init) => {
+          if (init?.method === 'POST') return jsonResponse({ ok: true, process: makeInfo() });
+          polls += 1;
+          if (polls === 1) throw new TypeError('fetch failed');
+          return jsonResponse({ ok: true, process: output({ status: 'exited', exitCode: 3 }) });
+        },
+      });
+      const woken = vi.fn();
+      service.setExitWakeupHandler(woken);
+
+      await begin(service);
+
+      await vi.waitFor(() => expect(woken).toHaveBeenCalledTimes(1));
+      expect(woken).toHaveBeenCalledWith(
+        expect.objectContaining({ processId: 'proc-111', exitCode: 3 }),
+      );
+      expect(row('proc-111')).toMatchObject({ status: 'EXITED', exitCode: 3 });
+      await vi.waitFor(() => expect(released()).toBe(1));
+    });
+
+    it('ends as stopped once the computer is no longer running', async () => {
+      const { service, box, row, released } = setup({
+        fetchHandler: (_url, init) => {
+          if (init?.method === 'POST') return jsonResponse({ ok: true, process: makeInfo() });
+          box.state = 'STOPPED';
+          throw new TypeError('fetch failed');
+        },
+      });
+      const woken = vi.fn();
+      service.setExitWakeupHandler(woken);
+
+      await begin(service);
+
+      await vi.waitFor(() => expect(released()).toBe(1));
+      expect(row('proc-111')).toMatchObject({ status: 'STOPPED' });
+      expect(woken).not.toHaveBeenCalled();
+    });
+
+    it('stops asking a bridge that never answers, and leaves the row for the next start', async () => {
+      let polls = 0;
+      const { service, row, released } = setup({
+        fetchHandler: (_url, init) => {
+          if (init?.method === 'POST') return jsonResponse({ ok: true, process: makeInfo() });
+          polls += 1;
+          throw new TypeError('fetch failed');
+        },
+      });
+      service.configureForTests({ watchUnreachableMs: 40 });
+
+      await begin(service);
+
+      await vi.waitFor(() => expect(released()).toBe(1));
+      expect(polls).toBeGreaterThan(1);
+      expect(row('proc-111')).toMatchObject({ status: 'ACTIVE' });
+    });
+
+    it('settles a process the bridge no longer knows, so a restart does not watch it again', async () => {
+      const { service, row, released } = setup({
+        fetchHandler: (_url, init) =>
+          init?.method === 'POST'
+            ? jsonResponse({ ok: true, process: makeInfo() })
+            : jsonResponse({ ok: false, code: 'NO_SUCH_PROCESS' }, 404),
+      });
+
+      await begin(service);
+
+      await vi.waitFor(() => expect(released()).toBe(1));
+      expect(row('proc-111')).toMatchObject({ status: 'STOPPED' });
+    });
+
+    it('settles an exit the bot reads for itself, and wakes nobody for it', async () => {
+      const { service, row, released } = setup({
+        fetchHandler: (url, init) => {
+          if (init?.method === 'POST') return jsonResponse({ ok: true, process: makeInfo() });
+          // The watcher's long poll is still open when the bot's own read lands.
+          if (url.searchParams.get('offset') === String(Number.MAX_SAFE_INTEGER)) {
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+            });
+          }
+          return jsonResponse({ ok: true, process: output({ status: 'exited', exitCode: 0 }) });
+        },
+      });
+      const woken = vi.fn();
+      service.setExitWakeupHandler(woken);
+      await begin(service);
+
+      await service.readOutput({ botId: BOT, processId: 'proc-111' });
+
+      expect(released()).toBe(1);
+      expect(row('proc-111')).toMatchObject({ status: 'EXITED', exitCode: 0 });
+      expect(woken).not.toHaveBeenCalled();
+    });
+
+    it('keeps the replacement watch when the one it replaced ends', async () => {
+      let exited = false;
+      const { service, acquired, released } = setup({
+        activeRows: [
+          {
+            userId: 'user-1',
+            botId: BOT,
+            processId: 'proc-111',
+            command: 'pnpm build',
+            notifyOnExit: true,
+            status: 'ACTIVE',
+            exitCode: null,
+          },
+        ],
+        fetchHandler: () =>
+          jsonResponse({
+            ok: true,
+            process: output(exited ? { status: 'exited', exitCode: 0 } : {}),
+          }),
+      });
+      const woken = vi.fn();
+      service.setExitWakeupHandler(woken);
+
+      await service.recoverActiveWatches();
+      await service.recoverActiveWatches();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      // Two leases taken, and only the replaced watch gave its lease back.
+      expect(acquired).toHaveLength(2);
+      expect(released()).toBe(1);
+      exited = true;
+      await vi.waitFor(() => expect(woken).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(released()).toBe(2));
+    });
   });
 });

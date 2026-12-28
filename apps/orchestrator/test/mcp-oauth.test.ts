@@ -656,6 +656,25 @@ describe('the code exchange', () => {
     expect(error.message).not.toContain('tok_must_never_appear');
   });
 
+  it('hides the secrets it sent when the server quotes them back', async () => {
+    route('POST', TOKEN, () =>
+      json(
+        {
+          error: 'invalid_grant',
+          error_description: 'No match for code-abc, verifier-abc or secret-abc of client-abc',
+        },
+        400,
+      ),
+    );
+
+    const error = await refusalOf(
+      exchangeAuthorizationCode({ ...request, clientSecret: 'secret-abc' }, deps),
+    );
+    expect(error.message).toContain(
+      'invalid_grant: No match for [hidden], [hidden] or [hidden] of client-abc',
+    );
+  });
+
   it('refuses a 200 that carries no access token', async () => {
     route('POST', TOKEN, () => json({ token_type: 'Bearer' }));
 

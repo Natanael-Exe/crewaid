@@ -134,7 +134,10 @@ describe('Instabox client helpers and host hardening scripts', () => {
     expect(cmd).toContain('-p 127.0.0.1:19301-19316:9301-9316');
     expect(cmd).not.toContain('7071');
     expect(cmd).toContain('df -Pm /');
-    expect(cmd).toContain('docker stop -t 15');
+    // The image's entrypoint allows 15 seconds just for closing the browsers. The
+    // second one is what a shutdown of the whole VM goes by.
+    expect(cmd).toContain('docker stop -t 30');
+    expect(cmd).toContain('--stop-timeout 30');
   });
 });
 

@@ -126,7 +126,7 @@ describe('readPngHeader — the decode gate', () => {
     // A decompression bomb: a few bytes of header claiming a framebuffer whose
     // RGBA buffer is gigabytes. The sandbox is the untrusted side of this
     // connection (§7.3), and the orchestrator supervises every other bot.
-    const bomb = Buffer.concat([paint(1, 1).subarray(0, 16), Buffer.alloc(8)]);
+    const bomb = Buffer.from(paint(1, 1));
     bomb.writeUInt32BE(30_000, 16);
     bomb.writeUInt32BE(30_000, 20);
 
@@ -139,7 +139,7 @@ describe('readPngHeader — the decode gate', () => {
     // refused by any per-axis bound tight enough to bound the same memory.
     // The gate exists to stop an allocation, not to have an opinion about
     // aspect ratio.
-    const strip = Buffer.concat([paint(1, 1).subarray(0, 16), Buffer.alloc(8)]);
+    const strip = Buffer.from(paint(1, 1));
     strip.writeUInt32BE(8192, 16);
     strip.writeUInt32BE(100, 20);
 
@@ -148,7 +148,7 @@ describe('readPngHeader — the decode gate', () => {
   });
 
   it('refuses an empty framebuffer', () => {
-    const empty = Buffer.concat([paint(1, 1).subarray(0, 16), Buffer.alloc(8)]);
+    const empty = Buffer.from(paint(1, 1));
     empty.writeUInt32BE(0, 16);
     empty.writeUInt32BE(0, 20);
 
@@ -173,6 +173,27 @@ describe('readPngHeader — the decode gate', () => {
     shuffled.write('IDAT', 12, 'latin1');
 
     expect(() => readPngHeader(shuffled)).toThrow(/no IHDR chunk/);
+  });
+
+  it('refuses an interlaced PNG, whose pixels the decoder unpacks without a limit', () => {
+    const interlaced = Buffer.from(paint(8, 8));
+    interlaced.writeUInt8(1, 28);
+    expect(() => readPngHeader(interlaced)).toThrow(/interlaced/);
+  });
+
+  it('refuses sixteen bits a channel, which doubles what the pixel cap allows', () => {
+    const deep = Buffer.from(paint(8, 8));
+    deep.writeUInt8(16, 24);
+    expect(() => readPngHeader(deep)).toThrow(/16-bit/);
+  });
+
+  it('refuses a second IHDR, which the decoder would believe over the first', () => {
+    const png = paint(8, 8);
+    const ihdr = Buffer.from(png.subarray(8, 33));
+    ihdr.writeUInt32BE(30_000, 8);
+    ihdr.writeUInt32BE(30_000, 12);
+    const relabelled = Buffer.concat([png.subarray(0, 33), ihdr, png.subarray(33)]);
+    expect(() => readPngHeader(relabelled)).toThrow(/more than one IHDR/);
   });
 
   it('refuses a body over the byte cap before it looks at anything else', () => {
@@ -219,7 +240,7 @@ describe('cropScreenshot — what actually lands on disk', () => {
   });
 
   it('refuses an oversize declaration before decoding it', () => {
-    const bomb = Buffer.concat([paint(1, 1).subarray(0, 16), Buffer.alloc(8)]);
+    const bomb = Buffer.from(paint(1, 1));
     bomb.writeUInt32BE(30_000, 16);
     bomb.writeUInt32BE(30_000, 20);
 

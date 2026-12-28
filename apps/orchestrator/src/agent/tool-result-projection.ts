@@ -1,3 +1,5 @@
+import { ATTACHMENT_MAX_BYTES } from '@crewaid/shared';
+
 import type { ToolSet } from './tool-contract.js';
 
 /**
@@ -50,6 +52,13 @@ type RegisteredDefinition = ToolSet[string];
 export const MODEL_RESULT_MAX_BYTES = 100 * 1024;
 /** Ceiling on non-text (e.g. image) items in a single `content` tool result. */
 const MAX_CONTENT_FILE_ITEMS = 8;
+/**
+ * Ceiling on what those items may carry together, in characters of base64.
+ *
+ * Room for the largest file an attachment may be. The items hold what a bot's
+ * machine or a plugin's server sent, so a count alone bounds nothing.
+ */
+const MAX_CONTENT_FILE_CHARS = Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4;
 
 /**
  * What the model is told in place of the bytes it did not get.
@@ -151,6 +160,14 @@ type ToolResultOutput =
 
 type ContentItem = { type: 'text'; text: string } | { type: 'file'; [key: string]: unknown };
 
+/** The characters of text anywhere in a file item, which is where its data is. */
+function payloadChars(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (ArrayBuffer.isView(value)) return value.byteLength;
+  if (value === null || typeof value !== 'object') return 0;
+  return Object.values(value).reduce((sum: number, part) => sum + payloadChars(part), 0);
+}
+
 /**
  * Bound one projected result to `MODEL_RESULT_MAX_BYTES`.
  *
@@ -169,8 +186,8 @@ type ContentItem = { type: 'text'; text: string } | { type: 'file'; [key: string
  *   `value`, but Anthropic sets `is_error: true` on the error variants and
  *   nothing on `text`, so an oversize error re-typed to `text` would report a
  *   failed call to the model as a successful one.
- * - `content` — cut the text items and leave file items whole. A PNG cut to
- *   100 KB is not a smaller picture, it is a corrupt one; `screenshot`'s
+ * - `content` — cut the text items and leave file items whole, or out. A PNG cut
+ *   to 100 KB is not a smaller picture, it is a corrupt one; `screenshot`'s
  *   image is bounded by the screen and is the case this preserves.
  * - anything else — passed through. `execution-denied` carries a reason we
  *   wrote, and an unknown future variant is not ours to reshape.
@@ -203,13 +220,19 @@ export function capToolOutput(
       let omittedTextItems = 0;
       let omittedTextBytes = 0;
       let keptFiles = 0;
+      let keptFileChars = 0;
       let omittedFiles = 0;
       const value: ContentItem[] = [];
       for (const item of output.value) {
         if (item.type !== 'text') {
-          if (keptFiles < MAX_CONTENT_FILE_ITEMS) {
+          const chars = payloadChars(item);
+          if (
+            keptFiles < MAX_CONTENT_FILE_ITEMS &&
+            keptFileChars + chars <= MAX_CONTENT_FILE_CHARS
+          ) {
             value.push(item);
             keptFiles += 1;
+            keptFileChars += chars;
           } else {
             omittedFiles += 1;
           }
@@ -239,7 +262,8 @@ export function capToolOutput(
           type: 'text',
           text:
             `[truncated: ${omittedFiles.toLocaleString('en-US')} additional media ` +
-            `${omittedFiles === 1 ? 'item' : 'items'} omitted (max ${MAX_CONTENT_FILE_ITEMS}).]`,
+            `${omittedFiles === 1 ? 'item' : 'items'} omitted (max ${MAX_CONTENT_FILE_ITEMS}, ` +
+            `and ${ATTACHMENT_MAX_BYTES / (1024 * 1024)} MB in all).]`,
         });
       }
       return { type: 'content', value };

@@ -29,8 +29,12 @@ function context(initial: string | null): {
   let board = initial;
   let writes = 0;
   const session = {
-    readTextFile: async ({ path }: { path: string }) => {
+    readTextFile: async ({ path, maxBytes }: { path: string; maxBytes?: number }) => {
       if (path !== BOARD_PATH) throw new Error(`unexpected read of ${path}`);
+      if (maxBytes === undefined) throw new Error('read without a limit');
+      if (board !== null && Buffer.byteLength(board) > maxBytes) {
+        throw new Error(`file is over the ${maxBytes}-byte read limit`);
+      }
       return board;
     },
     writeTextFile: async ({ path, content }: { path: string; content: string }) => {
@@ -63,6 +67,19 @@ function run(name: string, ctx: ToolContext, input: unknown): Promise<string> {
 }
 
 describe('M5-BE-20 the shared task board', () => {
+  it('names the size when a machine’s board is far past what a board can be', async () => {
+    const huge = '- [ ] x\n'.repeat(100_000);
+    for (const [name, input] of [
+      ['board_read', {}],
+      ['board_add', { entry: '- [ ] y' }],
+      ['board_update', { find: 'x', replace: 'y' }],
+    ] as const) {
+      const fake = context(huge);
+      expect(await run(name, fake.context, input)).toContain('read limit');
+      expect(fake.writes).toBe(0);
+    }
+  });
+
   it('registers three tools on the machine-wide board path', () => {
     expect(boardTools().map((entry) => entry.name)).toEqual([
       'board_read',

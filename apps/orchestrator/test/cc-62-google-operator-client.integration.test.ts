@@ -250,6 +250,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
             `/mcp/oauth/callback?${new URLSearchParams({ state, code: 'google-code' }).toString()}`,
           ),
         )
+        .set(ACTOR.headers)
         .expect(200);
     }
 

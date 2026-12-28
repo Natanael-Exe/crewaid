@@ -4,6 +4,7 @@ import { tool } from './tool-contract.js';
 import { NativeToolInputs } from '@crewaid/shared';
 import { ATTACHMENT_MAX_BYTES } from '@crewaid/shared';
 
+import { MAX_SCREENSHOT_BYTES } from '../recordings/png-crop.js';
 import type { Seat } from '../sandbox/seat.service.js';
 
 import type { AttachmentPort } from './skill-tools.js';
@@ -60,7 +61,12 @@ const RECORD_MAX_SECONDS = 600;
 /** How long `record_screen_stop` waits for ffmpeg to finalize the file. */
 const RECORD_STOP_WAIT_ROUNDS = 150;
 
-/** Per-bot recording pid and log paths inside the shared container. */
+/**
+ * Per-bot recording state and log paths inside the shared container. The state
+ * is two lines, the recorder's pid and the file it writes, and it exists from
+ * a start until the stop that takes it: without it the stop would have to guess
+ * the file, and an older recording could go out as evidence of this one.
+ */
 function recordingFilesForBot(botId: string): {
   readonly pidFile: string;
   readonly logFile: string;
@@ -180,7 +186,10 @@ async function captureSeatScreen(
   if (captured.exitCode !== 0) {
     return `(exit ${captured.exitCode}): ${captured.stderr.trim() || 'no error output'}`;
   }
-  const bytes = await session.readBinaryFile({ path });
+  const bytes = await session.readBinaryFile({
+    path,
+    maxBytes: MAX_SCREENSHOT_BYTES,
+  });
   if (bytes === null) {
     return 'the capture file vanished before it could be read.';
   }
@@ -324,7 +333,7 @@ export function machineTools(deps: {
                 options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {};
               const live = await session.run({
                 command:
-                  `pid=$(cat ${shellQuote(pidFile)} 2>/dev/null || true); ` +
+                  `pid=$(head -n 1 ${shellQuote(pidFile)} 2>/dev/null || true); ` +
                   `if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo running; else echo idle; fi`,
                 ...signalOpt,
               });
@@ -356,7 +365,7 @@ export function machineTools(deps: {
                   `-c:v libx264 -preset veryfast -pix_fmt yuv420p ` +
                   `-movflags +faststart -t ${RECORD_MAX_SECONDS} ` +
                   `${shellQuote(video)} >${shellQuote(logFile)} 2>&1 & ` +
-                  `echo $! > ${shellQuote(pidFile)}`,
+                  `printf '%s\\n' "$!" ${shellQuote(video)} > ${shellQuote(pidFile)}`,
                 env: seatEnv(seat),
                 ...signalOpt,
               });
@@ -391,7 +400,7 @@ export function machineTools(deps: {
             try {
               const seat = await deps.machines.ensureSeatFor(context.botId);
               const session = await context.session();
-              const { pidFile } = recordingFilesForBot(context.botId);
+              const { pidFile, logFile } = recordingFilesForBot(context.botId);
               const signalOpt =
                 options?.abortSignal !== undefined ? { abortSignal: options.abortSignal } : {};
               // SIGINT, not SIGKILL: ffmpeg finalizes the mp4 container's
@@ -400,13 +409,13 @@ export function machineTools(deps: {
               // reported rather than abandoned.
               const stopped = await session.run({
                 command:
-                  `pid=$(cat ${shellQuote(pidFile)} 2>/dev/null || true); ` +
+                  `pid=$(head -n 1 ${shellQuote(pidFile)} 2>/dev/null || true); ` +
                   `if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then ` +
                   `kill -INT "$pid"; ` +
                   `for i in $(seq 1 ${RECORD_STOP_WAIT_ROUNDS}); do ` +
                   `kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done; fi; ` +
                   `if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo STILL_RUNNING; ` +
-                  `else rm -f ${shellQuote(pidFile)}; echo STOPPED; fi`,
+                  `else sed -n 2p ${shellQuote(pidFile)} 2>/dev/null; rm -f ${shellQuote(pidFile)}; fi`,
                 env: seatEnv(seat),
                 ...signalOpt,
               });
@@ -416,22 +425,11 @@ export function machineTools(deps: {
                   'Wait a moment and call record_screen_stop again.'
                 );
               }
-              // The pid file is gone, but WHICH file was being written is not
-              // carried across execs — the newest recording in the bot's own
-              // area is the answer, and the pid file was per-bot to begin with
-              // (one recording at a time). `ls -t` names it.
-              const newest = await session.run({
-                command:
-                  `ls -t ${shellQuote(`${MACHINE_HOME}/agents/${context.botId}/recordings`)}` +
-                  `/*.mp4 2>/dev/null | head -n 1`,
-                env: seatEnv(seat),
-                ...signalOpt,
-              });
-              const video = newest.stdout.trim().split('\n')[0]?.trim() ?? '';
+              const video = stopped.stdout.trim();
               if (video === '') {
                 return (
-                  'record_screen_stop: no recording was found — nothing was running, ' +
-                  'or record_screen_start was never called on this machine.'
+                  'record_screen_stop: nothing was being recorded. Call record_screen_start ' +
+                  'first; attach_file attaches a recording you already have.'
                 );
               }
               const path = resolveAttachmentPath(context, video);
@@ -443,10 +441,16 @@ export function machineTools(deps: {
                 options.abortSignal,
               );
               if (file === null) {
-                return `record_screen_stop failed: ${video} vanished before it could be read.`;
+                return (
+                  `record_screen_stop failed: the recorder left no file at ${video}. ` +
+                  `Its output is in ${logFile}.`
+                );
               }
               if (file.size <= 0) {
-                return `record_screen_stop failed: the recording at ${video} is empty.`;
+                return (
+                  `record_screen_stop failed: the recording at ${video} is empty. ` +
+                  `The recorder's output is in ${logFile}.`
+                );
               }
               if (!MIME_BY_EXTENSION.has(posix.extname(file.path).toLowerCase())) {
                 return `record_screen_stop failed: ${file.path} has no attachable type.`;

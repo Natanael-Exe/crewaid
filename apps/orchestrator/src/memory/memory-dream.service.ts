@@ -59,6 +59,8 @@ export const DREAM_STALE_CANDIDATE_MS = 21 * DAY_MS;
 /** Local hours [start, end) a scope may be consolidated in. */
 const NIGHT_START_HOUR = 2;
 const NIGHT_END_HOUR = 6;
+/** Longer than one night, shorter than a day: a job this recent is tonight's. */
+const RECENT_DREAM_JOB_MS = 12 * 60 * 60 * 1_000;
 /**
  * A full 120-row scope took 52 s at low reasoning against a live provider.
  * The lease heartbeats, and nobody waits on a nightly pass.
@@ -272,6 +274,10 @@ export class MemoryDreamService {
    * owners whose local time is in the night window. Called by the maintenance
    * owner; the dedupe key and the run's unique index make every replica
    * converge on one run per scope, night and policy version.
+   *
+   * `limit` counts only scopes scheduled here, and scopes without a job tonight
+   * come first. Owners who are awake, or scopes whose job keeps failing, would
+   * otherwise hold every place and leave the rest never consolidated.
    */
   async scheduleDue(now = new Date(), limit = 50): Promise<number> {
     if (this.mode === 'off') return 0;
@@ -302,8 +308,13 @@ export class MemoryDreamService {
          WHERE d."userId" = s."userId" AND d."scopeKey" = s."scopeKey"
            AND d."policyVersion" = ${DREAM_POLICY_VERSION}),
         'epoch'::timestamp)
-      ORDER BY s.changed ASC
-      LIMIT ${limit * 4}`;
+      ORDER BY EXISTS (
+        SELECT 1 FROM "MemoryJob" j
+        WHERE j."userId" = s."userId" AND j.kind = 'DREAM'::"MemoryJobKind"
+          AND j."botId" IS NOT DISTINCT FROM s."botId"
+          AND j."groupId" IS NOT DISTINCT FROM s."groupId"
+          AND j."createdAt" > ${new Date(now.getTime() - RECENT_DREAM_JOB_MS)}
+      ) ASC, s.changed ASC`;
 
     let scheduled = 0;
     for (const scope of changed) {

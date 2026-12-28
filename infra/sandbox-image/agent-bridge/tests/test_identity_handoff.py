@@ -44,7 +44,8 @@ class IdentityHandoffTests(unittest.TestCase):
         def teardown(seat):
             if seat.seat_id == 'a':
                 raise seats.SeatError('uncertain')
-        with mock.patch.object(registry, '_teardown', side_effect=teardown):
+        with mock.patch.object(registry, '_stop_parts', side_effect=teardown), \
+             mock.patch.object(seats, '_flush_browser'):
             with self.assertRaises(seats.SeatError):
                 registry.close_all()
         self.assertEqual(list(registry._seats), ['a'])

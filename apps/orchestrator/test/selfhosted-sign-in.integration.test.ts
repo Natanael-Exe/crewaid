@@ -4,6 +4,7 @@ import { generateCodeChallenge } from 'better-auth/oauth2';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DESKTOP_AUTH_CLIENT_ID, desktopAuthOrigin } from '@crewaid/shared';
 import { auth as cloudAuth, createAuth } from '../src/auth/better-auth.js';
+import { resetPassword } from '../src/auth/password-reset.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 
 /**
@@ -139,6 +140,28 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(body.user.email).toBe(email);
       const session = await prisma.session.findUnique({ where: { token: body.token } });
       expect(session).not.toBeNull();
+    });
+
+    // The code is good for five minutes, and whoever knew the old password can
+    // hold one. Better Auth refuses it once the session it came from is gone.
+    it('hands out no session for a code from before the password was reset', async () => {
+      const pkce = await newPkce();
+      const email = newEmail();
+      const signedUp = await postFromPage(selfHosted, '/sign-up/email', pkce, {
+        name: 'Ada',
+        email,
+        password: PASSWORD,
+      });
+      const code = codeFrom(signedUp);
+      expect(code, `sign-up set no ${REDIRECT_COOKIE} cookie`).toBeDefined();
+
+      await expect(resetPassword(prisma, email, `${PASSWORD}-new`)).resolves.toMatchObject({
+        status: 'changed',
+      });
+
+      const response = await exchange(code!, pkce, desktopAuthOrigin('selfhosted'));
+      expect(response.ok).toBe(false);
+      expect(await prisma.session.count({ where: { user: { email } } })).toBe(0);
     });
 
     it('signs back in with the password, and refuses a wrong one without minting a code', async () => {

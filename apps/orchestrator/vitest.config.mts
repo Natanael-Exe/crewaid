@@ -3,6 +3,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
+    // Many suites boot the whole application in `beforeAll`. That takes a few
+    // seconds alone and can pass Vitest's 10 s when the machine is busy.
+    hookTimeout: 60_000,
     include: ['src/**/*.test.ts', 'test/**/*.test.ts'],
     setupFiles: [
       './test/sandbox-retention.setup.ts',

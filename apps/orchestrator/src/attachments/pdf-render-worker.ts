@@ -15,6 +15,13 @@ interface RenderJob {
 }
 
 /**
+ * The largest picture inside a page that is drawn; a larger one is left out.
+ * It is unpacked whole before the page is scaled down, at four bytes a pixel,
+ * whatever it takes up on disk. An A4 page scanned at 600 dpi is 35 million.
+ */
+const MAX_PICTURE_PIXELS = 40_000_000;
+
+/**
  * Pictures of the listed pages, for a model that can see but cannot take a PDF.
  *
  * Each page is scaled to the target width unless that would make it taller
@@ -33,6 +40,7 @@ async function render(job: RenderJob): Promise<RenderedPdfPage[]> {
     // imports its JS fallback decoders relative to wasmUrl when useWasm is false.
     wasmUrl: pathToFileURL(join(pdfjs, 'wasm/')).href,
     useWasm: false,
+    maxImageSize: MAX_PICTURE_PIXELS,
     verbosity: VerbosityLevel.ERRORS,
   });
   try {

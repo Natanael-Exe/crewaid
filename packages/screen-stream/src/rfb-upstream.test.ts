@@ -355,6 +355,80 @@ describe('RfbUpstream update pump', () => {
     expect(h.messages).toHaveLength(0);
   });
 
+  it('gives up on a message no screen of this size could need', async () => {
+    const h = harness();
+    await handshake(h);
+    // Announces 4 GiB of clipboard: waiting for it would hold all of it here.
+    const header = Buffer.alloc(8);
+    header.writeUInt8(ServerMessage.serverCutText, 0);
+    header.writeUInt32BE(0xffff_ffff, 4);
+    h.socket.feed(header);
+    await tick();
+    expect(h.closes[0]?.message).toMatch(/longer than/);
+  });
+
+  it('gives up on a desktop name that would not end', async () => {
+    const h = harness();
+    h.socket.feed(version(), securityTypes(1), securityResult());
+    await tick();
+    const init = Buffer.alloc(24);
+    init.writeUInt16BE(1280, 0);
+    init.writeUInt16BE(800, 2);
+    init.writeUInt32BE(0x7fff_ffff, 20);
+    h.socket.feed(init);
+    await tick();
+    expect(h.closes[0]?.message).toMatch(/desktop name/);
+  });
+
+  it('receives a large update in tiny pieces without redoing the work for each', async () => {
+    // Many small rectangles: finding the end means walking every one of them.
+    // CPU time, because elapsed time also measures whatever else the machine is doing.
+    const cost = async (rectangles: number) => {
+      const h = harness();
+      await handshake(h);
+      h.upstream.resume();
+      await tick();
+      const header = Buffer.alloc(4);
+      header.writeUInt8(ServerMessage.framebufferUpdate, 0);
+      header.writeUInt16BE(rectangles, 2);
+      const rect = Buffer.alloc(16);
+      rect.writeUInt16BE(4, 4);
+      rect.writeUInt16BE(4, 6);
+      rect.writeInt32BE(1, 8);
+      const message = Buffer.concat([header, ...Array.from({ length: rectangles }, () => rect)]);
+
+      const before = process.cpuUsage();
+      for (let at = 0; at < message.length; at += 64) {
+        h.socket.emit('data', message.subarray(at, at + 64));
+      }
+      const { user, system } = process.cpuUsage(before);
+      expect(h.messages).toHaveLength(1);
+      expect(h.messages[0]?.message.equals(message)).toBe(true);
+      return (user + system) / 1000;
+    };
+    const short = Math.min(await cost(7_500), await cost(7_500), await cost(7_500));
+    // Eight times the rectangles: starting over for each piece costs 64 times.
+    expect(await cost(60_000)).toBeLessThan(short * 20 + 100);
+  }, 30_000);
+
+  it('never rewrites a message it has already handed on', async () => {
+    const h = harness();
+    await handshake(h);
+    const sent: Buffer[] = [];
+    const rectangle = (fill: number) => {
+      const one = update();
+      one.fill(fill, one.length - 3);
+      return one;
+    };
+    // Pieces that never line up with a message, so every one is assembled.
+    const all = Buffer.concat(Array.from({ length: 200 }, (_, n) => rectangle(n)));
+    for (let n = 0; n < 200; n += 1) sent.push(rectangle(n));
+    for (let at = 0; at < all.length; at += 13) h.socket.emit('data', all.subarray(at, at + 13));
+    expect(h.messages.map(({ message }) => message.toString('hex'))).toEqual(
+      sent.map((message) => message.toString('hex')),
+    );
+  });
+
   it('reports a remote close even without a socket error', async () => {
     const h = harness();
     await handshake(h);

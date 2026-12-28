@@ -67,7 +67,15 @@ export class MemoryJobReconciler implements OnApplicationBootstrap, OnModuleDest
     void this.sweep();
     this.reconcileTimer = setInterval(() => void this.sweep(), RECONCILE_SWEEP_MS).unref();
     if (readMemoryDistillIntervalMs(process.env['AGENT_MEMORY_DISTILL_INTERVAL_MS']) > 0) {
-      this.backlogTimer = setInterval(() => void this.scanBacklog(), BACKLOG_SCAN_MS).unref();
+      this.backlogTimer = setInterval(() => {
+        // Caught here because nothing awaits a timer: a rejection that escapes
+        // one is unhandled, and ends the process over a missed optional scan.
+        void this.scanBacklog().catch((error: unknown) =>
+          this.logger.warn(
+            `Memory backlog scan failed: ${error instanceof Error ? error.message : 'unknown'}`,
+          ),
+        );
+      }, BACKLOG_SCAN_MS).unref();
     }
     if (this.dreams !== undefined && this.dreams.mode !== 'off') {
       this.dreamTimer = setInterval(() => {

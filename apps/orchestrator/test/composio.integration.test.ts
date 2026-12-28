@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Logger } from '@nestjs/common';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import { ToolRegistry } from '../src/agent/tool-registry.js';
@@ -242,6 +243,133 @@ describe.skipIf(!process.env['DATABASE_URL'])('Composio durable connection lifec
       { id: 'me' },
       expect.any(AbortSignal),
     );
+  });
+
+  describe('a consent Composio holds until this server says who came back', () => {
+    /** Connect, finish the provider's consent screen, and land on the verifier. */
+    async function consent(user = owner) {
+      const installed = await install('gmail', user);
+      await servers.connect(user.userId, installed.id);
+      const { pendingAccountId } = await prisma.composioConnection.findUniqueOrThrow({
+        where: { serverId: installed.id },
+      });
+      return { installed, sessionUri: port.hold(pendingAccountId!) };
+    }
+    const verify = (session_uri: unknown, browserUserId: string | null) =>
+      servers.verifyComposioConnection({ session_uri }, browserUserId);
+
+    it('connects the app for the person who started it', async () => {
+      const { installed, sessionUri } = await consent();
+      expect((await servers.list(owner.userId))[0]?.status).toBe('CONNECTING');
+
+      expect(await verify(sessionUri, owner.userId)).toEqual({
+        ok: true,
+        serverName: 'Gmail',
+        toolCount: expect.any(Number),
+      });
+      const [summary] = await servers.list(owner.userId);
+      expect(summary).toMatchObject({ id: installed.id, status: 'CONNECTED' });
+      expect(summary!.toolCount).toBeGreaterThan(0);
+    });
+
+    it('refuses somebody else’s consent, even with an attempt of their own open', async () => {
+      const { installed, sessionUri } = await consent();
+      await consent(other);
+
+      expect(await verify(sessionUri, other.userId)).toEqual({ ok: false, code: 'other-account' });
+      const summary = (await servers.list(owner.userId)).find((row) => row.id === installed.id);
+      expect(summary).toMatchObject({ status: 'DISCONNECTED', toolCount: 0 });
+      expect(summary?.lastError).toContain('Start Connect again');
+    });
+
+    it('asks Composio nothing for a person with no attempt open', async () => {
+      const { sessionUri } = await consent();
+      expect(await verify(sessionUri, other.userId)).toEqual({ ok: false, code: 'unknown-state' });
+      expect(port.completeAuth).not.toHaveBeenCalled();
+    });
+
+    it('sends a browser with no session to sign in before asking Composio anything', async () => {
+      const { sessionUri } = await consent();
+      expect(await verify(sessionUri, null)).toEqual({ ok: false, code: 'sign-in-required' });
+      expect(port.completeAuth).not.toHaveBeenCalled();
+      // The held consent is intact, so signing in still finishes it.
+      expect(await verify(sessionUri, owner.userId)).toMatchObject({ ok: true });
+    });
+
+    it('says a used or unknown session expired, and a missing one is not a callback', async () => {
+      const { sessionUri } = await consent();
+      await consent(other);
+      expect(await verify('https://backend.composio.dev/session/none', owner.userId)).toEqual({
+        ok: false,
+        code: 'expired',
+      });
+      expect(await verify(undefined, owner.userId)).toMatchObject({ code: 'invalid-request' });
+      expect(await verify([sessionUri], owner.userId)).toMatchObject({ code: 'invalid-request' });
+    });
+
+    it('reports a Composio failure without its own words', async () => {
+      const { sessionUri } = await consent();
+      port.completeAuth.mockRejectedValueOnce(
+        Object.assign(new Error('vendor detail'), { status: 500 }),
+      );
+      const outcome = await verify(sessionUri, owner.userId);
+      expect(outcome).toMatchObject({ ok: false, code: 'exchange-failed' });
+      expect(JSON.stringify(outcome)).not.toContain('vendor detail');
+    });
+
+    it('waits out a poll that had already read the account as pending', async () => {
+      const { sessionUri } = await consent();
+      let release = (): void => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      port.account.mockImplementationOnce(async (_owner, _toolkit, _config, id) => {
+        const before = { ...port.accounts.get(id)! };
+        await gate;
+        return before;
+      });
+      const polling = servers.list(owner.userId);
+      await vi.waitFor(() => expect(port.account).toHaveBeenCalled());
+      const verifying = verify(sessionUri, owner.userId);
+      await vi.waitFor(() => expect(port.completeAuth).toHaveBeenCalled());
+      release();
+      await polling;
+      expect(await verifying).toMatchObject({ ok: true });
+    });
+  });
+
+  describe('a project whose verifier URL was never set', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('still connects, and tells the operator once which URL to set', async () => {
+      vi.stubEnv('BETTER_AUTH_URL', 'https://crewaid.example.test/');
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      await connect((await install()).id);
+      await connect((await install('slack')).id);
+      const warnings = warn.mock.calls.map(([message]) => String(message));
+      expect(
+        warnings.filter((message) =>
+          message.includes('https://crewaid.example.test/api/v1/mcp/composio/verify'),
+        ),
+      ).toHaveLength(1);
+      expect((await servers.list(owner.userId)).map((row) => row.status)).toEqual([
+        'CONNECTED',
+        'CONNECTED',
+      ]);
+    });
+
+    it('is not suspected once a browser has come through the verifier', async () => {
+      vi.stubEnv('BETTER_AUTH_URL', 'https://crewaid.example.test');
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const installed = await install();
+      await servers.connect(owner.userId, installed.id);
+      const { pendingAccountId } = await prisma.composioConnection.findUniqueOrThrow({
+        where: { serverId: installed.id },
+      });
+      await servers.verifyComposioConnection(
+        { session_uri: port.hold(pendingAccountId!) },
+        owner.userId,
+      );
+      expect(warn).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps selected accounts and plugin tools isolated by user and bot', async () => {

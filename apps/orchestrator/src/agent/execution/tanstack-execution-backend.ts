@@ -47,6 +47,7 @@ import { formatPlanForTail } from '../plan-tool.js';
 import { promptCacheOption, promptCacheTail } from './prompt-cache.js';
 import { createSessionSummarizer } from './session-summary.js';
 import { withModelCallRetry } from './model-call-retry.js';
+import { ToolCallIds } from './tool-call-ids.js';
 import { pickPdfReader } from '../../models/pdf-page-model.js';
 import { reasoningChatOptions } from '../../models/reasoning-policy.js';
 import { resolveCoveredMessageId, resolveCoveredMessageIds } from './compaction-state.js';
@@ -396,30 +397,33 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           estimateFixedOverhead(systemPrompts, eagerTools),
         );
         const streamRehydrators = createStreamRehydratorRegistry(vault);
+        const toolCallIds = new ToolCallIds(persistence.toolCallRecorded);
         for await (const chunk of chat({
-          adapter: withModelCallRetry(resolved.adapter, {
-            classify: (error) =>
-              normalizeRunError(error, state.errorContext(resolved.modelId)).code,
-            onFailedAttempt: ({ error, code, attempt, retryInMs }) => {
-              timings.retryCount += 1;
-              this.deps.logger.warn('turn.model.error', {
-                runId: request.runId,
-                botId: request.botId,
-                errorCode: code,
-                providerCode: error.code,
-                // Most adapters carry the status as the code; OpenRouter's
-                // body is the only place some of its failures say it.
-                httpStatus:
-                  httpStatusInBody(error.rawEvent) ??
-                  (error.code !== undefined && /^\d{3}$/.test(error.code)
-                    ? Number(error.code)
-                    : undefined),
-                providerDetail: providerLogDetail(error),
-                attempt,
-                retryInMs,
-              });
-            },
-          }),
+          adapter: toolCallIds.wrap(
+            withModelCallRetry(resolved.adapter, {
+              classify: (error) =>
+                normalizeRunError(error, state.errorContext(resolved.modelId)).code,
+              onFailedAttempt: ({ error, code, attempt, retryInMs }) => {
+                timings.retryCount += 1;
+                this.deps.logger.warn('turn.model.error', {
+                  runId: request.runId,
+                  botId: request.botId,
+                  errorCode: code,
+                  providerCode: error.code,
+                  // Most adapters carry the status as the code; OpenRouter's
+                  // body is the only place some of its failures say it.
+                  httpStatus:
+                    httpStatusInBody(error.rawEvent) ??
+                    (error.code !== undefined && /^\d{3}$/.test(error.code)
+                      ? Number(error.code)
+                      : undefined),
+                  providerDetail: providerLogDetail(error),
+                  attempt,
+                  retryInMs,
+                });
+              },
+            }),
+          ),
           // Default library debug logging prints unredacted provider transport objects.
           debug: false,
           threadId: request.threadId,
@@ -437,6 +441,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           // Middleware enforces cumulative ceilings. The backstop leaves room for its closing call.
           agentLoopStrategy: runLoopStrategy(maxStepsLimit),
           middleware: [
+            toolCallIds.middleware,
             persistenceCommit,
             // Must precede policy so closing-call tools are refused before approval or transform.
             buildStallCloseMiddleware(state, request.closing === true),

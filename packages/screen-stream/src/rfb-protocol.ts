@@ -123,7 +123,7 @@ export const MAX_QUALITY = 9;
 export const PIXEL_FORMAT = SCREEN_PIXEL_FORMAT;
 
 /** Bytes per pixel in a Raw rectangle. */
-const BYTES_PER_PIXEL = PIXEL_FORMAT.bitsPerPixel / 8;
+export const BYTES_PER_PIXEL = PIXEL_FORMAT.bitsPerPixel / 8;
 
 /**
  * Tight's compact pixel: the three colour bytes without the padding byte.
@@ -179,11 +179,20 @@ class Incomplete extends Error {}
  * length check before every field.
  */
 class Cursor {
-  offset = 0;
-  constructor(private readonly buf: Buffer) {}
+  constructor(
+    private readonly buf: Buffer,
+    public offset: number,
+    private readonly maxBytes: number,
+  ) {}
 
   private need(n: number): void {
-    if (this.offset + n > this.buf.length) throw new Incomplete();
+    const end = this.offset + n;
+    // Before the short read, not after: lengths are the server's to declare, and
+    // calling this one merely incomplete would wait for, and hold, all of it.
+    if (end > this.maxBytes) {
+      throw new RfbProtocolError(`server sent a message longer than ${this.maxBytes} bytes`);
+    }
+    if (end > this.buf.length) throw new Incomplete();
   }
 
   u8(): number {
@@ -247,37 +256,73 @@ class Cursor {
  * continuing past it would forward garbage to every subscriber.
  */
 export function scanServerMessage(buf: Buffer): number | null {
-  const cursor = new Cursor(buf);
-  try {
-    const type = cursor.u8();
-    switch (type) {
-      case ServerMessage.framebufferUpdate:
-        scanFramebufferUpdate(cursor);
-        break;
-      case ServerMessage.setColourMapEntries: {
-        cursor.skip(3);
-        const count = cursor.u16();
-        cursor.skip(count * 6);
-        break;
+  return new ServerMessageScanner(Number.POSITIVE_INFINITY).scan(buf);
+}
+
+/**
+ * `scanServerMessage` for a stream: finds the end of a message that is still
+ * arriving, given everything received of it so far each time.
+ *
+ * It keeps its place between calls. One update may hold tens of thousands of
+ * rectangles, and walking them all again for every piece that arrives lets a
+ * server that sends small pieces stall the process.
+ */
+export class ServerMessageScanner {
+  /** Inside an update: where the next rectangle starts, and how many are left. */
+  private place: { offset: number; rectangles: number } | null = null;
+
+  constructor(
+    /** A message past this many bytes ends the stream instead of being waited for. */
+    private readonly maxBytes: number,
+  ) {}
+
+  /** The length of the message `buf` starts with, or null while it is incomplete. */
+  scan(buf: Buffer): number | null {
+    try {
+      const end = this.scanMessage(buf);
+      this.place = null;
+      return end;
+    } catch (error: unknown) {
+      if (error instanceof Incomplete) return null;
+      throw error;
+    }
+  }
+
+  private scanMessage(buf: Buffer): number {
+    const cursor = new Cursor(buf, this.place?.offset ?? 0, this.maxBytes);
+    if (this.place === null) {
+      const type = cursor.u8();
+      switch (type) {
+        case ServerMessage.framebufferUpdate:
+          this.place = { rectangles: scanUpdateHeader(cursor), offset: cursor.offset };
+          break;
+        case ServerMessage.setColourMapEntries: {
+          cursor.skip(3);
+          const count = cursor.u16();
+          cursor.skip(count * 6);
+          return cursor.offset;
+        }
+        case ServerMessage.bell:
+          return cursor.offset;
+        case ServerMessage.serverCutText: {
+          cursor.skip(3);
+          cursor.skip(cursor.u32());
+          return cursor.offset;
+        }
+        default:
+          throw new RfbProtocolError(`unknown server message type ${type}`);
       }
-      case ServerMessage.bell:
-        break;
-      case ServerMessage.serverCutText: {
-        cursor.skip(3);
-        cursor.skip(cursor.u32());
-        break;
-      }
-      default:
-        throw new RfbProtocolError(`unknown server message type ${type}`);
+    }
+    while (this.place.rectangles > 0) {
+      scanRectangle(cursor);
+      this.place = { rectangles: this.place.rectangles - 1, offset: cursor.offset };
     }
     return cursor.offset;
-  } catch (error: unknown) {
-    if (error instanceof Incomplete) return null;
-    throw error;
   }
 }
 
-function scanFramebufferUpdate(cursor: Cursor): void {
+/** The number of rectangles an update announces. */
+function scanUpdateHeader(cursor: Cursor): number {
   cursor.skip(1); // padding
   const rectangles = cursor.u16();
   // 0xFFFF is LastRect's sentinel count. We never advertise LastRect, so a
@@ -288,35 +333,36 @@ function scanFramebufferUpdate(cursor: Cursor): void {
       'server used the LastRect sentinel count, which this client never advertised',
     );
   }
+  return rectangles;
+}
 
-  for (let index = 0; index < rectangles; index += 1) {
-    cursor.skip(4); // x, y
-    const width = cursor.u16();
-    const height = cursor.u16();
-    const encoding = cursor.i32();
+function scanRectangle(cursor: Cursor): void {
+  cursor.skip(4); // x, y
+  const width = cursor.u16();
+  const height = cursor.u16();
+  const encoding = cursor.i32();
 
-    switch (encoding) {
-      case Encoding.raw:
-        cursor.skip(width * height * BYTES_PER_PIXEL);
-        break;
-      case Encoding.copyRect:
-        cursor.skip(4); // src-x, src-y
-        break;
-      case Encoding.tight:
-        scanTightRectangle(cursor, width, height);
-        break;
-      case Encoding.richCursor:
-        // RFC 6143 §7.7.5: the shape's pixels in the pinned 32bpp format,
-        // then the transparency mask. The rectangle's x/y ARE the hotspot —
-        // there is no trailing position field to skip. Forwarded untouched;
-        // the renderer's noVNC draws the operator's cursor from it.
-        cursor.skip(width * height * BYTES_PER_PIXEL + cursorMaskBytes(width, height));
-        break;
-      default:
-        throw new RfbProtocolError(
-          `server sent encoding ${encoding}, which this client never advertised`,
-        );
-    }
+  switch (encoding) {
+    case Encoding.raw:
+      cursor.skip(width * height * BYTES_PER_PIXEL);
+      break;
+    case Encoding.copyRect:
+      cursor.skip(4); // src-x, src-y
+      break;
+    case Encoding.tight:
+      scanTightRectangle(cursor, width, height);
+      break;
+    case Encoding.richCursor:
+      // RFC 6143 §7.7.5: the shape's pixels in the pinned 32bpp format,
+      // then the transparency mask. The rectangle's x/y ARE the hotspot —
+      // there is no trailing position field to skip. Forwarded untouched;
+      // the renderer's noVNC draws the operator's cursor from it.
+      cursor.skip(width * height * BYTES_PER_PIXEL + cursorMaskBytes(width, height));
+      break;
+    default:
+      throw new RfbProtocolError(
+        `server sent encoding ${encoding}, which this client never advertised`,
+      );
   }
 }
 

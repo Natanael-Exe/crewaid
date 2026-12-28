@@ -93,6 +93,8 @@ const stripeState = {
   subscriptions: new Map<string, FakeSubscription>(),
   openSessions: [] as { id: string; customer: string; created: number }[],
   deletionFailures: new Set<string>(),
+  /** Holds back the next reads of a subscription, each until its promise settles. */
+  slowAnswers: [] as Promise<void>[],
 };
 
 type FakeSubscription = {
@@ -169,11 +171,12 @@ const fakeStripe = {
     retrieve: (id: string) => Promise.resolve({ id, currency: 'usd' }),
   },
   subscriptions: {
-    retrieve: (id: string) => {
+    retrieve: async (id: string) => {
       const found = stripeState.subscriptions.get(id);
-      return found === undefined
-        ? Promise.reject(new Error(`No such subscription: ${id}`))
-        : Promise.resolve(found);
+      if (found === undefined) throw new Error(`No such subscription: ${id}`);
+      const answer = structuredClone(found);
+      await stripeState.slowAnswers.shift();
+      return answer;
     },
     list: (params: { customer: string }) =>
       Promise.resolve({
@@ -699,6 +702,35 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(await billingOf(user)).toMatchObject({ plan: 'none', status: 'canceled' });
       // And the trial it had still counts as used.
       expect((await billingOf(user)).trialEligible).toBe(false);
+    });
+
+    it('ends on the newest state when two deliveries overlap and the older read writes last', async () => {
+      const user = await newUser('overlap');
+      await checkout(user, 'pro').expect(200);
+      const subscription = stripeSubscription({
+        customer: await customerOf(user),
+        userId: user.userId,
+        price: ENV.STRIPE_PRICE_PRO,
+        status: 'incomplete',
+      });
+
+      // The first delivery reads "incomplete", and Stripe is slow to answer it.
+      let answer = (): void => undefined;
+      stripeState.slowAnswers.push(new Promise<void>((resolve) => (answer = resolve)));
+      const first = postEvent(
+        signedEvent('customer.subscription.created', { id: subscription.id }),
+      ).then((response) => response.status);
+      await vi.waitFor(() => expect(stripeState.slowAnswers).toHaveLength(0));
+
+      // The payment lands, and the delivery that says so overtakes it.
+      subscription.status = 'active';
+      await postEvent(signedEvent('customer.subscription.updated', { id: subscription.id })).expect(
+        200,
+      );
+      answer();
+
+      expect(await first).toBe(200);
+      expect(await billingOf(user)).toMatchObject({ plan: 'pro', status: 'active' });
     });
 
     it('answers 400 when the write fails, so Stripe delivers the event again', async () => {

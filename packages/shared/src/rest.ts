@@ -125,11 +125,23 @@ export type ResetAccountBody = z.infer<typeof ResetAccountBodySchema>;
  * sees, and the compose example already warns about exactly that class of
  * mistake for the sign-in callbacks.
  *
- * This path is AUTHENTICATED LIKE EVERY OTHER ROUTE except that one
- * exemption in `AuthGuard` names it: the browser arriving here carries no
- * session, so the `state` in the query is the entire authority. See.
+ * `AuthGuard` lets this path through because a browser that is refused must be
+ * shown a page. The route still needs the browser's session: the `state` names
+ * the attempt, and only the account that started it may finish it.
  */
 export const MCP_OAUTH_CALLBACK_PATH = '/mcp/oauth/callback' as const;
+
+/**
+ * Where a browser that had to sign in first comes back to finish connecting.
+ * One fixed path, so the sign-in page never takes a destination from its URL.
+ */
+export const MCP_CONNECT_FINISH_PATH = '/mcp/connect/finish' as const;
+
+/**
+ * Composio's callback identity verifier. The operator pastes this URL into the
+ * Composio project's settings, so moving it breaks deployments that did.
+ */
+export const MCP_COMPOSIO_VERIFY_PATH = '/mcp/composio/verify' as const;
 
 /**
  * ratified per-file ceiling, in bytes.
@@ -1932,6 +1944,8 @@ export const API_ROUTES = {
     setCredential: 'PUT /mcp/servers/:id/credential',
     setAccess: 'PUT /mcp/servers/:id/access',
     oauthCallback: `GET ${MCP_OAUTH_CALLBACK_PATH}`,
+    connectFinish: `GET ${MCP_CONNECT_FINISH_PATH}`,
+    composioVerify: `GET ${MCP_COMPOSIO_VERIFY_PATH}`,
   },
   projects: {
     list: 'GET /projects',

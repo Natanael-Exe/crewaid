@@ -54,6 +54,18 @@ class BridgeServerTests(unittest.TestCase):
                 ThreadingHTTPServer(("127.0.0.1", 0), bridge.BridgeHandler)
 
 
+class ShutdownTests(unittest.TestCase):
+    def test_a_stubborn_process_does_not_hold_up_saving_the_logins(self) -> None:
+        desktops_closed = threading.Event()
+        waited: list[bool] = []
+        with mock.patch.object(
+            bridge.PROCESSES, "close_all",
+            side_effect=lambda: waited.append(desktops_closed.wait(timeout=2)),
+        ), mock.patch.object(bridge.SEATS, "close_all", side_effect=desktops_closed.set):
+            bridge.close_everything()
+        self.assertEqual(waited, [True])
+
+
 class ScreenshotTests(unittest.TestCase):
     def test_returns_a_png_and_removes_the_temporary_file(self):
         captured_path = None

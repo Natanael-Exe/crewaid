@@ -73,6 +73,17 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
           // row because the label named a live bot, and a bot carries its
           // owner; a computer id carries nothing. The container goes; the
           // VOLUME is never touched here.
+          //
+          // Asked again first: the inventory takes a provider call and the
+          // rows one query, so a computer another process created in between is
+          // in the first and not the second. Its container is not an orphan,
+          // and the start that made it is still working on it.
+          if (
+            runtime.botId !== null &&
+            !rowsByMachine.has(runtime.botId) &&
+            (await this.isComputer(runtime.botId))
+          )
+            continue;
           await this.removeOrphan(runtime, 'no live computer or incomplete identity labels');
           continue;
         }
@@ -179,7 +190,7 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
     if (row.state === 'STARTING' && isFreshStart(row)) return;
 
     const lease = nextLease(row.lastStartedAt);
-    const claimed = await this.claim(row, sessionId, runtime.containerId, lease);
+    const claimed = await this.claim(row, lease);
     if (!claimed) return;
 
     try {
@@ -245,14 +256,7 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
     }
   }
 
-  private async claim(
-    row: Sandbox,
-    sessionId: string,
-    containerId: string,
-    lease: Date,
-  ): Promise<boolean> {
-    void sessionId;
-    void containerId;
+  private async claim(row: Sandbox, lease: Date): Promise<boolean> {
     const claimed = await this.prisma.sandbox.updateMany({
       where: {
         id: row.id,
@@ -340,6 +344,10 @@ export class SandboxReconciliationService implements OnApplicationBootstrap {
     if (changed !== undefined) {
       await this.announceToTenants(machineId, changed.state, changed.widthPx, changed.heightPx);
     }
+  }
+
+  private async isComputer(id: string): Promise<boolean> {
+    return (await this.prisma.sandbox.count({ where: { id } })) > 0;
   }
 
   private async removeOrphan(runtime: SandboxRuntimeObservation, reason: string): Promise<boolean> {

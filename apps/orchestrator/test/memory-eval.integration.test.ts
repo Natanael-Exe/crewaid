@@ -260,7 +260,6 @@ function writeReport(): void {
   lines.push('CC-37 — memory eval report');
   lines.push('='.repeat(60));
   lines.push('');
-  lines.push(`generated: ${new Date().toISOString()}`);
   lines.push('model:     NONE — every number below is measured without a provider');
   lines.push('');
 

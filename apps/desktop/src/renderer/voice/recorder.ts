@@ -120,18 +120,26 @@ export class VoiceRecorder {
       return;
     }
     this.stream = stream;
-    const mimeType = PREFERRED_TYPES.find((type) => this.deps.isTypeSupported(type));
-    const recorder = this.deps.createRecorder(stream, mimeType);
-    this.recorder = recorder;
-    this.chunks = [];
-    recorder.listen({
-      data: (chunk) => {
-        if (chunk.size > 0) this.chunks.push(chunk);
-      },
-      error: () => this.finish(null),
-      stop: () => this.finish(this.cancelled ? null : this.clip(recorder)),
-    });
-    recorder.start(250);
+    try {
+      const mimeType = PREFERRED_TYPES.find((type) => this.deps.isTypeSupported(type));
+      const recorder = this.deps.createRecorder(stream, mimeType);
+      this.recorder = recorder;
+      this.chunks = [];
+      recorder.listen({
+        data: (chunk) => {
+          if (chunk.size > 0) this.chunks.push(chunk);
+        },
+        error: () => this.finish(null),
+        stop: () => this.finish(this.cancelled ? null : this.clip(recorder)),
+      });
+      recorder.start(250);
+    } catch {
+      // The browser refused this stream after opening it (no encoder, a device
+      // that went away). Without this the microphone would stay on, and every
+      // later press would find a recorder that is still "starting".
+      this.finish(null);
+      throw new RecorderError('FAILED');
+    }
     this.startedAt = this.deps.now();
     this.limitTimer = this.deps.setTimeoutFn(() => {
       if (this.phase !== 'recording') return;

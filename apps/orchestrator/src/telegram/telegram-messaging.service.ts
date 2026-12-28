@@ -146,17 +146,17 @@ export class TelegramMessagingService {
     const callback = job.update.callback_query;
     if (callback) {
       const api = this.client(connection);
+      // Telegram refuses an answer to a tap that waited too long. The tap has
+      // been applied by then, so the refusal must not fail the job: a retry
+      // would apply it again and still have nobody to answer.
+      const answer = (text: string) => this.send(() => api.answer(callback.id, text));
       try {
         if (callback.data?.startsWith('b:')) {
           const selected = await this.select(connection, callback.data.slice(2));
-          await api.answer(
-            callback.id,
-            selected ? 'Crew member selected' : 'That crew member is unavailable',
-          );
+          await answer(selected ? 'Crew member selected' : 'That crew member is unavailable');
         } else if (/^[ar]:/.test(callback.data ?? '')) {
           const accepted = await this.answerApproval(connection, callback.data ?? '');
-          await api.answer(
-            callback.id,
+          await answer(
             accepted
               ? 'Decision recorded'
               : 'This approval changed or was already answered. Use /approvals.',
@@ -167,7 +167,7 @@ export class TelegramMessagingService {
             const action = PROACTIVE_ACTION_BY_CODE[proactiveMatch[1] ?? ''];
             const initiativeId = proactiveMatch[2] ?? '';
             if (action === undefined || this.proactive === undefined) {
-              await api.answer(callback.id, 'Proactive controls are unavailable.');
+              await answer('Proactive controls are unavailable.');
             } else {
               const result = await this.proactive.respond(connection.userId, initiativeId, {
                 action,
@@ -179,7 +179,7 @@ export class TelegramMessagingService {
                   : action === 'skip'
                     ? 'Skipped'
                     : 'Angle muted';
-              await api.answer(callback.id, replyText);
+              await answer(replyText);
               const callbackMsgId = callback.message?.message_id;
               if (callbackMsgId !== undefined && api.editMessageReplyMarkup !== undefined) {
                 await api
@@ -188,13 +188,12 @@ export class TelegramMessagingService {
               }
             }
           } else {
-            await api.answer(callback.id, 'Use /bots or /approvals for current controls.');
+            await answer('Use /bots or /approvals for current controls.');
           }
         }
       } catch (error) {
         if (!(error instanceof HttpException)) throw error;
-        await api.answer(
-          callback.id,
+        await answer(
           'This decision could not be applied. Use /approvals for the current state.',
         );
       }

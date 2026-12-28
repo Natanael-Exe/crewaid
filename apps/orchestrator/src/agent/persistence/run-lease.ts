@@ -262,30 +262,54 @@ export class RunLeaseService {
     });
   }
 
-  /** Stop is awaited so no pending renewal can revive the released owner. */
+  /**
+   * Stop is awaited so no pending renewal can revive the released owner.
+   *
+   * A renewal that answers `false` is the database saying this worker no longer
+   * owns the run, and ends it at once. One that throws says nothing: the lease
+   * is still held until it runs out, so the run goes on and the next beat asks
+   * again. A timer of its own gives the run up half a beat before the lease
+   * could have expired, counted from when the last confirmed renewal was SENT,
+   * so no other worker can claim the run while this one is still producing.
+   */
   heartbeat(
     lease: RunLease,
     onLost: (error: RunOwnershipError) => void,
   ): { stop: () => Promise<void> } {
     let closed = false;
     let pending: Promise<void> | undefined;
+    const holdMs = this.leaseMs - this.heartbeatMs / 2;
+    let deadline: NodeJS.Timeout | undefined;
     const lost = () => {
       if (closed) return;
       closed = true;
       clearInterval(timer);
+      clearTimeout(deadline);
       onLost(new RunOwnershipError('STALE_WORKER'));
     };
     const timer = setInterval(() => {
       if (closed || pending !== undefined) return;
+      const sentAt = performance.now();
       pending = this.renew(lease)
-        .then((ok) => {
-          if (!ok) lost();
-        }, lost)
+        .then(
+          (ok) => {
+            if (ok) hold(holdMs - (performance.now() - sentAt));
+            else lost();
+          },
+          () => undefined,
+        )
         .finally(() => {
           pending = undefined;
         });
     }, this.heartbeatMs);
     timer.unref();
+    const hold = (ms: number) => {
+      if (closed) return;
+      clearTimeout(deadline);
+      deadline = setTimeout(lost, Math.max(0, ms));
+      deadline.unref();
+    };
+    hold(holdMs);
     const shutdown = currentWorker()?.signal;
     if (shutdown?.aborted) lost();
     else shutdown?.addEventListener('abort', lost, { once: true });
@@ -294,6 +318,7 @@ export class RunLeaseService {
         shutdown?.removeEventListener('abort', lost);
         closed = true;
         clearInterval(timer);
+        clearTimeout(deadline);
         await pending;
       },
     };

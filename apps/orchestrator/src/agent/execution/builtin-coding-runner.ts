@@ -10,6 +10,7 @@ import { JsonSchema, projectPublicSpeech, type Json } from '@crewaid/shared';
 import type { ToolSandboxSession } from '@crewaid/sandbox-core';
 import type { StructuredLogger } from '../../logging/structured-logger.js';
 import { withChildModelRetry } from './model-call-retry.js';
+import { ToolCallIds } from './tool-call-ids.js';
 import { createSessionSummarizer } from './session-summary.js';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
 import { compactionBudget, estimateFixedOverhead } from '../../models/context-budget.js';
@@ -902,7 +903,9 @@ export class BuiltInCodingRunner implements CodingRunner {
       };
 
       for await (const chunk of chat({
-        adapter: withChildModelRetry(resolved.adapter, resolved.modelId, logger),
+        adapter: new ToolCallIds().wrap(
+          withChildModelRetry(resolved.adapter, resolved.modelId, logger),
+        ),
         debug: false,
         threadId,
         messages: [initialUserMessage],

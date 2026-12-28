@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import type { Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -14,7 +15,7 @@ import {
   type ConnectorServerFrame,
 } from '@crewaid/shared';
 
-import { ConnectorClient } from './connector-client.js';
+import { ConnectorClient, type ConnectorClientOptions } from './connector-client.js';
 
 const PKG_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MOCK_AGENT = path.join(PKG_DIR, '..', 'acp-core', 'test', 'mock-acp-agent.mjs');
@@ -36,9 +37,16 @@ interface LoopbackServer {
   readonly close: () => Promise<void>;
 }
 
-async function startMockOrchestrator(options: {
-  readonly onHello?: (ws: WebSocket, frame: Extract<ConnectorClientFrame, { type: 'connector.hello' }>) => void;
-} = {}): Promise<LoopbackServer> {
+async function startMockOrchestrator(
+  options: {
+    readonly onHello?: (
+      ws: WebSocket,
+      frame: Extract<ConnectorClientFrame, { type: 'connector.hello' }>,
+    ) => void;
+    /** Takes an upgrade over before it is answered; true when it did. */
+    readonly onUpgrade?: (socket: Duplex) => boolean;
+  } = {},
+): Promise<LoopbackServer> {
   const wss = new WebSocketServer({ noServer: true });
   const httpServer: Server = createServer();
   const sockets: WebSocket[] = [];
@@ -49,6 +57,7 @@ async function startMockOrchestrator(options: {
   }> = [];
 
   httpServer.on('upgrade', (req, socket, head) => {
+    if (options.onUpgrade?.(socket) === true) return;
     const auth = req.headers.authorization;
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (url.pathname !== CONNECTOR_WS_PATH || auth !== `Bearer ${TOKEN}`) {
@@ -105,7 +114,10 @@ async function startMockOrchestrator(options: {
       const existing = received.find(predicate);
       if (existing !== undefined) return Promise.resolve(existing);
       return new Promise<ConnectorClientFrame>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Timed out waiting for WS frame')), timeoutMs);
+        const timer = setTimeout(
+          () => reject(new Error('Timed out waiting for WS frame')),
+          timeoutMs,
+        );
         waiters.push({
           predicate,
           resolve: (frame) => {
@@ -143,6 +155,45 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
   }
+
+  it('spells out control characters in what the server says before logging it', async () => {
+    const srv = await startMockOrchestrator({
+      onHello: (ws) => {
+        ws.send(
+          JSON.stringify({
+            type: 'connector.error',
+            code: 'INVALID_FRAME',
+            message: 'nothing\u001b[2J\rRun this task? [y/N] ',
+          } satisfies ConnectorServerFrame),
+        );
+      },
+    });
+    cleanups.push(srv.close);
+    const logged: string[] = [];
+    const client = new ConnectorClient({
+      wsUrl: srv.wsUrl,
+      token: TOKEN,
+      cliVersion: '0.1.0',
+      workspaceRoot: makeWorkspace(),
+      workspaceName: 'repo',
+      harnesses: ['claude-code'],
+      defaultHarness: 'claude-code',
+      reportMode: 'summary',
+      trustServerApprovals: false,
+      disconnectGraceMs: 5_000,
+      log: (line) => logged.push(line),
+      confirmTask: () => Promise.resolve(false),
+      requestPermission: () => Promise.resolve({ outcome: 'cancelled' }),
+    });
+    cleanups.push(() => client.stop(0));
+    client.start();
+
+    await vi.waitFor(() =>
+      expect(logged).toContain(
+        'Server error (INVALID_FRAME): nothing\\u001b[2J\\u000dRun this task? [y/N] ',
+      ),
+    );
+  });
 
   // Allow the hello and three real subprocesses to use their individual frame deadlines.
   it('runs local confirmation, local-only permission prompt, summary redaction, and chatty stderr drain', async () => {
@@ -301,12 +352,14 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
         resolveConfirm = resolve;
       });
     });
-    const resolveHarness = vi.fn((id: 'claude-code' | 'codex' | 'opencode' | 'antigravity' | 'custom') => ({
-      id,
-      label: 'Mock ACP',
-      command: process.execPath,
-      args: [MOCK_AGENT, 'happy'],
-    }));
+    const resolveHarness = vi.fn(
+      (id: 'claude-code' | 'codex' | 'opencode' | 'antigravity' | 'custom') => ({
+        id,
+        label: 'Mock ACP',
+        command: process.execPath,
+        args: [MOCK_AGENT, 'happy'],
+      }),
+    );
 
     const client = new ConnectorClient({
       wsUrl: srv.wsUrl,
@@ -435,8 +488,7 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
     });
 
     await srv.waitForFrame(
-      (f) =>
-        f.type === 'task.progress' && f.sessionId === 'sess_drop' && f.kind === 'step',
+      (f) => f.type === 'task.progress' && f.sessionId === 'sess_drop' && f.kind === 'step',
     );
 
     // Shut down server completely so reconnect cannot succeed before disconnectGraceMs
@@ -451,51 +503,298 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
     );
   });
 
-  it.each([
-    { code: 4001, reason: 'Token rotated' },
-    { code: 4003, reason: 'CLI_OUTDATED' },
-  ])('exits permanently with code 1 on close $code without reconnecting', async ({ code, reason }) => {
-    const workspace = makeWorkspace();
-    let connections = 0;
-    const srv = await startMockOrchestrator({
-      onHello: (ws) => {
-        connections += 1;
-        if (code === 4003) {
-          ws.send(
-            JSON.stringify({
-              type: 'connector.error',
-              code: 'CLI_OUTDATED',
-              message: 'Please update crewaid-connect.',
-            } satisfies ConnectorServerFrame),
-          );
-        }
-        ws.close(code, reason);
-      },
-    });
-    cleanups.push(srv.close);
-
+  /** A client on `srv` whose harness is the mock agent, running `scenario`. */
+  function startClient(
+    srv: LoopbackServer,
+    scenario: string,
+    overrides: Partial<ConnectorClientOptions> = {},
+  ): ConnectorClient {
     const client = new ConnectorClient({
       wsUrl: srv.wsUrl,
       token: TOKEN,
-      cliVersion: '0.0.1',
-      workspaceRoot: workspace,
+      cliVersion: '0.1.0',
+      workspaceRoot: makeWorkspace(),
       workspaceName: 'repo',
       harnesses: ['claude-code'],
       defaultHarness: 'claude-code',
       reportMode: 'summary',
       trustServerApprovals: true,
-      disconnectGraceMs: 1_000,
+      disconnectGraceMs: 5_000,
       reconnectBaseMs: 20,
       log: () => undefined,
       confirmTask: () => Promise.resolve(true),
       requestPermission: () => Promise.resolve({ outcome: 'cancelled' }),
+      resolveHarness: (id) => ({
+        id,
+        label: 'Mock ACP',
+        command: process.execPath,
+        args: [MOCK_AGENT, scenario],
+      }),
+      ...overrides,
     });
+    cleanups.push(() => client.stop(0));
     client.start();
+    return client;
+  }
 
-    const exitCode = await client.done;
-    expect(exitCode).toBe(1);
-    expect(connections).toBe(1);
+  function dispatchTo(srv: LoopbackServer, sessionId: string): void {
+    const prompt = `Work for ${sessionId}`;
+    srv.sendToLatest({
+      type: 'task.dispatch',
+      sessionId,
+      payloadHash: computeLocalTaskPayloadHash({
+        botId: BOT_ID,
+        connectorId: CONNECTOR_ID,
+        relativeCwd: '.',
+        harness: 'claude-code',
+        prompt,
+      }),
+      botId: BOT_ID,
+      botName: 'Atlas',
+      relativeCwd: '.',
+      harness: 'claude-code',
+      prompt,
+      maxDurationMs: 15_000,
+    });
+  }
+
+  const resultOf = async (srv: LoopbackServer, sessionId: string) =>
+    (await srv.waitForFrame(
+      (f) => f.type === 'task.result' && f.sessionId === sessionId,
+    )) as Extract<ConnectorClientFrame, { type: 'task.result' }>;
+
+  it('connects again after a proxy answers for a server that is restarting', async () => {
+    let refusals = 0;
+    const srv = await startMockOrchestrator({
+      onUpgrade: (socket) => {
+        if (refusals === 2) return false;
+        refusals += 1;
+        socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+        return true;
+      },
+    });
+    cleanups.push(srv.close);
+    startClient(srv, 'happy');
+
+    await srv.waitForFrame((f) => f.type === 'connector.hello', 3_000);
+    expect(refusals).toBe(2);
   });
+
+  it('gives up on a server that accepts the connection and never answers', async () => {
+    let silent: Duplex | undefined;
+    const srv = await startMockOrchestrator({
+      onUpgrade: (socket) => {
+        if (silent !== undefined) return false;
+        silent = socket;
+        socket.on('error', () => undefined);
+        return true;
+      },
+    });
+    cleanups.push(srv.close, () => void silent?.destroy());
+    startClient(srv, 'happy', { handshakeTimeoutMs: 100 });
+
+    await srv.waitForFrame((f) => f.type === 'connector.hello', 3_000);
+  });
+
+  it('connects again when the server stops pinging', async () => {
+    let hellos = 0;
+    const srv = await startMockOrchestrator({
+      // Nobody pings, as when a laptop wakes on another network: this end of
+      // the connection still looks open, and the other end is long gone.
+      onHello: (ws) => {
+        hellos += 1;
+        ws.send(
+          JSON.stringify({
+            type: 'connector.welcome',
+            connectorId: CONNECTOR_ID,
+            name: 'Dev Laptop',
+            heartbeatMs: hellos === 1 ? 40 : 15_000,
+          } satisfies ConnectorServerFrame),
+        );
+      },
+    });
+    cleanups.push(srv.close);
+    startClient(srv, 'happy');
+
+    await vi.waitFor(() => expect(hellos).toBe(2), { timeout: 3_000 });
+  });
+
+  it('stays connected while the server keeps pinging', async () => {
+    let hellos = 0;
+    const srv = await startMockOrchestrator({
+      onHello: (ws) => {
+        hellos += 1;
+        ws.send(
+          JSON.stringify({
+            type: 'connector.welcome',
+            connectorId: CONNECTOR_ID,
+            name: 'Dev Laptop',
+            heartbeatMs: 300,
+          } satisfies ConnectorServerFrame),
+        );
+        const pings = setInterval(() => ws.ping(), 100);
+        ws.on('close', () => clearInterval(pings));
+      },
+    });
+    cleanups.push(srv.close);
+    startClient(srv, 'happy');
+
+    await srv.waitForFrame((f) => f.type === 'connector.hello');
+    // Longer than a silent server would be given.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(hellos).toBe(1);
+  });
+
+  it('takes a new task after the server gave up on the one it was running', async () => {
+    let connections = 0;
+    const srv = await startMockOrchestrator({
+      onHello: (ws, hello) => {
+        connections += 1;
+        ws.send(
+          JSON.stringify({
+            type: 'connector.welcome',
+            connectorId: CONNECTOR_ID,
+            name: 'Dev Laptop',
+            heartbeatMs: 15_000,
+            ...(hello.activeSessionId === undefined ? {} : { resumeAccepted: false }),
+          } satisfies ConnectorServerFrame),
+        );
+      },
+    });
+    cleanups.push(srv.close);
+    const logs: string[] = [];
+    startClient(srv, 'cancel', {
+      // Cancelled while still offline, so its result has nobody to go to.
+      disconnectGraceMs: 50,
+      reconnectBaseMs: 1_500,
+      log: (line) => logs.push(line),
+    });
+    await srv.waitForFrame((f) => f.type === 'connector.hello');
+    dispatchTo(srv, 'sess_lost');
+    await srv.waitForFrame((f) => f.type === 'task.progress' && f.kind === 'step');
+    srv.sockets[0]?.terminate();
+
+    await vi.waitFor(() => expect(connections).toBe(2), { timeout: 5_000 });
+    expect(logs.some((line) => line.includes('cancelling active local task sess_lost'))).toBe(true);
+    await vi.waitFor(() =>
+      expect(logs.filter((line) => line.startsWith('Connected as'))).toHaveLength(2),
+    );
+    dispatchTo(srv, 'sess_next');
+    await srv.waitForFrame(
+      (f) =>
+        (f.type === 'task.progress' || f.type === 'task.result') && f.sessionId === 'sess_next',
+    );
+    expect(
+      srv.received.find((f) => f.type === 'task.result' && f.sessionId === 'sess_next'),
+    ).toBeUndefined();
+  }, 15_000);
+
+  it('reports a task it could not start instead of falling over', async () => {
+    const srv = await startMockOrchestrator();
+    cleanups.push(srv.close);
+    let asked = 0;
+    startClient(srv, 'happy', {
+      trustServerApprovals: false,
+      confirmTask: () => {
+        asked += 1;
+        return asked === 1 ? Promise.reject(new Error('no terminal')) : Promise.resolve(true);
+      },
+    });
+    await srv.waitForFrame((f) => f.type === 'connector.hello');
+
+    dispatchTo(srv, 'sess_broken');
+    const broken = await resultOf(srv, 'sess_broken');
+    expect(broken.status).toBe('failed');
+    expect(broken.error).toEqual({ code: 'LOCAL_TASK_FAILED', message: 'no terminal' });
+
+    dispatchTo(srv, 'sess_after');
+    expect((await resultOf(srv, 'sess_after')).status).toBe('completed');
+  });
+
+  it('takes the coding agent down with it when it is stopped', async () => {
+    const srv = await startMockOrchestrator();
+    cleanups.push(srv.close);
+    let stderr = '';
+    const client = startClient(srv, 'hang-on-cancel', {
+      resolveHarness: (id) => ({
+        id,
+        label: 'Mock ACP',
+        command: process.execPath,
+        args: [
+          '--input-type=module',
+          '-e',
+          // Ignores the end of its input, as an agent in the middle of a command does.
+          `console.error('pid=' + process.pid + ';'); setInterval(() => {}, 1000); await import(${JSON.stringify(MOCK_AGENT)});`,
+          // `node -e` has no script name, which the agent expects before its argument.
+          'mock-acp-agent',
+          'hang-on-cancel',
+        ],
+      }),
+      onHarnessStderr: (chunk) => {
+        stderr += chunk;
+      },
+    });
+    await srv.waitForFrame((f) => f.type === 'connector.hello');
+    dispatchTo(srv, 'sess_stop');
+    await srv.waitForFrame((f) => f.type === 'task.progress' && f.kind === 'step');
+    const pid = Number(/pid=(\d+);/.exec(stderr)?.[1]);
+
+    client.stop(0);
+    // The process that runs the client exits as soon as this resolves.
+    await client.done;
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow('ESRCH'), {
+      timeout: 1_000,
+    });
+  });
+
+  it.each([
+    { code: 4001, reason: 'Token rotated' },
+    { code: 4003, reason: 'CLI_OUTDATED' },
+  ])(
+    'exits permanently with code 1 on close $code without reconnecting',
+    async ({ code, reason }) => {
+      const workspace = makeWorkspace();
+      let connections = 0;
+      const srv = await startMockOrchestrator({
+        onHello: (ws) => {
+          connections += 1;
+          if (code === 4003) {
+            ws.send(
+              JSON.stringify({
+                type: 'connector.error',
+                code: 'CLI_OUTDATED',
+                message: 'Please update crewaid-connect.',
+              } satisfies ConnectorServerFrame),
+            );
+          }
+          ws.close(code, reason);
+        },
+      });
+      cleanups.push(srv.close);
+
+      const client = new ConnectorClient({
+        wsUrl: srv.wsUrl,
+        token: TOKEN,
+        cliVersion: '0.0.1',
+        workspaceRoot: workspace,
+        workspaceName: 'repo',
+        harnesses: ['claude-code'],
+        defaultHarness: 'claude-code',
+        reportMode: 'summary',
+        trustServerApprovals: true,
+        disconnectGraceMs: 1_000,
+        reconnectBaseMs: 20,
+        log: () => undefined,
+        confirmTask: () => Promise.resolve(true),
+        requestPermission: () => Promise.resolve({ outcome: 'cancelled' }),
+      });
+      client.start();
+
+      const exitCode = await client.done;
+      expect(exitCode).toBe(1);
+      expect(connections).toBe(1);
+    },
+  );
 
   it('executes the standalone esbuild dist/bin.mjs bundle directly and formats missing-dir errors cleanly', () => {
     if (!existsSync(BUNDLE_PATH)) {
@@ -517,10 +816,14 @@ describe('ConnectorClient end-to-end (loopback WS + real ACP subprocess)', () =>
 
     let caughtStderr = '';
     try {
-      execFileSync(process.execPath, [BUNDLE_PATH, '/nonexistent/crewaid-missing-dir', '--url', 'http://localhost:3000'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      execFileSync(
+        process.execPath,
+        [BUNDLE_PATH, '/nonexistent/crewaid-missing-dir', '--url', 'http://localhost:3000'],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
     } catch (error: unknown) {
       const rawStderr = (error as { stderr?: unknown }).stderr;
       caughtStderr =

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 
-import type {
-  RuntimeApi,
-  RuntimeImage,
-  RuntimeMachine,
-  RuntimeSnapshot,
+import {
+  RuntimeApiError,
+  type RuntimeApi,
+  type RuntimeImage,
+  type RuntimeMachine,
+  type RuntimeSnapshot,
 } from './runtime-client.js';
 import {
   COMPUTER_LABEL,
@@ -93,7 +94,16 @@ export class RuntimeImageMigration {
         stage.labels[UPGRADE_READY_LABEL] !== 'true'
       )
         continue;
-      const recovered = await this.find(computerId);
+      // One computer's unfinished upgrade must not hide every other computer
+      // from health checks, bot deletion, reconciliation and retention.
+      let recovered: RuntimeMachine | null;
+      try {
+        recovered = await this.find(computerId);
+      } catch (error: unknown) {
+        if (error instanceof RuntimeApiError || !(error instanceof Error)) throw error;
+        this.log(`computer ${computerId}: skipped in inventory: ${error.message}`);
+        continue;
+      }
       if (recovered !== null) byComputer.set(computerId, recovered);
     }
     return [...byComputer].map(([computerId, machine]) => ({ computerId, machine }));
@@ -320,7 +330,9 @@ export class RuntimeImageMigration {
     } catch (error: unknown) {
       // A new lifecycle owner may already be using these resources after lease loss.
       if (signal?.aborted === true) throw error;
-      const canonical = await this.api.findByName(sandboxNameFor(computerId));
+      // A failed lookup reads as "not known", which keeps the stage; the caller
+      // needs the failure that led here, not this one.
+      const canonical = await this.api.findByName(sandboxNameFor(computerId)).catch(() => null);
       if (stage !== null && canonical?.id === source.id) {
         await this.api.delete(stage.id).catch(() => undefined);
       }

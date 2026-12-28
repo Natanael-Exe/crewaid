@@ -76,6 +76,28 @@ export class FakeComposio implements ComposioPort {
     });
     return { id, redirectUrl: `https://connect.composio.dev/link/${id}` };
   });
+  /** Finished consents Composio is holding, as `session_uri` → account. */
+  private held = new Map<string, string>();
+  /**
+   * A finished consent on a project with a verifier URL set: the account stays
+   * inactive, and the browser is sent to the verifier with this single-use URI.
+   */
+  hold(accountId: string): string {
+    const sessionUri = `https://backend.composio.dev/session/${accountId}`;
+    this.held.set(sessionUri, accountId);
+    return sessionUri;
+  }
+  completeAuth = vi.fn(async (owner: string, sessionUri: string) => {
+    const account = this.accounts.get(this.held.get(sessionUri) ?? '');
+    this.held.delete(sessionUri);
+    if (account === undefined) throw Object.assign(new Error('not found'), { status: 404 });
+    if (account.owner !== owner) {
+      account.status = 'FAILED';
+      throw Object.assign(new Error('user mismatch'), { status: 400 });
+    }
+    account.status = 'ACTIVE';
+    return account.id;
+  });
   account = vi.fn(async (owner: string, _toolkit: string, _config: string, id: string) => {
     const account = this.accounts.get(id);
     return account?.owner === owner ? account : null;

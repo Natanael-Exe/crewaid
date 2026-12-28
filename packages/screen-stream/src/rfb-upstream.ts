@@ -2,6 +2,7 @@ import { connect as tcpConnect, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 
 import {
+  BYTES_PER_PIXEL,
   RFB_PROTOCOL_VERSION,
   RfbProtocolError,
   SECURITY_TYPE_NONE,
@@ -12,11 +13,12 @@ import {
   encodeSetPixelFormat,
   parseProtocolVersion,
   parseServerInitHeader,
-  scanServerMessage,
   ServerMessage,
+  ServerMessageScanner,
   type ScreenGeometry,
 } from './rfb-protocol.js';
 import { SILENT_SCREEN_LOGGER, type ScreenLogger } from './logger.js';
+import { ReceiveBuffer } from './receive-buffer.js';
 
 /**
  * One RFB connection to one sandbox's x11vnc.
@@ -76,13 +78,21 @@ type Phase = 'connecting' | 'version' | 'security' | 'securityResult' | 'serverI
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const MAX_INPUT_QUEUE_BYTES = 64 * 1024;
+/** x11vnc names a desktop after its host and display. */
+const MAX_DESKTOP_NAME_BYTES = 64 * 1024;
+/** What a message may be on top of its pixels: a cursor shape, a clipboard. */
+const MESSAGE_OVERHEAD_BYTES = 4 * 1024 * 1024;
+/** The ceiling whatever geometry the server claims to have. */
+const MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 
 export class RfbUpstream {
   private readonly logger: ScreenLogger;
 
   private readonly socket: Duplex;
   private readonly handshakeTimeoutMs: number;
-  private buffer: Buffer = Buffer.alloc(0);
+  private readonly received = new ReceiveBuffer();
+  /** Set with the geometry, which is what decides how long a message may be. */
+  private scanner = new ServerMessageScanner(MESSAGE_OVERHEAD_BYTES);
   private phase: Phase = 'connecting';
   private geometry: ScreenGeometry | null = null;
   private quality: number;
@@ -258,8 +268,8 @@ export class RfbUpstream {
 
   private ingest(chunk: Buffer): void {
     if (this.closed) return;
-    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
     try {
+      this.received.append(chunk);
       this.drain();
     } catch (error: unknown) {
       this.fail(error instanceof Error ? error : new Error(String(error)));
@@ -270,7 +280,7 @@ export class RfbUpstream {
   private drain(): void {
     for (;;) {
       if (this.closed) return;
-      const before = this.buffer.length;
+      const before = this.received.length;
 
       switch (this.phase) {
         case 'connecting':
@@ -294,17 +304,14 @@ export class RfbUpstream {
       // Every branch above either consumed bytes or returned false. This is
       // the guard that turns a future off-by-one into a test failure rather
       // than a pegged CPU core.
-      if (this.buffer.length === before && this.phase !== 'streaming') {
+      if (this.received.length === before && this.phase !== 'streaming') {
         throw new RfbProtocolError(`RFB handshake made no progress in phase "${this.phase}"`);
       }
     }
   }
 
   private take(n: number): Buffer | null {
-    if (this.buffer.length < n) return null;
-    const head = this.buffer.subarray(0, n);
-    this.buffer = this.buffer.subarray(n);
-    return head;
+    return this.received.length < n ? null : this.received.consume(n);
   }
 
   private readVersion(): boolean {
@@ -322,8 +329,8 @@ export class RfbUpstream {
   }
 
   private readSecurityTypes(): boolean {
-    if (this.buffer.length < 1) return false;
-    const count = this.buffer.readUInt8(0);
+    if (this.received.length < 1) return false;
+    const count = this.received.bytes.readUInt8(0);
     if (count === 0) {
       // A zero count means the server is refusing us and a reason string
       // follows. Surfacing it beats reporting "handshake failed".
@@ -360,15 +367,24 @@ export class RfbUpstream {
   }
 
   private readServerInit(): boolean {
-    if (this.buffer.length < SERVER_INIT_FIXED_BYTES) return false;
+    if (this.received.length < SERVER_INIT_FIXED_BYTES) return false;
     const { init, nameLength } = parseServerInitHeader(
-      this.buffer.subarray(0, SERVER_INIT_FIXED_BYTES),
+      this.received.bytes.subarray(0, SERVER_INIT_FIXED_BYTES),
     );
-    const total = SERVER_INIT_FIXED_BYTES + nameLength;
-    if (this.buffer.length < total) return false;
-    this.take(total);
+    if (nameLength > MAX_DESKTOP_NAME_BYTES) {
+      throw new RfbProtocolError(`x11vnc announced a desktop name of ${nameLength} bytes`);
+    }
+    if (this.take(SERVER_INIT_FIXED_BYTES + nameLength) === null) return false;
 
     this.geometry = { widthPx: init.widthPx, heightPx: init.heightPx };
+    // Twice the whole screen uncompressed: an update never needs that, so only
+    // a server that means to fill this process's memory goes past it.
+    this.scanner = new ServerMessageScanner(
+      Math.min(
+        MAX_MESSAGE_BYTES,
+        MESSAGE_OVERHEAD_BYTES + 2 * init.widthPx * init.heightPx * BYTES_PER_PIXEL,
+      ),
+    );
     this.phase = 'streaming';
     this.clearHandshakeTimer();
 
@@ -387,10 +403,9 @@ export class RfbUpstream {
   }
 
   private readOneMessage(): boolean {
-    const length = scanServerMessage(this.buffer);
+    const length = this.scanner.scan(this.received.bytes);
     if (length === null) return false;
-    const message = this.buffer.subarray(0, length);
-    this.buffer = this.buffer.subarray(length);
+    const message = this.received.consume(length);
 
     // Bell and ServerCutText arrive unsolicited, so they answer no request and
     // must not clear the in-flight flag — nor may they ever be mistaken for a

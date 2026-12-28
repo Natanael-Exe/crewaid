@@ -260,3 +260,35 @@ describe('runDelegatedTurn — privacy vault', () => {
     expect(res.summary).toBe(`Used ${key}.`);
   });
 });
+
+it('runs each call of a delegated turn whose provider numbers calls from zero in every reply', async () => {
+  const save = vi.fn(async (input: { value: string }) => `saved ${input.value}`);
+  const { resolved, seen } = scriptedTextModel([
+    { toolCalls: [{ id: 'call_0', name: 'save', input: { value: 'first' } }] },
+    { toolCalls: [{ id: 'call_0', name: 'save', input: { value: 'second' } }] },
+    { text: 'Saved both.' },
+  ]);
+  const ids: string[] = [];
+  await runDelegatedTurn({
+    userId: 'u1',
+    botId: 'b1',
+    botName: 'Spec',
+    resolved,
+    systemPrefix: 'Specialist',
+    userPrompt: 'Save two values',
+    toolSet: {
+      save: tool({
+        inputSchema: z.object({ value: z.string() }),
+        execute: (input, options) => {
+          ids.push(options.toolCallId);
+          return save(input);
+        },
+      }),
+    },
+  });
+  expect(save.mock.calls.map(([input]) => input.value)).toEqual(['first', 'second']);
+  // The policy and the dispatch ledger know a call by this id alone.
+  expect(new Set(ids).size).toBe(2);
+  expect(JSON.stringify(seen[2])).toContain('saved first');
+  expect(JSON.stringify(seen[2])).toContain('saved second');
+});

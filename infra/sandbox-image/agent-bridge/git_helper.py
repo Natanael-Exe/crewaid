@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import queue
+import re
 import signal
 import struct
 import subprocess
@@ -13,6 +14,8 @@ import threading
 
 CHUNK = 65536
 LIMIT = 1024 ** 3
+# `int(..., 16)` also takes a sign, and a chunk of -1 bytes is never finished.
+CHUNK_SIZE = re.compile(rb'([0-9A-Fa-f]{1,8})[ \t]*(?:;[^\r\n]*)?\r?\n')
 out_lock = threading.Lock()
 responses = queue.Queue(maxsize=8)
 stopping = threading.Event()
@@ -98,7 +101,10 @@ class Relay(http.server.BaseHTTPRequestHandler):
             total = 0
             if self.headers.get('Transfer-Encoding', '').lower() == 'chunked':
                 while True:
-                    size = int(self.rfile.readline(128).split(b';')[0], 16)
+                    line = CHUNK_SIZE.fullmatch(self.rfile.readline(128))
+                    if line is None:
+                        raise ValueError('invalid chunk size')
+                    size = int(line[1], 16)
                     if not size:
                         while self.rfile.readline(8192).strip():
                             pass

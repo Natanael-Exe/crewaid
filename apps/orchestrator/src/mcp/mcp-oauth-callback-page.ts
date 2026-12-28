@@ -11,7 +11,7 @@ import type { McpOAuthCallbackOutcome } from './mcp-oauth.js';
  * redirect target. So this page is the only thing a person sees at the end of
  * the trip, and it has exactly one job: say whether it worked.
  *
- * It carries no script, no form, no cookie and no secret. Every decision was
+ * It carries no script, no form and no secret. Every decision was
  * made server-side before the HTML was rendered; a page that could not act on
  * anything is a page that cannot be made to act.
  *
@@ -104,6 +104,15 @@ export function callbackPageFor(outcome: McpOAuthCallbackOutcome): Page {
           'This browser is signed in to a different Crewaid account than the one that started ' +
           'the connection, so nothing was connected. If you did not start it, you can ignore ' +
           'this page. Otherwise, start Connect again from Crewaid while signed in to that account.',
+      };
+    case 'sign-in-required':
+      return {
+        ok: false,
+        title: 'Sign in to Crewaid first',
+        body:
+          'This browser is not signed in to Crewaid, so there was no telling whose connection ' +
+          'this is. Nothing was connected — start Connect again from Crewaid, and sign in when ' +
+          'this browser asks.',
       };
     case 'denied':
       return {

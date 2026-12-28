@@ -314,6 +314,16 @@ describe('present_visual tool & data loader', () => {
     expect(badCol).toContain('available: month, revenue');
   });
 
+  it('refuses a small file that would fill in to an enormous table', () => {
+    // A wide header over many one-cell rows: every row gets every column.
+    const text = `${'a,'.repeat(20_000)}\n${'1\n'.repeat(20_000)}`;
+    const parsed = parseVisualDataset(text, 'wide.csv');
+    expect(parsed).toEqual({ ok: false, reason: expect.stringContaining('20,001 columns') });
+
+    const ragged = `${'a,'.repeat(40)}b\n${'1,2\n'.repeat(3_000)}`;
+    expect(parseVisualDataset(ragged, 'ragged.csv').ok).toBe(true);
+  });
+
   it('parses TSV, quoted newlines, and numeric edge cases cleanly', () => {
     expect(parseDelimitedRows('a,b\n"line1\nline2","hello ""world"""', ',')).toEqual([
       ['a', 'b'],

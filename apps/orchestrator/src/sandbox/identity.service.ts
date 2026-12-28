@@ -152,11 +152,9 @@ export class IdentityService {
         select: { activeIdentityId: true },
       });
       if (bot.activeIdentityId === null) return;
-      if (bot.activeIdentityId !== null) {
-        await tx.botIdentity.deleteMany({
-          where: { botId, identityId: bot.activeIdentityId, bot: { userId } },
-        });
-      }
+      await tx.botIdentity.deleteMany({
+        where: { botId, identityId: bot.activeIdentityId, bot: { userId } },
+      });
       await tx.bot.update({
         where: { id: botId, userId },
         data: { activeIdentityId: null, identityRevision: { increment: 1 } },

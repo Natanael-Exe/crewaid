@@ -677,7 +677,9 @@ enum DeliverableKind { FILE LINK MESSAGE }
 | `DELETE` | `/mcp/servers/:id` | uninstall, revoke credential, detach from all bots |
 | `POST` | `/mcp/servers/:id/connect` | → `{authorizeUrl}` for OAuth, or connects directly |
 | `POST` | `/mcp/servers/:id/refresh-tools` | re-list tools, update `McpTool` cache |
-| `GET` | `/mcp/oauth/callback` | redirect target; exchanges code, stores credential |
+| `GET` | `/mcp/oauth/callback` | redirect target; exchanges code, stores credential for the signed-in owner only (D-264) |
+| `GET` | `/mcp/composio/verify` | Composio's callback identity verifier; completes a held connection for its owner (D-264) |
+| `GET` | `/mcp/connect/finish` | where a browser returns after signing in to finish either of the two above (D-264) |
 | `GET` | `/bots/:id/plugins` | enabled servers for this bot, with resolved tool count |
 | `PUT` | `/bots/:id/plugins` | `{serverIds: string[]}` — replaces the set; no size limit (D-113) |
 | `GET`/`POST`/`PATCH`/`DELETE` | `/routines` | CRUD; bodies accept `goalId` (D-134) |

@@ -41,7 +41,7 @@ import { EndsField, ScheduleField, TimezonePicker } from '../routines/RoutineSch
 import { describeSchedule, relativeTime } from '../routines/routinesState';
 import { STATUS_LABELS, isOverdue, localToday, shortDate } from './boardState';
 import { eventConversation, eventDetail, eventText } from './detailsState';
-import { Picker } from './Fields';
+import { DateField, Picker } from './Fields';
 import { WorkDetailRail } from './WorkDetailRail';
 import { workFailureText } from './workErrors';
 import { usageText } from './workState';
@@ -241,15 +241,11 @@ export function TaskDetailsPane({
           </>
         )}
         <span className="text-muted">{t('work.newTaskDialog.due')}</span>
-        <Input
-          variant="secondary"
-          aria-label={t('work.taskDetailsPane.dueDate')}
-          type="date"
-          value={task.dueOn ?? ''}
-          onChange={(event) =>
-            void patch({ dueOn: event.target.value === '' ? null : event.target.value })
-          }
-          className={`h-8 w-full tabular-nums ${isOverdue(task, localToday()) ? 'text-danger' : ''}`}
+        <DateField
+          label={t('work.taskDetailsPane.dueDate')}
+          value={task.dueOn}
+          onSave={(dueOn) => void patch({ dueOn })}
+          className={isOverdue(task, localToday()) ? 'text-danger' : ''}
         />
       </div>
 

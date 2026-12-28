@@ -130,8 +130,10 @@ export async function relayGitProcess(
     } catch {
       /* Already closed. */
     }
-    void process.kill();
-    void reader.cancel();
+    // Both reject when the machine is already gone, which is one of the reasons
+    // to be here, and an unhandled rejection ends the whole server.
+    void process.kill().catch(() => undefined);
+    void reader.cancel().catch(() => undefined);
   };
   signal.addEventListener('abort', stop, { once: true });
   if (signal.aborted) stop();
@@ -147,6 +149,8 @@ export async function relayGitProcess(
       stream.releaseLock();
     }
   })();
+  // Read at the end, by which time a failure of its own would count as unhandled.
+  void stderr.catch(() => undefined);
   const transfer = (size: number) => {
     bytesTransferred += size;
     if (bytesTransferred > GIT_TRANSFER_LIMIT)
@@ -166,33 +170,40 @@ export async function relayGitProcess(
         if (length > FRAME_LIMIT) throw new Error('Oversized Git relay frame.');
         if (buffer.length < 5 + length) break;
         const payload = Buffer.from(buffer.subarray(5, 5 + length));
-        buffer = Buffer.from(buffer.subarray(5 + length));
+        // A view, not a copy: one read can hold hundreds of thousands of tiny
+        // frames, and copying what is left for each of them blocks the server.
+        buffer = buffer.subarray(5 + length);
         if (kind === 1) {
           if (requestOpen) throw new Error('Overlapping Git relay requests.');
           requestOpen = true;
           if (spec.mode === 'inspect') throw new Error('Inspection cannot contact GitHub.');
           if (responseTask !== null) await responseTask;
           const head = requestHead(payload);
-          const body = new ReadableStream<Uint8Array>(
-            {
-              start(c) {
-                bodyController = c;
-              },
-              pull() {
-                drained?.();
-                drained = undefined;
-              },
-              cancel() {
-                drained?.();
-                drained = undefined;
-              },
-            },
-            { highWaterMark: FRAME_LIMIT, size: (data) => data.byteLength },
-          );
+          // Only a request that is forwarded with a body gets one to write to:
+          // nothing would ever read it, and the relay would wait for that.
+          const body =
+            head.method !== 'POST'
+              ? undefined
+              : new ReadableStream<Uint8Array>(
+                  {
+                    start(c) {
+                      bodyController = c;
+                    },
+                    pull() {
+                      drained?.();
+                      drained = undefined;
+                    },
+                    cancel() {
+                      drained?.();
+                      drained = undefined;
+                    },
+                  },
+                  { highWaterMark: FRAME_LIMIT, size: (data) => data.byteLength },
+                );
           responseTask = (async () => {
             try {
               const response = await forward(
-                { ...head, ...(head.method === 'POST' ? { body } : {}) },
+                { ...head, ...(body === undefined ? {} : { body }) },
                 signal,
               );
               if (
@@ -231,7 +242,10 @@ export async function relayGitProcess(
             }
           })();
         } else if (kind === 2) {
-          if (bodyController === undefined) throw new Error('Unexpected Git request body.');
+          // An empty piece is free under the transfer limit, so any number of
+          // them would pass it. The helper never sends one.
+          if (bodyController === undefined || payload.length === 0)
+            throw new Error('Unexpected Git request body.');
           transfer(payload.length);
           bodyController.enqueue(payload);
           if (bodyController.desiredSize !== null && bodyController.desiredSize <= 0)

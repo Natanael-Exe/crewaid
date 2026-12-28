@@ -51,6 +51,8 @@ export function elevenLabsVoiceEngine(apiKey: string): VoiceEngine {
         // Copied into a plain ArrayBuffer: a Blob part may not be a shared one.
         audio: new Blob([new Uint8Array(audio.bytes)], { type: audio.mimeType }),
         timeout: TRANSCRIBE_TIMEOUT_MS,
+        // The library otherwise prints a failed call, unredacted, to stderr.
+        debug: false,
         ...(signal === undefined ? {} : { abortSignal: signal }),
       });
       return {
@@ -69,6 +71,7 @@ export function elevenLabsVoiceEngine(apiKey: string): VoiceEngine {
         format: 'mp3',
         modelOptions: { outputFormat: SPEECH_OUTPUT_FORMAT },
         timeout: SPEAK_TIMEOUT_MS,
+        debug: false,
         ...(signal === undefined ? {} : { abortSignal: signal }),
       });
       return Buffer.from(result.audio, 'base64');

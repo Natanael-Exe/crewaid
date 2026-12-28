@@ -219,6 +219,16 @@ export class SupervisorEngine implements ContainerEngine {
   }
 }
 
+/**
+ * How long a computer gets to shut down before Docker kills it.
+ *
+ * Its entrypoint closes the browsers first, which is what writes a fresh login
+ * to disk, and allows 15 seconds for that before it stops the rest. Docker's own
+ * default is 10, so a busy computer was killed with logins unsaved. This is only
+ * a ceiling: a computer that shuts down sooner is not waited for.
+ */
+const STOP_GRACE_SECONDS = 30;
+
 /** A computer the supervisor created, addressed by id. */
 class SupervisedContainer implements SandboxContainer {
   constructor(
@@ -231,12 +241,9 @@ class SupervisedContainer implements SandboxContainer {
   }
 
   /** Idempotent, as the port promises: a container that is already gone is stopped. */
-  async stop(timeoutSeconds?: number): Promise<void> {
+  async stop(timeoutSeconds: number = STOP_GRACE_SECONDS): Promise<void> {
     await this.engine
-      .call(SUPERVISOR_PATHS.stop, {
-        id: this.id,
-        ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
-      })
+      .call(SUPERVISOR_PATHS.stop, { id: this.id, timeoutSeconds })
       .catch(ignoreGone);
   }
 

@@ -216,6 +216,25 @@ describe('RuntimeSandboxProvider — lifecycle', () => {
     expect(machine.state).toBe('paused');
   });
 
+  it('keeps waiting through a fresh tunnel when the first one ends during the start', async () => {
+    const machine = computer('cmp1');
+    const asked: string[] = [];
+    const p = new RuntimeSandboxProvider({
+      api: fake,
+      image: 'crewaid-sandbox:test',
+      readyTimeoutMs: 1_000,
+      // The listener the first address named went with its tunnel.
+      bridgeProbe: async (url) => {
+        asked.push(url);
+        if (asked.length === 1) await fake.restart(machine.id);
+        return url !== asked[0];
+      },
+      log: (message) => logged.push(message),
+    });
+    await expect(p.resumeSession({ sessionId: 'cmp1' })).resolves.toMatchObject({ id: 'cmp1' });
+    expect(machine.state).toBe('running');
+  });
+
   it('reports the failed wake, not the pause that followed it', async () => {
     computer('cmp1');
     healthy = false;

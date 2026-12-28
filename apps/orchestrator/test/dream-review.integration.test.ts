@@ -428,6 +428,49 @@ describe.skipIf(!hasDb)('C6 nightly consolidation with review and undo', () => {
     expect(scheduled.map((job) => job.botId)).toContain(botB);
     expect(scheduled.every((job) => job.status === 'PENDING')).toBe(true);
   });
+
+  it('reaches a scope that is due behind older ones that are not', async () => {
+    const reviewing = service('review');
+    // 03:00 UTC is night for these owners and midday in Tokyo.
+    const night = new Date('2026-12-20T03:00:00Z');
+    const owner = async (timezone: string, changedAt: string) => {
+      const { id } = await prisma.user.create({
+        data: {
+          email: `dream-queue-${randomUUID()}@test.local`,
+          name: 'Q',
+          settings: { create: { timezone } },
+        },
+      });
+      await prisma.memory.create({
+        data: {
+          userId: id,
+          kind: 'PREFERENCE',
+          source: 'DISTILLED',
+          status: 'CANDIDATE',
+          text: 'Prefers short answers.',
+          claimHash: claimHashOf('Prefers short answers.'),
+          updatedAt: new Date(changedAt),
+        },
+      });
+      return id;
+    };
+    const awake: string[] = [];
+    for (let day = 1; day <= 5; day += 1) awake.push(await owner('Asia/Tokyo', `2001-01-0${day}`));
+    const first = await owner('UTC', '2002-01-01');
+    const second = await owner('UTC', '2002-01-02');
+    const queued = async (id: string) =>
+      prisma.memoryJob.count({ where: { userId: id, kind: 'DREAM' } });
+    try {
+      // One place a pass: the owners who are awake must not take it…
+      await reviewing.scheduleDue(night, 1);
+      expect([await queued(first), await queued(second)]).toEqual([1, 0]);
+      // …and neither may the scope that already has tonight's job.
+      await reviewing.scheduleDue(night, 1);
+      expect([await queued(first), await queued(second)]).toEqual([1, 1]);
+    } finally {
+      await prisma.user.deleteMany({ where: { id: { in: [...awake, first, second] } } });
+    }
+  });
 });
 
 describe('reading a consolidation answer', () => {

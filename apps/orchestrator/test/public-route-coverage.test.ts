@@ -25,7 +25,11 @@ const PUBLIC_ROUTES: Readonly<Record<string, string>> = {
   'GET /health':
     'Public liveness and dependency readiness for probes. Never consults credentials and never lists user or sandbox data.',
   'GET /mcp/oauth/callback':
-    'The provider redirects a browser here. The single-use `state` names one McpOAuthFlow row that only a signed-in connect created, and the callback deletes it as it reads it.',
+    'The provider redirects a browser here, so a refusal has to be a page. The handler resolves the browser’s own session: with none it sends the person to sign in, and it stores a credential only for the owner of the single-use `state`.',
+  'GET /mcp/connect/finish':
+    'Where that person lands after signing in, so it also answers with a page. The handler resolves the browser’s own session and does nothing without one.',
+  'GET /mcp/composio/verify':
+    'Composio redirects a browser here with a single-use `session_uri`. The handler resolves the browser’s own session, and Composio completes the connection only if that user started it.',
   'POST /channels/telegram/manager/webhook':
     'Telegram posts here. Refused 401 unless `x-telegram-bot-api-secret-token` matches the manager bot secret.',
   'POST /channels/telegram/bots/:telegramBotId/webhook':

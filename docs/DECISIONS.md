@@ -10818,3 +10818,17 @@ TanStack AI now handles discovery. On a fresh conversation the model sees a sear
 An approved call can resume without its discovery result. The current grant and the saved proposal still have to match. Historical bridge calls remain readable, but approvals for the retired wrapper cannot authorize a different definition.
 
 Loading a definition can change the provider's cached prefix. We accept that tradeoff for direct schema validation and approval. The cache key stays stable for each bot and runner. Manual breakpoints still precede the per-turn tail. Wire tests cover the payload, and the live cache hit rate remains unmeasured.
+
+## D-264 — Second security audit: the changes a caller can see (2026-12-21)
+
+**Status:** accepted · **Amends:** D-101, D-202, D-230
+
+**A plugin connection completes only for the account that started it.** D-230 let a browser with no Crewaid session finish an OAuth callback and left the full binding for later. That gap let a user send their authorize URL to somebody else, whose approval then connected their account to the sender's Crewaid. The callback now needs the owner's session. A browser with none is sent to the sign-in page and returns to `GET /mcp/connect/finish`. Its one-time code waits in an HttpOnly cookie for at most ten minutes. We chose this over a deep link back to the desktop because it needs no desktop release.
+
+Composio connections had the same gap, and there the redirect goes to Composio rather than to us. `GET /mcp/composio/verify` implements Composio's callback identity verification. It takes effect once the operator sets that URL in the Composio project, which requires public HTTPS. Without it connections still work as before, and the orchestrator logs one warning.
+
+What this does not cover: somebody whose browser was first signed in to the attacker's own Crewaid account, for example by opening a magic link sent to them.
+
+**Deleting a bot deletes its skills.** `Skill.botId` was set to null, and a skill with no bot is offered to every account's bots. The migration archives skills that already have no bot, because their owner cannot be known and archiving can be undone.
+
+**Work that outside input can inflate has a limit.** Output read from a sandbox, plugin argument checks, auth request bodies, PDF rendering, PNG crops, CSV datasets and screen-stream buffers each stop at a fixed size, time or memory limit and report an ordinary error.

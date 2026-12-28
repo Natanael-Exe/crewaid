@@ -113,6 +113,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
     let forkExists: boolean;
     let loseWriteResponse: boolean;
     let remoteWriteCount: number;
+    let cloneFails: boolean;
     const pulls: unknown[] = [];
     const refs = new Map<string, string>();
     const sent: GitProcessSpec[] = [];
@@ -202,6 +203,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
     const runner = async (spec: GitProcessSpec, forward: GitHttpForward, signal?: AbortSignal) => {
       signal?.throwIfAborted();
       sent.push(spec);
+      if (spec.mode === 'clone' && cloneFails) return { exitCode: 128, data: {}, output: '' };
       if (spec.mode === 'push') {
         await forward(
           {
@@ -283,6 +285,7 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       forkExists = false;
       loseWriteResponse = false;
       remoteWriteCount = 0;
+      cloneFails = false;
       pulls.length = 0;
       refs.clear();
       sent.length = 0;
@@ -345,6 +348,39 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       ).toBe(nextHead);
       expect(sent[0]?.path).toContain(`/agents/${botId}/`);
       expect(JSON.stringify(sent)).not.toMatch(/accessToken|Authorization|apiKey/);
+    });
+    it('clones to the same directory again once an earlier attempt there has failed', async () => {
+      cloneFails = true;
+      await expect(clone()).rejects.toThrow('Git clone failed');
+      cloneFails = false;
+      const checkout = await clone();
+      expect(checkout.status).toBe('READY');
+      await invoke('crewaid_git_fetch', { checkoutId: checkout.id });
+    });
+    it('clones to a directory whose earlier clone was cut off by a restart', async () => {
+      const abandoned = await prisma.gitCheckout.create({
+        data: {
+          userId: owner.userId,
+          botId,
+          serverId,
+          repository: 'owner/repo',
+          repositoryId: '11',
+          defaultBranch: 'main',
+          path: `/home/bot/agents/${botId}/repos/owner/repo`,
+          createdAt: new Date(Date.now() - 60 * 60_000),
+        },
+      });
+      const checkout = await clone();
+      expect(checkout.id).not.toBe(abandoned.id);
+      expect(checkout.status).toBe('READY');
+    });
+    it('names the checkout already in a directory instead of failing on the database', async () => {
+      const checkout = await clone();
+      sent.length = 0;
+      await expect(clone()).rejects.toThrow(checkout.id);
+      await expect(clone()).rejects.not.toThrow('constraint');
+      expect(sent).toEqual([]);
+      await invoke('crewaid_git_fetch', { checkoutId: checkout.id });
     });
     it('refuses missing publication authorization and an unrelated destination', async () => {
       const checkout = await clone();

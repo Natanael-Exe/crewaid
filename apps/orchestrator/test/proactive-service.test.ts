@@ -131,7 +131,8 @@ function makeHarness(overrides?: {
         if (!initiative) return null;
         if (where['id'] !== undefined && where['id'] !== initiative['id']) return null;
         if (where['userId'] !== undefined && where['userId'] !== initiative['userId']) return null;
-        return initiative;
+        // A read is a snapshot: later writes to the row do not reach it.
+        return { ...initiative };
       }),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         Object.assign(initiative!, data);
@@ -305,6 +306,42 @@ describe('ProactiveService', () => {
 
     const replay = await h.service.respond('user-1', 'init-1', { action: 'skip' });
     expect(replay).toEqual({ ok: true, status: 'ACCEPTED', idempotent: true });
+    expect(h.messages.createUserMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { action: 'accept' as const, status: 'ACCEPTED' },
+    { action: 'dismiss_angle' as const, status: 'DISMISSED_ANGLE' },
+  ])('respond $action leaves the proposal open when its work fails, so a retry runs it', async (step) => {
+    const h = makeHarness();
+    const failing = step.action === 'accept' ? h.messages.createUserMessage : h.memories.write;
+    failing.mockRejectedValueOnce(new Error('connection terminated'));
+
+    await expect(
+      h.service.respond('user-1', 'init-1', { action: step.action, note: 'yes please' }),
+    ).rejects.toThrow('connection terminated');
+    expect(h.initiative).toMatchObject({
+      status: 'PROPOSED',
+      resolvedAt: null,
+      feedbackNote: null,
+    });
+    expect(h.events.emitProactiveUpdated).not.toHaveBeenCalled();
+
+    const retried = await h.service.respond('user-1', 'init-1', { action: step.action });
+    expect(retried).toEqual({ ok: true, status: step.status, idempotent: false });
+    expect(failing).toHaveBeenCalledTimes(2);
+  });
+
+  it('respond accept stays accepted when only the turn fails: the message is already posted', async () => {
+    const h = makeHarness();
+    h.turns.dispatchStored.mockRejectedValueOnce(new Error('queue unavailable'));
+
+    await expect(h.service.respond('user-1', 'init-1', { action: 'accept' })).rejects.toThrow(
+      'queue unavailable',
+    );
+    expect(h.initiative).toMatchObject({ status: 'ACCEPTED' });
+    const replay = await h.service.respond('user-1', 'init-1', { action: 'accept' });
+    expect(replay).toMatchObject({ idempotent: true });
     expect(h.messages.createUserMessage).toHaveBeenCalledTimes(1);
   });
 

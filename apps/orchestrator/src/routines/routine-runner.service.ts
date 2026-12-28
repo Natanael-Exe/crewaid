@@ -98,8 +98,12 @@ export class RoutineRunnerService {
     const startedAt = new Date();
     await this.record(routineId, userId, { lastRunAt: startedAt, lastStatus: 'RUNNING' });
     const runKey = job === undefined ? null : { routineId, jobId: job.jobId };
+    let postedMessageId: string | null = null;
     if (runKey !== null && job !== undefined) {
-      await this.prisma.routineRun.upsert({
+      // BullMQ hands a firing out again when the worker running it died. The
+      // message it posted is kept, not cleared: posting the prompt a second
+      // time would have the bot do the routine's work twice.
+      const history = await this.prisma.routineRun.upsert({
         where: { routineId_jobId: runKey, routine: { bot: { userId } } },
         create: {
           routine: { connect: { id: routineId, bot: { userId } } },
@@ -108,8 +112,10 @@ export class RoutineRunnerService {
           startedAt,
           status: 'RUNNING',
         },
-        update: { startedAt, status: 'RUNNING', messageId: null, silent: false },
+        update: { startedAt, status: 'RUNNING', silent: false },
+        select: { messageId: true },
       });
+      postedMessageId = history.messageId;
       const expired = await this.prisma.routineRun.findMany({
         where: { routineId, routine: { bot: { userId } } },
         orderBy: [{ startedAt: 'desc' }, { jobId: 'desc' }],
@@ -133,6 +139,8 @@ export class RoutineRunnerService {
     try {
       if (routine.skillId !== null) {
         status = await this.runSkill(userId, routine.skillId, routine.skillParams);
+      } else if (postedMessageId !== null) {
+        status = await this.runPosted(userId, routine.botId, postedMessageId);
       } else {
         const result = await this.runPrompt(
           userId,
@@ -233,13 +241,33 @@ export class RoutineRunnerService {
       chainId: created.chainId,
       hopCount: 0,
     });
-    // Order by newest sequence so multi-run continuation chains report their final status.
+    return { status: runStatusOfTurn(await this.turnStatus(userId, created.id)), silent: false };
+  }
+
+  /**
+   * The rest of a firing whose prompt is already in the thread. A run that
+   * started for it belongs to run recovery, which resumes it, so it is only
+   * reported here; a prompt the crash left unanswered is answered now.
+   */
+  private async runPosted(userId: string, botId: string, messageId: string): Promise<RunStatus> {
+    if ((await this.turnStatus(userId, messageId)) === null) {
+      const posted = await this.prisma.message.findFirst({
+        where: { id: messageId, conversation: { bot: { id: botId, userId } } },
+        select: { id: true, content: true, chainId: true },
+      });
+      if (posted !== null) await this.turns.startStored(userId, botId, { ...posted, hopCount: 0 });
+    }
+    return runStatusOfTurn(await this.turnStatus(userId, messageId));
+  }
+
+  /** Order by newest sequence so multi-run continuation chains report their final status. */
+  private async turnStatus(userId: string, messageId: string): Promise<TurnStatus | null> {
     const turn = await this.prisma.agentTurn.findFirst({
-      where: { triggerMessageId: created.id, bot: { userId } },
+      where: { triggerMessageId: messageId, bot: { userId } },
       orderBy: { sequence: 'desc' },
       select: { status: true },
     });
-    return { status: runStatusOfTurn(turn?.status ?? null), silent: false };
+    return turn?.status ?? null;
   }
 
   private async runSkill(userId: string, skillId: string, params: unknown): Promise<RunStatus> {

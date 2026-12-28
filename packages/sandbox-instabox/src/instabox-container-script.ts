@@ -38,6 +38,14 @@ const TMP_DOCKER_DROPIN_PATH = '/tmp/crewaid-docker-firewall.conf';
 
 const ENSURE_RESULT_MARKER = 'CREWAID_ENSURE_JSON=';
 
+/**
+ * How long the desktop gets to shut down before Docker kills it. Its entrypoint
+ * closes the browsers first, which is what writes a fresh login to disk, and
+ * allows 15 seconds for that before it stops the rest. Only a ceiling: a desktop
+ * that shuts down sooner is not waited for.
+ */
+const STOP_GRACE_SECONDS = 30;
+
 /** Rejects malformed or shell/flag-injectable OCI image references. */
 export function assertValidImageRef(image: string): string {
   const trimmed = image.trim();
@@ -302,13 +310,15 @@ export function buildEnsureContainerCommand(): string {
     'fi',
     '',
     'if [ -n "$EXISTING_STATE" ]; then',
-    '  docker stop -t 15 "$NAME" >/dev/null 2>&1 || true',
+    `  docker stop -t ${STOP_GRACE_SECONDS} "$NAME" >/dev/null 2>&1 || true`,
     '  docker rm -f "$NAME" >/dev/null 2>&1 || true',
     'fi',
     '',
     'docker run -d \\',
     '  --name "$NAME" \\',
     '  --restart unless-stopped \\',
+    // Docker's own default of 10 seconds is what a shutdown of the VM would use.
+    `  --stop-timeout ${STOP_GRACE_SECONDS} \\`,
     `  --network ${CONTAINER_NETWORK} \\`,
     `  -v ${CONTAINER_HOME_DIR}:/home/bot:rw \\`,
     '  --cap-drop=ALL \\',

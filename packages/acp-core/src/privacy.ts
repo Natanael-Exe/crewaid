@@ -38,11 +38,11 @@ export function relativizeReportedPath(cwd: string, rawPath: string): string {
 /**
  * Single-line bounded text for progress titles and command labels.
  * Strips control characters and newlines so one verbose tool call cannot flood
- * progress indicators or logs.
+ * progress indicators or logs, or change what a terminal around it shows.
  */
 export function sanitizeOneLine(raw: string, maxChars = MAX_STEP_TITLE_CHARS): string {
   const compact = raw
-    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\p{Cc}\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (compact.length <= maxChars) return compact;

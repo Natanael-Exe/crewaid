@@ -165,6 +165,11 @@ export async function openOwnedTanStackPersistence(
     budget,
     readCompactionState: messages.readCompactionState,
     saveCompactionState: (input) => messages.saveCompactionState(lease.threadId, input),
+    toolCallRecorded: async (toolCallId) =>
+      (await prisma.toolDispatch.findFirst({
+        where: { conversationId: lease.threadId, userId: lease.userId, toolCallId },
+        select: { id: true },
+      })) !== null,
     drainSteeredMessages: () =>
       boundary.transaction(async (tx) => {
         await boundary.fence(tx);

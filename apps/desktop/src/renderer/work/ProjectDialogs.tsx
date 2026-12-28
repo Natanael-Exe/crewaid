@@ -6,6 +6,7 @@ import { failureOf } from '../api';
 import type { ApiClient } from '../api/apiClient';
 import { createProject, deleteProject, updateProject } from '../api/work';
 import { IconButtonTooltip } from '../components/ui';
+import { useJustOpened } from '../state/useJustOpened';
 import { workFailureText } from './workErrors';
 import { PROJECT_COLORS, nextProjectColor } from './workState';
 import { useT } from '../i18n/i18n';
@@ -31,12 +32,11 @@ export function NewProjectDialog({
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!isOpen) return;
+  if (useJustOpened(isOpen)) {
     setName('');
     setColor(nextProjectColor(projects));
     setFailure(null);
-  }, [isOpen, projects]);
+  }
 
   async function save(): Promise<void> {
     if (name.trim() === '' || saving) return;

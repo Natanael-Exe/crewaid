@@ -165,6 +165,7 @@ export class ScreenStream {
   /** Connect once, even if several viewers arrive while the socket opens. */
   async ensureUpstream(open: () => Promise<ScreenUpstream>): Promise<void> {
     if (this.closed || this.recovering) return;
+    const replacing = this.upstream !== null;
     if (this.upstream !== null) {
       if (this.resetPending || [...this.viewers.values()].every((viewer) => viewer.attached)) {
         this.applyQuality();
@@ -184,7 +185,14 @@ export class ScreenStream {
     if (this.opening !== null) return this.opening;
 
     this.opening = (async () => {
-      const upstream = await open();
+      const upstream = await open().catch((error: unknown) => {
+        // The caller hears about its own viewer. The ones already watching just
+        // lost their connection to this join, and nothing else would open one.
+        if (replacing) {
+          this.scheduleRecovery(error instanceof Error ? error : new Error(String(error)));
+        }
+        throw error;
+      });
       if (this.closed) {
         upstream.close();
         return;
@@ -309,6 +317,12 @@ export class ScreenStream {
     });
   }
 
+  /** End a connection that is still open, as if the machine had. */
+  private dropUpstream(reason: Error): void {
+    this.upstream?.close();
+    this.onUpstreamClosed(reason);
+  }
+
   private onUpstreamClosed(reason: Error | null): void {
     this.upstream = null;
     this.resetPending = true;
@@ -411,6 +425,10 @@ export class ScreenStream {
       }
     }
     if (waiting.size === 0) return;
+    if (this.rounds.length >= MAX_UNCONFIRMED_UPDATES) {
+      this.dropUpstream(new Error('the machine keeps sending updates nobody asked for'));
+      return;
+    }
     this.rounds.push({
       seq,
       bytes,
@@ -597,6 +615,15 @@ export const SCREEN_DELIVERY_TIMEOUT_MS = 10_000;
 
 /** A viewer this far behind is cut rather than buffered for. */
 export const SCREEN_VIEWER_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Updates remembered at once before the upstream is dropped.
+ *
+ * Pacing asks for at most `SCREEN_MAX_UPDATES_IN_FLIGHT`, but only a machine
+ * that waits to be asked is bound by that. Well above it, so a server that
+ * volunteers the odd update is left alone.
+ */
+const MAX_UNCONFIRMED_UPDATES = 64;
 
 /** Bounded transport recovery; never a computer wake or an unbounded loop. */
 export const SCREEN_RECOVERY_DELAYS_MS = [250, 1_000, 3_000] as const;
