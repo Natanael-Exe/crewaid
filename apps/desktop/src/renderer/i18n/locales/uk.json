@@ -389,6 +389,7 @@
   "tools.title.captureScreen": "Зробити знімок екрана",
   "tools.title.mouseMove": "Перемістити вказівник",
   "tools.title.mouseClick": "Клікнути на екрані",
+  "tools.title.mouseDrag": "Перетягнути на екрані",
   "tools.title.mouseScroll": "Прокрутити",
   "tools.title.keyboard": "Друкувати на комп'ютері",
   "tools.title.recordStart": "Почати запис екрана",

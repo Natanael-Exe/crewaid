@@ -389,6 +389,7 @@
   "tools.title.captureScreen": "Zachytit obrazovku",
   "tools.title.mouseMove": "Přesunout ukazatel",
   "tools.title.mouseClick": "Kliknout na obrazovku",
+  "tools.title.mouseDrag": "Táhnout po obrazovce",
   "tools.title.mouseScroll": "Posouvat",
   "tools.title.keyboard": "Psát na počítači",
   "tools.title.recordStart": "Nahrávat obrazovku",

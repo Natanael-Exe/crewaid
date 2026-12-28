@@ -385,6 +385,7 @@
   "tools.title.captureScreen": "Cattura lo schermo",
   "tools.title.mouseMove": "Sposta il puntatore",
   "tools.title.mouseClick": "Clicca sullo schermo",
+  "tools.title.mouseDrag": "Trascina sullo schermo",
   "tools.title.mouseScroll": "Scorri",
   "tools.title.keyboard": "Digita sul computer",
   "tools.title.recordStart": "Registra lo schermo",

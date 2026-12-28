@@ -389,6 +389,7 @@
   "tools.title.captureScreen": "Przechwyć ekran",
   "tools.title.mouseMove": "Przesuń wskaźnik",
   "tools.title.mouseClick": "Kliknij na ekranie",
+  "tools.title.mouseDrag": "Przeciągnij na ekranie",
   "tools.title.mouseScroll": "Przewiń",
   "tools.title.keyboard": "Wpisz tekst na komputerze",
   "tools.title.recordStart": "Nagraj ekran",

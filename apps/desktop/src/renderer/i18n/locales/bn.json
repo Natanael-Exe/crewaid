@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "স্ক্রিন ক্যাপচার করুন",
   "tools.title.mouseMove": "পয়েন্টার সরান",
   "tools.title.mouseClick": "স্ক্রিনে ক্লিক করুন",
+  "tools.title.mouseDrag": "স্ক্রিনে টেনে আনুন",
   "tools.title.mouseScroll": "স্ক্রল করুন",
   "tools.title.keyboard": "কম্পিউটারে টাইপ করুন",
   "tools.title.recordStart": "স্ক্রিন রেকর্ড করুন",

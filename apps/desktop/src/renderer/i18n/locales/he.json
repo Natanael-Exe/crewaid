@@ -385,6 +385,7 @@
   "tools.title.captureScreen": "צילום המסך",
   "tools.title.mouseMove": "הזזת הסמן",
   "tools.title.mouseClick": "לחיצה על המסך",
+  "tools.title.mouseDrag": "גרירה על המסך",
   "tools.title.mouseScroll": "גלילה",
   "tools.title.keyboard": "הקלדה במחשב",
   "tools.title.recordStart": "הקלטת המסך",
