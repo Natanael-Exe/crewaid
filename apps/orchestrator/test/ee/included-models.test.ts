@@ -401,7 +401,7 @@ describe('IncludedModelsService — dual-upstream custom included endpoint', () 
 
   it('sets mandatory: false when custom supported efforts include off', async () => {
     const { service } = makeDualService({
-      includedModel: 'crewaid/glimmer-1.5',
+      includedModel: 'crewaid/internal-v1',
       includedSupportedEfforts: ['off', 'low', 'medium', 'high', 'xhigh'],
     });
     vi.spyOn(service, 'upstreamText').mockReturnValue({} as AnyTextAdapter);
@@ -420,12 +420,12 @@ describe('IncludedModelsService — dual-upstream custom included endpoint', () 
 
   it('allows private http custom included endpoint without SSRF guard refusal', async () => {
     const { service } = makeDualService({
-      includedModel: 'crewaid/glimmer-1.5',
+      includedModel: 'crewaid/internal-v1',
       includedBaseUrl: 'http://127.0.0.1:8000/v1',
     });
     const sse =
-      'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"crewaid/glimmer-1.5","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}\n\n' +
-      'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"crewaid/glimmer-1.5","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\n' +
+      'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"crewaid/internal-v1","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}\n\n' +
+      'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"crewaid/internal-v1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\n' +
       'data: [DONE]\n\n';
     const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(sse, {
@@ -435,7 +435,7 @@ describe('IncludedModelsService — dual-upstream custom included endpoint', () 
     );
     vi.stubGlobal('fetch', fetchSpy);
     try {
-      const adapter = service.upstreamText('crewaid/glimmer-1.5', 'custom');
+      const adapter = service.upstreamText('crewaid/internal-v1', 'custom');
       const logger = {
         request: vi.fn(),
         response: vi.fn(),
@@ -447,7 +447,7 @@ describe('IncludedModelsService — dual-upstream custom included endpoint', () 
       };
       const chunks: Array<{ type: string }> = [];
       for await (const chunk of adapter.chatStream({
-        model: 'crewaid/glimmer-1.5',
+        model: 'crewaid/internal-v1',
         messages: [{ role: 'user', content: 'hello' }],
         logger,
       } as Parameters<AnyTextAdapter['chatStream']>[0])) {

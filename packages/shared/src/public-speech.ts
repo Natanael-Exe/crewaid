@@ -44,7 +44,7 @@ const START_TOOL_OPENERS = [
   // into a call; the ASCII bars are the same tag typed without the full-width ones.
   '<｜DSML｜',
   '<|DSML|',
-  // Muse Glimmer's ATEM tool-call markup and channel framing.
+  // ATEM structured tool-call markup and channel framing.
   '<atem:function_calls>',
   '<atem:invoke ',
   '<|start|>assistant to=',

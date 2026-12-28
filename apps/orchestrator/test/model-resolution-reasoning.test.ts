@@ -195,7 +195,7 @@ describe('ModelResolutionService reasoning metadata and utility wiring', () => {
       ensureFor: vi.fn().mockResolvedValue(undefined),
       textAdapter: vi.fn().mockResolvedValue({
         adapter: fakeAdapter(),
-        upstreamModelId: 'crewaid/glimmer-1.5',
+        upstreamModelId: 'crewaid/internal-v1',
         kind: 'custom',
         reasoning: true,
         reasoningConstraints: {

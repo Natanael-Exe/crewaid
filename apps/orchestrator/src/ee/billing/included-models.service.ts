@@ -161,9 +161,9 @@ export class IncludedModelsService implements IncludedModels {
 
   /**
    * The upstream model before the meter — OpenRouter on Crewaid's key, or the
-   * operator-configured self-hosted OpenAI-compatible endpoint when `provider`
-   * is `'custom'`. Its own method so the tests can put a scripted adapter here
-   * and exercise the meter around it.
+   * operator-configured custom OpenAI-compatible upstream (cloud edition) when
+   * `provider` is `'custom'`. Its own method so the tests can put a scripted
+   * adapter here and exercise the meter around it.
    */
   upstreamText(
     upstreamModelId: string,

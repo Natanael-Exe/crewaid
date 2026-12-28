@@ -1,5 +1,5 @@
 /**
- * DeepSeek's DSML and Muse Glimmer's ATEM calls written into reply text,
+ * DSML and ATEM tool calls written into reply text,
  * read back into tool calls.
  *
  * DSML is the form observed live: full-width bars, a space before the tag name,

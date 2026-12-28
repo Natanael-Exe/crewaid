@@ -131,7 +131,7 @@ describe('projectPublicSpeech', () => {
     expect(projectPublicSpeech(example)).toBe(example);
   });
 
-  it("hides Muse Glimmer's ATEM calls and channel framing written into a reply", () => {
+  it('hides ATEM tool calls and channel framing written into a reply', () => {
     const midReply =
       'Updating the task now.\n\n' +
       '<atem:function_calls>\n' +
@@ -165,7 +165,7 @@ describe('projectPublicSpeech', () => {
 
     // Inside code it is an example, not a call.
     const example =
-      'Muse Glimmer emits `<atem:function_calls><atem:invoke name="x"></atem:invoke></atem:function_calls>` and `<|start|>assistant to=self<|message|>`.';
+      'Some models emit `<atem:function_calls><atem:invoke name="x"></atem:invoke></atem:function_calls>` and `<|start|>assistant to=self<|message|>`.';
     expect(detectCorruptPublicOutput(example)).toBeNull();
     expect(projectPublicSpeech(example)).toBe(example);
   });

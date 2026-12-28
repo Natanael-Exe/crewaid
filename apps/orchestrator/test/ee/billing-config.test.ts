@@ -253,7 +253,7 @@ describe('D-156 — readBillingConfig', () => {
     expect(config?.returnUrl).toBe('https://example.test/done');
   });
 
-  it('parses custom self-hosted included model settings and canonicalizes supported efforts', () => {
+  it('parses custom included model upstream settings (cloud edition) and canonicalizes supported efforts', () => {
     const config = readBillingConfig('cloud', {
       ...STRIPE,
       CREWAID_INCLUDED_BASE_URL: '  https://vllm.crewaid.internal/v1  ',

@@ -6,7 +6,7 @@ import { EventType, type AdapterYieldChunk } from '@tanstack/ai';
  * Text-encoded tool-call markup emitted by models when the upstream provider
  * does not parse it into structured tool calls:
  * - DeepSeek DSML (`<｜DSML｜` / `<|DSML|>`)
- * - Meta Muse Glimmer 1.5 ATEM (`<atem:function_calls>` / `<atem:invoke>` /
+ * - ATEM structured tool calls (`<atem:function_calls>` / `<atem:invoke>` /
  *   `<atem:parameter>`), optionally wrapped in channel-framing tokens
  *   (`<|start|>assistant to=...<|message|>` ... `<|eom|>`)
  *

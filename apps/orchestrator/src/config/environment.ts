@@ -183,7 +183,7 @@ export const ENVIRONMENT_VARIABLES = [
   'PROACTIVE_PREP_MAX_STEPS',
   'PROACTIVE_PREP_TIMEOUT_MS',
   'PROACTIVE_MANUAL_COOLDOWN_MS',
-  // Included model self-hosted upstream (cloud edition)
+  // Included model custom upstream (cloud edition)
   'CREWAID_INCLUDED_BASE_URL',
   'CREWAID_INCLUDED_API_KEY',
   'CREWAID_INCLUDED_SUPPORTED_EFFORTS',

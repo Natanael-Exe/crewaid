@@ -35,14 +35,14 @@ export type BillingConfig = {
    * its own model keys. Never read anywhere but the included-models service.
    */
   readonly openrouterKey: string | null;
-  /** OpenRouter or self-hosted model backing the hidden built-in Crewaid model. */
+  /** OpenRouter or custom upstream model backing the hidden built-in Crewaid model (cloud edition). */
   readonly includedModel: string;
   /** Optional inline `:<effort>` override parsed from `CREWAID_INCLUDED_MODEL`. */
   readonly includedReasoningEffort: ReasoningEffort | null;
   /**
-   * Optional self-hosted OpenAI-compatible base URL for `crewaid/default`.
-   * When set, `crewaid/default` routes here instead of OpenRouter while utility
-   * calls stay on `openrouterKey`.
+   * Optional custom OpenAI-compatible upstream base URL for `crewaid/default`
+   * (cloud edition only). When set, `crewaid/default` routes here instead of
+   * OpenRouter while utility calls stay on `openrouterKey`.
    */
   readonly includedBaseUrl: string | null;
   /** Bearer API key for `includedBaseUrl`; required whenever `includedBaseUrl` is set. */
