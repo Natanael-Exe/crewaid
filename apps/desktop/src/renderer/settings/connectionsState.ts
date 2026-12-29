@@ -53,6 +53,7 @@ const KIND_LABELS: Record<ProviderKind, () => string> = {
   crewaid: () => 'Crewaid',
   elevenlabs: () => t('settings.provider.elevenlabs'),
   fish: () => t('settings.provider.fish'),
+  exa: () => t('settings.provider.exa'),
 };
 
 export function providerLabel(kind: ProviderKind): string {
@@ -85,6 +86,12 @@ export function addableKinds(
       kind: speechKind,
       label: providerLabel(speechKind),
       blocked: taken.has(speechKind) ? t('settings.provider.alreadyConnected') : null,
+    },
+    // BYOK Exa web search key, one per account on both Cloud and Self-hosted.
+    {
+      kind: 'exa',
+      label: providerLabel('exa'),
+      blocked: taken.has('exa') ? t('settings.provider.alreadyConnected') : null,
     },
   ];
 }

@@ -207,6 +207,7 @@ export const settings = {
   'settings.provider.custom': 'Custom (OpenAI-compatible)',
   'settings.provider.elevenlabs': 'ElevenLabs (voice)',
   'settings.provider.fish': 'Fish Audio (voice)',
+  'settings.provider.exa': 'Exa (web search)',
   'settings.provider.alreadyConnected': 'Already connected. Edit the existing one instead.',
   'settings.connection.active': 'Active',
   'settings.connection.active.line': 'Ready. Its models can run turns.',
@@ -293,6 +294,8 @@ export const settings = {
   'settings.connection.writeOnly': 'Write-only',
   'settings.connection.speechKey':
     'Used for dictation, voice messages and spoken replies. It has no models.',
+  'settings.connection.webSearchKey':
+    'Web search key — used by your bots to search the web and read pages without opening a browser.',
   'settings.connection.anthropicCreditsHint':
     'Claude Max, Ultra and Team plans include monthly API credits. On claude.ai, link a Console organization under API credits in your billing settings, then paste an API key from that organization here.',
   'settings.connection.models': 'Models',

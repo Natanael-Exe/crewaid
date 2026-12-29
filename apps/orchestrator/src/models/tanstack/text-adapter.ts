@@ -61,7 +61,7 @@ export type TextAdapterDeps = {
 export type BuiltTextAdapter = {
   readonly adapter: AnyTextAdapter;
   /** The provider family, which decides provider-specific request options such as reasoning. */
-  readonly kind: Exclude<ProviderBinding['kind'], 'crewaid' | 'elevenlabs' | 'fish'>;
+  readonly kind: Exclude<ProviderBinding['kind'], 'crewaid' | 'elevenlabs' | 'fish' | 'exa'>;
 };
 
 export function buildTextAdapter(
@@ -140,6 +140,9 @@ export function buildTextAdapter(
     case 'fish':
       // A speech key holds no models, so no turn can be bound to one.
       throw new ProviderConfigError('a Fish Audio connection is a voice key, not a model provider');
+    case 'exa':
+      // A web search key holds no models, so no turn can be bound to one.
+      throw new ProviderConfigError('an Exa connection is a web search key, not a model provider');
   }
 }
 
