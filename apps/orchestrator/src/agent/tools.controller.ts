@@ -1,10 +1,12 @@
-import { Controller, Get, Inject } from '@nestjs/common';
+import { Controller, Get, Inject, Optional } from '@nestjs/common';
 import { ListToolsResponseSchema, type Principal, type ToolInfo } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
+import { WebSearchService } from '../web-search/web-search.service.js';
 import type { ToolContext } from './tool-registry.js';
 import { ToolRegistry, toolReach } from './tool-registry.js';
 import { vocabularyFor } from './tool-vocabulary.js';
+import { WEB_SEARCH_BEHAVIOR, WEB_SEARCH_TOOL_DESCRIPTIONS } from './web-search-tools.js';
 
 /**
  * `GET /tools` — the tool directory, for the composer's `/` palette.
@@ -35,15 +37,20 @@ import { vocabularyFor } from './tool-vocabulary.js';
  */
 @Controller('tools')
 export class ToolsController {
-  constructor(@Inject(ToolRegistry) private readonly tools: ToolRegistry) {}
+  constructor(
+    @Inject(ToolRegistry) private readonly tools: ToolRegistry,
+    @Optional() @Inject(WebSearchService) private readonly webSearch?: WebSearchService,
+  ) {}
 
   @Get()
-  list(@CurrentUser() _principal: Principal): ToolInfo[] {
+  async list(@CurrentUser() principal: Principal): Promise<ToolInfo[]> {
     const infos: ToolInfo[] = [];
+    const seen = new Set<string>();
     for (const name of this.tools.names()) {
       const behavior = this.tools.behaviorOf(name);
       const description = descriptionOf(this.tools, name);
       const vocabulary = vocabularyFor(name, description);
+      seen.add(name);
       infos.push({
         name,
         alias: vocabulary.alias,
@@ -53,6 +60,26 @@ export class ToolsController {
         reach: toolReach(behavior),
         origin: behavior.origin.kind,
       });
+    }
+    const hasWebSearch =
+      this.webSearch === undefined
+        ? false
+        : await this.webSearch.isAvailable(principal.userId).catch(() => false);
+    if (hasWebSearch) {
+      for (const name of ['web_search', 'web_fetch'] as const) {
+        if (seen.has(name)) continue;
+        const description = WEB_SEARCH_TOOL_DESCRIPTIONS[name];
+        const vocabulary = vocabularyFor(name, description);
+        infos.push({
+          name,
+          alias: vocabulary.alias,
+          label: vocabulary.label,
+          summary: vocabulary.summary,
+          description,
+          reach: toolReach(WEB_SEARCH_BEHAVIOR),
+          origin: WEB_SEARCH_BEHAVIOR.origin.kind,
+        });
+      }
     }
     return ListToolsResponseSchema.parse(infos);
   }

@@ -1,6 +1,6 @@
 import { delegatedCounters, type DelegatedCounters } from './run-usage.js';
 import type { Prisma } from '@prisma/client';
-import { JsonSchema } from '@crewaid/shared';
+import { JsonSchema, type WebSource } from '@crewaid/shared';
 import { batchRunEvents } from './batched-events.js';
 import { EventType, type ModelMessage, type StreamChunk } from '@tanstack/ai';
 import { fromTranscriptRow, toolResultMessageId, toTranscriptRow } from './transcript.js';
@@ -44,6 +44,16 @@ import { steeringTargets } from './steering-targets.js';
 import { recordRunDisplay } from './run-display-decision.js';
 
 type Budget = TanStackExecutionPersistence['budget'];
+
+/** Projects `WebSource[]` into a clean `Prisma.InputJsonValue` without `undefined` keys. */
+function toWebSourcesJson(sources: readonly WebSource[]): Prisma.InputJsonValue {
+  return sources.map((source) => ({
+    url: source.url,
+    title: source.title,
+    domain: source.domain,
+    ...(source.publishedDate !== undefined ? { publishedDate: source.publishedDate } : {}),
+  }));
+}
 
 /**
  * Everything one producer may write, derived from the lease it already holds:
@@ -121,7 +131,7 @@ export async function openOwnedTanStackPersistence(
     // The backend reports cumulative figures; the row keeps only this run's
     // share so summing a chain never counts an ancestor twice. Inside a
     // closing transaction this joins it.
-    progress: ({ steps, workingMs, usage, modelId, delegated }) =>
+    progress: ({ steps, workingMs, usage, modelId, delegated, webSources }) =>
       boundary.transaction(async (tx) => {
         await boundary.fence(tx);
         const own = (total: number, ancestors: number) => Math.max(0, total - ancestors);
@@ -157,6 +167,9 @@ export async function openOwnedTanStackPersistence(
                     crewaidDelegated: breakdown,
                   },
                 }
+              : {}),
+            ...(webSources !== undefined && webSources.length > 0
+              ? { webSources: toWebSourcesJson(webSources) }
               : {}),
           },
         });

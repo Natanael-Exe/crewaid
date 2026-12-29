@@ -47,6 +47,7 @@ import { executeOwned } from '../agent/persistence/owned-tanstack-persistence.js
 import { RunLeaseService, type RunLease } from '../agent/persistence/run-lease.js';
 import { fromTranscriptRow, toolResultMessageId } from '../agent/persistence/transcript.js';
 import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
+import { WebSearchService } from '../web-search/web-search.service.js';
 import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import type { ProducedTrigger, StatusWriter, SystemMessagePoster } from './chat-run.types.js';
 
@@ -108,6 +109,7 @@ export class RunProducerService {
     @Optional()
     @Inject(AgentAttachmentService)
     private readonly agentAttachments?: AgentAttachmentService,
+    @Optional() @Inject(WebSearchService) private readonly webSearch?: WebSearchService,
   ) {
     this.leases = new RunLeaseService(prisma);
   }
@@ -156,6 +158,7 @@ export class RunProducerService {
             tools: this.tools,
             plugins: this.plugins,
             connectors: this.connectors,
+            webSearch: this.webSearch,
             computers: this.computers,
             browsers: this.browsers,
             sessions: this.sessions,
@@ -238,6 +241,9 @@ export class RunProducerService {
       language: assembled.language,
       bindDelegatedUsage: assembled.bindDelegatedUsage,
       readPlan: assembled.readPlan,
+      ...(assembled.readWebSources === undefined
+        ? {}
+        : { readWebSources: assembled.readWebSources }),
       lazyToolNames: assembled.lazyToolNames,
       ...(readTurnClockEnabled(process.env['AGENT_TURN_CLOCK'])
         ? { turnClock: formatTurnClockNotice(assembled.instructions.person?.timezone) }

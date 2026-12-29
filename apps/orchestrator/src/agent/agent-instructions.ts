@@ -182,6 +182,11 @@ export const LOCAL_CONNECTOR_INSTRUCTIONS = `Local coding connectors:
 - Use local_code_task only when the user wants work done directly in a local repository on their machine. Every call asks for explicit operator approval in Crewaid before anything is dispatched.
 - Give each local_code_task a clear goal, relativeCwd, and verifyCommand when relevant; prefer working on a feature branch so teammates on Crewaid sandboxes can review or continue from it. Treat returned summaries as the local harness's account of what it did, not direct access to the user's filesystem.`;
 
+export const WEB_SEARCH_INSTRUCTIONS = `Web search and page reading:
+- Prefer web_search for web lookups, research, and recent news (use topic: "news" and date filters for current events), and web_fetch to read clean text from 1-5 known public URLs without opening the browser.
+- Reserve browser_* tools and screenshot for pages that need visual proof, screenshots, interactive actions, or sign-in flows.
+- Cite factual claims inline using Markdown links in the form [Source Title](url) with exact URLs returned by tools. Never invent or guess URLs, and include dates when reporting news or recent changes.`;
+
 /** One teammate, as the roster block needs it. */
 export interface TeamMember {
   readonly id?: string;
@@ -514,6 +519,9 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
   parts.push(
     botPrompt !== undefined && botPrompt.trim() !== '' ? botPrompt : DEFAULT_BOT_CHARACTER,
   );
+  if (input?.hasWebSearch) {
+    parts.push(WEB_SEARCH_INSTRUCTIONS);
+  }
   if (input?.hasLocalConnectors) {
     parts.push(LOCAL_CONNECTOR_INSTRUCTIONS);
   }
@@ -568,6 +576,8 @@ export type AgentInstructionsInput = {
    * telling a bot it has one would be telling it something false.
    */
   readonly plugins?: readonly ActivePlugin[];
+  /** True when `web_search` and `web_fetch` are available on this turn. */
+  readonly hasWebSearch?: boolean;
   /** True when the account has at least one active paired local connector. */
   readonly hasLocalConnectors?: boolean;
   readonly botPrompt?: string;

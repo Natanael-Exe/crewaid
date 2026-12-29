@@ -1,9 +1,10 @@
 import type { Bot } from '@prisma/client';
-import type { Locale } from '@crewaid/shared';
+import { mergeWebSources, type Locale, type WebSource } from '@crewaid/shared';
 import { readReasoningEffort } from '../models/reasoning-policy.js';
 import { readEdition } from '../common/edition.config.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
+import type { WebSearchService } from '../web-search/web-search.service.js';
 import type { AgentBrowserService } from './agent-browser.service.js';
 import type { AgentSessionService } from './agent-session.service.js';
 import type { IdentityService } from '../sandbox/identity.service.js';
@@ -40,6 +41,7 @@ import { NO_PLUGIN_TOOLS, type BotPluginTools, type TurnPlugins } from './turn-p
 import { MACHINE_HOME } from './workspace-paths.js';
 import type { TurnPlanStep } from './plan-tool.js';
 import type { AgentInstructionsInput } from './agent-instructions.js';
+import { webSearchTools } from './web-search-tools.js';
 import {
   languageName,
   USER_PREFERENCES_SELECT,
@@ -57,6 +59,8 @@ export const EAGER_CORE_TOOLS: ReadonlySet<string> = new Set([
   'memory_search',
   RECALL_TOOL_NAME,
   'remember',
+  'web_search',
+  'web_fetch',
   'browser_navigate',
   'browser_read',
   'browser_click',
@@ -110,6 +114,7 @@ export type TurnAssemblyServices = {
   readonly tools: ToolRegistry;
   readonly plugins: TurnPlugins;
   readonly connectors?: TurnConnectors | undefined;
+  readonly webSearch?: WebSearchService | undefined;
   readonly computers: SandboxReadinessService;
   readonly browsers: AgentBrowserService;
   readonly sessions: AgentSessionService;
@@ -157,6 +162,7 @@ export type AssembledTurn = {
   readonly fileTracker: TurnFileTracker;
   readonly bindDelegatedUsage: (reporter: (usage: DelegatedUsageReport) => void) => void;
   readonly readPlan: () => readonly TurnPlanStep[] | undefined;
+  readonly readWebSources: () => readonly WebSource[];
   readonly browser: TurnBrowser;
   readonly pluginTools: BotPluginTools;
   /** Tools withheld from this turn, for the log: a name this build cannot use, a spent budget. */
@@ -188,9 +194,9 @@ export async function assembleTurn(
   // audit that is supposed to prove every call is scoped.
   const { userId, bot, logger } = input;
   const prisma = services.prisma;
-  // Run independent pre-flight reads concurrently (teammates, plugins, connectors)
+  // Run independent pre-flight reads concurrently (teammates, plugins, connectors, web search)
   // so turn startup pays the max latency instead of their sum (D-247).
-  const [teammateRows, pluginTools, connectorTools] = await Promise.all([
+  const [teammateRows, pluginTools, connectorTools, hasWebSearch] = await Promise.all([
     prisma.bot.findMany({
       where: { userId, id: { not: bot.id } },
       select: { id: true, name: true, role: true, sandboxId: true, groupId: true },
@@ -220,6 +226,14 @@ export async function assembleTurn(
             });
             return NO_CONNECTOR_TOOLS;
           }),
+    services.webSearch === undefined
+      ? Promise.resolve(false)
+      : services.webSearch.isAvailable(userId).catch((error: unknown): boolean => {
+          logger.warn('turn.web_search.unavailable', {
+            detail: error instanceof Error ? error.message : 'unknown',
+          });
+          return false;
+        }),
   ]);
   const teammates = teammateRows.map((row) => ({
     id: row.id,
@@ -263,6 +277,10 @@ export async function assembleTurn(
   let identitySelected = false;
   let delegatedUsageReporter: ((usage: DelegatedUsageReport) => void) | undefined;
   let activePlan: readonly TurnPlanStep[] | undefined;
+  let webSources: WebSource[] = [];
+  const recordWebSources = (incoming: readonly WebSource[]): void => {
+    webSources = mergeWebSources(webSources, incoming);
+  };
   const preferences = userPreferences(bot.user?.settings);
   const toolContext: ToolContext = {
     userId,
@@ -318,6 +336,9 @@ export async function assembleTurn(
   };
   const resolvedTools: ResolvedTools = services.tools.resolveFor(toolContext, [
     createRecallTool({ ...scope, prisma, logger, tools: () => resolvedTools.toolSet }),
+    ...(hasWebSearch && services.webSearch !== undefined
+      ? webSearchTools({ webSearch: services.webSearch, recordWebSources })
+      : []),
     ...pluginTools.tools,
     ...connectorTools.tools,
   ]);
@@ -390,6 +411,7 @@ export async function assembleTurn(
       ...(pluginTools.servers.length > 0 && {
         plugins: pluginTools.servers,
       }),
+      ...(hasWebSearch && { hasWebSearch: true }),
       ...(connectorTools.hasConnectors && { hasLocalConnectors: true }),
       workspace: { home: `${MACHINE_HOME}/agents/${bot.id}` },
       person: {
@@ -408,6 +430,7 @@ export async function assembleTurn(
       delegatedUsageReporter = reporter;
     },
     readPlan: () => activePlan,
+    readWebSources: () => webSources,
     browser,
     pluginTools,
     withheld: [...pluginTools.refusals, ...resolvedTools.refusals],
