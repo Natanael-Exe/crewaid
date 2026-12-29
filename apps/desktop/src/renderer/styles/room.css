@@ -1519,6 +1519,35 @@
   color: var(--message-user-foreground);
   box-shadow: none;
 }
+.crewaid-attachment-thumb {
+  background: var(--surface);
+}
+/* The files behind the front one: flat paper edges told apart by tone, no
+   shadow. The margin is the room their rotated corners need. */
+.crewaid-attachment-stack {
+  isolation: isolate;
+  margin: 10px 12px;
+}
+.crewaid-attachment-stack::before,
+.crewaid-attachment-stack::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+.crewaid-attachment-stack::before {
+  background: var(--surface-tertiary);
+  transform: rotate(6deg);
+}
+.crewaid-attachment-stack::after {
+  background: var(--surface-secondary);
+  transform: rotate(3deg);
+}
+.crewaid-attachment-enter {
+  animation: crewaid-message-in var(--motion-enter) var(--motion-ease);
+}
 .crewaid-file-preview-trigger:hover {
   background: color-mix(in oklab, var(--foreground) 5%, transparent);
 }

@@ -33,6 +33,8 @@ export const attachments = {
   'attachments.drop': 'Drop files to attach',
   'attachments.save': 'Save',
   'attachments.closePreview': 'Close preview',
+  'attachments.seeAll': 'See all {count}',
+  'attachments.showLess': 'Show less',
   'attachments.previousFile': 'Previous file',
   'attachments.nextFile': 'Next file',
   'attachments.position': '{index} of {total}',

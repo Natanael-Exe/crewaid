@@ -135,5 +135,11 @@
       backdrop-filter: none;
       box-shadow: none;
     }
+
+    .crewaid-attachment-stack::before,
+    .crewaid-attachment-stack::after {
+      background: Canvas;
+      border-color: ButtonBorder;
+    }
   }
 }

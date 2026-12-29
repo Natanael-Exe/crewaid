@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { startBriefClosing, type Routine } from '@crewaid/shared';
 
 import { deleteBotConsequence } from '../src/renderer/bots/BotRowMenu';
-import { AttachmentCardRow } from '../src/renderer/components/attachments/AttachmentCard';
+import { AttachmentGroup } from '../src/renderer/components/attachments/AttachmentGroup';
 import {
   createBodyOf,
   draftFromRoutine,
@@ -60,7 +60,8 @@ describe('a filed attachment', () => {
   const attachment = { id: 'a1', filename: 'auth.md', mimeType: 'text/markdown', sizeBytes: 10 };
   it('names the task it is filed under, and nothing when it is unfiled', () => {
     const filed = renderToStaticMarkup(
-      <AttachmentCardRow
+      <AttachmentGroup
+        align="start"
         attachments={[attachment]}
         filedTask={() => ({ taskId: 't1', title: 'API auth' })}
         onOpenTask={() => {}}
@@ -68,7 +69,8 @@ describe('a filed attachment', () => {
     );
     expect(filed).toContain('→ API auth');
     const unfiled = renderToStaticMarkup(
-      <AttachmentCardRow
+      <AttachmentGroup
+        align="start"
         attachments={[attachment]}
         filedTask={() => undefined}
         onOpenTask={() => {}}

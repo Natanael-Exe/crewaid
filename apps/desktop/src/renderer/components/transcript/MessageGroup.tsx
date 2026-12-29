@@ -10,7 +10,7 @@ import {
 } from '../../state/transcriptRows';
 import { incompleteReason, type TranscriptMessage } from '../../state/viewTypes';
 import { TaskBriefCard } from '../../work/TaskBriefCard';
-import { AttachmentCardRow } from '../attachments/AttachmentCard';
+import { AttachmentGroup } from '../attachments/AttachmentGroup';
 import { VoiceNoteBubble } from '../attachments/VoiceNoteBubble';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
 import { partField, renderPart, type PartRenderContext } from '../PartRenderer';
@@ -373,8 +373,9 @@ export function MessageGroup({
           data-message-attachments={author === 'USER' ? 'user' : 'bot'}
           className={`flex ${author === 'USER' ? 'justify-end' : 'justify-start'} px-1`}
         >
-          <AttachmentCardRow
+          <AttachmentGroup
             attachments={files}
+            align={author === 'USER' ? 'end' : 'start'}
             filedTask={work?.filedTask}
             onOpenTask={work?.onOpenTask}
           />
