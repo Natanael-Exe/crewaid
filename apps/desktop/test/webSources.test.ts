@@ -190,4 +190,24 @@ describe('webSources extraction and citation ordering', () => {
     expect(ordered).toHaveLength(WEB_SOURCES_MAX_PER_TURN);
     expect(ordered[0]?.url).toBe('https://example.com/article-5');
   });
+
+  it('completes in linear time on long unclosed or malformed Markdown links without ReDoS backtracking', () => {
+    const longSlug = 'a'.repeat(80);
+    const unclosedUrl = `[link](https://example.com/${longSlug} `;
+    const unclosedNonUrl = `[link](not-a-url-${'x'.repeat(200)} `;
+    const unclosedParen = `[link](https://example.com/path(${'b'.repeat(200)} `;
+
+    const startedAt = performance.now();
+    const citedUrl = extractCitedUrls(unclosedUrl);
+    const citedNonUrl = extractCitedUrls(unclosedNonUrl);
+    const citedParen = extractCitedUrls(unclosedParen);
+    const citedBalanced = extractCitedUrls('[Wiki](https://en.wikipedia.org/wiki/Acme_(company))');
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(200);
+    expect([...citedUrl]).toEqual([`https://example.com/${longSlug}`]);
+    expect([...citedNonUrl]).toEqual([]);
+    expect([...citedParen]).toEqual([`https://example.com/path(${'b'.repeat(200)}`]);
+    expect([...citedBalanced]).toEqual(['https://en.wikipedia.org/wiki/Acme_(company)']);
+  });
 });

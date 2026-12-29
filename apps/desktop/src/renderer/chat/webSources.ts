@@ -94,7 +94,7 @@ function stripTrailingUrlPunctuation(raw: string): string {
 }
 
 const CITATION_URL_RE =
-  /\]\(\s*(?:<([^>\s]+)>|((?:[^\s()]+|\([^\s()]*\))+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)|(https?:\/\/[^\s<>'"`\]]+)/gi;
+  /\]\(\s*(?:<([^>\s]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)|(https?:\/\/[^\s<>'"`\]]+)/gi;
 
 /**
  * Extracts canonicalized `http:` / `https:` URLs referenced in Markdown link
@@ -109,7 +109,8 @@ export function extractCitedUrls(markdown: string): ReadonlySet<string> {
   let match: RegExpExecArray | null;
   while ((match = CITATION_URL_RE.exec(markdown)) !== null) {
     const mdTarget = match[1] ?? match[2];
-    const raw = mdTarget ?? (match[3] === undefined ? undefined : stripTrailingUrlPunctuation(match[3]));
+    const raw =
+      mdTarget ?? (match[3] === undefined ? undefined : stripTrailingUrlPunctuation(match[3]));
     if (raw === undefined || raw === '') continue;
     const canonical = canonicalizeWebSourceUrl(raw);
     if (canonical !== null) cited.add(canonical);
