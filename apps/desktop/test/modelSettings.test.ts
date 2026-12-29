@@ -16,9 +16,12 @@ describe('providerDisplayName', () => {
    */
   it('labels every provider kind in the contract, including custom', () => {
     for (const kind of ProviderKindSchema.options) {
-      expect(providerDisplayName(kind), `${kind} has no display name`).not.toBe('');
+      const label = providerDisplayName(kind);
+      expect(typeof label, `${kind} display name is not a string`).toBe('string');
+      expect(label, `${kind} has no display name`).not.toBe('');
     }
     expect(providerDisplayName('custom')).toBe('Custom');
+    expect(providerDisplayName('exa')).toBe('Exa');
   });
 });
 

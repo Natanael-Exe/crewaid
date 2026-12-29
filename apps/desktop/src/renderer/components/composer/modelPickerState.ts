@@ -231,6 +231,8 @@ export function providerDisplayName(kind: ProviderKind): string {
       return 'ElevenLabs';
     case 'fish':
       return 'Fish Audio';
+    case 'exa':
+      return 'Exa';
   }
 }
 
