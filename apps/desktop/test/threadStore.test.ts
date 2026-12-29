@@ -112,6 +112,12 @@ describe('D-259 — ThreadStore switching cache', () => {
       messages: [msg('m1')],
       runStatuses: new Map([['run-1', 'aborted']]),
       liveRunId: 'run-live',
+      liveRun: {
+        runId: 'run-live',
+        events: 12,
+        turnPlan: [{ title: 'Run tests', status: 'in_progress' }],
+        codingProgress: new Map(),
+      },
       runDurations: new Map([['run-1', 4200]]),
     });
     store.markStale('t-loaded');
@@ -122,6 +128,7 @@ describe('D-259 — ThreadStore switching cache', () => {
     expect(afterScroll?.scrollTop).toBe(180);
     expect(afterScroll?.runStatuses.get('run-1')).toBe('aborted');
     expect(afterScroll?.liveRunId).toBe('run-live');
+    expect(afterScroll?.liveRun?.turnPlan).toEqual([{ title: 'Run tests', status: 'in_progress' }]);
     expect(afterScroll?.runDurations.get('run-1')).toBe(4200);
   });
 });
