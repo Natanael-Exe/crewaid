@@ -24,6 +24,7 @@ import type { PendingAttachment } from './attachments/attachmentState';
 import { PendingVoiceNoteRow } from './attachments/PendingVoiceNoteRow';
 import { BotAvatar } from './BotAvatar';
 import { Composer } from './composer/Composer';
+import type { CatalogMemory } from './composer/ModelPicker';
 import type { ComposerSeed } from './composer/composerState';
 import type { ComposerVoice } from './composer/useVoiceCapture';
 import type { PartRenderContext } from './PartRenderer';
@@ -157,6 +158,7 @@ export interface TranscriptProps {
   onViewComputer?: (() => void) | undefined;
   receiptSteps?: PartRenderContext['receiptSteps'];
   catalogVersion?: number | undefined;
+  catalogMemory?: CatalogMemory | undefined;
   proactive?: TranscriptProactiveProps | undefined;
 }
 
@@ -202,6 +204,7 @@ export function Transcript({
   onViewComputer,
   receiptSteps,
   catalogVersion,
+  catalogMemory,
   onBotMention,
   onOpenPeerExchange,
   returnTo,
@@ -665,6 +668,7 @@ export function Transcript({
             tools={tools}
             bots={peers?.filter((peer) => peer.id !== bot.id)}
             catalogVersion={catalogVersion}
+            catalogMemory={catalogMemory}
             voice={voice}
           />
         </div>

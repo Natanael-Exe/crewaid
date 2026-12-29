@@ -24,6 +24,7 @@ import { AppModals } from './components/AppModals';
 import { BotSidebar } from './components/BotSidebar';
 import { CallBar, CallBridge } from './components/call/CallControls';
 import { consumeComposerSeed, type ComposerSeed } from './components/composer/composerState';
+import type { CatalogMemory } from './components/composer/ModelPicker';
 import type { ComposerVoice } from './components/composer/useVoiceCapture';
 import { deleteFailureMessage } from './components/DeleteMessagesDialog';
 import { SIDEBAR_BOUNDS, TRANSCRIPT_MIN_WIDTH } from './components/layout/paneLayout';
@@ -534,6 +535,9 @@ function AppShell({ session }: { session: LaunchSession }) {
   const call = useBotCall(callBot, (text) => queue.postMessageId(text, []), onBotFrames);
   const edition = useAppEdition();
   const modelCatalogKey = `${edition ?? 'none'}:${session.user.id}:${credentialRevision}:${modals.catalogVersion}`;
+  // A new holder with each key, so a list read for another account, credential
+  // or edit of the catalog is never shown as this one's.
+  const modelCatalogMemory = useMemo<CatalogMemory>(() => ({ current: null }), [modelCatalogKey]);
   const [modelCatalogState, setModelCatalogState] = useState<TaggedCatalogStatus>({
     key: '',
     status: 'idle',
@@ -931,6 +935,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     onViewComputer={nav.viewComputer}
                     receiptSteps={view.receiptSteps}
                     catalogVersion={modals.catalogVersion}
+                    catalogMemory={modelCatalogMemory}
                     proactive={proactiveProps}
                     onOpenModels={modals.openModels}
                     onSend={(text, attachmentIds) => {

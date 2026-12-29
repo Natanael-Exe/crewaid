@@ -22,22 +22,24 @@ export function BotDeliverablesSection({
   ...props
 }: ListProps & { client: ApiClient; revision: number }) {
   const { botId } = props;
-  const [items, setItems] = useState<readonly DeliverableView[]>([]);
+  // By bot: going back to one shows its last list at once, and never another bot's.
+  const [itemsByBot, setItemsByBot] = useState<ReadonlyMap<string, readonly DeliverableView[]>>(
+    () => new Map(),
+  );
   useEffect(() => {
     let live = true;
     listDeliverables(client, { conversationBotId: botId, limit: 15 })
       .then((page) => {
-        if (live) setItems(page.items);
+        if (live) setItemsByBot((held) => new Map(held).set(botId, page.items));
       })
-      .catch(() => {
-        if (live) setItems([]);
-      });
+      // The last list stays; the next read replaces it.
+      .catch(() => undefined);
     return () => {
       live = false;
     };
   }, [client, botId, revision]);
 
-  return <BotDeliverablesList {...props} items={items} />;
+  return <BotDeliverablesList {...props} items={itemsByBot.get(botId) ?? []} />;
 }
 
 export function BotDeliverablesList({

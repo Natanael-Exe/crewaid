@@ -41,6 +41,8 @@ export type ModelPickerProps = {
    * changed since the last read is a refetch.
    */
   catalogVersion?: number | undefined;
+  /** Shows the catalog already read while this picker reads its own. */
+  catalogMemory?: CatalogMemory | undefined;
   /**
    * Selecting a model is a `PATCH /bots/:id`, not a local preference.
    *
@@ -57,6 +59,12 @@ export type Catalog = {
   readonly defaultModelId: string | null;
 };
 
+/**
+ * The last catalog read, held by the shell. The list is the account's, not a
+ * bot's, but every chat mounts a picker of its own.
+ */
+export type CatalogMemory = { current: Catalog | null };
+
 type CatalogState =
   | { status: 'loading'; models: readonly ModelOptionData[]; defaultModelId: string | null }
   | { status: 'ready'; models: readonly ModelOptionData[]; defaultModelId: string | null }
@@ -67,6 +75,8 @@ type CatalogState =
       defaultModelId: string | null;
       error: ApiRequestError;
     };
+
+const LOADING: CatalogState = { status: 'loading', models: [], defaultModelId: null };
 
 function makeCatalogState(catalog: Catalog): CatalogState {
   return catalog.models.length === 0
@@ -182,6 +192,7 @@ export function ModelPicker({
   defaultModelId,
   loadCatalog,
   catalogVersion,
+  catalogMemory,
   saveSelection,
 }: ModelPickerProps) {
   const t = useT();
@@ -212,11 +223,10 @@ export function ModelPicker({
     [models, defaultModelId],
   );
 
-  const [catalog, setCatalog] = useState<CatalogState>(() =>
-    seeded === undefined
-      ? { status: 'loading', models: [], defaultModelId: null }
-      : makeCatalogState(seeded),
-  );
+  const [catalog, setCatalog] = useState<CatalogState>(() => {
+    const known = seeded ?? catalogMemory?.current ?? null;
+    return known === null ? LOADING : makeCatalogState(known);
+  });
   /**
    * What is selected right now, which is NOT always what the bot row says.
    *
@@ -241,14 +251,17 @@ export function ModelPicker({
       };
     }
 
-    setCatalog({ status: 'loading', models: [], defaultModelId: null });
+    const known = catalogMemory?.current ?? null;
+    setCatalog(known === null ? LOADING : makeCatalogState(known));
     void load()
       .then((next) => {
         if (cancelled) return;
+        if (catalogMemory !== undefined) catalogMemory.current = next;
         setCatalog(makeCatalogState(next));
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        // The models already on screen stay usable; the next chat reads again.
+        if (cancelled || known !== null) return;
         // Anything that is not already normalized reaches the UI as neutral
         // copy — a raw Error message here could be a server or vendor string.
         setCatalog({
@@ -268,7 +281,7 @@ export function ModelPicker({
     return () => {
       cancelled = true;
     };
-  }, [botId, load, seeded, reloadKey, catalogVersion]);
+  }, [botId, load, seeded, reloadKey, catalogVersion, catalogMemory]);
 
   const groups = useMemo(() => groupModelsByConnection(catalog.models), [catalog.models]);
 
