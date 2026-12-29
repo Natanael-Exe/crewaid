@@ -69,6 +69,7 @@ import { runMutation } from './state/botMutation';
 import { useBotActions } from './state/useBotActions';
 import { useBotWorkflows } from './state/useBotWorkflows';
 import { useChat } from './state/useChat';
+import { useGroupFolds } from './state/useGroupFolds';
 import { useShellModals } from './state/useShellModals';
 import { useShellNavigation } from './state/useShellNavigation';
 import type { TranscriptMessage } from './state/viewTypes';
@@ -195,6 +196,7 @@ function AppShell({ session }: { session: LaunchSession }) {
     };
   }, [client, nav.selectedId, chat.work.deliverables]);
 
+  const { groups, foldGroup } = useGroupFolds(chat.groups, chatController.saveGroup);
   const {
     botActionFailure,
     setBotActionFailure,
@@ -204,8 +206,9 @@ function AppShell({ session }: { session: LaunchSession }) {
     saveGroupDraft,
   } = useBotActions({
     rows,
-    groups: chat.groups,
+    groups,
     chatController,
+    foldGroup,
     groupDialog: modals.groupDialog,
     onSelectBot: nav.setSelectedId,
     onEditProfile: nav.setProfileBotId,
@@ -266,8 +269,8 @@ function AppShell({ session }: { session: LaunchSession }) {
     [rows],
   );
   const sections = useMemo(
-    () => sidebarSections(sidebarRows, chat.groups, chat.unreadByBot),
-    [sidebarRows, chat.groups, chat.unreadByBot],
+    () => sidebarSections(sidebarRows, groups, chat.unreadByBot),
+    [sidebarRows, groups, chat.unreadByBot],
   );
   const shortcutBotIds = useMemo(
     () =>
@@ -715,7 +718,7 @@ function AppShell({ session }: { session: LaunchSession }) {
             searchInputRef={searchInputRef}
             session={session}
             sections={sections}
-            groups={chat.groups}
+            groups={groups}
             unreadByBot={chat.unreadByBot}
             onGroupAction={groupActions}
             onSearchEverything={modals.setSearchQuery}
