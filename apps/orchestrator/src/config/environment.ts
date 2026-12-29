@@ -60,6 +60,7 @@ import {
 import { readSeatControlConfig } from '../screen/seat-control.service.js';
 import { telegramConfig } from '../telegram/telegram.config.js';
 import { readVoiceConfig } from '../voice/voice.config.js';
+import { readExaApiBaseUrl } from '../web-search/exa-web-search.engine.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -155,6 +156,7 @@ export const ENVIRONMENT_VARIABLES = [
   'CREWAID_SPEECH_PROVIDER',
   'CREWAID_CALL_PROVIDER',
   'COMPOSIO_API_KEY',
+  'EXA_API_BASE_URL',
   // Computers
   'SANDBOX_PROVIDER',
   'SANDBOX_MAX_RUNNING',
@@ -327,6 +329,7 @@ const CHECKS: Checks = [
   ['AGENT_CODING_MAX_MS', (env) => readCodingMaxMs(env['AGENT_CODING_MAX_MS'])],
   ['AGENT_CODING_MAX_TOKENS', (env) => readCodingMaxTokens(env['AGENT_CODING_MAX_TOKENS'])],
   ['CHAIN_MAX_HOPS', (env) => readChainLimits(env)],
+  ['EXA_API_BASE_URL', (env) => readExaApiBaseUrl(env)],
   [
     'PROACTIVE_SWEEP_INTERVAL_MS',
     (env) => readProactiveSweepIntervalMs(env['PROACTIVE_SWEEP_INTERVAL_MS']),

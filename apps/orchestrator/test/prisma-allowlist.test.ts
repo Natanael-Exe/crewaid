@@ -6390,6 +6390,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'userId',
   },
   {
+    file: 'apps/orchestrator/src/web-search/web-search.service.ts',
+    scope: 'WebSearchService.ownConnectionId',
+    receiver: 'prisma',
+    model: 'providerConnection',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
     file: 'apps/orchestrator/src/work/bot-departure.ts',
     scope: 'recordBotDeparture',
     receiver: 'tx',

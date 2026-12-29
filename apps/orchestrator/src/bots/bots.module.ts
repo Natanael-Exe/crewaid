@@ -57,6 +57,7 @@ import { MemoryService } from '../memory/memory.service.js';
 import { AiTelemetryModule } from '../telemetry/ai-telemetry.module.js';
 import { AiTelemetryService } from '../telemetry/ai-telemetry.js';
 import { VoiceConfigModule } from '../voice/voice-config.module.js';
+import { WebSearchModule } from '../web-search/web-search.module.js';
 
 /**
  * Bot + message domain and the chat turn coordinator.
@@ -84,6 +85,7 @@ import { VoiceConfigModule } from '../voice/voice-config.module.js';
     ModelsModule,
     AiTelemetryModule,
     VoiceConfigModule,
+    WebSearchModule,
   ],
   controllers: [
     BotsController,
