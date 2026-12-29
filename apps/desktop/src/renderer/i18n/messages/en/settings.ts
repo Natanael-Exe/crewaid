@@ -364,6 +364,7 @@ export const settings = {
   'settings.meter.model': 'Included model use',
   'settings.meter.listen': 'Dictation and voice messages',
   'settings.meter.speak': 'Spoken replies',
+  'settings.meter.webSearch': 'Web search',
   'settings.meter.unlimited': 'Unlimited',
   'settings.meter.used': '{amount} used',
   'settings.meter.usedUp': 'Used up',

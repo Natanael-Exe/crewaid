@@ -209,6 +209,13 @@ export function meters(billing: BillingResponse, now: Date = new Date()): readon
       format: voiceTime,
       countdown,
     }),
+    meter({
+      label: t('settings.meter.webSearch'),
+      used: billing.webSearch.usedUsd,
+      limit: billing.webSearch.allowanceUsd,
+      format: usd,
+      countdown,
+    }),
   ];
 }
 

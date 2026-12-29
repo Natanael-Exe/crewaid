@@ -18,6 +18,10 @@ import {
 import { HOSTED_VOICE, type HostedVoice } from '../../src/models/voice/hosted-voice.port.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { COMPUTE_POLICY, type ComputePolicy } from '../../src/sandbox/compute-policy.js';
+import {
+  HOSTED_WEB_SEARCH,
+  type HostedWebSearch,
+} from '../../src/web-search/hosted-web-search.port.js';
 
 const env = { NODE_ENV: 'production', CREWAID_OPENROUTER_API_KEY: 'sk-test' };
 const voice = { speech: 'fish', calls: 'elevenlabs' } as const;
@@ -28,7 +32,7 @@ describe('cloud worker billing', () => {
     vi.restoreAllMocks();
   });
 
-  it('reads only model and speech settings and leaves the API production check intact', () => {
+  it('reads only model, speech, and web-search settings and leaves the API production check intact', () => {
     expect(readWorkerBillingConfig('selfhosted', env)).toBeNull();
     expect(() => readBillingConfig('cloud', env)).toThrow('STRIPE_SECRET_KEY');
     expect(
@@ -36,6 +40,7 @@ describe('cloud worker billing', () => {
         ...env,
         CREWAID_ELEVENLABS_AGENT_ID: 'api-only',
         CREWAID_FISH_API_KEY: ' fish-key ',
+        CREWAID_EXA_API_KEY: ' exa-key ',
         CREWAID_INCLUDED_MODEL: 'vendor/main',
         CREWAID_UTILITY_MODEL: 'vendor/background',
         get STRIPE_SECRET_KEY(): string {
@@ -50,6 +55,7 @@ describe('cloud worker billing', () => {
       utilityReasoningEffort: null,
       elevenlabsKey: null,
       fishKey: 'fish-key',
+      exaKey: 'exa-key',
     });
     expect(
       readWorkerBillingConfig('cloud', {
@@ -94,7 +100,11 @@ describe('cloud worker billing', () => {
 
   it('boots global metering ports without controllers, SandboxModule, Stripe or timers', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
-    const config = readWorkerBillingConfig('cloud', { ...env, CREWAID_FISH_API_KEY: 'fish-key' });
+    const config = readWorkerBillingConfig('cloud', {
+      ...env,
+      CREWAID_FISH_API_KEY: 'fish-key',
+      CREWAID_EXA_API_KEY: 'exa-key',
+    });
     assert.isNotNull(config);
     const billing = WorkerBillingModule.register(config, voice);
     const app = await Test.createTestingModule({ imports: [billing] })
@@ -105,11 +115,12 @@ describe('cloud worker billing', () => {
       await app.init();
       expect(billing.global).toBe(true);
       expect(billing.exports).toEqual(
-        expect.arrayContaining([COMPUTE_POLICY, INCLUDED_MODELS, HOSTED_VOICE]),
+        expect.arrayContaining([COMPUTE_POLICY, INCLUDED_MODELS, HOSTED_VOICE, HOSTED_WEB_SEARCH]),
       );
       expect(app.get(COMPUTE_POLICY)).toBeInstanceOf(BillingComputePolicy);
       expect(app.get(INCLUDED_MODELS)).toBeInstanceOf(IncludedModelsService);
       expect(app.get<HostedVoice>(HOSTED_VOICE).apiKey).toBe('fish-key');
+      expect(app.get<HostedWebSearch>(HOSTED_WEB_SEARCH).apiKey).toBe('exa-key');
       expect(app.get(EntitlementLedgerService)).toBeInstanceOf(EntitlementLedgerService);
       expect(() => app.get(STRIPE_CLIENT)).toThrow();
       expect(() => app.get(BILLING_CONFIG)).toThrow();
@@ -123,7 +134,7 @@ describe('cloud worker billing', () => {
     }
   });
 
-  it('keeps compute metering without model or active speech provider keys', async () => {
+  it('keeps compute metering without model, active speech, or Exa provider keys', async () => {
     const config = readWorkerBillingConfig('cloud', { CREWAID_ELEVENLABS_API_KEY: 'inactive' });
     assert.isNotNull(config);
     const app = await Test.createTestingModule({
@@ -136,6 +147,7 @@ describe('cloud worker billing', () => {
       expect(app.get(COMPUTE_POLICY)).toBeInstanceOf(BillingComputePolicy);
       expect(() => app.get(INCLUDED_MODELS)).toThrow();
       expect(() => app.get(HOSTED_VOICE)).toThrow();
+      expect(() => app.get(HOSTED_WEB_SEARCH)).toThrow();
     } finally {
       await app.close();
     }

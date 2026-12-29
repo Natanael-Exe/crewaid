@@ -8,6 +8,7 @@ import {
 import { BillingModule } from '../../src/ee/billing/billing.module.js';
 import { VoiceCallsController } from '../../src/ee/billing/voice-calls.controller.js';
 import { HOSTED_VOICE } from '../../src/models/voice/hosted-voice.port.js';
+import { HOSTED_WEB_SEARCH } from '../../src/web-search/hosted-web-search.port.js';
 
 /** D-156 — when a server bills, and what it refuses to boot without. */
 const STRIPE = {
@@ -49,7 +50,17 @@ describe('D-156 — readBillingConfig', () => {
       elevenlabsAgentId: null,
       fishKey: null,
       fishAgentId: null,
+      exaKey: null,
     });
+  });
+
+  it('reads Crewaid’s own Exa key for hosted web search', () => {
+    expect(
+      readBillingConfig('cloud', { ...STRIPE, CREWAID_EXA_API_KEY: '  exa-key-1  ' })?.exaKey,
+    ).toBe('exa-key-1');
+    expect(
+      readBillingConfig('cloud', { ...STRIPE, CREWAID_EXA_API_KEY: '   ' })?.exaKey,
+    ).toBeNull();
   });
 
   it('reads Crewaid’s own Fish key and agent (D-243)', () => {
@@ -213,9 +224,9 @@ describe('D-156 — readBillingConfig', () => {
     expect(() =>
       readBillingConfig('cloud', { ...STRIPE, CREWAID_INCLUDED_MODEL: 'bad model id' }),
     ).toThrow(/CREWAID_INCLUDED_MODEL/);
-    expect(() =>
-      readBillingConfig('cloud', { ...STRIPE, CREWAID_INCLUDED_MODEL: ':max' }),
-    ).toThrow(/CREWAID_INCLUDED_MODEL/);
+    expect(() => readBillingConfig('cloud', { ...STRIPE, CREWAID_INCLUDED_MODEL: ':max' })).toThrow(
+      /CREWAID_INCLUDED_MODEL/,
+    );
     expect(() =>
       readBillingConfig('cloud', {
         ...STRIPE,
@@ -279,5 +290,15 @@ describe('D-243 — BillingModule registers hosted voice and calls for the activ
     });
     expect(fishCallsOnElConfig.exports).toContain(HOSTED_VOICE);
     expect(fishCallsOnElConfig.controllers).not.toContain(VoiceCallsController);
+  });
+
+  it('exports HOSTED_WEB_SEARCH only when CREWAID_EXA_API_KEY is configured', () => {
+    const withoutExa = BillingModule.register(readBillingConfig('cloud', STRIPE)!);
+    expect(withoutExa.exports).not.toContain(HOSTED_WEB_SEARCH);
+
+    const withExa = BillingModule.register(
+      readBillingConfig('cloud', { ...STRIPE, CREWAID_EXA_API_KEY: 'sk_exa_1' })!,
+    );
+    expect(withExa.exports).toContain(HOSTED_WEB_SEARCH);
   });
 });

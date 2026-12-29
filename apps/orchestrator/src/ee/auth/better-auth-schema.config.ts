@@ -35,6 +35,7 @@ const SCHEMA_ONLY_BILLING: BillingConfig = {
   elevenlabsAgentId: null,
   fishKey: null,
   fishAgentId: null,
+  exaKey: null,
 };
 
 export const auth = createAuth('cloud', cloudAuthPlugins(SCHEMA_ONLY_BILLING));

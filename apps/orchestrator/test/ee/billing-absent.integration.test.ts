@@ -37,6 +37,7 @@ const STRIPE: BillingConfig = {
   elevenlabsAgentId: null,
   fishKey: null,
   fishAgentId: null,
+  exaKey: null,
 };
 
 describe('D-152/D-238 — the cloud plugins reach cloud instances only', () => {

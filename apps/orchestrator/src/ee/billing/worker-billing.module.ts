@@ -6,11 +6,13 @@ import { HOSTED_VOICE } from '../../models/voice/hosted-voice.port.js';
 import { PrismaModule } from '../../prisma/prisma.module.js';
 import { COMPUTE_POLICY } from '../../sandbox/compute-policy.js';
 import { VOICE_CONFIG, processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.js';
+import { HOSTED_WEB_SEARCH } from '../../web-search/hosted-web-search.port.js';
 import { BillingComputePolicy } from './billing-compute.policy.js';
 import { hostedSpeechKey, type WorkerBillingConfig } from './billing.config.js';
 import { WORKER_BILLING_CONFIG } from './billing.tokens.js';
 import { EntitlementLedgerService } from './entitlement-ledger.service.js';
 import { HostedVoiceService } from './hosted-voice.service.js';
+import { HostedWebSearchService } from './hosted-web-search.service.js';
 import { IncludedModelsService } from './included-models.service.js';
 
 /** Both process roles expose the same metering ports for the configured providers. */
@@ -32,11 +34,18 @@ export function meteringProviders(config: WorkerBillingConfig, voice: VoiceConfi
       ...(speechOn
         ? [HostedVoiceService, { provide: HOSTED_VOICE, useExisting: HostedVoiceService }]
         : []),
+      ...(config.exaKey === null
+        ? []
+        : [
+            HostedWebSearchService,
+            { provide: HOSTED_WEB_SEARCH, useExisting: HostedWebSearchService },
+          ]),
     ],
     exports: [
       COMPUTE_POLICY,
       ...(config.openrouterKey === null ? [] : [INCLUDED_MODELS]),
       ...(speechOn ? [HOSTED_VOICE] : []),
+      ...(config.exaKey === null ? [] : [HOSTED_WEB_SEARCH]),
     ],
   };
 }
