@@ -267,5 +267,24 @@
   "cancel_followup": {
     "valid": { "followupId": "fup_123" },
     "invalid": { "followupId": "" }
+  },
+  "web_search": {
+    "valid": {
+      "query": "Crewaid Exa integration",
+      "topic": "news",
+      "depth": "auto",
+      "numResults": 5,
+      "publishedAfter": "2026-12-01",
+      "includeDomains": ["exa.ai"]
+    },
+    "invalid": { "query": "", "numResults": 20 }
+  },
+  "web_fetch": {
+    "valid": {
+      "urls": ["https://docs.example.com/guide"],
+      "maxCharacters": 8000,
+      "fresh": false
+    },
+    "invalid": { "urls": [], "maxCharacters": 100 }
   }
 }

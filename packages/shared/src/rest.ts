@@ -44,6 +44,7 @@ import {
   UserSettingsSchema,
 } from './providers.js';
 import { ApprovalRequestedPayloadSchema } from './ws.js';
+import { WEB_SOURCES_MAX_PER_TURN, WebSourceSchema } from './web-search.js';
 
 /**
  * REST request/response bodies. All under `/api/v1`, all JSON.
@@ -441,6 +442,7 @@ export const RequestReceiptSchema = z.object({
   workingMs: z.number().int().nonnegative(),
   steps: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
+  webSources: z.array(WebSourceSchema).max(WEB_SOURCES_MAX_PER_TURN).default([]),
 });
 export type RequestReceipt = z.infer<typeof RequestReceiptSchema>;
 
@@ -1509,6 +1511,7 @@ export const BILLING_PLANS = {
     monthlyUsd: 1,
     computeHours: 10,
     modelAllowanceUsd: 1,
+    webSearchAllowanceUsd: 0.5,
     listenMinutes: 30,
     speakMinutes: 5,
     callMinutes: 0,
@@ -1519,6 +1522,7 @@ export const BILLING_PLANS = {
     monthlyUsd: 20,
     computeHours: 100,
     modelAllowanceUsd: 5,
+    webSearchAllowanceUsd: 2,
     listenMinutes: 300,
     speakMinutes: 30,
     callMinutes: 0,
@@ -1529,6 +1533,7 @@ export const BILLING_PLANS = {
     monthlyUsd: 100,
     computeHours: null,
     modelAllowanceUsd: 20,
+    webSearchAllowanceUsd: 10,
     listenMinutes: 1200,
     speakMinutes: 120,
     callMinutes: 30,
@@ -1539,6 +1544,7 @@ export const BILLING_PLANS = {
     monthlyUsd: 0,
     computeHours: null,
     modelAllowanceUsd: null,
+    webSearchAllowanceUsd: null,
     listenMinutes: null,
     speakMinutes: null,
     callMinutes: null,
@@ -1604,6 +1610,14 @@ export const BillingResponseSchema = z.object({
       limitSeconds: z.number().int().nonnegative().nullable(),
     }),
   }),
+  /** Hosted web search & page reading spend on Crewaid's key. Defaulted for older-server tolerance. */
+  webSearch: z
+    .object({
+      usedUsd: z.number().finite().nonnegative(),
+      /** `null`: no limit. */
+      allowanceUsd: z.number().finite().nonnegative().nullable(),
+    })
+    .default({ usedUsd: 0, allowanceUsd: null }),
 });
 export type BillingResponse = z.infer<typeof BillingResponseSchema>;
 
