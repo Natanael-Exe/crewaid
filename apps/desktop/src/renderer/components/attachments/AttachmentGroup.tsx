@@ -25,8 +25,7 @@ export function AttachmentGroup({
   readonly align: 'start' | 'end';
   /** The task an attachment's deliverable is filed under, if any. */
   readonly filedTask?:
-    | ((attachmentId: string) => { taskId: string; title: string } | undefined)
-    | undefined;
+    ((attachmentId: string) => { taskId: string; title: string } | undefined) | undefined;
   readonly onOpenTask?: ((taskId: string) => void) | undefined;
   readonly defaultExpanded?: boolean;
 }) {
@@ -99,7 +98,7 @@ export function AttachmentGroup({
         className={
           stacked
             ? 'crewaid-attachment-stack relative'
-            : `flex max-w-[460px] flex-wrap gap-2 ${align === 'end' ? 'justify-end' : 'justify-start'}`
+            : `mb-1.5 flex max-w-[460px] flex-wrap gap-2 ${align === 'end' ? 'justify-end' : 'justify-start'}`
         }
       >
         {/* Only the front file renders while collapsed, so a folded message

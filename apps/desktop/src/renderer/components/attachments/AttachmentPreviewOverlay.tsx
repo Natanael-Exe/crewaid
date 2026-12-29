@@ -326,7 +326,9 @@ export function AttachmentPreviewBody({
       <div className="max-h-[75vh] w-[min(720px,85vw)] overflow-y-auto rounded-xl border border-separator bg-background p-4">
         <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-foreground">
           {text === null ? t('attachments.loading') : text}
-          {text !== null && text.length >= MAX_TEXT_CHARS ? `\n\n${t('attachments.truncated')}` : null}
+          {text !== null && text.length >= MAX_TEXT_CHARS
+            ? `\n\n${t('attachments.truncated')}`
+            : null}
         </pre>
       </div>
     );
@@ -353,7 +355,7 @@ export function AttachmentPreviewBody({
     <img
       alt={filename}
       src={url}
-      className="max-h-[75vh] max-w-[85vw] rounded-xl object-contain"
+      className="mx-auto max-h-[75vh] max-w-[85vw] rounded-xl object-contain"
     />
   );
 }

@@ -58,9 +58,8 @@ export function AttachmentTile({
           <span className="line-clamp-2 break-all text-caption font-medium leading-4">
             {attachment.filename}
           </span>
-          <span className="truncate text-micro leading-4 tabular-nums text-muted">
-            {identity.label} · {sizeLabel}
-          </span>
+          <span className="truncate text-micro leading-4 text-muted">{identity.label}</span>
+          <span className="text-micro leading-4 tabular-nums text-muted">{sizeLabel}</span>
         </span>
       </span>
     ) : (

@@ -38,7 +38,10 @@ function attachment(mimeType: string, filename?: string): MessageAttachment {
   };
 }
 
-function renderCsv(text: string, props: { variant?: 'modal' | 'rail'; textTruncated?: boolean } = {}) {
+function renderCsv(
+  text: string,
+  props: { variant?: 'modal' | 'rail'; textTruncated?: boolean } = {},
+) {
   return renderToStaticMarkup(
     <I18nProvider>
       <CsvTable text={text} {...props} />
