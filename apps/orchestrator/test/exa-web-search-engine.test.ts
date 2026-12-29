@@ -407,6 +407,47 @@ describe('ExaWebSearchEngine', () => {
       expect(err.message).not.toContain(TEST_API_KEY);
     });
 
+    it('maps abort or timeout during response.json() body read to timeout', async () => {
+      const { fetchImpl: timeoutFetch } = mockFetchReturning(
+        () =>
+          ({
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.reject(
+                new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+              ),
+          }) as unknown as Response,
+      );
+
+      const engine1 = new ExaWebSearchEngine({ fetchImpl: timeoutFetch });
+      await expect(engine1.search(TEST_API_KEY, { query: 'slow body' })).rejects.toMatchObject({
+        name: 'WebSearchRequestError',
+        code: 'timeout',
+      });
+
+      const controller = new AbortController();
+      const { fetchImpl: abortFetch } = mockFetchReturning(
+        () =>
+          ({
+            ok: true,
+            status: 200,
+            json: () => {
+              controller.abort();
+              return Promise.reject(new TypeError('terminated'));
+            },
+          }) as unknown as Response,
+      );
+
+      const engine2 = new ExaWebSearchEngine({ fetchImpl: abortFetch });
+      await expect(
+        engine2.search(TEST_API_KEY, { query: 'aborted body' }, controller.signal),
+      ).rejects.toMatchObject({
+        name: 'WebSearchRequestError',
+        code: 'timeout',
+      });
+    });
+
     it('maps invalid JSON responses to malformed without leaking body', async () => {
       const { fetchImpl } = mockFetchReturning(
         () => new Response(`<html>${RAW_SECRET_BODY} ${TEST_API_KEY}</html>`, { status: 200 }),

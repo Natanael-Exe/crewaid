@@ -27,11 +27,12 @@ function parseToolPayload(output: unknown): Record<string, unknown> | undefined 
 function parseWebSourceCandidate(item: unknown): WebSource | undefined {
   const rec = asRecord(item);
   if (rec === undefined) return undefined;
+  const publishedDate = rec['publishedDate'];
   const candidate = {
     url: rec['url'],
     title: rec['title'],
     domain: rec['domain'],
-    ...(rec['publishedDate'] === undefined ? {} : { publishedDate: rec['publishedDate'] }),
+    ...(typeof publishedDate === 'string' && publishedDate !== '' ? { publishedDate } : {}),
   };
   const parsed = WebSourceSchema.safeParse(candidate);
   return parsed.success ? parsed.data : undefined;

@@ -298,6 +298,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const again = await sealStoredMessages(stored, useKeyring({ 1: KEY_1 }));
       expect(again.messages).toBe(0);
       expect(again.runEvents).toBe(0);
+      expect(again.webSources).toBe(0);
     });
 
     it('moves every row to the new key on rotation, so the old one can be retired', async () => {

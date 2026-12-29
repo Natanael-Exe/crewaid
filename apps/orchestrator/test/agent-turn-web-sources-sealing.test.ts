@@ -1,10 +1,21 @@
 import { randomBytes } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
 
 import type { Keyring } from '../src/credentials/keyring.js';
-import { MessageDecryptError, SEALED_PREFIX, sealJson } from '../src/credentials/message-cipher.js';
-import { messageSealing, openStoredWebSources } from '../src/prisma/message-sealing.js';
+import {
+  MessageDecryptError,
+  SEALED_PREFIX,
+  openJson,
+  sealJson,
+  sealedVersion,
+} from '../src/credentials/message-cipher.js';
+import { sealStoredMessages } from '../src/messages/seal-stored-messages.js';
+import {
+  SealedNestedWriteError,
+  messageSealing,
+  openStoredWebSources,
+} from '../src/prisma/message-sealing.js';
 
 function makeKeyring(version = 1): Keyring {
   const key = randomBytes(32);
@@ -12,6 +23,15 @@ function makeKeyring(version = 1): Keyring {
     activeVersion: version,
     versions: [version],
     keyFor: (v) => (v === version ? key : undefined),
+  };
+}
+
+function makeMultiKeyring(keys: Readonly<Record<number, Buffer>>, activeVersion: number): Keyring {
+  const versions = Object.keys(keys).map(Number);
+  return {
+    activeVersion,
+    versions,
+    keyFor: (v) => keys[v],
   };
 }
 
@@ -187,7 +207,7 @@ describe('AgentTurn.webSources at-rest sealing', () => {
     expect(() => openStoredWebSources(wrongColumnSealed, testKeyring)).toThrow(MessageDecryptError);
   });
 
-  it('refuses nested AgentTurn writes carrying webSources under Conversation or Bot while allowing nested writes without webSources', async () => {
+  it('refuses nested AgentTurn writes carrying webSources under Conversation, Bot, Message, or RunEvent while allowing nested writes without webSources', async () => {
     const testKeyring = makeKeyring(1);
     const hook = makeHook(() => testKeyring);
 
@@ -203,6 +223,19 @@ describe('AgentTurn.webSources at-rest sealing', () => {
         query: async () => ({ id: 'bot_1' }),
       }),
     ).resolves.toEqual({ id: 'bot_1' });
+
+    // Nested AgentTurn write under Message WITHOUT webSources stays allowed.
+    await expect(
+      hook({
+        model: 'Message',
+        operation: 'update',
+        args: {
+          where: { id: 'm1' },
+          data: { run: { update: { status: 'completed' } } },
+        },
+        query: async () => ({ id: 'm1' }),
+      }),
+    ).resolves.toEqual({ id: 'm1' });
 
     // Nested AgentTurn create with webSources under Bot is refused.
     await expect(
@@ -223,7 +256,7 @@ describe('AgentTurn.webSources at-rest sealing', () => {
         },
         query: async () => ({ id: 'bot_1' }),
       }),
-    ).rejects.toThrow(/AgentTurn\.webSources is sealed/);
+    ).rejects.toThrow(SealedNestedWriteError);
 
     // Nested AgentTurn update with webSources under Conversation is refused.
     await expect(
@@ -243,7 +276,7 @@ describe('AgentTurn.webSources at-rest sealing', () => {
         },
         query: async () => ({ id: 'conv_1' }),
       }),
-    ).rejects.toThrow(/AgentTurn\.webSources is sealed/);
+    ).rejects.toThrow(SealedNestedWriteError);
 
     // Nested AgentTurn createMany with webSources under Conversation is refused.
     await expect(
@@ -268,7 +301,45 @@ describe('AgentTurn.webSources at-rest sealing', () => {
         },
         query: async () => ({ id: 'conv_1' }),
       }),
-    ).rejects.toThrow(/AgentTurn\.webSources is sealed/);
+    ).rejects.toThrow(SealedNestedWriteError);
+
+    // Nested AgentTurn update with webSources under Message is refused.
+    await expect(
+      hook({
+        model: 'Message',
+        operation: 'update',
+        args: {
+          where: { id: 'm1' },
+          data: {
+            run: {
+              update: {
+                webSources: sampleSources,
+              },
+            },
+          },
+        },
+        query: async () => ({ id: 'm1' }),
+      }),
+    ).rejects.toThrow(SealedNestedWriteError);
+
+    // Nested AgentTurn update with webSources under RunEvent is refused.
+    await expect(
+      hook({
+        model: 'RunEvent',
+        operation: 'update',
+        args: {
+          where: { id: 1n },
+          data: {
+            run: {
+              update: {
+                webSources: sampleSources,
+              },
+            },
+          },
+        },
+        query: async () => ({ id: 1n }),
+      }),
+    ).rejects.toThrow(SealedNestedWriteError);
 
     // Nested Message write under AgentTurn is still refused.
     await expect(
@@ -285,6 +356,113 @@ describe('AgentTurn.webSources at-rest sealing', () => {
         },
         query: async () => ({ id: 'turn_1' }),
       }),
-    ).rejects.toThrow(/Message rows are sealed/);
+    ).rejects.toThrow(SealedNestedWriteError);
+  });
+
+  it('sealStoredMessages backfills plaintext AgentTurn.webSources, rotates older key versions, and is idempotent on a second pass', async () => {
+    const key1 = randomBytes(32);
+    const key2 = randomBytes(32);
+    const key99 = randomBytes(32);
+    const ringV1 = makeMultiKeyring({ 1: key1 }, 1);
+    const ringV1V2 = makeMultiKeyring({ 1: key1, 2: key2 }, 2);
+    const ringV2Only = makeMultiKeyring({ 2: key2 }, 2);
+    const ringRetired = makeMultiKeyring({ 99: key99 }, 99);
+
+    const legacySources = [
+      { url: 'https://legacy.example', title: 'Legacy Source', domain: 'legacy.example' },
+    ];
+    const rotatedSources = [
+      { url: 'https://rotated.example', title: 'Rotated Source', domain: 'rotated.example' },
+    ];
+    const activeSources = [
+      { url: 'https://active.example', title: 'Active Source', domain: 'active.example' },
+    ];
+
+    const turns = new Map<string, unknown>([
+      ['turn_1_null', null],
+      ['turn_2_plaintext', legacySources],
+      ['turn_3_v1', sealJson(rotatedSources, 'agentTurn.webSources', ringV1)],
+      ['turn_4_v2', sealJson(activeSources, 'agentTurn.webSources', ringV2Only)],
+      ['turn_5_unreadable', sealJson(sampleSources, 'agentTurn.webSources', ringRetired)],
+    ]);
+
+    const fakePrisma = {
+      $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown[]> => {
+        const sql = strings.join('?');
+        if (!sql.includes('FROM "AgentTurn"')) return [];
+        const after = String(values[0]);
+        const currentLike = String(values[1]);
+        const currentPrefix = currentLike.endsWith('%')
+          ? currentLike.slice(0, -1)
+          : currentLike;
+        const matched: Array<{ id: string; webSources: unknown }> = [];
+        for (const [id, webSources] of [...turns.entries()].sort(([a], [b]) =>
+          a.localeCompare(b),
+        )) {
+          if (id <= after) continue;
+          if (webSources === null) continue;
+          if (typeof webSources === 'string' && webSources.startsWith(currentPrefix)) continue;
+          matched.push({ id, webSources });
+        }
+        return matched;
+      },
+      $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]): Promise<number> => {
+        const sql = strings.join('?');
+        if (!sql.includes('UPDATE "AgentTurn"')) return 0;
+        const nextJson = String(values[0]);
+        const id = String(values[1]);
+        const expectedPrevJson = String(values[2]);
+        const currentVal = turns.get(id);
+        if (JSON.stringify(currentVal) !== expectedPrevJson) return 0;
+        turns.set(id, JSON.parse(nextJson) as unknown);
+        return 1;
+      },
+    } as unknown as PrismaClient;
+
+    // Pass 1 under v1: backfills plaintext turn_2_plaintext; skips null and already-v1 turn_3_v1.
+    // turn_4_v2 and turn_5_unreadable cannot open under v1-only ring so they count as unreadable.
+    const passV1 = await sealStoredMessages(fakePrisma, ringV1);
+    expect(passV1).toEqual({
+      messages: 0,
+      runEvents: 0,
+      compactionStates: 0,
+      webSources: 1,
+      unreadable: 2,
+    });
+    expect(sealedVersion(turns.get('turn_2_plaintext'))).toBe(1);
+    expect(openJson(turns.get('turn_2_plaintext'), 'agentTurn.webSources', ringV1)).toEqual(
+      legacySources,
+    );
+    expect(turns.get('turn_1_null')).toBeNull();
+
+    // Pass 2 under v1+v2 (active v2): rotates turn_2_plaintext and turn_3_v1 from v1 -> v2,
+    // skips turn_1_null and already-v2 turn_4_v2, leaves turn_5_unreadable untouched.
+    const passRotate = await sealStoredMessages(fakePrisma, ringV1V2);
+    expect(passRotate).toEqual({
+      messages: 0,
+      runEvents: 0,
+      compactionStates: 0,
+      webSources: 2,
+      unreadable: 1,
+    });
+    expect(sealedVersion(turns.get('turn_2_plaintext'))).toBe(2);
+    expect(sealedVersion(turns.get('turn_3_v1'))).toBe(2);
+    expect(sealedVersion(turns.get('turn_4_v2'))).toBe(2);
+
+    // Retiring key v1: all rotated rows still open cleanly with only v2 in the keyring.
+    expect(openJson(turns.get('turn_2_plaintext'), 'agentTurn.webSources', ringV2Only)).toEqual(
+      legacySources,
+    );
+    expect(openJson(turns.get('turn_3_v1'), 'agentTurn.webSources', ringV2Only)).toEqual(
+      rotatedSources,
+    );
+    expect(openJson(turns.get('turn_4_v2'), 'agentTurn.webSources', ringV2Only)).toEqual(
+      activeSources,
+    );
+
+    // Second pass under v2 after rotation performs zero updates.
+    const secondPass = await sealStoredMessages(fakePrisma, ringV1V2);
+    expect(secondPass.webSources).toBe(0);
+    expect(secondPass.unreadable).toBe(1);
   });
 });

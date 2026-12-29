@@ -10387,6 +10387,17 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     scope: 'sealStoredMessages',
     receiver: 'prisma',
     model: '$client',
+    operation: '$executeRaw',
+    occurrence: 4,
+    policy: 'exempt',
+    reason:
+      'Web search sealing pass: rewrites one agentTurn webSources, by the id the pass just read, with the same sources sealed, and only if the row still holds what was read.',
+  },
+  {
+    file: 'apps/orchestrator/src/messages/seal-stored-messages.ts',
+    scope: 'sealStoredMessages',
+    receiver: 'prisma',
+    model: '$client',
     operation: '$queryRaw',
     policy: 'exempt',
     reason:
@@ -10413,6 +10424,17 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'D-246 sealing pass: the same pass over persisted conversation compaction checkpoints, outside any request. It returns no row to a caller.',
+  },
+  {
+    file: 'apps/orchestrator/src/messages/seal-stored-messages.ts',
+    scope: 'sealStoredMessages',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
+    occurrence: 4,
+    policy: 'exempt',
+    reason:
+      'Web search sealing pass: the same pass over persisted agentTurn webSources, outside any request. It returns no row to a caller.',
   },
   {
     file: 'apps/orchestrator/src/messages/transcript-search.ts',

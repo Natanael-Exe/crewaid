@@ -76,6 +76,68 @@ describe('webSources extraction and citation ordering', () => {
     expect(extractWebSourcesFromToolOutput('web_search', 'not json')).toEqual([]);
   });
 
+  it('extracts valid WebSource items when publishedDate is null or empty string and omits publishedDate', () => {
+    const searchPayload = {
+      query: 'null date search',
+      results: [
+        {
+          title: 'Null Date Article',
+          url: 'https://example.com/null-date',
+          domain: 'example.com',
+          publishedDate: null,
+          highlights: ['Content without a published date.'],
+        },
+        {
+          title: 'Empty Date Article',
+          url: 'https://example.com/empty-date',
+          domain: 'example.com',
+          publishedDate: '',
+          highlights: ['Content with an empty published date.'],
+        },
+      ],
+    };
+
+    const searchExtracted = extractWebSourcesFromToolOutput(
+      'web_search',
+      JSON.stringify(searchPayload),
+    );
+    expect(searchExtracted).toEqual([
+      {
+        url: 'https://example.com/null-date',
+        title: 'Null Date Article',
+        domain: 'example.com',
+      },
+      {
+        url: 'https://example.com/empty-date',
+        title: 'Empty Date Article',
+        domain: 'example.com',
+      },
+    ]);
+    expect('publishedDate' in (searchExtracted[0] ?? {})).toBe(false);
+    expect('publishedDate' in (searchExtracted[1] ?? {})).toBe(false);
+
+    const fetchPayload = {
+      pages: [
+        {
+          url: 'https://docs.example.com/page',
+          title: 'Docs Page',
+          domain: 'docs.example.com',
+          publishedDate: null,
+          text: 'Body text',
+        },
+      ],
+    };
+    const fetchExtracted = extractWebSourcesFromToolOutput('web_fetch', fetchPayload);
+    expect(fetchExtracted).toEqual([
+      {
+        url: 'https://docs.example.com/page',
+        title: 'Docs Page',
+        domain: 'docs.example.com',
+      },
+    ]);
+    expect('publishedDate' in (fetchExtracted[0] ?? {})).toBe(false);
+  });
+
   it('extracts only successful pages from web_fetch and excludes per-URL errors and failed strings', () => {
     const payload = {
       pages: [

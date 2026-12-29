@@ -10,6 +10,18 @@ import {
 import type { Keyring } from '../credentials/keyring.js';
 
 /**
+ * Thrown when a Prisma write attempts to mutate a sealed model or column via a
+ * nested write under another model, which the per-model sealing hook would not
+ * intercept.
+ */
+export class SealedNestedWriteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SealedNestedWriteError';
+  }
+}
+
+/**
  * Seals message text on its way into the database and opens it on the way out,
  * as a Prisma client extension on the one client.
  *
@@ -119,16 +131,11 @@ export function openStoredWebSources(
 function sealArguments<A>(model: string, args: A, keyring: Keyring | null): A {
   if (!isRow(args)) return args;
   if (model === MESSAGE) refuseContentComparison(args['where']);
+  refuseNestedWrite(model, args['data']);
+  refuseNestedWrite(model, args['create']);
+  refuseNestedWrite(model, args['update']);
   if (model !== MESSAGE && model !== RUN_EVENT && model !== CONVERSATION && model !== AGENT_TURN) {
-    refuseNestedWrite(model, args['data']);
-    refuseNestedWrite(model, args['create']);
-    refuseNestedWrite(model, args['update']);
     return args;
-  }
-  if (model === CONVERSATION || model === AGENT_TURN) {
-    refuseNestedWrite(model, args['data']);
-    refuseNestedWrite(model, args['create']);
-    refuseNestedWrite(model, args['update']);
   }
   if (keyring === null) return args;
   const seal =
@@ -263,7 +270,7 @@ function refuseNestedWrite(model: string, data: unknown): void {
       const written = nested[verb];
       if (written === undefined) continue;
       if (target === MESSAGE || target === RUN_EVENT) {
-        throw new Error(
+        throw new SealedNestedWriteError(
           `${target} rows are sealed by their own model's writes. Write this one with ` +
             `${target === MESSAGE ? 'message' : 'runEvent'}.create, not nested under ${model}.`,
         );
@@ -272,12 +279,12 @@ function refuseNestedWrite(model: string, data: unknown): void {
       for (const entry of Array.isArray(written) ? written : [written]) {
         if (!isRow(entry)) continue;
         if (target === CONVERSATION && writesSealedField(entry, 'compactionState')) {
-          throw new Error(
+          throw new SealedNestedWriteError(
             `Conversation.compactionState is sealed by conversation writes. Write it with conversation.update, not nested under ${model}.`,
           );
         }
         if (target === AGENT_TURN && writesSealedField(entry, 'webSources')) {
-          throw new Error(
+          throw new SealedNestedWriteError(
             `AgentTurn.webSources is sealed by agentTurn writes. Write it with agentTurn.update, not nested under ${model}.`,
           );
         }

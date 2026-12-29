@@ -364,7 +364,10 @@ export class ExaWebSearchEngine implements WebSearchEngine {
     let parsed: unknown;
     try {
       parsed = await response.json();
-    } catch {
+    } catch (error) {
+      if (isAbortOrTimeoutError(error, combinedSignal)) {
+        throw new WebSearchRequestError('timeout', 'Web search request timed out.');
+      }
       throw new WebSearchRequestError(
         'malformed',
         'Web search provider returned an unreadable response.',
