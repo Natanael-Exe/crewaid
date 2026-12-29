@@ -1,5 +1,5 @@
 import type { MessageAttachment } from './AttachmentCard';
-import { previewKindOf } from './AttachmentPreviewOverlay';
+import { previewKindOf } from './previewKind';
 
 export type AttachmentLayout = 'single' | 'pair' | 'stack' | 'grid';
 
