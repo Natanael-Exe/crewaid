@@ -715,4 +715,65 @@ describe('recoverable tool cards', () => {
     const askDefault = describeToolAsk('code_task', { goal: 'Refactor parser' });
     expect(askDefault.question).toBe('Can I run a coding task on my computer?');
   });
+
+  it('renders web_search and web_fetch activity lines with query/host details and ask copy', () => {
+    const searchHtml = render({
+      type: 'tool-call',
+      toolCallId: 'ws-1',
+      toolName: 'web_search',
+      status: 'ok',
+      input: { query: 'acme pricing 2026' },
+      output: JSON.stringify({ query: 'acme pricing 2026', results: [] }),
+    });
+    expect(searchHtml).toContain('data-tool-line');
+    expect(searchHtml).toContain('Searched the web');
+    expect(searchHtml).toContain('acme pricing 2026');
+    expect(searchHtml).toContain('data-tool-status="ok"');
+
+    const fetchHtml = render({
+      type: 'tool-call',
+      toolCallId: 'wf-1',
+      toolName: 'web_fetch',
+      status: 'ok',
+      input: { urls: ['https://docs.acme.io/pricing'] },
+      output: JSON.stringify({ pages: [] }),
+    });
+    expect(fetchHtml).toContain('data-tool-line');
+    expect(fetchHtml).toContain('Read web pages');
+    expect(fetchHtml).toContain('docs.acme.io');
+    expect(fetchHtml).toContain('data-tool-status="ok"');
+
+    const multiFetchHtml = render({
+      type: 'tool-call',
+      toolCallId: 'wf-2',
+      toolName: 'web_fetch',
+      status: 'ok',
+      input: { urls: ['https://docs.acme.io/pricing', 'https://blog.acme.io/news'] },
+      output: JSON.stringify({ pages: [] }),
+    });
+    expect(multiFetchHtml).toContain('docs.acme.io +1');
+
+    const failedSearchHtml = render({
+      type: 'tool-call',
+      toolCallId: 'ws-2',
+      toolName: 'web_search',
+      status: 'ok',
+      input: { query: 'acme pricing' },
+      output: 'web_search failed: rate limited',
+    });
+    expect(failedSearchHtml).toContain('data-tool-status="error"');
+
+    expect(describeToolAsk('web_search', { query: 'acme pricing 2026' })).toEqual({
+      question: 'Search the web?',
+      detail: 'acme pricing 2026',
+      detailIsCode: false,
+    });
+    expect(
+      describeToolAsk('web_fetch', { urls: ['https://docs.acme.io/pricing'] }),
+    ).toEqual({
+      question: 'Read these web pages?',
+      detail: 'docs.acme.io',
+      detailIsCode: false,
+    });
+  });
 });

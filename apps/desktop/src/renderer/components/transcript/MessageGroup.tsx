@@ -32,6 +32,7 @@ import {
   ProactiveInitiativeBar,
   type TranscriptProactiveProps,
 } from './ProactiveInitiativeBar';
+import { WebSourcesBar } from './WebSourcesBar';
 
 /**
  * Callbacks bridging the transcript to Work items and message mutations.
@@ -340,6 +341,9 @@ export function MessageGroup({
           ),
         )
       )}
+      {author === 'BOT' && msg.webSources !== undefined && msg.webSources.length > 0 ? (
+        <WebSourcesBar sources={msg.webSources} markdown={transcript} />
+      ) : null}
       {voiceNotes.length > 0 ? (
         <div
           data-message-voice={author === 'USER' ? 'user' : 'bot'}

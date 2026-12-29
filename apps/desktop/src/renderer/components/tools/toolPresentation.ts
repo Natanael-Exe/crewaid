@@ -66,6 +66,8 @@ const TITLES: Readonly<Record<string, PlainKey>> = {
   present_visual: 'tools.title.presentVisual',
   recall_tool_output: 'tools.title.recallToolOutput',
   __lazy__tool__discovery__: 'tools.title.discoverTools',
+  web_search: 'tools.title.webSearch',
+  web_fetch: 'tools.title.webFetch',
 };
 
 const SOURCES = {
@@ -250,6 +252,38 @@ export function pathBasename(filePath: string): string {
   if (trimmed === '/home/bot/shared') return 'shared folder';
   const parts = trimmed.split('/').filter(Boolean);
   return parts[parts.length - 1] ?? trimmed;
+}
+
+function urlHost(raw: string): string {
+  try {
+    return new URL(raw).host || truncateForDisplay(raw, 60);
+  } catch {
+    return truncateForDisplay(raw, 60);
+  }
+}
+
+/** Concise query or host summary shown beside web_search / web_fetch activity titles. */
+export function webToolDetail(toolName: string, input: unknown): string | undefined {
+  const obj = record(input);
+  if (obj === undefined) return undefined;
+  if (toolName === 'web_search') {
+    const query = obj['query'];
+    return typeof query === 'string' && query.trim() !== ''
+      ? truncateForDisplay(query.trim(), 80)
+      : undefined;
+  }
+  if (toolName === 'web_fetch') {
+    const rawUrls = obj['urls'];
+    if (!Array.isArray(rawUrls)) return undefined;
+    const urls = rawUrls.filter(
+      (entry): entry is string => typeof entry === 'string' && entry.trim() !== '',
+    );
+    const first = urls[0];
+    if (first === undefined) return undefined;
+    const firstHost = urlHost(first.trim());
+    return urls.length > 1 ? `${firstHost} +${urls.length - 1}` : firstHost;
+  }
+  return undefined;
 }
 
 /** Extract the primary file path argument from a tool input object, if any. */
