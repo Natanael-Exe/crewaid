@@ -1,7 +1,8 @@
 import { Button } from '@heroui/react';
 import { IconChevronRight, IconChevronUp } from '@tabler/icons-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/i18n';
+import { EXPAND_EVENT } from '../transcript/useTranscriptScroll';
 import { AttachmentCard, type MessageAttachment } from './AttachmentCard';
 import { attachmentLayout, previewPosition } from './attachmentLayout';
 import { AttachmentPreviewOverlay } from './AttachmentPreviewOverlay';
@@ -33,6 +34,33 @@ export function AttachmentGroup({
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+
+  // Stepping between the dialog and the reader swaps one overlay for another,
+  // and the second would hand focus back to an element of the first. Return it
+  // to the file last read instead, a frame later so it lands after the
+  // overlay's own restore.
+  const lastPreviewed = useRef<string | null>(null);
+  useEffect(() => {
+    if (previewingId !== null) {
+      lastPreviewed.current = previewingId;
+      return undefined;
+    }
+    const id = lastPreviewed.current;
+    if (id === null) return undefined;
+    lastPreviewed.current = null;
+    const frame = requestAnimationFrame(() => {
+      root.current
+        ?.querySelector<HTMLElement>(`[data-attachment-card="${CSS.escape(id)}"] button`)
+        ?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [previewingId]);
+
+  const setOpen = (open: boolean) => {
+    if (open) root.current?.dispatchEvent(new Event(EXPAND_EVENT, { bubbles: true }));
+    setExpanded(open);
+  };
 
   const first = attachments[0];
   if (first === undefined) return null;
@@ -68,6 +96,7 @@ export function AttachmentGroup({
 
   return (
     <div
+      ref={root}
       className={`flex max-w-full ${
         stacked
           ? `items-center gap-3 ${align === 'end' ? '' : 'flex-row-reverse'}`
@@ -82,7 +111,7 @@ export function AttachmentGroup({
           variant="ghost"
           size="sm"
           aria-expanded={expanded}
-          onPress={() => setExpanded((open) => !open)}
+          onPress={() => setOpen(!expanded)}
           className="h-7 min-h-0 shrink-0 gap-1 rounded-full px-2.5 text-caption font-medium text-room-muted hover:text-room-foreground"
         >
           {expanded ? t('attachments.showLess') : seeAll}
@@ -120,7 +149,7 @@ export function AttachmentGroup({
                   ? {
                       label: seeAll,
                       onExpand: () => {
-                        setExpanded(true);
+                        setOpen(true);
                         toggle.current?.focus();
                       },
                     }

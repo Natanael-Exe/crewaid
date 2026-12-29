@@ -43,6 +43,14 @@ function files(messageId: string, entries: ReadonlyArray<readonly [string, strin
 /** A tall phone screenshot, the shape that used to fill the transcript. */
 const SCREENSHOT = `<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844"><rect width="390" height="844" fill="#fff"/><rect width="390" height="90" fill="#555"/><rect x="24" y="130" width="300" height="28" fill="#223"/><rect x="24" y="190" width="340" height="300" fill="#dde3f5"/><rect x="24" y="520" width="160" height="44" rx="22" fill="#3454d1"/></svg>`;
 
+/** Wide enough to scroll sideways, long enough to earn the filter field. */
+const WIDE_CSV = [
+  Array.from({ length: 24 }, (_, column) => `Long column heading ${column}`).join(','),
+  ...Array.from({ length: 10 }, (_, row) =>
+    Array.from({ length: 24 }, (_, column) => `value ${row}-${column}`).join(','),
+  ),
+].join('\n');
+
 test('a message with many files folds, opens in place, and steps through its previews', async () => {
   test.setTimeout(90_000);
   const auth = await startStubAuthServer(0);
@@ -68,6 +76,7 @@ test('a message with many files folds, opens in place, and steps through its pre
           ['brief.pdf', 'application/pdf'],
           ['source.zip', 'application/zip'],
           ['notes.md', 'text/markdown'],
+          ['jobs.csv', 'text/csv'],
         ]),
       },
     }),
@@ -79,7 +88,7 @@ test('a message with many files folds, opens in place, and steps through its pre
         author: 'USER',
         attachments: files(
           'shots',
-          Array.from({ length: 5 }, (_, index) => [`IMG_${index + 1}.png`, 'image/png'] as const),
+          Array.from({ length: 12 }, (_, index) => [`IMG_${index + 1}.png`, 'image/png'] as const),
         ),
       },
     }),
@@ -120,8 +129,10 @@ test('a message with many files folds, opens in place, and steps through its pre
     await page.route('**/api/v1/attachments/*/download', (route) => {
       const id = new URL(route.request().url()).pathname.split('/').at(-2)!;
       downloaded.add(id);
-      return id.startsWith('shots')
-        ? route.fulfill({ contentType: 'image/svg+xml', body: SCREENSHOT })
+      if (id.startsWith('shots'))
+        return route.fulfill({ contentType: 'image/svg+xml', body: SCREENSHOT });
+      return id === 'mixed-3'
+        ? route.fulfill({ contentType: 'text/csv', body: WIDE_CSV })
         : route.fulfill({ contentType: 'text/markdown', body: '# Notes' });
     });
     await page.evaluate(async (baseUrl) => {
@@ -144,7 +155,7 @@ test('a message with many files folds, opens in place, and steps through its pre
       );
       const shots = page.locator('[data-message="shots"]');
       const cards = shots.locator('[data-attachment-card]');
-      const toggle = shots.getByText('See all 5', { exact: true });
+      const toggle = shots.getByText('See all 12', { exact: true });
       await expect(toggle).toBeInViewport();
       await expect(cards).toHaveCount(1);
       await expect(cards.locator('img')).toBeVisible();
@@ -155,17 +166,17 @@ test('a message with many files folds, opens in place, and steps through its pre
       await page.keyboard.press('Enter');
       const close = shots.getByRole('button', { name: 'Show less' });
       await expect(close).toBeFocused();
-      await expect(cards).toHaveCount(5);
+      await expect(cards).toHaveCount(12);
       // Outlast the entrance and any follow-the-bottom scroll it could trigger.
       await page.waitForTimeout(500);
-      await expect(close).toBeInViewport({ ratio: 1 });
+      await expect.soft(close, 'the toggle stays on screen').toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: test.info().outputPath(`files-open-${theme}.png`) });
 
       await shots.getByRole('button', { name: 'Show IMG_2.png at full size' }).click();
       const stepper = page.locator('[data-preview-stepper]');
-      await expect(stepper).toContainText('2 of 5');
+      await expect(stepper).toContainText('2 of 12');
       await page.keyboard.press('ArrowRight');
-      await expect(stepper).toContainText('3 of 5');
+      await expect(stepper).toContainText('3 of 12');
       await expect(page.getByRole('dialog', { name: 'Preview of IMG_3.png' })).toBeVisible();
       await page.screenshot({ path: test.info().outputPath(`files-preview-${theme}.png`) });
       await page.keyboard.press('Escape');
@@ -182,6 +193,25 @@ test('a message with many files folds, opens in place, and steps through its pre
       await expect(mixed.getByRole('button', { name: 'Download source.zip' })).toBeVisible();
       await page.waitForTimeout(300);
       await page.screenshot({ path: test.info().outputPath(`files-mixed-${theme}.png`) });
+
+      // Arrows belong to the filter field and to a table that scrolls sideways.
+      await mixed.getByRole('button', { name: 'Preview jobs.csv' }).click();
+      const sheet = page.getByRole('dialog', { name: 'Preview of jobs.csv' });
+      await sheet.locator('input').first().fill('value');
+      await page.keyboard.press('ArrowLeft');
+      await expect(sheet).toBeVisible();
+      await sheet.locator('[data-csv-table] th button').first().focus();
+      await page.keyboard.press('ArrowLeft');
+      await expect.soft(sheet, 'a wide table keeps its arrows').toBeVisible({ timeout: 1_000 });
+
+      // Stepping from the dialog to the reader still ends on the file last read.
+      if (await sheet.isVisible())
+        await page.getByRole('button', { name: 'Previous file' }).click();
+      await expect(page.getByRole('dialog', { name: /Notes/ })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect
+        .soft(mixed.getByRole('button', { name: 'Preview notes.md' }), 'focus returns to the file')
+        .toBeFocused({ timeout: 2_000 });
 
       await page.emulateMedia({ contrast: 'more', reducedMotion: 'reduce' });
       await page.screenshot({ path: test.info().outputPath(`files-contrast-${theme}.png`) });

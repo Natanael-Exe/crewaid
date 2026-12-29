@@ -17,6 +17,18 @@ export interface PreviewNavigation {
 /** Controls that move a caret, a scrubber or a selection with the arrow keys. */
 const OWNS_ARROWS = 'input, textarea, select, video, audio, [contenteditable], [role="menu"]';
 
+function ownsArrows(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target.closest(OWNS_ARROWS) !== null) return true;
+  // A wide table or code block scrolls sideways with the same keys.
+  for (let node: Element | null = target; node !== null; node = node.parentElement) {
+    if (node.scrollWidth <= node.clientWidth) continue;
+    const { overflowX } = getComputedStyle(node);
+    if (overflowX === 'auto' || overflowX === 'scroll') return true;
+  }
+  return false;
+}
+
 /** Left and right step between files while a preview is open. */
 export function usePreviewArrows(navigation: PreviewNavigation | undefined): void {
   useEffect(() => {
@@ -26,13 +38,13 @@ export function usePreviewArrows(navigation: PreviewNavigation | undefined): voi
         key: event.key,
         modified: event.altKey || event.ctrlKey || event.metaKey || event.shiftKey,
         rtl: document.documentElement.dir === 'rtl',
-        targetOwnsArrows:
-          event.defaultPrevented ||
-          (event.target instanceof Element && event.target.closest(OWNS_ARROWS) !== null),
+        targetOwnsArrows: event.defaultPrevented || ownsArrows(event.target),
       });
       if (step === null) return;
+      const go = step === 1 ? navigation.onNext : navigation.onPrevious;
+      if (go === null) return;
       event.preventDefault();
-      (step === 1 ? navigation.onNext : navigation.onPrevious)?.();
+      go();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
