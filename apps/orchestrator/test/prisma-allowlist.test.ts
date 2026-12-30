@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   callSiteKey,
   discoverPrismaCallSites,
@@ -12175,8 +12175,14 @@ const discoverCoreCallSites = () =>
   discoverPrismaCallSites(SOURCE_ROOT, { skipDirectories: ['ee'] });
 
 describe('Prisma call-site ownership allowlist', () => {
+  // Both audits use the same source tree. Parse it once with a separate
+  // budget for the full TypeScript scan on shared CI runners.
+  let actual: ReturnType<typeof discoverCoreCallSites>;
+  beforeAll(() => {
+    actual = discoverCoreCallSites();
+  }, 30_000);
+
   it('allowlists every production Prisma call site by enclosing scope and checks ownership tokens', () => {
-    const actual = discoverCoreCallSites();
     const actualKeys = actual.map(callSiteKey).sort();
     const listedKeys = PRISMA_ALLOWLIST.map(callSiteKey).sort();
 
@@ -12184,8 +12190,9 @@ describe('Prisma call-site ownership allowlist', () => {
     expect(actualKeys).toEqual(listedKeys);
     expect(unlistedCallSites(actual, PRISMA_ALLOWLIST)).toEqual([]);
 
+    const byKey = new Map(actual.map((site) => [callSiteKey(site), site]));
     for (const entry of SCOPED_ALLOWLIST) {
-      const site = actual.find((candidate) => callSiteKey(candidate) === callSiteKey(entry));
+      const site = byKey.get(callSiteKey(entry));
       expect(site, `missing scoped call site ${callSiteKey(entry)}`).toBeDefined();
       expect(site?.sourceText).toContain(entry.ownershipToken);
     }
@@ -12198,7 +12205,6 @@ describe('Prisma call-site ownership allowlist', () => {
   });
 
   it('fails closed when an existing allowlist entry is removed', () => {
-    const actual = discoverCoreCallSites();
     const reducedAllowlist = PRISMA_ALLOWLIST.slice(0, -1);
     const removed = PRISMA_ALLOWLIST.at(-1);
 
