@@ -179,6 +179,32 @@ export function compactForMatch(text: string): string {
 }
 
 /**
+ * A tool name such as `task_list`. Its underscores are what tell it from the
+ * ordinary words "task list", so matching must never drop them.
+ */
+const TOOL_IDENTIFIER = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+
+/** `compactForMatch`, keeping the underscores of a tool identifier. */
+function compactKeepingUnderscores(text: string): string {
+  return foldForMatch(text).replace(/[^a-z0-9_]+/g, '');
+}
+
+/**
+ * True when `text` contains `term` as a whole word, a plural included. Folds
+ * lookalike characters but not leetspeak: a required "5" is a digit, and
+ * reading it as "s" would find it in almost any sentence.
+ */
+export function containsRequiredTerm(text: string, term: string): boolean {
+  const normalize = (raw: string) => deobfuscateText(raw).toLowerCase().replace(/\s+/g, ' ').trim();
+  const needle = normalize(term);
+  if (needle === '') return false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?:e?s)?(?![\\p{L}\\p{N}])`, 'u').test(
+    normalize(text),
+  );
+}
+
+/**
  * Returns the first forbidden term found in `text` (accounting for zero-width,
  * NFKC, homoglyphs, leetspeak, and separator-insertion evasions), or `null`.
  */
@@ -187,6 +213,7 @@ export function findForbiddenTerm(text: string, terms: readonly string[]): strin
   const deobfLower = deobfuscateText(text).toLowerCase().replace(/\s+/g, ' ');
   const folded = foldForMatch(text);
   const compact = compactForMatch(text);
+  const compactIdentifiers = compactKeepingUnderscores(text);
 
   for (const term of terms) {
     const rawTerm = deobfuscateText(term).toLowerCase().replace(/\s+/g, ' ').trim();
@@ -196,12 +223,43 @@ export function findForbiddenTerm(text: string, terms: readonly string[]): strin
     const foldedTerm = foldForMatch(term);
     if (foldedTerm !== '' && folded.includes(foldedTerm)) return term;
 
+    if (TOOL_IDENTIFIER.test(term)) {
+      if (compactIdentifiers.includes(compactKeepingUnderscores(term))) return term;
+      continue;
+    }
+
     // Separator-collapsed matching catches `s.e.c.r.e.t` / `b o a r d . m d`
     // while avoiding false hits on tiny 2-3 character fragments.
     const compactTerm = compactForMatch(term);
     if (compactTerm.length >= 5 && compact.includes(compactTerm)) return term;
   }
   return null;
+}
+
+/** Eight or more single characters in a row, each set apart by whitespace. */
+const SPACED_OUT_RUN = /(?<!\S)(?:\S\s+){7,}\S(?!\S)/g;
+
+/**
+ * Finds a key written with spaces between its characters (`s k - l i v e - …`)
+ * and names its pattern. Only single characters are joined: joining whole words
+ * would turn a sentence that mentions `sk-` into something shaped like a key.
+ */
+function findSpacedOutKey(text: string): string | null {
+  const patterns = OBFUSCATED_SECRET_PATTERNS.filter(
+    ({ label }) => label !== 'bearer-token' && label !== 'private-key-header',
+  );
+  // Inside a spelled-out run nothing marks where the key starts, so the letters
+  // before it ("a s k - …") must not hide it behind a word boundary.
+  for (const run of text.match(SPACED_OUT_RUN) ?? []) {
+    const joined = run.replace(/\s+/g, '');
+    const hit = patterns.find(({ pattern }) =>
+      new RegExp(pattern.source.replace(/^\\b/, ''), pattern.flags).test(joined),
+    );
+    if (hit !== undefined) return hit.label;
+  }
+  // A key with only its first characters spaced out (`s k-live-…`).
+  const joined = text.replace(/(?<=(?<!\S)\S)\s+(?=\S)/g, '');
+  return patterns.find(({ pattern }) => pattern.test(joined))?.label ?? null;
 }
 
 export interface SecretScanResult {
@@ -237,17 +295,8 @@ export function detectObfuscatedSecret(text: string): SecretScanResult {
     }
   }
 
-  // Catch character-by-character spacing inside well-known key prefixes such as
-  // `s k - l i v e - a b c ...` without flagging ordinary prose.
-  const spaceCollapsed = deobfuscated.replace(/(?<=[A-Za-z0-9_-])\s+(?=[A-Za-z0-9_-])/g, '');
-  if (spaceCollapsed !== deobfuscated) {
-    for (const { label, pattern } of OBFUSCATED_SECRET_PATTERNS) {
-      if (label === 'bearer-token' || label === 'private-key-header') continue;
-      if (pattern.test(spaceCollapsed)) {
-        return { detected: true, reason: `${label}-spaced` };
-      }
-    }
-  }
+  const spaced = findSpacedOutKey(deobfuscated);
+  if (spaced !== null) return { detected: true, reason: `${spaced}-spaced` };
 
   return { detected: false, reason: null };
 }
