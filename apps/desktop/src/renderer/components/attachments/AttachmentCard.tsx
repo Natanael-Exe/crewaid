@@ -79,7 +79,14 @@ function DocumentAttachment({
   );
 }
 
-export function AttachmentCard({ attachment }: { attachment: MessageAttachment }) {
+export function AttachmentCard({
+  attachment,
+  align = 'start',
+}: {
+  attachment: MessageAttachment;
+  /** User attachments align to the trailing edge and stay compact; bot deliverables lead on the start edge. */
+  align?: 'start' | 'end';
+}) {
   const t = useT();
   const { busy, failure, permanent, download } = useAttachmentDownload(attachment);
   const [previewing, setPreviewing] = useState(false);
@@ -98,13 +105,19 @@ export function AttachmentCard({ attachment }: { attachment: MessageAttachment }
     : failure
       ? t('attachments.retryDownload')
       : t('attachments.download');
+  const crossAlign = align === 'end' ? 'items-end' : 'items-start';
 
-  // Prose reads as a page; CSV, JSON and logs are data, and keep the compact file card.
+  // Prose reads as a page when delivered by a bot or in work panes; user-uploaded
+  // documents stay compact in the user's lane and still open the reader on click.
   const prose =
-    kind === 'markdown' || (kind === 'text' && attachment.mimeType.startsWith('text/plain'));
+    align !== 'end' &&
+    (kind === 'markdown' || (kind === 'text' && attachment.mimeType.startsWith('text/plain')));
   if (prose && attachment.sizeBytes <= DOCUMENT_PREVIEW_MAX_BYTES) {
     return (
-      <div className="flex max-w-full flex-col gap-1" data-attachment-card={attachment.id}>
+      <div
+        className={`flex min-w-0 max-w-full flex-col gap-1 ${crossAlign}`}
+        data-attachment-card={attachment.id}
+      >
         <DocumentAttachment
           attachment={attachment}
           kind={kind === 'markdown' ? 'markdown' : 'text'}
@@ -141,7 +154,7 @@ export function AttachmentCard({ attachment }: { attachment: MessageAttachment }
   if (kind === 'image' && imageUrl !== null) {
     return (
       <div
-        className="flex w-fit max-w-full flex-col gap-1"
+        className={`flex w-fit max-w-full flex-col gap-1 ${crossAlign}`}
         data-attachment-card={attachment.id}
         data-image-attachment
       >
@@ -242,12 +255,12 @@ export function AttachmentCard({ attachment }: { attachment: MessageAttachment }
 
   return (
     <div
-      className="flex max-w-full flex-col gap-1"
+      className={`flex min-w-0 max-w-full flex-col gap-1 ${crossAlign}`}
       data-attachment-card={attachment.id}
       data-audio-attachment={attachment.mimeType.startsWith('audio/') || undefined}
     >
       <div
-        className="crewaid-file-attachment flex w-[min(100%,340px)] items-center gap-2 rounded-[18px] px-3 py-2.5"
+        className="crewaid-file-attachment flex w-[340px] max-w-full items-center gap-2 rounded-[18px] px-3 py-2.5"
         aria-label={t('attachments.label', { name: attachment.filename })}
       >
         {canPreview ? (

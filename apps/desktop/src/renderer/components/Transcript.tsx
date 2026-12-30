@@ -20,6 +20,7 @@ import {
 } from '../state/transcriptRows';
 import type { TranscriptMessage } from '../state/viewTypes';
 import type { PendingVoiceNote } from '../voice/useVoiceOutbox';
+import { FileDropOverlay, useFileDrop } from './attachments/AttachmentDropZone';
 import type { PendingAttachment } from './attachments/attachmentState';
 import { PendingVoiceNoteRow } from './attachments/PendingVoiceNoteRow';
 import { BotAvatar } from './BotAvatar';
@@ -399,13 +400,15 @@ export function Transcript({
     return () => observer.disconnect();
   }, [hasWorkingIndicator, bot.id, scrollRef, contentRef, workingInViewProp]);
   const workingInView = workingInViewProp ?? observedWorkingInView;
+  const { draggingFiles, dropProps } = useFileDrop(onFiles);
 
   return (
     <section
       aria-label={t('transcript.label')}
       data-connection-status={connection.status}
       aria-busy={(!historyLoaded && error == null) || loadingOlder}
-      className="crewaid-bot-context flex h-full min-w-0 flex-1 flex-col"
+      className="crewaid-bot-context relative flex h-full min-w-0 flex-1 flex-col"
+      {...dropProps}
     >
       <header className="crewaid-transcript-header shrink-0">
         {/* On the reading column, so the name sits above the conversation it
@@ -673,6 +676,7 @@ export function Transcript({
           />
         </div>
       </footer>
+      {draggingFiles ? <FileDropOverlay /> : null}
     </section>
   );
 }

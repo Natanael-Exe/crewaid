@@ -2,6 +2,7 @@ import { Button, Input } from '@heroui/react';
 import { IconGripVertical, IconPencil, IconSend2, IconTrash } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import type { QueuedMessage } from '../../state/messageQueue';
+import { hasDraggedFiles } from '../attachments/AttachmentDropZone';
 import { IconButtonTooltip } from '../ui';
 import { useT } from '../../i18n/i18n';
 
@@ -139,11 +140,13 @@ function QueuedRow({
         draggable={!open && !sending}
         onDragStart={onDragStart}
         onDragOver={(event) => {
+          if (hasDraggedFiles(event.dataTransfer)) return;
           event.preventDefault();
           setOver(true);
         }}
         onDragLeave={() => setOver(false)}
         onDrop={(event) => {
+          if (hasDraggedFiles(event.dataTransfer)) return;
           event.preventDefault();
           setOver(false);
           onDropAt();
