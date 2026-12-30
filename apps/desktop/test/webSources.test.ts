@@ -233,6 +233,22 @@ describe('webSources extraction and citation ordering', () => {
     ]);
   });
 
+  it('separates Markdown emphasis from bare URLs while preserving literal underscores', () => {
+    const markdown =
+      '**https://a.org/one**. _https://b.org/two_ `https://c.org/three` https://d.org/path_';
+    expect([...extractCitedUrls(markdown)]).toEqual([
+      'https://a.org/one',
+      'https://b.org/two',
+      'https://c.org/three',
+      'https://d.org/path_',
+    ]);
+  });
+
+  it('trims long unmatched closing runs without disturbing balanced URL parentheses', () => {
+    const url = 'https://example.com/wiki/Acme_(company)';
+    expect([...extractCitedUrls(url + ')'.repeat(50_000))]).toEqual([url]);
+  });
+
   it('caps deduplicated sources at WEB_SOURCES_MAX_PER_TURN without duplicates', () => {
     const sources: WebSource[] = Array.from({ length: WEB_SOURCES_MAX_PER_TURN + 10 }, (_, i) => ({
       url: `https://example.com/article-${i}`,

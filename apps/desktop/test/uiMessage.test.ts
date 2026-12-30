@@ -749,6 +749,24 @@ describe('step text stays out of the bubbles', () => {
     expect(receipt?.webSources).toBeUndefined();
   });
 
+  it('attaches sources to an unclassified reply only within its own request', () => {
+    const source = { url: 'https://acme.io/docs', title: 'Docs', domain: 'acme.io' };
+    const rows = toTranscript(
+      [
+        you,
+        step('search', '', [{ id: 'search-call', name: 'web_search' }]),
+        result('found', 'search-call', JSON.stringify({ results: [source] })),
+        step('fallback', 'See the docs.', [], { runId: null }),
+        { ...you, id: 'other' },
+        step('later', 'Another answer.', [], { runId: null, triggerId: 'other' }),
+      ],
+      SELF,
+      false,
+    );
+    expect(rows.find((row) => row.id === 'fallback')?.webSources).toEqual([source]);
+    expect(rows.find((row) => row.id === 'later')?.webSources).toBeUndefined();
+  });
+
   it('attaches receipt.webSources onto the final reply in slim hydration and refreshes cache when sources change', () => {
     const project = createTranscriptProjection(SELF);
     const replyMsg = step('a9', 'Done with sources.', [], { display: 'reply' });

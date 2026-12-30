@@ -72,26 +72,24 @@ export function extractWebSourcesFromToolOutput(toolName: string, output: unknow
   return mergeWebSources([], extracted);
 }
 
-function stripTrailingUrlPunctuation(raw: string): string {
-  let value = raw;
-  while (value.length > 0) {
-    const last = value[value.length - 1];
-    if (last === undefined) break;
-    if (/[.,;:!?'"\]}>]/.test(last)) {
-      value = value.slice(0, -1);
-      continue;
-    }
-    if (last === ')') {
-      const opens = (value.match(/\(/g) ?? []).length;
-      const closes = (value.match(/\)/g) ?? []).length;
-      if (closes > opens) {
-        value = value.slice(0, -1);
-        continue;
-      }
-    }
-    break;
+function bareUrl(raw: string, markdown: string, start: number): string {
+  // Count once. Recounting for every trailing ')' stalls the renderer on
+  // long runs of punctuation. Balanced parentheses can belong to the URL.
+  let excess = 0;
+  for (const char of raw) {
+    if (char === ')') excess++;
+    else if (char === '(') excess--;
   }
-  return value;
+  let end = raw.length;
+  while (end > 0) {
+    const last = raw.charAt(end - 1);
+    if (last === ')' && excess > 0) excess--;
+    // Only peel matching Markdown emphasis. A trailing '_' can be a real path.
+    else if ((last === '*' || last === '_') && markdown[start - 1] === last) start--;
+    else if (!/[.,;:!?'"\]}>]/.test(last)) break;
+    end--;
+  }
+  return raw.slice(0, end);
 }
 
 const CITATION_URL_RE =
@@ -111,7 +109,7 @@ export function extractCitedUrls(markdown: string): ReadonlySet<string> {
   while ((match = CITATION_URL_RE.exec(markdown)) !== null) {
     const mdTarget = match[1] ?? match[2];
     const raw =
-      mdTarget ?? (match[3] === undefined ? undefined : stripTrailingUrlPunctuation(match[3]));
+      mdTarget ?? (match[3] === undefined ? undefined : bareUrl(match[3], markdown, match.index));
     if (raw === undefined || raw === '') continue;
     const canonical = canonicalizeWebSourceUrl(raw);
     if (canonical !== null) cited.add(canonical);

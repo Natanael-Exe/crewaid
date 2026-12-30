@@ -366,6 +366,7 @@ interface CallFact {
   readonly input: unknown;
   readonly resultMessageId: string | null;
   readonly failed: boolean;
+  readonly webSources?: readonly WebSource[];
   readonly approvalRequested: boolean;
   /** A card the person keeps (D-215). */
   readonly output: boolean;
@@ -404,6 +405,9 @@ function callFacts(
       input,
       resultMessageId: result?.id ?? null,
       failed,
+      ...(!failed && part?.type === 'tool-result' && (name === 'web_search' || name === 'web_fetch')
+        ? { webSources: extractWebSourcesFromToolOutput(name, part['output']) }
+        : {}),
       approvalRequested,
       output: isOutputToolCall(name, failed, input),
       asks: approvalRequested || (name === 'present_visual' && !failed && visualAsksPerson(input)),
@@ -467,6 +471,7 @@ interface Placed extends Group {
   liveRun?: true;
   /** Failed calls of this step, counted for a receipt the server did not send. */
   failed?: number;
+  webSources?: readonly WebSource[];
   runId?: string | undefined;
 }
 
@@ -510,6 +515,11 @@ function placeRows(
     if (!isOwnStep(message, botId)) continue;
     const facts = callFacts(message, related, approvals);
     at.failed = facts.filter((call) => call.failed).length;
+    for (const call of facts) {
+      if (call.webSources?.length) {
+        at.webSources = mergeWebSources(at.webSources ?? [], call.webSources);
+      }
+    }
     at.runId = runIdOf(message);
     const stored = crewaidMetadataIn(message).display;
     if (stored !== undefined) {
@@ -583,34 +593,6 @@ function placeRows(
     )
       at.display = 'output';
   return placed;
-}
-
-function liveWebSourcesIn(at: Placed): WebSource[] {
-  if (at.message.role !== 'assistant') return [];
-  const callById = new Map<string, { readonly name: string; readonly input: unknown }>();
-  for (const call of at.message.toolCalls ?? []) {
-    if (call.function.name !== 'web_search' && call.function.name !== 'web_fetch') continue;
-    let input: unknown;
-    try {
-      input = JSON.parse(call.function.arguments) as unknown;
-    } catch {
-      input = undefined;
-    }
-    callById.set(call.id, { name: call.function.name, input });
-  }
-  if (callById.size === 0) return [];
-  let collected: WebSource[] = [];
-  for (const item of at.related) {
-    if (item.role !== 'tool') continue;
-    const call = callById.get(item.toolCallId);
-    if (call === undefined) continue;
-    const part = toolResult(item);
-    if (part.type !== 'tool-result') continue;
-    if (toolResultFailed(call.name, part['output'], call.input)) continue;
-    const extracted = extractWebSourcesFromToolOutput(call.name, part['output']);
-    if (extracted.length > 0) collected = mergeWebSources(collected, extracted);
-  }
-  return collected;
 }
 
 const RECEIPT_PREFIX = 'receipt:';
@@ -692,6 +674,9 @@ export function createTranscriptProjection(botId: string) {
       shown: number;
       first?: number;
       trigger?: number;
+      reply?: number;
+      fallbackReply?: number;
+      webSources?: readonly WebSource[];
     }
     const requests = new Map<string, Request>();
     const requestOf = (key: string) => {
@@ -705,52 +690,32 @@ export function createTranscriptProjection(botId: string) {
     placed.forEach((at, index) => {
       if (at.message.role === 'user' && byTrigger.has(at.message.id))
         requestOf(at.message.id).trigger ??= index;
-      if (at.display === undefined) return;
+      if (at.display === undefined) {
+        if (isOwnStep(at.message, botId)) requestOf(at.request).fallbackReply = index;
+        return;
+      }
       const request = requestOf(at.request);
+      if (at.display === 'reply') request.reply = index;
+      if (at.webSources !== undefined) {
+        request.webSources = mergeWebSources(request.webSources ?? [], at.webSources);
+      }
       request.own.push(index);
       if (at.display === 'step') request.held.push(index);
       else request.shown += 1;
       if (at.display === 'step' || at.display === 'output') request.first ??= index;
     });
     const webSourcesByIndex = new Map<number, readonly WebSource[]>();
-    for (const [key, request] of requests) {
-      let liveSources: WebSource[] = [];
-      for (const index of request.own) {
-        const at = placed[index];
-        if (at === undefined) continue;
-        const stepSources = liveWebSourcesIn(at);
-        if (stepSources.length > 0) liveSources = mergeWebSources(liveSources, stepSources);
-      }
-      const mergedSources = mergeWebSources(liveSources, byTrigger.get(key)?.webSources ?? []);
-      if (mergedSources.length === 0) continue;
-      let targetIndex: number | undefined;
-      for (let i = request.own.length - 1; i >= 0; i -= 1) {
-        const idx = request.own[i];
-        if (idx !== undefined && placed[idx]?.display === 'reply') {
-          targetIndex = idx;
-          break;
-        }
-      }
-      if (targetIndex === undefined) {
-        for (let idx = placed.length - 1; idx >= 0; idx -= 1) {
-          const candidate = placed[idx];
-          if (
-            candidate !== undefined &&
-            candidate.request === key &&
-            candidate.display === undefined &&
-            isOwnStep(candidate.message, botId)
-          ) {
-            targetIndex = idx;
-            break;
-          }
-        }
-      }
-      if (targetIndex !== undefined) webSourcesByIndex.set(targetIndex, mergedSources);
-    }
     const receiptBefore = new Map<number, string>();
     const receiptAfter = new Map<number, string>();
     for (const [key, request] of requests) {
       const server = byTrigger.get(key);
+      const reply = request.reply ?? request.fallbackReply;
+      if (reply !== undefined && (request.webSources?.length || server?.webSources?.length)) {
+        webSourcesByIndex.set(
+          reply,
+          mergeWebSources(request.webSources ?? [], server?.webSources ?? []),
+        );
+      }
       const hidden =
         request.held.length > 0 || (server !== undefined && server.steps > request.shown);
       if (!hidden) continue;

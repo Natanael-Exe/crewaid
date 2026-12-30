@@ -730,13 +730,15 @@ describe('recoverable tool cards', () => {
     expect(searchHtml).toContain('acme pricing 2026');
     expect(searchHtml).toContain('data-tool-status="ok"');
 
+    const readPage = { url: 'https://docs.acme.io/pricing', text: 'Prices' };
+    const failedPage = { url: 'https://blog.acme.io/news', error: 'CRAWL_TIMEOUT' };
     const fetchHtml = render({
       type: 'tool-call',
       toolCallId: 'wf-1',
       toolName: 'web_fetch',
       status: 'ok',
       input: { urls: ['https://docs.acme.io/pricing'] },
-      output: JSON.stringify({ pages: [] }),
+      output: JSON.stringify({ pages: [readPage] }),
     });
     expect(fetchHtml).toContain('data-tool-line');
     expect(fetchHtml).toContain('Read web pages');
@@ -749,9 +751,20 @@ describe('recoverable tool cards', () => {
       toolName: 'web_fetch',
       status: 'ok',
       input: { urls: ['https://docs.acme.io/pricing', 'https://blog.acme.io/news'] },
-      output: JSON.stringify({ pages: [] }),
+      output: JSON.stringify({ pages: [readPage, failedPage] }),
     });
     expect(multiFetchHtml).toContain('docs.acme.io +1');
+    expect(multiFetchHtml).toContain('data-tool-status="ok"');
+
+    const failedFetchHtml = render({
+      type: 'tool-call',
+      toolCallId: 'wf-3',
+      toolName: 'web_fetch',
+      status: 'ok',
+      input: { urls: [failedPage.url] },
+      output: JSON.stringify({ pages: [failedPage] }),
+    });
+    expect(failedFetchHtml).toContain('data-tool-status="error"');
 
     const failedSearchHtml = render({
       type: 'tool-call',
