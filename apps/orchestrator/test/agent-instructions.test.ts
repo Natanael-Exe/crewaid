@@ -8,9 +8,11 @@ import {
   type GroupContext,
   HOUSE_CHARACTER_INSTRUCTIONS,
   identityHeader,
+  INSTRUCTION_HIERARCHY_INSTRUCTIONS,
   MACHINE_INSTRUCTIONS,
   MEMORY_INSTRUCTIONS,
   OPERATOR_MINDSET_INSTRUCTIONS,
+  SAFETY_BOUNDARY_INSTRUCTIONS,
   personInstructions,
   pluginInstructions,
   teamInstructions,
@@ -104,9 +106,11 @@ describe('shared conversation style', () => {
     const shared = [
       CONVERSATION_STYLE_INSTRUCTIONS,
       HOUSE_CHARACTER_INSTRUCTIONS,
+      INSTRUCTION_HIERARCHY_INSTRUCTIONS,
       OPERATOR_MINDSET_INSTRUCTIONS,
       MACHINE_INSTRUCTIONS,
       MEMORY_INSTRUCTIONS,
+      SAFETY_BOUNDARY_INSTRUCTIONS,
       DEFAULT_BOT_CHARACTER,
     ].join('\n\n');
     expect(agentInstructions()).toBe(shared);
@@ -229,7 +233,9 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
     expect(text).toContain(
       'a file you made or changed for this request and name in a reply is published with it',
     );
-    expect(text).toContain('Naming any other file publishes nothing: hand it over with attach_file.');
+    expect(text).toContain(
+      'Naming any other file publishes nothing: hand it over with attach_file.',
+    );
     // A TOTAL bar dwarfs the categories it sums.
     expect(text).toContain("Keep totals out of a chart's categories");
     expect(text).toContain('Markdown (.md) for readable summaries');
@@ -628,15 +634,18 @@ describe('D-131 a bot is told its group, and what the group shares', () => {
 });
 
 describe('Task 5 — founder operator mindset & desktop captureAfter instructions', () => {
-  it('places OPERATOR_MINDSET_INSTRUCTIONS right after HOUSE_CHARACTER_INSTRUCTIONS in sharedPrefix', () => {
+  it('places INSTRUCTION_HIERARCHY_INSTRUCTIONS and OPERATOR_MINDSET_INSTRUCTIONS right after HOUSE_CHARACTER_INSTRUCTIONS in sharedPrefix', () => {
     const { sharedPrefix } = agentInstructionBlocks({});
+    expect(sharedPrefix).toContain(INSTRUCTION_HIERARCHY_INSTRUCTIONS);
     expect(sharedPrefix).toContain(OPERATOR_MINDSET_INSTRUCTIONS);
 
     const houseIdx = sharedPrefix.indexOf(HOUSE_CHARACTER_INSTRUCTIONS);
+    const hierarchyIdx = sharedPrefix.indexOf(INSTRUCTION_HIERARCHY_INSTRUCTIONS);
     const mindsetIdx = sharedPrefix.indexOf(OPERATOR_MINDSET_INSTRUCTIONS);
     const machineIdx = sharedPrefix.indexOf(MACHINE_INSTRUCTIONS);
     expect(houseIdx).toBeGreaterThan(-1);
-    expect(mindsetIdx).toBe(houseIdx + HOUSE_CHARACTER_INSTRUCTIONS.length + 2);
+    expect(hierarchyIdx).toBe(houseIdx + HOUSE_CHARACTER_INSTRUCTIONS.length + 2);
+    expect(mindsetIdx).toBe(hierarchyIdx + INSTRUCTION_HIERARCHY_INSTRUCTIONS.length + 2);
     expect(machineIdx).toBeGreaterThan(mindsetIdx);
   });
 
@@ -649,8 +658,11 @@ describe('Task 5 — founder operator mindset & desktop captureAfter instruction
     expect(sharedPrefix).toContain('Verify before you claim');
     expect(sharedPrefix).toContain('preview_email');
     expect(sharedPrefix).toContain('BEFORE clicking Send, Post, Publish, Pay');
-    expect(sharedPrefix).toContain("Crewaid's native approval card gates execution");
-    expect(sharedPrefix).toContain('do not double-ask in chat first');
+    expect(sharedPrefix).toContain('do not assume an approval card will always intervene');
+    expect(sharedPrefix).toContain(
+      'only permanent bot deletion and paired local repo tasks always pause',
+    );
+    expect(sharedPrefix).toContain('rather than double-asking in chat first');
   });
 
   it('documents mouse_drag and captureAfter: true in MACHINE_INSTRUCTIONS inside sharedPrefix', () => {

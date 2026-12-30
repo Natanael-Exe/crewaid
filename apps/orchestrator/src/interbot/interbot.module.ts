@@ -27,6 +27,7 @@ import {
   WORKFLOW_DEADLINE_QUEUE,
 } from './bot-message.queue.js';
 import { AttachmentsModule } from '../attachments/attachments.module.js';
+import { WebSearchModule } from '../web-search/web-search.module.js';
 
 /**
  * Bot-to-bot messaging.
@@ -50,6 +51,7 @@ import { AttachmentsModule } from '../attachments/attachments.module.js';
     SandboxModule,
     ToolPolicyModule,
     SeatControlModule,
+    WebSearchModule,
   ],
   controllers: [WorkflowControlController],
   providers: [

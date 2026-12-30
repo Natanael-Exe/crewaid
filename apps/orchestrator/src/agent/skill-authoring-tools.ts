@@ -131,8 +131,8 @@ export function skillAuthoringTools(deps: { skills: SkillAuthoringPort }): Regis
             'run again with run_skill instead of re-deriving it every time (the exact clicks ' +
             'a stubborn page needs, the steps that survive a tricky flow). ' +
             `${SKILL_CTX_GUIDANCE} ` +
-            'Saving needs the user’s approval (they see the script), and once approved you can ' +
-            'run it by name.',
+            'Requires the user’s approval unless this bot is in Full access mode (they see the ' +
+            'script); once saved, you can run it by name.',
           inputSchema: NativeToolInputs.save_skill,
           execute: async (input: {
             name: string;
@@ -193,7 +193,8 @@ export function skillAuthoringTools(deps: { skills: SkillAuthoringPort }): Regis
             'read_skill, and browser_read to locate selector or logic drift — prefer ' +
             'ctx.page.clickAny([...candidates], { fallbackCoords }) when selectors move. ' +
             `${SKILL_CTX_GUIDANCE} ` +
-            'The user approves the repair (they see the script) and it becomes the next version.',
+            'Requires the user’s approval unless this bot is in Full access mode (they see the ' +
+            'script) before becoming the next version.',
           inputSchema: NativeToolInputs.revise_skill,
           execute: async (input: {
             name: string;

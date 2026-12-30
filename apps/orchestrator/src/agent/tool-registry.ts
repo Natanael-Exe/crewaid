@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { toolInputValidator, type ToolDefinition, type ToolSet } from './tool-contract.js';
-import type { Json, Locale, ReasoningEffort } from '@crewaid/shared';
+import type { Json, Locale, ReasoningEffort, WebSource } from '@crewaid/shared';
 import type { ArgumentValidator } from './policy/validate-arguments.js';
 import type { CommitAdapter } from './policy/policy.js';
 import type { ToolDispatchPort } from './policy/runtime.js';
@@ -146,6 +146,13 @@ export const AUTHORITY_BUILTIN: ToolBehavior = {
   effect: 'draft',
   authority: true,
 };
+export const ALWAYS_ASK_AUTHORITY_BUILTIN: ToolBehavior = {
+  origin: { kind: 'builtin' },
+  failure: { kind: 'isolate' },
+  effect: 'draft',
+  authority: true,
+  alwaysAsk: true,
+};
 export const LOCAL_CONNECTOR_BUILTIN: ToolBehavior = {
   origin: { kind: 'builtin' },
   failure: { kind: 'isolate' },
@@ -290,6 +297,8 @@ export type ToolContext = {
   readonly language?: Locale | null;
   /** Charges delegated sub-loop token usage (e.g. `code_task`) back to the parent turn's budget. */
   readonly reportDelegatedUsage?: (usage: DelegatedUsageReport) => void;
+  /** Merges cited web sources gathered by a delegated specialist back into the parent turn. */
+  readonly reportWebSources?: (sources: readonly WebSource[]) => void;
   /** Updates the active turn's live checklist (`update_plan`), pinned in the ephemeral tail. */
   readonly updatePlan?: (
     steps: readonly {

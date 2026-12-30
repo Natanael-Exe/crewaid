@@ -27,6 +27,8 @@ node scripts/check-pins.mjs
 
 Orchestrator integration suites require `DATABASE_URL` (and `ARTIFACT_DIR` for attachment/ownership HTTP suites) and run `--no-file-parallelism` against Postgres. Without `DATABASE_URL`, DB-backed suites skip. Desktop tests render with `renderToStaticMarkup` (no jsdom).
 
+To verify prompt, policy, or unit behavior in isolation without booting Postgres or an LLM, run targeted fixture suites directly (for example, `pnpm --filter @crewaid/orchestrator exec vitest run test/agent-instructions.test.ts test/prompt-policy-alignment.test.ts`).
+
 ## Architecture
 
 - **`packages/shared`** — Single source of truth for REST routes, WebSocket frames, and Zod schemas. Zero runtime dependencies besides `zod` (lint-enforced). Every exported schema requires a valid/invalid fixture pair in `src/schemas.test.ts`.

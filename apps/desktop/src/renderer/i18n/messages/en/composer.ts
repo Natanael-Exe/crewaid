@@ -6,7 +6,8 @@ export const composer = {
   'composer.approval.auto.hint':
     'Only ask about actions that reach outside the bot’s own computer.',
   'composer.approval.full': 'Full access',
-  'composer.approval.full.hint': 'Never ask. Only rules that deny an action still stop it.',
+  'composer.approval.full.hint':
+    'Run without asking, except permanent bot deletion, paired local repo tasks, and rules that deny an action.',
   'composer.approval.label': 'Approvals: {mode}',
   'composer.approval.question': 'How should this bot’s actions be approved?',
   'composer.approval.applies': 'Applies from the bot’s next message.',

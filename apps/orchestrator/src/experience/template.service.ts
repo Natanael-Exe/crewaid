@@ -30,11 +30,11 @@ function crewBrief(
   return [
     `Goal: ${input.goal.trim() || template.summary}`,
     input.context.trim() === '' ? '' : `Shared context from the user:\n${input.context.trim()}`,
-    `Who does what (reach a teammate with send_message by id):\n${members
+    `Who does what:\n${members
       .map((member) => `- ${member.role}: ${member.name} (${member.id})`)
       .join('\n')}`,
     `How work usually moves: ${template.handoff.join(' → ')}.`,
-    'Hand work on with send_message, and when a teammate asks you for something, reply to that teammate with the result and where you saved it. Nothing starts because a task or file appeared. If someone in this list is no longer on the team, say so rather than handing their part to someone else.',
+    'Use the collaboration method available in this turn: on a delegated task, return your result and where you saved it directly to the coordinator; when teammate messaging is available, hand work on by member id and reply to the requesting teammate with the result and where you saved it. Nothing starts because a task or file appeared. If someone in this list is no longer on the team, say so rather than handing their part to someone else.',
   ]
     .filter(Boolean)
     .join('\n\n');
