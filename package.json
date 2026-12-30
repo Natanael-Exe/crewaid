@@ -32,7 +32,12 @@
     "package:cloud": "pnpm --filter @crewaid/desktop package:cloud",
     "package:selfhosted": "pnpm --filter @crewaid/desktop package:selfhosted",
     "i18n:translate": "tsx --env-file-if-exists=infra/compose/.env tools/i18n/translate.mjs run",
-    "i18n:check": "tsx tools/i18n/translate.mjs check"
+    "i18n:check": "tsx tools/i18n/translate.mjs check",
+    "eval": "pnpm --filter @crewaid/orchestrator eval",
+    "eval:context": "pnpm --filter @crewaid/orchestrator eval:context",
+    "eval:memory": "pnpm --filter @crewaid/orchestrator eval:memory",
+    "eval:proactive": "pnpm --filter @crewaid/orchestrator eval:proactive",
+    "eval:tool-choice": "pnpm --filter @crewaid/orchestrator eval:tool-choice"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

@@ -254,6 +254,7 @@ const TANSTACK_SEAM_ALLOWLIST = [
   // Tests exercise the libraries directly (the MOD-02 compatibility suite and
   // its successors); the firewall is about production imports.
   'apps/orchestrator/test/**',
+  'apps/orchestrator/evals/**',
 ];
 
 const TANSTACK_SEAM_BAN = {
