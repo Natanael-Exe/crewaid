@@ -781,9 +781,7 @@ describe('recoverable tool cards', () => {
       detail: 'acme pricing 2026',
       detailIsCode: false,
     });
-    expect(
-      describeToolAsk('web_fetch', { urls: ['https://docs.acme.io/pricing'] }),
-    ).toEqual({
+    expect(describeToolAsk('web_fetch', { urls: ['https://docs.acme.io/pricing'] })).toEqual({
       question: 'Read these web pages?',
       detail: 'docs.acme.io',
       detailIsCode: false,

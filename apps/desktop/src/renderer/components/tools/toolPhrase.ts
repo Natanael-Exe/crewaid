@@ -206,7 +206,10 @@ export function describeToolAsk(toolName: string, args: unknown): ToolAsk {
       return plain(t('tools.ask.readPage'));
     case 'web_search': {
       const query = argOf(args, 'query');
-      return plain(t('tools.ask.webSearch'), query === undefined ? null : truncateForDisplay(query, 160));
+      return plain(
+        t('tools.ask.webSearch'),
+        query === undefined ? null : truncateForDisplay(query, 160),
+      );
     }
     case 'web_fetch': {
       const rawUrls =

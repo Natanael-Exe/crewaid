@@ -135,10 +135,7 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
     const stored = createPrismaClient();
     void sealStoredMessages(stored, sealing)
       .then((sealed) => {
-        if (
-          sealed.messages + sealed.runEvents + sealed.compactionStates + sealed.webSources >
-          0
-        ) {
+        if (sealed.messages + sealed.runEvents + sealed.compactionStates + sealed.webSources > 0) {
           bootLogger.log(
             `sealed ${String(sealed.messages)} stored message(s), ${String(sealed.runEvents)} run event(s), ${String(sealed.compactionStates)} compaction checkpoint(s), and ${String(sealed.webSources)} turn web source set(s)`,
           );

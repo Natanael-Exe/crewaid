@@ -36,7 +36,11 @@ describe('WebSourcesBar', () => {
     const sources: WebSource[] = [
       source(1),
       source(2),
-      source(3, { url: 'https://www.acme.io/guide/', title: 'Acme Complete Guide', domain: 'acme.io' }),
+      source(3, {
+        url: 'https://www.acme.io/guide/',
+        title: 'Acme Complete Guide',
+        domain: 'acme.io',
+      }),
     ];
     const html = renderToStaticMarkup(
       <WebSourcesBar
@@ -69,7 +73,9 @@ describe('WebSourcesBar', () => {
     expect(collapsed).toContain('aria-expanded="false"');
     expect(collapsed).toContain('+2 more');
     for (const n of [1, 2, 3, 4]) {
-      expect(collapsed).toContain(`data-web-source-url="https://source-${n}.example.com/page-${n}"`);
+      expect(collapsed).toContain(
+        `data-web-source-url="https://source-${n}.example.com/page-${n}"`,
+      );
       expect(collapsed).toContain(`title="Source Title ${n}"`);
     }
     expect(collapsed).not.toContain('source-5.example.com');
@@ -85,7 +91,11 @@ describe('WebSourcesBar', () => {
   });
 
   it('opens clicked chips via onOpenUrl or systemBrowser.open, never window.open', () => {
-    const item = source(1, { url: 'https://docs.acme.io/pricing', title: 'Pricing', domain: 'docs.acme.io' });
+    const item = source(1, {
+      url: 'https://docs.acme.io/pricing',
+      title: 'Pricing',
+      domain: 'docs.acme.io',
+    });
     const onOpenUrl = vi.fn();
     const browserSpy = vi.spyOn(systemBrowser, 'open').mockResolvedValue({ status: 'ok' });
 

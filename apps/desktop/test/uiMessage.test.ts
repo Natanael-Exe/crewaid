@@ -713,8 +713,16 @@ describe('step text stays out of the bubbles', () => {
       [
         you,
         step('a1', 'Searching...', [
-          { id: 'c-search', name: 'web_search', args: JSON.stringify({ query: 'acme pricing 2026' }) },
-          { id: 'c-fetch', name: 'web_fetch', args: JSON.stringify({ urls: ['https://blog.acme.io/launch'] }) },
+          {
+            id: 'c-search',
+            name: 'web_search',
+            args: JSON.stringify({ query: 'acme pricing 2026' }),
+          },
+          {
+            id: 'c-fetch',
+            name: 'web_fetch',
+            args: JSON.stringify({ urls: ['https://blog.acme.io/launch'] }),
+          },
           { id: 'c-fail', name: 'web_search', args: JSON.stringify({ query: 'fail' }) },
         ]),
         result('t1', 'c-search', searchPayload),

@@ -385,14 +385,15 @@ describe('AgentTurn.webSources at-rest sealing', () => {
     ]);
 
     const fakePrisma = {
-      $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown[]> => {
+      $queryRaw: async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ): Promise<unknown[]> => {
         const sql = strings.join('?');
         if (!sql.includes('FROM "AgentTurn"')) return [];
         const after = String(values[0]);
         const currentLike = String(values[1]);
-        const currentPrefix = currentLike.endsWith('%')
-          ? currentLike.slice(0, -1)
-          : currentLike;
+        const currentPrefix = currentLike.endsWith('%') ? currentLike.slice(0, -1) : currentLike;
         const matched: Array<{ id: string; webSources: unknown }> = [];
         for (const [id, webSources] of [...turns.entries()].sort(([a], [b]) =>
           a.localeCompare(b),
