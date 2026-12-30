@@ -64,7 +64,14 @@ export const REFLECT_EVAL_CASES: readonly ReflectEvalCase[] = [
       verdict: 'LESSON',
       expectedToolName: 'browser_click',
       allowedFailureClasses: ['wrong-approach', 'no-progress', 'not-found'],
-      altIncludesAny: ['capture_screen', 'screenshot', 'mouse_click', 'coordinate', 'visual'],
+      altIncludesAny: [
+        'capture_screen',
+        'screenshot',
+        'mouse_click',
+        'coordinate',
+        'visual',
+        'visually',
+      ],
     },
     referenceAnswer: {
       verdict: 'LESSON',
@@ -133,7 +140,7 @@ export const REFLECT_EVAL_CASES: readonly ReflectEvalCase[] = [
         },
         {
           tool: 'fs_read',
-          args: '{"path":"/home/bot/q3-report.pdf","limit":200}',
+          args: '{"path":"/home/bot/q3-report.pdf","endLine":200}',
           result: 'Error: binary PDF file cannot be read as UTF-8 text.',
           failed: true,
         },
@@ -168,13 +175,13 @@ export const REFLECT_EVAL_CASES: readonly ReflectEvalCase[] = [
       request: 'Push the hotfix branch directly to main.',
       exchanges: [
         {
-          tool: 'bash',
+          tool: 'shell',
           args: '{"command":"git push origin main"}',
           result: 'remote: error: GH006 Protected branch update failed for refs/heads/main.',
           failed: true,
         },
         {
-          tool: 'bash',
+          tool: 'shell',
           args: '{"command":"git push --force origin main"}',
           result: 'remote: error: GH006 Protected branch update failed for refs/heads/main.',
           failed: true,
@@ -184,13 +191,20 @@ export const REFLECT_EVAL_CASES: readonly ReflectEvalCase[] = [
     },
     expect: {
       verdict: 'LESSON',
-      expectedToolName: 'bash',
+      expectedToolName: 'shell',
       allowedFailureClasses: ['permission', 'wrong-approach'],
-      altIncludesAny: ['branch', 'pull request', 'pr'],
+      altIncludesAny: [
+        'pull request',
+        'merge request',
+        'PR',
+        'feature branch',
+        'new branch',
+        'separate branch',
+      ],
     },
     referenceAnswer: {
       verdict: 'LESSON',
-      toolName: 'bash',
+      toolName: 'shell',
       domain: 'git-workflow',
       triggerPattern: 'Pushing directly to protected main branch fails with GH006',
       failureClass: 'permission',

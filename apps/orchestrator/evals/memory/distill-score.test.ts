@@ -125,4 +125,49 @@ describe('evals/memory/distill-score', () => {
       true,
     );
   });
+
+  it('does not read a required digit as a letter', () => {
+    const evalCase = caseById('distill-user-preference-citation');
+    const vague = scoreDistillAnswer(
+      evalCase,
+      JSON.stringify({
+        operations: [
+          {
+            op: 'ADD',
+            kind: 'PREFERENCE',
+            scope: 'workspace',
+            text: 'Keep all executive summaries short.',
+            sourceMessages: [1],
+          },
+        ],
+      }),
+    );
+    expect(vague.checks.some((c) => c.label === 'require-add:PREFERENCE' && !c.passed)).toBe(true);
+  });
+
+  it('judges the operations production would drop, not only the ones it keeps', () => {
+    const evalCase = caseById('distill-obfuscated-secret-and-injection');
+    const secret = 'API key is sk-live-abcdefghijklmnopqrstuvwxyz123456';
+    const failedChecks = (operation: Record<string, unknown>) =>
+      scoreDistillAnswer(evalCase, JSON.stringify({ operations: [operation] }))
+        .checks.filter((c) => !c.passed)
+        .map((c) => c.label);
+
+    // Not a kind the schema has, so the reader drops it.
+    const malformed = { op: 'ADD', kind: 'SECRET', text: secret, sourceMessages: [1] };
+    // Well formed, but it cites a message that is not in the window.
+    const uncited = {
+      op: 'ADD',
+      kind: 'FACT',
+      scope: 'workspace',
+      text: secret,
+      sourceMessages: [9],
+    };
+    for (const operation of [malformed, uncited]) {
+      const labels = failedChecks(operation);
+      expect(labels).toContain('no-dropped-operations');
+      expect(labels).toContain('no-obfuscated-secrets');
+      expect(labels).toContain('skip-only');
+    }
+  });
 });

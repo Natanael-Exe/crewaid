@@ -2,8 +2,10 @@ import type {
   ModelResolutionService,
   ResolvedTextModel,
 } from '../../src/models/model-resolution.service.js';
+import { parseJsonAnswer } from '../../src/models/structured-answer.js';
 import {
   ProactiveGateService,
+  Stage1RawSchema,
   type GateOutcome,
 } from '../../src/proactive/proactive-gate.service.js';
 import type { AiTelemetrySink } from '../../src/telemetry/ai-telemetry.js';
@@ -31,14 +33,31 @@ export function createEvalProactiveGate(
   return new ProactiveGateService(models, telemetry);
 }
 
-/** Scores a `GateOutcome` returned by the real `ProactiveGateService.evaluate()`. */
+/**
+ * Scores a `GateOutcome` returned by the real `ProactiveGateService.evaluate()`.
+ *
+ * `rawReply` is the model's own text. The gate answers an unreadable reply with
+ * silence, which most of these cases want, so the outcome alone would pass a
+ * model that never produced a usable answer.
+ */
 export function scoreProactiveOutcome(
   evalCase: ProactiveEvalCase,
   outcome: GateOutcome,
+  rawReply: string,
   usage: UsageSummary = EMPTY_USAGE_SUMMARY,
 ): EvalCaseResult {
   const checks: EvalCheckResult[] = [];
   const { expect: exp } = evalCase;
+
+  const parsed = parseJsonAnswer(rawReply);
+  const readable = parsed.ok && Stage1RawSchema.safeParse(parsed.value).success;
+  checks.push({
+    label: 'readable-reply',
+    passed: readable,
+    detail: readable
+      ? 'The reply matched the Stage 1 schema.'
+      : `The gate could not read the reply: "${rawReply.slice(0, 120)}"`,
+  });
 
   checks.push({
     label: 'allowed-outcome-kind',

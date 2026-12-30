@@ -14,7 +14,8 @@ import type { CrewDigest } from './crew-digest.service.js';
 
 const STAGE1_TIMEOUT_MS = 60_000;
 
-const Stage1RawSchema = z.object({
+/** What the model is asked to answer. `evaluate` stays silent on anything else. */
+export const Stage1RawSchema = z.object({
   decision: z.enum(['SILENT', 'CHECK_IN', 'SUGGESTION', 'PREP_AND_PROPOSE']),
   topicKey: z.string().min(1).max(120).optional(),
   title: z.string().min(1).max(160).optional(),

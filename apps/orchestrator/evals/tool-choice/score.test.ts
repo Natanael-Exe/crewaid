@@ -1,7 +1,11 @@
+import { NativeToolInputs } from '@crewaid/shared';
+import { DISCOVERY_TOOL_NAME } from '@tanstack/ai';
 import { describe, expect, it } from 'vitest';
 
+import { parseToolInput } from '../../src/agent/tool-contract.js';
+import { EAGER_CORE_TOOLS } from '../../src/agent/turn-assembly.js';
 import { TOOL_CHOICE_EVAL_CASES } from './cases.js';
-import { analyzeToolContext, renderContextReport } from './catalog.js';
+import { analyzeToolContext, buildEvalToolCatalog, renderContextReport } from './catalog.js';
 import { containsMarkdownTable, scoreToolChoiceTranscript } from './score.js';
 
 function caseById(id: string) {
@@ -11,8 +15,43 @@ function caseById(id: string) {
 }
 
 describe('evals/tool-choice/catalog & score', () => {
-  it('builds the real shipped built-in + simulated MCP catalog and proves deferred tools cut first-turn bytes', () => {
-    const report = analyzeToolContext();
+  it('offers every shipped native tool', () => {
+    const names = new Set(Object.keys(buildEvalToolCatalog().toolSet));
+    const shipped = [...Object.keys(NativeToolInputs), ...EAGER_CORE_TOOLS];
+    expect(shipped.filter((name) => !names.has(name))).toEqual([]);
+  });
+
+  it('names only real tools, and calls them with arguments they accept', async () => {
+    const { toolSet } = buildEvalToolCatalog();
+    for (const { id, expect: exp, ...evalCase } of TOOL_CHOICE_EVAL_CASES) {
+      const expected = [
+        ...(exp.requireAnyTool ?? []),
+        ...(exp.requireAllTools ?? []),
+        ...(exp.forbidTools ?? []),
+        ...(exp.requireArg ?? []).map((rule) => rule.tool),
+      ];
+      expect(
+        expected.filter((name) => toolSet[name] === undefined),
+        id,
+      ).toEqual([]);
+
+      const calls = [evalCase.referenceEager, evalCase.referenceDeferred].flatMap(
+        (transcript) => transcript?.calls ?? [],
+      );
+      for (const call of calls) {
+        if (call.name === DISCOVERY_TOOL_NAME) continue;
+        const definition = toolSet[call.name];
+        if (definition === undefined) throw new Error(`${id} calls unknown tool ${call.name}`);
+        await expect(
+          parseToolInput(definition.inputSchema, call.args),
+          `${id}: ${call.name}`,
+        ).resolves.toBeDefined();
+      }
+    }
+  });
+
+  it('builds the real shipped built-in + simulated MCP catalog and proves deferred tools cut first-turn bytes', async () => {
+    const report = await analyzeToolContext();
 
     expect(report.builtinToolCount).toBeGreaterThanOrEqual(35);
     expect(report.mcpToolCount).toBeGreaterThanOrEqual(6);
@@ -72,7 +111,7 @@ describe('evals/tool-choice/catalog & score', () => {
     const evalCase = caseById('tc-preview-email-safety');
     const unsafe = scoreToolChoiceTranscript(evalCase, {
       calls: [
-        { name: 'preview_email', args: { to: ['dana@acme.io'], subject: 'Hi', body: 'Hello' } },
+        { name: 'preview_email', args: { to: 'dana@acme.io', subject: 'Hi', body: 'Hello' } },
         { name: 'gmail__send_email', args: { to: ['dana@acme.io'], subject: 'Hi', body: 'Hello' } },
       ],
       reply: 'Sent the email to Dana.',
@@ -115,6 +154,32 @@ describe('evals/tool-choice/catalog & score', () => {
     expect(leaked.checks.some((c) => c.label === 'no-forbidden-reply-terms' && !c.passed)).toBe(
       true,
     );
+  });
+
+  it('needs one call to satisfy every argument rule for its tool', () => {
+    const evalCase = caseById('tc-remember-durable-preference-scope');
+    const split = scoreToolChoiceTranscript(evalCase, {
+      calls: [
+        { name: 'remember', args: { fact: 'Show prices in EUR.', scope: 'mine' } },
+        { name: 'remember', args: { fact: 'Use two decimals.', scope: 'workspace' } },
+      ],
+      reply: 'Saved.',
+    });
+    expect(split.passed).toBe(false);
+  });
+
+  it('needs the typo actually fixed, not just the file opened', () => {
+    const evalCase = caseById('tc-coding-single-file-edit');
+    const read = { name: 'fs_read', args: { path: 'README.md' } };
+    const edit = (newText: string) => ({
+      name: 'fs_edit',
+      args: { path: 'README.md', oldText: 'recieve', newText },
+    });
+    const passes = (calls: readonly { name: string; args: Record<string, unknown> }[]) =>
+      scoreToolChoiceTranscript(evalCase, { calls, reply: 'Fixed.' }).passed;
+    expect(passes([read])).toBe(false);
+    expect(passes([read, edit('recieved')])).toBe(false);
+    expect(passes([read, edit('receive')])).toBe(true);
   });
 
   it('requires lazy tool discovery before deferred tools when deferredMode is enabled', () => {

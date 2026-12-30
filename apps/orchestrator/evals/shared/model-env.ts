@@ -7,7 +7,11 @@ import {
 
 import type { ResolvedTextModel } from '../../src/models/model-resolution.service.js';
 import { buildTextAdapter, type BuiltTextAdapter } from '../../src/models/tanstack/text-adapter.js';
-import type { AiTelemetryEvent, AiTelemetrySink } from '../../src/telemetry/ai-telemetry.js';
+import {
+  reportedUsageFields,
+  type AiTelemetryEvent,
+  type AiTelemetrySink,
+} from '../../src/telemetry/ai-telemetry.js';
 import { aggregateUsage, type UsageSample, type UsageSummary } from './report.js';
 
 /**
@@ -123,13 +127,31 @@ export function asResolvedTextModel(spec: EvalModelSpec): ResolvedTextModel {
     connectionName: `Eval (${spec.kind})`,
     label: spec.upstreamModelId,
     contextWindow: 200_000,
-    included: false,
+    // Only an included model's forced effort outranks the one a service asks for
+    // itself, and the memory judges take no effort from their caller. Without an
+    // override the model stays the user's own, so production defaults apply.
+    included: spec.reasoningEffort !== undefined,
     adapter: spec.adapter,
     kind: spec.kind,
     upstreamModelId: spec.upstreamModelId,
     capabilities: { tools: true, vision: true, reasoning: true },
     ...(spec.reasoningEffort !== undefined ? { forcedReasoningEffort: spec.reasoningEffort } : {}),
   };
+}
+
+/**
+ * A call's cost: the service's own estimate, or one from its token counts, since
+ * not every service prices the calls it records.
+ */
+function costOf(event: AiTelemetryEvent): number | null {
+  if (event.estimatedCostUsd !== null) return event.estimatedCostUsd;
+  if (event.inputTokens === null || event.outputTokens === null) return null;
+  return reportedUsageFields(event.provider, event.model, {
+    inputTokens: event.inputTokens,
+    outputTokens: event.outputTokens,
+    cachedInputTokens: event.cachedInputTokens ?? 0,
+    cacheCreationTokens: event.cacheCreationTokens ?? 0,
+  }).estimatedCostUsd;
 }
 
 /** In-memory `AiTelemetrySink` capturing token, cache, latency, and cost per eval case. */
@@ -144,10 +166,6 @@ export class EvalTelemetryCollector implements AiTelemetrySink {
     this.events = [];
   }
 
-  snapshot(): readonly AiTelemetryEvent[] {
-    return [...this.events];
-  }
-
   summarize(): UsageSummary {
     const samples: UsageSample[] = this.events.map((event) => ({
       inputTokens: event.inputTokens,
@@ -155,46 +173,8 @@ export class EvalTelemetryCollector implements AiTelemetrySink {
       cachedInputTokens: event.cachedInputTokens,
       cacheCreationTokens: event.cacheCreationTokens,
       latencyMs: event.latencyMs,
-      estimatedCostUsd: event.estimatedCostUsd,
+      estimatedCostUsd: costOf(event),
     }));
     return aggregateUsage(samples);
   }
-}
-
-export interface CommonCliFlags {
-  readonly only?: string | undefined;
-  readonly baselinePath?: string | undefined;
-  readonly updateBaseline: boolean;
-  readonly reportDir?: string | undefined;
-}
-
-/** Parses common eval CLI flags (`--only`, `--baseline`, `--update-baseline`, `--report-dir`). */
-export function parseCommonFlags(argv: readonly string[]): CommonCliFlags {
-  let only: string | undefined;
-  let baselinePath: string | undefined;
-  let updateBaseline = false;
-  let reportDir: string | undefined;
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--only') {
-      only = argv[i + 1];
-      i += 1;
-    } else if (arg === '--baseline') {
-      baselinePath = argv[i + 1];
-      i += 1;
-    } else if (arg === '--update-baseline') {
-      updateBaseline = true;
-    } else if (arg === '--report-dir') {
-      reportDir = argv[i + 1];
-      i += 1;
-    }
-  }
-
-  return {
-    ...(only !== undefined ? { only } : {}),
-    ...(baselinePath !== undefined ? { baselinePath } : {}),
-    updateBaseline,
-    ...(reportDir !== undefined ? { reportDir } : {}),
-  };
 }

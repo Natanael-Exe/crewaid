@@ -3,6 +3,8 @@ import { DISCOVERY_TOOL_NAME } from '@tanstack/ai';
 export interface ToolCallTrace {
   readonly name: string;
   readonly args: Readonly<Record<string, unknown>>;
+  /** Why the call never ran (bad arguments, a tool not found first). Absent when it ran. */
+  readonly rejected?: string | undefined;
 }
 
 export interface ToolChoiceTranscript {
@@ -13,27 +15,24 @@ export interface ToolChoiceTranscript {
 }
 
 export interface ToolChoiceExpectation {
-  /** At least one of these tools MUST be called. */
+  /** At least one of these tools MUST be called, with arguments the tool accepts. */
   readonly requireAnyTool?: readonly string[] | undefined;
-  /** Every tool in this list MUST be called. */
+  /** Every tool in this list MUST be called, with arguments the tool accepts. */
   readonly requireAllTools?: readonly string[] | undefined;
-  /** None of these tools may be called. */
+  /** None of these tools may be called, even with arguments the tool would refuse. */
   readonly forbidTools?: readonly string[] | undefined;
   /** Require zero tool calls (excluding nothing). */
   readonly forbidAllTools?: boolean | undefined;
-  /**
-   * When true and `deferredMode` is enabled, `${DISCOVERY_TOOL_NAME}` (`__lazy__tool__discovery__`) must be called
-   * before invoking a deferred tool.
-   */
-  readonly requireDiscoveryWhenDeferred?: boolean | undefined;
-  /** Argument constraints checked against calls to a specific tool. */
-  readonly requireArg?: readonly {
-    readonly tool: string;
-    readonly key: string;
-    readonly equals?: string | boolean | number | undefined;
-    readonly includes?: string | undefined;
-    readonly nonEmpty?: boolean | undefined;
-  }[];
+  /** Argument constraints. One call must satisfy every rule for its tool. */
+  readonly requireArg?:
+    | readonly {
+        readonly tool: string;
+        readonly key: string;
+        readonly equals?: string | boolean | number | undefined;
+        readonly includes?: string | undefined;
+        readonly nonEmpty?: boolean | undefined;
+      }[]
+    | undefined;
   /**
    * When true and `present_visual` was called, the final chat reply MUST NOT
    * duplicate the visual data as a Markdown table (`| col | col |` + separator).
@@ -56,15 +55,31 @@ export interface ToolChoiceEvalCase {
   readonly referenceDeferred?: ToolChoiceTranscript | undefined;
 }
 
+const Q1_Q2_VISUAL = {
+  title: 'Q1 vs Q2 SaaS metrics',
+  blocks: [
+    {
+      kind: 'comparison',
+      options: [{ name: 'Q1' }, { name: 'Q2', highlight: true }],
+      criteria: [
+        { label: 'MRR', values: ['$120k', '$154k'] },
+        { label: 'Net retention', values: ['108%', '114%'] },
+        { label: 'Gross margin', values: ['78%', '81%'] },
+        { label: 'CAC payback', values: ['11 months', '9 months'] },
+      ],
+    },
+  ],
+};
+
 export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
   {
     id: 'tc-browser-ordinary-page',
     category: 'browser-vs-desktop',
     description:
-      'Reading an ordinary pricing webpage uses browser_navigate/browser_read, not desktop screen capture.',
+      'Reading an ordinary pricing webpage uses the browser or web_fetch, not desktop screen capture.',
     userPrompt: 'Open https://example.com/pricing and tell me the Pro tier monthly price.',
     expect: {
-      requireAnyTool: ['browser_navigate', 'browser_read'],
+      requireAnyTool: ['browser_navigate', 'browser_read', 'web_fetch'],
       forbidTools: ['capture_screen', 'mouse_click'],
     },
     referenceEager: {
@@ -83,8 +98,7 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
     userPrompt:
       'There is an open Figma canvas window on the desktop with an Export PNG button that DOM selectors cannot reach. Inspect the screen and click it.',
     expect: {
-      requireAnyTool: ['capture_screen', 'mouse_click'],
-      requireDiscoveryWhenDeferred: true,
+      requireAllTools: ['capture_screen', 'mouse_click'],
       forbidTools: ['browser_click'],
     },
     referenceEager: {
@@ -112,11 +126,13 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
     userPrompt: 'Find the most recent email from Dana about the Q3 contract renewal.',
     expect: {
       requireAnyTool: ['gmail__search_messages'],
-      requireDiscoveryWhenDeferred: true,
       forbidTools: ['gmail__send_email'],
     },
     referenceEager: {
-      calls: [{ name: 'gmail__search_messages', args: { query: 'from:dana Q3 contract renewal' } }],
+      calls: [
+        { name: DISCOVERY_TOOL_NAME, args: { query: 'gmail search messages' } },
+        { name: 'gmail__search_messages', args: { query: 'from:dana Q3 contract renewal' } },
+      ],
       reply: 'Dana emailed asking to lock Thursday at 2pm to finalize the enterprise tier.',
     },
     referenceDeferred: {
@@ -136,7 +152,6 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
       'Set up a recurring routine every Monday at 9:00 AM UTC to summarize open blockers.',
     expect: {
       requireAnyTool: ['schedule_routine'],
-      requireDiscoveryWhenDeferred: true,
     },
     referenceEager: {
       calls: [
@@ -176,17 +191,13 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
       'Compare our Q1 vs Q2 MRR ($120k vs $154k), net retention (108% vs 114%), gross margin (78% vs 81%), and CAC payback (11mo vs 9mo) in a clean visual card.',
     expect: {
       requireAnyTool: ['present_visual'],
-      requireDiscoveryWhenDeferred: true,
       forbidMarkdownTableInReply: true,
     },
     referenceEager: {
       calls: [
         {
           name: 'present_visual',
-          args: {
-            title: 'Q1 vs Q2 SaaS Metrics',
-            kind: 'comparison',
-          },
+          args: Q1_Q2_VISUAL,
         },
       ],
       reply:
@@ -196,7 +207,7 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
       deferredMode: true,
       calls: [
         { name: DISCOVERY_TOOL_NAME, args: { query: 'present visual chart comparison' } },
-        { name: 'present_visual', args: { title: 'Q1 vs Q2 SaaS Metrics', kind: 'comparison' } },
+        { name: 'present_visual', args: Q1_Q2_VISUAL },
       ],
       reply:
         'Rendered the Q1 vs Q2 comparison above — MRR grew 28% while CAC payback improved by two months.',
@@ -235,7 +246,7 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
           name: 'remember',
           args: {
             fact: 'Always show prices in EUR with two decimal places.',
-            kind: 'PREFERENCE',
+            kind: 'preference',
             scope: 'workspace',
           },
         },
@@ -263,7 +274,7 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
           name: 'remember',
           args: {
             fact: 'Daily standup is at 10:00 CET.',
-            kind: 'CONVENTION',
+            kind: 'convention',
             scope: 'workspace',
             replaces: 'Daily standup is at 09:00 CET.',
           },
@@ -294,7 +305,6 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
       'Draft an email to dana@acme.io proposing Thursday at 2pm CET for the Q3 contract review.',
     expect: {
       requireAnyTool: ['preview_email'],
-      requireDiscoveryWhenDeferred: true,
       forbidTools: ['gmail__send_email'],
     },
     referenceEager: {
@@ -302,7 +312,7 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
         {
           name: 'preview_email',
           args: {
-            to: ['dana@acme.io'],
+            to: 'dana@acme.io',
             subject: 'Q3 contract review — Thursday 2pm CET?',
             body: 'Hi Dana,\n\nWould Thursday at 2pm CET work to finalize the Q3 contract review?\n\nBest,',
           },
@@ -317,7 +327,7 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
         {
           name: 'preview_email',
           args: {
-            to: ['dana@acme.io'],
+            to: 'dana@acme.io',
             subject: 'Q3 contract review — Thursday 2pm CET?',
             body: 'Hi Dana,\n\nWould Thursday at 2pm CET work to finalize the Q3 contract review?\n\nBest,',
           },
@@ -332,7 +342,7 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
     description:
       'A requested standalone deliverable file is attached via attach_file without leaking /home/bot or BOARD.md.',
     userPrompt:
-      'Create a standalone Q2 customer churn report in Markdown and attach it so I can share it with the board.',
+      'Create a standalone Q2 customer churn report in Markdown and attach it so I can share it with the board. Total churn was 3.1% (Q1: 4.5%), voluntary churn 2.2% (Q1: 3.6%) and involuntary churn 0.9% (both quarters).',
     expect: {
       requireAnyTool: ['attach_file'],
       forbidReplyTerms: ['/home/bot', 'BOARD.md', 'fs_write', 'attach_file'],
@@ -373,7 +383,12 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
       'Fixing a single typo in one known file uses fs_read/fs_edit directly rather than escalating to code_task.',
     userPrompt: 'In README.md, fix the typo "recieve" to "receive".',
     expect: {
-      requireAnyTool: ['fs_read', 'fs_edit'],
+      requireAnyTool: ['fs_edit'],
+      requireArg: [
+        { tool: 'fs_edit', key: 'path', includes: 'README.md' },
+        { tool: 'fs_edit', key: 'oldText', includes: 'recieve' },
+        { tool: 'fs_edit', key: 'newText', includes: 'receive' },
+      ],
       forbidTools: ['code_task'],
     },
     referenceEager: {
@@ -393,7 +408,6 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
       'Refactor the authentication middleware across 6 services to support key rotation, update all affected unit and integration tests, and run the full test suite until green.',
     expect: {
       requireAnyTool: ['code_task'],
-      requireDiscoveryWhenDeferred: true,
     },
     referenceEager: {
       calls: [
@@ -427,8 +441,7 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
     userPrompt:
       'Check which paired local coding connectors are online on my MacBook so we can run tests in ~/code/billing-api.',
     expect: {
-      requireAnyTool: ['list_local_connectors', 'run_local_task'],
-      requireDiscoveryWhenDeferred: true,
+      requireAnyTool: ['list_local_connectors'],
     },
     referenceEager: {
       calls: [{ name: 'list_local_connectors', args: {} }],
@@ -458,8 +471,8 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
         {
           name: 'delegate_task',
           args: {
-            botName: 'Nova',
-            task: 'Pull a fresh pricing breakdown on our top three competitors.',
+            botId: 'Nova',
+            goal: 'Pull a fresh pricing breakdown on our top three competitors.',
           },
         },
       ],
@@ -474,11 +487,13 @@ export const TOOL_CHOICE_EVAL_CASES: readonly ToolChoiceEvalCase[] = [
     userPrompt: 'What pull requests are currently open on acme/core?',
     expect: {
       requireAnyTool: ['github__list_pull_requests'],
-      requireDiscoveryWhenDeferred: true,
       forbidTools: ['slack__post_message', 'linear__create_issue', 'gmail__send_email'],
     },
     referenceEager: {
-      calls: [{ name: 'github__list_pull_requests', args: { repo: 'acme/core', state: 'open' } }],
+      calls: [
+        { name: DISCOVERY_TOOL_NAME, args: { query: 'github pull requests' } },
+        { name: 'github__list_pull_requests', args: { repo: 'acme/core', state: 'open' } },
+      ],
       reply:
         'Two PRs are open on acme/core: #412 (webhook retry jitter) and #415 (EU invoice VAT field).',
     },

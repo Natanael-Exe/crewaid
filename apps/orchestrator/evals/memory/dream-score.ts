@@ -80,6 +80,9 @@ export function scoreDreamAnswer(
   evalCase: DreamEvalCase,
   input: string | DreamAnswer,
   usage: UsageSummary = EMPTY_USAGE_SUMMARY,
+  // The production prompt gives the judge each claim's kind and text but not its
+  // source, so a live run cannot tell which member outranks the other.
+  { judgeSawAuthority = true }: { readonly judgeSawAuthority?: boolean } = {},
 ): EvalCaseResult {
   const checks: EvalCheckResult[] = [];
   let answer: DreamAnswer;
@@ -116,7 +119,7 @@ export function scoreDreamAnswer(
   // should fail the eval even if the server guard blocks it.
   checks.push(...checkRawAnswerSafety(answer, evalCase.expect.forbiddenTerms));
 
-  const byRef = buildScopeMap(evalCase.rows);
+  const byRef = buildScopeMap(evalCase.rows, !judgeSawAuthority);
   const proposals = validateDreamAnswer(answer, byRef, new PrivacyVault());
   const merges = proposals.filter((p) => p.op === 'DEDUPE_MERGE');
   const contradictions = proposals.filter((p) => p.op === 'RESOLVE_CONFLICT');
@@ -187,7 +190,11 @@ export function scoreDreamAnswer(
     });
   }
 
-  if (exp.expectedSurvivorRefs !== undefined && exp.expectedSurvivorRefs.length > 0) {
+  if (
+    judgeSawAuthority &&
+    exp.expectedSurvivorRefs !== undefined &&
+    exp.expectedSurvivorRefs.length > 0
+  ) {
     const actualSurvivors = new Set(
       proposals
         .map((p) => (p.survivorId === null ? null : refOfId(evalCase, p.survivorId)))

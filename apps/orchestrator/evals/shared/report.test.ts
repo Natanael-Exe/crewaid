@@ -7,10 +7,10 @@ import {
   aggregateUsage,
   buildSuiteReport,
   compareWithBaseline,
-  readBaselineReport,
   renderMarkdownReport,
   writeEvalReport,
   type EvalCaseResult,
+  type EvalSuiteReport,
 } from './report.js';
 
 function makeCase(
@@ -36,6 +36,16 @@ function makeCase(
       },
     ]),
   };
+}
+
+function suiteReport(cases: readonly EvalCaseResult[]): EvalSuiteReport {
+  return buildSuiteReport({
+    suite: 'memory-dream',
+    model: 'anthropic:claude-haiku-4-5',
+    cases,
+    startedAt: '2026-01-01T00:00:00.000Z',
+    finishedAt: '2026-01-01T00:00:01.000Z',
+  });
 }
 
 describe('evals/shared/report', () => {
@@ -112,35 +122,58 @@ describe('evals/shared/report', () => {
     ]);
   });
 
-  it('writes JSON + Markdown reports and baseline snapshots cleanly', () => {
+  it('compares only the cases both runs have, so a filtered run is not a regression', () => {
+    const baseline = suiteReport([makeCase('a', true, 400), makeCase('b', true, 4_000)]);
+    const filtered = suiteReport([makeCase('b', true, 4_000)]);
+    const diff = compareWithBaseline(filtered, baseline);
+    expect(diff.ok).toBe(true);
+    expect(diff.latencyRatio).toBe(1);
+  });
+
+  it('accepts a failure the baseline already had and flags one it never saw', () => {
+    const baseline = suiteReport([makeCase('known', false, 400)]);
+    expect(compareWithBaseline(suiteReport([makeCase('known', false, 400)]), baseline).ok).toBe(
+      true,
+    );
+    const diff = compareWithBaseline(
+      suiteReport([makeCase('known', false, 400), makeCase('added', false, 400)]),
+      baseline,
+    );
+    expect(diff.violations.map((v) => v.kind)).toEqual(['unbaselined-failure']);
+  });
+
+  it('refuses to compare runs of a different suite, model or setting', () => {
+    const baseline = suiteReport([makeCase('a', true, 400)]);
+    expect(() => compareWithBaseline({ ...baseline, suite: 'memory-distill' }, baseline)).toThrow(
+      /memory-distill/,
+    );
+    expect(() => compareWithBaseline({ ...baseline, model: 'openai:gpt-5' }, baseline)).toThrow(
+      /gpt-5/,
+    );
+    expect(() =>
+      compareWithBaseline({ ...baseline, metadata: { reasoningEffort: 'high' } }, baseline),
+    ).toThrow(/reasoningEffort=high/);
+  });
+
+  it('does not report a run of no cases as a success', () => {
+    expect(suiteReport([]).passRate).toBe(0);
+  });
+
+  it('writes JSON and Markdown reports, with a latest copy for each model', () => {
     const dir = mkdtempSync(join(tmpdir(), 'crewaid-eval-report-'));
     try {
-      const report = buildSuiteReport({
-        suite: 'proactive-gate',
-        model: 'openai:gpt-5-mini',
-        cases: [makeCase('quiet', true, 250), makeCase('blocked', false, 310)],
-        startedAt: '2026-01-01T00:00:00.000Z',
-        finishedAt: '2026-01-01T00:00:01.000Z',
-      });
-      const baselinePath = join(dir, 'baselines', 'proactive.json');
-      const written = writeEvalReport(report, {
-        dir,
-        baselinePath,
-        updateBaseline: true,
-      });
+      const report = suiteReport([makeCase('quiet', true, 250), makeCase('blocked', false, 310)]);
+      const written = writeEvalReport(report, { dir });
+      const other = writeEvalReport({ ...report, model: 'openai:gpt-5' }, { dir });
 
-      const reloaded = readBaselineReport(written.jsonPath);
-      expect(reloaded.suite).toBe('proactive-gate');
-      expect(reloaded.passedCases).toBe(1);
+      expect(JSON.parse(readFileSync(written.jsonPath, 'utf8'))).toEqual(report);
+      expect(other.latestJsonPath).not.toBe(written.latestJsonPath);
 
       const md = readFileSync(written.markdownPath, 'utf8');
-      expect(md).toContain('# Eval Report: proactive-gate');
+      expect(md).toContain('# Eval Report: memory-dream');
       expect(md).toContain('## Failures');
       expect(md).toContain('### `blocked`');
       expect(renderMarkdownReport(report)).toBe(md);
-
-      const baselineReloaded = readBaselineReport(baselinePath);
-      expect(baselineReloaded.model).toBe('openai:gpt-5-mini');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

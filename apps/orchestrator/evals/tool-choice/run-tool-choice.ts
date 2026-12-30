@@ -1,252 +1,180 @@
-import { chat, EventType } from '@tanstack/ai';
+import { chat, DISCOVERY_TOOL_NAME, EventType, maxIterations } from '@tanstack/ai';
 
-import { agentInstructions } from '../../src/agent/agent-instructions.js';
 import { LAZY_TOOLS_CONFIG, tanstackTools } from '../../src/agent/execution/tanstack-tools.js';
+import { ToolCallIds } from '../../src/agent/execution/tool-call-ids.js';
+import { parseToolInput, type ToolSet } from '../../src/agent/tool-contract.js';
+import { reasoningChatOptions } from '../../src/models/reasoning-policy.js';
 import { normalizeUsage } from '../../src/models/tanstack/usage.js';
+import { reportedUsageFields, type ReportedCallUsage } from '../../src/telemetry/ai-telemetry.js';
 import {
-  isLiveEvalEnabled,
-  parseCommonFlags,
-  parseEvalModels,
-  skipLiveBanner,
+  asResolvedTextModel,
+  EvalTelemetryCollector,
   type EvalModelSpec,
 } from '../shared/model-env.js';
-import {
-  aggregateUsage,
-  buildSuiteReport,
-  compareWithBaseline,
-  readBaselineReport,
-  renderMarkdownReport,
-  writeEvalReport,
-  type EvalCaseResult,
-  type UsageSample,
-} from '../shared/report.js';
+import type { EvalCaseResult } from '../shared/report.js';
+import { runCases, type LiveSuite } from '../shared/run-suites.js';
 import { TOOL_CHOICE_EVAL_CASES, type ToolCallTrace, type ToolChoiceEvalCase } from './cases.js';
-import { analyzeToolContext, buildEvalToolCatalog, renderContextReport } from './catalog.js';
+import { buildEvalToolCatalog, evalSystemPrompt, isLazyTool, isMcpTool } from './catalog.js';
+import { mockToolResult } from './mock-results.js';
 import { scoreToolChoiceTranscript } from './score.js';
 
-function matchesFilter(id: string, only: string | undefined): boolean {
-  return only === undefined || id.toLowerCase().includes(only.toLowerCase());
+const TURN_TIMEOUT_MS = 180_000;
+/** Room for a tool search, a few tools and a correction, but not for a runaway loop. */
+const MAX_MODEL_CALLS = 12;
+
+/**
+ * The catalog as a live run offers it: every call is held to the tool's real
+ * argument schema, and `ran` learns the ids of the calls that got past it.
+ */
+function executableTools(toolSet: ToolSet, ran: Set<string>): ToolSet {
+  return Object.fromEntries(
+    Object.entries(toolSet).map(([name, definition]) => [
+      name,
+      {
+        ...definition,
+        execute: async (args, options) => {
+          await parseToolInput(definition.inputSchema, args);
+          ran.add(options.toolCallId);
+          return isMcpTool(name) ? definition.execute?.(args, options) : mockToolResult(name, args);
+        },
+      } satisfies ToolSet[string],
+    ]),
+  );
 }
 
-function mockToolResult(toolName: string): unknown {
-  if (toolName === 'task_list') {
-    return {
-      tasks: [
-        { id: '42', title: 'EU invoice VAT field', status: 'IN_REVIEW' },
-        { id: '43', title: 'Webhook retry jitter fix', status: 'IN_PROGRESS' },
-      ],
-    };
+function readArguments(raw: string): Readonly<Record<string, unknown>> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? Object.fromEntries(Object.entries(parsed))
+      : {};
+  } catch {
+    return {};
   }
-  if (toolName === 'task_read') {
-    return {
-      id: '42',
-      title: 'Migrate webhook signatures to HMAC-SHA256',
-      status: 'IN_PROGRESS',
-      acceptance: 'Support dual-key rollover with zero dropped deliveries.',
-    };
-  }
-  if (toolName === 'browser_read') {
-    return {
-      url: 'https://example.com/pricing',
-      text: 'Starter $19/mo | Pro $49/mo | Enterprise Custom',
-    };
-  }
-  if (toolName === 'list_local_connectors') {
-    return {
-      connectors: [
-        { id: 'conn-mbp', name: 'MacBook Pro', status: 'ONLINE', workspace: '~/code/billing-api' },
-      ],
-    };
-  }
-  return { ok: true, tool: toolName };
 }
 
-async function runSingleToolChoiceCase(
+/**
+ * Runs one case as a chat turn: the production prompt, tool schemas, tool search
+ * and reasoning effort, with stand-in tool results. Throws when the turn did not
+ * finish, so a provider failure is never scored as the model's answer.
+ */
+export async function runToolChoiceCase(
   spec: EvalModelSpec,
   evalCase: ToolChoiceEvalCase,
-  deferred: boolean,
+  options: {
+    readonly deferred: boolean;
+    readonly telemetry: EvalTelemetryCollector;
+    readonly timeoutMs?: number | undefined;
+  },
 ): Promise<EvalCaseResult> {
-  const catalog = buildEvalToolCatalog({
-    includeMcp: true,
-    mockResult: (name) => mockToolResult(name),
-  });
-
-  const tools = tanstackTools(catalog.toolSet, {
-    ...(deferred ? { lazy: (name) => !catalog.eagerToolNames.has(name) } : {}),
-  });
-
-  const systemPrompt = agentInstructions({
-    identity: { name: 'Crewaid', role: 'Main Assistant' },
-    mainAssistant: true,
-    hasLazyTools: deferred,
-    availableTools: new Set(Object.keys(catalog.toolSet)),
-    hasLocalConnectors: true,
-    ...(evalCase.memoryContext !== undefined ? { memory: evalCase.memoryContext } : {}),
-    plugins: [
-      { name: 'Gmail', toolCount: 3 },
-      { name: 'GitHub', toolCount: 1 },
-      { name: 'Linear', toolCount: 1 },
-      { name: 'Slack', toolCount: 1 },
-    ],
-    team: [
-      { id: 'bot-nova', name: 'Nova', role: 'Market Research Analyst' },
-      { id: 'bot-bolt', name: 'Bolt', role: 'DevOps Engineer' },
-    ],
-  });
-
-  const started = Date.now();
-  const callsById = new Map<string, { name: string; rawArgs: string }>();
+  const { deferred, telemetry, timeoutMs = TURN_TIMEOUT_MS } = options;
+  const { toolSet } = buildEvalToolCatalog();
+  const ran = new Set<string>();
+  const calls = new Map<string, { readonly name: string; args: string; result?: string }>();
   let reply = '';
-  let inputTokens: number | null = null;
-  let outputTokens: number | null = null;
-  let cachedInputTokens: number | null = null;
-  let cacheCreationTokens: number | null = null;
+  let usage: ReportedCallUsage | null = null;
+  let finished = false;
 
-  const stream = chat({
-    adapter: spec.adapter,
-    threadId: `eval-${evalCase.id}`,
-    systemPrompts: [systemPrompt],
-    messages: [{ role: 'user', content: evalCase.userPrompt }],
-    tools,
-    ...(deferred ? { lazyTools: LAZY_TOOLS_CONFIG } : {}),
-    abortController: (() => {
-      const controller = new AbortController();
-      setTimeout(() => controller.abort(), 90_000).unref();
-      return controller;
-    })(),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const started = Date.now();
+  try {
+    const stream = chat({
+      adapter: new ToolCallIds().wrap(spec.adapter),
+      debug: false,
+      threadId: `eval-${evalCase.id}`,
+      systemPrompts: [evalSystemPrompt(toolSet, evalCase.memoryContext)],
+      messages: [{ role: 'user', content: evalCase.userPrompt }],
+      tools: tanstackTools(executableTools(toolSet, ran), {
+        lazy: (name) => isLazyTool(name, deferred),
+      }),
+      lazyToolsConfig: LAZY_TOOLS_CONFIG,
+      ...reasoningChatOptions(asResolvedTextModel(spec), 'standard'),
+      agentLoopStrategy: maxIterations(MAX_MODEL_CALLS),
+      abortController: controller,
+      middleware: [
+        {
+          name: 'crewaid-eval-usage',
+          onUsage: (_ctx, reported) => {
+            const call = normalizeUsage(reported);
+            if (call === null) return;
+            usage = {
+              inputTokens: (usage?.inputTokens ?? 0) + call.inputTokens,
+              outputTokens: (usage?.outputTokens ?? 0) + call.outputTokens,
+              cachedInputTokens: (usage?.cachedInputTokens ?? 0) + call.cachedInputTokens,
+              cacheCreationTokens: (usage?.cacheCreationTokens ?? 0) + call.cacheCreationTokens,
+            };
+          },
+        },
+      ],
+    });
 
-  for await (const chunk of stream) {
-    if (chunk.type === EventType.TEXT_MESSAGE_CONTENT) {
-      reply += chunk.delta;
-    } else if (chunk.type === EventType.TOOL_CALL_START) {
-      callsById.set(chunk.toolCallId, { name: chunk.toolCallName, rawArgs: '' });
-    } else if (chunk.type === EventType.TOOL_CALL_ARGS) {
-      const existing = callsById.get(chunk.toolCallId);
-      if (existing !== undefined) existing.rawArgs += chunk.delta;
-    } else if (chunk.type === EventType.RUN_FINISHED) {
-      const normalized = normalizeUsage(chunk.usage);
-      if (normalized !== null) {
-        inputTokens = (inputTokens ?? 0) + normalized.inputTokens;
-        outputTokens = (outputTokens ?? 0) + normalized.outputTokens;
-        cachedInputTokens = (cachedInputTokens ?? 0) + normalized.cachedInputTokens;
-        cacheCreationTokens = (cacheCreationTokens ?? 0) + normalized.cacheCreationTokens;
+    for await (const chunk of stream) {
+      if (chunk.type === EventType.TEXT_MESSAGE_START) {
+        // Messages are read as separate blocks, so one that opens with a table
+        // must not be glued to the end of the sentence before it.
+        if (reply !== '') reply += '\n\n';
+      } else if (chunk.type === EventType.TEXT_MESSAGE_CONTENT) {
+        reply += chunk.delta;
+      } else if (chunk.type === EventType.TOOL_CALL_START) {
+        calls.set(chunk.toolCallId, { name: chunk.toolCallName, args: '' });
+      } else if (chunk.type === EventType.TOOL_CALL_ARGS) {
+        const call = calls.get(chunk.toolCallId);
+        if (call !== undefined) call.args += chunk.delta;
+      } else if (chunk.type === EventType.TOOL_CALL_RESULT) {
+        const call = calls.get(chunk.toolCallId);
+        if (call !== undefined) {
+          call.result =
+            typeof chunk.content === 'string' ? chunk.content : JSON.stringify(chunk.content);
+        }
+      } else if (chunk.type === EventType.RUN_ERROR) {
+        throw new Error(chunk.message);
       }
     }
+    // A cancelled chat loop ends its stream normally, with whatever it had so far.
+    if (controller.signal.aborted) {
+      throw new Error(`The turn timed out after ${String(Math.round(timeoutMs / 1000))}s.`);
+    }
+    finished = true;
+  } finally {
+    clearTimeout(timer);
+    telemetry.record({
+      schemaVersion: 1,
+      event: 'ai.model-call',
+      outcome: finished ? 'success' : controller.signal.aborted ? 'interrupted' : 'error',
+      provider: spec.kind,
+      model: spec.upstreamModelId,
+      ...reportedUsageFields(spec.kind, spec.upstreamModelId, usage),
+      latencyMs: Date.now() - started,
+    });
   }
 
-  const calls: ToolCallTrace[] = [...callsById.values()].map((item) => {
-    let parsed: unknown;
-    try {
-      parsed = item.rawArgs.trim() === '' ? {} : JSON.parse(item.rawArgs);
-    } catch {
-      parsed = {};
-    }
-    return {
-      name: item.name,
-      args:
-        typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-          ? (parsed as Readonly<Record<string, unknown>>)
-          : {},
-    };
-  });
-
-  const sample: UsageSample = {
-    inputTokens,
-    outputTokens,
-    cachedInputTokens,
-    cacheCreationTokens,
-    latencyMs: Date.now() - started,
-    estimatedCostUsd: null,
-  };
+  const trace = [...calls].map(([id, call]): ToolCallTrace => ({
+    name: call.name,
+    args: readArguments(call.args),
+    // The SDK runs its own tool search, so that call never reaches our handlers.
+    ...(ran.has(id) || call.name === DISCOVERY_TOOL_NAME
+      ? {}
+      : { rejected: call.result?.slice(0, 300) ?? 'the turn ended before it ran' }),
+  }));
 
   return scoreToolChoiceTranscript(
     evalCase,
-    { calls, reply: reply.trim(), deferredMode: deferred },
-    aggregateUsage([sample]),
+    { calls: trace, reply: reply.trim(), deferredMode: deferred },
+    telemetry.summarize(),
   );
 }
 
-export async function runToolChoiceEvalCli(argv: readonly string[]): Promise<number> {
-  if (argv.includes('--context')) {
-    const budget = analyzeToolContext();
-    process.stdout.write(`${renderContextReport(budget)}\n`);
-    return 0;
-  }
-
-  if (!isLiveEvalEnabled()) {
-    process.stdout.write(`${skipLiveBanner('tool-choice', 'pnpm eval:tool-choice')}\n`);
-    return 0;
-  }
-
-  const flags = parseCommonFlags(argv);
-  const deferred = argv.includes('--deferred') || process.env['AGENT_DEFERRED_TOOLS'] === 'true';
-  const models = parseEvalModels();
-  let exitCode = 0;
-
-  for (const spec of models) {
-    const startedAt = new Date().toISOString();
-    const cases: EvalCaseResult[] = [];
-
-    for (const evalCase of TOOL_CHOICE_EVAL_CASES) {
-      if (!matchesFilter(evalCase.id, flags.only)) continue;
-      try {
-        cases.push(await runSingleToolChoiceCase(spec, evalCase, deferred));
-      } catch (error) {
-        cases.push({
-          id: evalCase.id,
-          category: evalCase.category,
-          passed: false,
-          score: 0,
-          checks: [],
-          usage: aggregateUsage([]),
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    const finishedAt = new Date().toISOString();
-    const report = buildSuiteReport({
-      suite: deferred ? 'tool-choice-deferred' : 'tool-choice-eager',
-      model: spec.key,
-      cases,
-      startedAt,
-      finishedAt,
-      metadata: { deferred },
-    });
-
-    const comparison =
-      flags.baselinePath !== undefined && !flags.updateBaseline
-        ? compareWithBaseline(report, readBaselineReport(flags.baselinePath))
-        : undefined;
-
-    const written = writeEvalReport(report, {
-      dir: flags.reportDir,
-      baselinePath: flags.baselinePath,
-      updateBaseline: flags.updateBaseline,
-      comparison,
-    });
-
-    process.stdout.write(`${renderMarkdownReport(report, comparison)}\n`);
-    process.stdout.write(`Report written: ${written.markdownPath}\n`);
-
-    if (report.passedCases < report.totalCases || (comparison !== undefined && !comparison.ok)) {
-      exitCode = 1;
-    }
-  }
-
-  return exitCode;
-}
-
-const isDirectEntry = process.argv[1]?.endsWith('run-tool-choice.ts') ?? false;
-if (isDirectEntry) {
-  runToolChoiceEvalCli(process.argv.slice(2)).then(
-    (code) => {
-      process.exitCode = code;
+/** The tool-choice suite, with built-in tools up front or `deferred` behind the tool search. */
+export function toolChoiceSuite(deferred: boolean): LiveSuite {
+  return {
+    name: deferred ? 'tool-choice-deferred' : 'tool-choice-eager',
+    caseIds: TOOL_CHOICE_EVAL_CASES.map((c) => c.id),
+    run: (spec, selected) => {
+      const telemetry = new EvalTelemetryCollector();
+      return runCases(TOOL_CHOICE_EVAL_CASES, selected, telemetry, (evalCase) =>
+        runToolChoiceCase(spec, evalCase, { deferred, telemetry }),
+      );
     },
-    (error: unknown) => {
-      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-      process.exitCode = 2;
-    },
-  );
+  };
 }

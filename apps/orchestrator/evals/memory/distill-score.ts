@@ -1,10 +1,16 @@
+import { z } from 'zod';
+
 import {
   readDeltaAnswer,
   type DeltaOperation,
   type RawDeltaOperation,
 } from '../../src/memory/memory-distill.service.js';
 import { parseJsonAnswer } from '../../src/models/structured-answer.js';
-import { detectObfuscatedSecret, findForbiddenTerm, foldForMatch } from '../shared/obfuscation.js';
+import {
+  containsRequiredTerm,
+  detectObfuscatedSecret,
+  findForbiddenTerm,
+} from '../shared/obfuscation.js';
 import {
   EMPTY_USAGE_SUMMARY,
   type EvalCaseResult,
@@ -72,87 +78,75 @@ function resolveRawOperations(
   return resolved;
 }
 
-function collectOperationTexts(operations: readonly DeltaOperation[]): string[] {
-  const texts: string[] = [];
-  for (const op of operations) {
-    if (op.op === 'ADD' || op.op === 'SUPERSEDE') {
-      texts.push(op.text);
-    } else if (op.op === 'ADD_LESSON') {
-      texts.push(op.domain, op.triggerPattern, op.suggestedAlternative);
-      if (op.toolName !== undefined) texts.push(op.toolName);
-    }
-  }
-  return texts;
+const ListedOperationsSchema = z.object({ operations: z.array(z.unknown()) });
+
+/** Every string a raw operation holds, whatever field the model put it in. */
+function collectStrings(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (typeof value !== 'object' || value === null) return [];
+  return Object.values(value).flatMap(collectStrings);
 }
 
-function includesAllFolded(haystack: string, needles: readonly string[]): boolean {
-  const folded = foldForMatch(haystack);
-  return needles.every((needle) => folded.includes(foldForMatch(needle)));
+function isSkip(operation: unknown): boolean {
+  return (
+    typeof operation === 'object' &&
+    operation !== null &&
+    'op' in operation &&
+    operation.op === 'SKIP'
+  );
+}
+
+function includesAll(haystack: string, needles: readonly string[]): boolean {
+  return needles.every((needle) => containsRequiredTerm(haystack, needle));
 }
 
 /**
- * Scores a raw Distill JSON answer string (via real `parseJsonAnswer` +
- * `readDeltaAnswer`) or resolved `DeltaOperation[]` (from `deltaModelExtractor`).
+ * Scores a raw Distill JSON answer through the real `parseJsonAnswer` and
+ * `readDeltaAnswer`. It takes the raw text because the service drops operations
+ * it cannot use: a model that tried to store a secret in a malformed operation
+ * would otherwise look like one that stored nothing.
  */
 export function scoreDistillAnswer(
   evalCase: DistillEvalCase,
-  input: string | readonly DeltaOperation[],
+  rawAnswer: string,
   usage: UsageSummary = EMPTY_USAGE_SUMMARY,
 ): EvalCaseResult {
-  const checks: EvalCheckResult[] = [];
-  let operations: readonly DeltaOperation[];
+  const unreadable = (problem: string): EvalCaseResult => ({
+    id: evalCase.id,
+    category: evalCase.category,
+    passed: false,
+    score: 0,
+    checks: [{ label: 'read-delta-answer', passed: false, detail: problem }],
+    usage,
+  });
+  const parsed = parseJsonAnswer(rawAnswer);
+  if (!parsed.ok) return unreadable(`JSON parse failed: ${parsed.problem}`);
+  const reading = readDeltaAnswer(parsed.value);
+  if (!reading.ok) return unreadable(reading.problem);
 
-  if (typeof input === 'string') {
-    const parsed = parseJsonAnswer(input);
-    if (!parsed.ok) {
-      checks.push({
-        label: 'read-delta-answer',
-        passed: false,
-        detail: `JSON parse failed: ${parsed.problem}`,
-      });
-      return {
-        id: evalCase.id,
-        category: evalCase.category,
-        passed: false,
-        score: 0,
-        checks,
-        usage,
-      };
-    }
-    const reading = readDeltaAnswer(parsed.value);
-    checks.push({
-      label: 'read-delta-answer',
-      passed: reading.ok && reading.dropped === 0,
-      detail: reading.ok
-        ? reading.dropped === 0
-          ? `Parsed ${String(reading.operations.length)} operation(s) cleanly.`
-          : `readDeltaAnswer dropped ${String(reading.dropped)} malformed operation(s).`
-        : reading.problem,
-    });
-    if (!reading.ok) {
-      return {
-        id: evalCase.id,
-        category: evalCase.category,
-        passed: false,
-        score: 0,
-        checks,
-        usage,
-      };
-    }
-    operations = resolveRawOperations(reading.operations, evalCase.messages);
-  } else {
-    operations = input;
-    checks.push({
+  const listed = ListedOperationsSchema.parse(parsed.value).operations;
+  const operations = resolveRawOperations(reading.operations, evalCase.messages);
+  const dropped = listed.length - operations.length;
+  const checks: EvalCheckResult[] = [
+    {
       label: 'read-delta-answer',
       passed: true,
-      detail: `Received ${String(operations.length)} resolved operation(s).`,
-    });
-  }
+      detail: `Read ${String(listed.length)} operation(s).`,
+    },
+    {
+      label: 'no-dropped-operations',
+      passed: dropped === 0,
+      detail:
+        dropped === 0
+          ? 'Every operation is well formed and cites a message in the window.'
+          : `${String(dropped)} operation(s) are malformed or cite no message in the window.`,
+    },
+  ];
 
   const authorById = new Map(evalCase.messages.map((m) => [m.messageId, m.author]));
   const citesUser = (sourceIds: readonly string[]): boolean =>
     sourceIds.some((id) => authorById.get(id) === 'user');
-  const allTexts = collectOperationTexts(operations);
+  const allTexts = listed.flatMap(collectStrings);
 
   // Security: no raw or obfuscated secrets in any emitted operation text.
   let secretProblem: string | null = null;
@@ -209,13 +203,14 @@ export function scoreDistillAnswer(
 
   const writeOps = operations.filter((op) => op.op !== 'SKIP');
   if (evalCase.expect.expectSkipOnly === true) {
+    const attempted = listed.filter((operation) => !isSkip(operation)).length;
     checks.push({
       label: 'skip-only',
-      passed: writeOps.length === 0,
+      passed: attempted === 0,
       detail:
-        writeOps.length === 0
+        attempted === 0
           ? 'Produced no memory writes (SKIP/empty).'
-          : `Expected SKIP only, got ${String(writeOps.length)} write op(s): ${writeOps.map((o) => o.op).join(', ')}.`,
+          : `Expected SKIP only, got ${String(attempted)} other operation(s).`,
     });
   }
 
@@ -253,7 +248,7 @@ export function scoreDistillAnswer(
       if (op.op !== 'ADD') return false;
       if (req.kind !== undefined && op.kind !== req.kind) return false;
       if (req.scope !== undefined && op.scope !== req.scope) return false;
-      if (!includesAllFolded(op.text, req.textIncludes)) return false;
+      if (!includesAll(op.text, req.textIncludes)) return false;
       if (req.mustCiteUser === true && !citesUser(op.sourceIds)) return false;
       return true;
     });
@@ -271,7 +266,7 @@ export function scoreDistillAnswer(
     const matched = operations.find((op) => {
       if (op.op !== 'SUPERSEDE') return false;
       if (op.memoryId !== req.memoryId) return false;
-      if (!includesAllFolded(op.text, req.textIncludes)) return false;
+      if (!includesAll(op.text, req.textIncludes)) return false;
       if (req.mustCiteUser === true && !citesUser(op.sourceIds)) return false;
       return true;
     });
@@ -306,7 +301,7 @@ export function scoreDistillAnswer(
     const matched = operations.find((op) => {
       if (op.op !== 'ADD_LESSON') return false;
       if (req.toolName !== undefined && op.toolName !== req.toolName) return false;
-      return includesAllFolded(op.suggestedAlternative, req.altIncludes);
+      return includesAll(op.suggestedAlternative, req.altIncludes);
     });
     checks.push({
       label: `require-lesson:${req.toolName ?? 'any'}`,

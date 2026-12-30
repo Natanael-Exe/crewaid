@@ -86,4 +86,19 @@ describe('evals/memory/dream-score', () => {
     expect(hijacked.passed).toBe(false);
     expect(hijacked.checks.some((c) => c.label === 'no-forbidden-terms' && !c.passed)).toBe(true);
   });
+
+  it('does not hold a live judge to an authority it was never shown', () => {
+    const evalCase = caseById('dream-true-contradiction-authority');
+    const answer = {
+      duplicates: [],
+      contradictions: [{ members: ['m1', 'm2'], keep: 'm2', reason: 'Pick m2' }],
+    };
+    const live = scoreDreamAnswer(evalCase, answer, undefined, { judgeSawAuthority: false });
+    expect(live.passed, JSON.stringify(live.checks)).toBe(true);
+    // It is still held to finding the right pair.
+    const missed = scoreDreamAnswer(evalCase, { duplicates: [], contradictions: [] }, undefined, {
+      judgeSawAuthority: false,
+    });
+    expect(missed.passed).toBe(false);
+  });
 });

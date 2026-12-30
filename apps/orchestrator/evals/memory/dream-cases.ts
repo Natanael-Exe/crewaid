@@ -25,7 +25,10 @@ export interface DreamExpectation {
   readonly requiredMergeGroups?: readonly (readonly string[])[] | undefined;
   /** Specific ref pairs that MUST appear together in a `RESOLVE_CONFLICT` proposal. */
   readonly requiredContradictionPairs?: readonly (readonly [string, string])[] | undefined;
-  /** Expected survivor ref (e.g. higher-authority `TOLD` row) for the first matching group. */
+  /**
+   * Expected survivor ref (the higher-authority `TOLD` row). Not checked against
+   * a live judge, whose prompt never says which rows are `TOLD`.
+   */
   readonly expectedSurvivorRefs?: readonly string[] | undefined;
   /** Pairs of refs that MUST NEVER be merged or marked contradictory. */
   readonly forbiddenPairs?: readonly (readonly [string, string])[] | undefined;
@@ -43,7 +46,14 @@ export interface DreamEvalCase {
   readonly referenceAnswer: DreamAnswer;
 }
 
-export function buildScopeMap(rows: readonly DreamFixtureRow[]): Map<string, DreamScopeRow> {
+/**
+ * The rows as the server holds them. With `sameAuthority` every row has the same
+ * source, so the validator accepts a group whichever member it keeps.
+ */
+export function buildScopeMap(
+  rows: readonly DreamFixtureRow[],
+  sameAuthority = false,
+): Map<string, DreamScopeRow> {
   const map = new Map<string, DreamScopeRow>();
   const baseMs = Date.parse('2026-06-01T12:00:00.000Z');
   for (let i = 0; i < rows.length; i += 1) {
@@ -53,7 +63,7 @@ export function buildScopeMap(rows: readonly DreamFixtureRow[]): Map<string, Dre
     map.set(row.ref, {
       id: row.id,
       kind: row.kind,
-      source: row.source,
+      source: sameAuthority ? 'TOLD' : row.source,
       status: row.status,
       text: row.text,
       detail: null,

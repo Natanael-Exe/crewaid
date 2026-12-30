@@ -1,4 +1,4 @@
-import { DISCOVERY_TOOL_NAME } from '@tanstack/ai';
+import { chat, DISCOVERY_TOOL_NAME } from '@tanstack/ai';
 import { z } from 'zod';
 
 import { agentInstructions } from '../../src/agent/agent-instructions.js';
@@ -19,12 +19,7 @@ import { processTools } from '../../src/agent/process-tools.js';
 import { skillAuthoringTools } from '../../src/agent/skill-authoring-tools.js';
 import { skillDiscoveryTools } from '../../src/agent/skill-discovery-tools.js';
 import { skillTools } from '../../src/agent/skill-tools.js';
-import {
-  inlineJsonSchemaRefs,
-  tool,
-  toolInputJsonSchema,
-  type ToolSet,
-} from '../../src/agent/tool-contract.js';
+import { tool, type ToolSet } from '../../src/agent/tool-contract.js';
 import { createRecallTool } from '../../src/agent/tool-output-recall.js';
 import {
   ToolRegistry,
@@ -33,16 +28,19 @@ import {
 } from '../../src/agent/tool-registry.js';
 import { EAGER_CORE_TOOLS } from '../../src/agent/turn-assembly.js';
 import { visualTools } from '../../src/agent/visual-tools.js';
+import { webSearchTools } from '../../src/agent/web-search-tools.js';
 import { localConnectorTools } from '../../src/connectors/local-coding-tools.js';
+import { templateTools } from '../../src/experience/template-tools.js';
 import { delegateTaskTool } from '../../src/interbot/delegate-task.tool.js';
 import { sendMessageTool } from '../../src/interbot/send-message.tool.js';
 import { routineTools } from '../../src/routines/routine-tools.js';
 import { workTools } from '../../src/work/work-tools.js';
+import { scriptedModel } from '../shared/scripted-model.js';
 
 /**
  * Real shipped built-in tool catalog + simulated MCP tools + offline
- * `--context` byte/token budget analyzer comparing eager vs deferred
- * (`AGENT_DEFERRED_TOOLS=true` / `LAZY_TOOLS_CONFIG`).
+ * `--context` byte/token budget analyzer comparing built-in tools offered up
+ * front with built-in tools deferred (`AGENT_DEFERRED_TOOLS=true`).
  *
  * Building tool definitions in Crewaid is pure (schemas + closures only); none
  * of the backing services are called until a tool actually executes.
@@ -64,6 +62,7 @@ export interface CatalogToolInfo {
   readonly name: string;
   readonly source: 'builtin' | 'mcp';
   readonly group: string;
+  /** Still offered up front when built-in tools are deferred. */
   readonly eager: boolean;
   readonly schemaBytes: number;
   readonly descriptionBytes: number;
@@ -96,13 +95,14 @@ export interface EvalToolCatalog {
     string,
     { readonly source: 'builtin' | 'mcp'; readonly group: string }
   >;
-  readonly eagerToolNames: ReadonlySet<string>;
 }
+
+const EVAL_BOT_ID = 'eval-bot-main';
 
 function offlineToolContext(): ToolContext {
   return {
     userId: 'eval-user',
-    botId: 'eval-bot-main',
+    botId: EVAL_BOT_ID,
     botKind: 'MAIN',
     botName: 'Crewaid',
     attachmentHost: () => Promise.resolve('msg-eval'),
@@ -199,15 +199,28 @@ export function buildSimulatedMcpTools(): ToolSet {
   };
 }
 
+const MCP_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(buildSimulatedMcpTools()));
+
+export function isMcpTool(name: string): boolean {
+  return MCP_TOOL_NAMES.has(name);
+}
+
+/**
+ * Whether the model must find a tool with the tool search before it can call it.
+ * Mirrors the turn assembly: plugin tools always, built-in tools only when they
+ * are deferred, and then all but the core.
+ */
+export function isLazyTool(name: string, deferBuiltins: boolean): boolean {
+  if (name === DISCOVERY_TOOL_NAME) return false;
+  return isMcpTool(name) || (deferBuiltins && !EAGER_CORE_TOOLS.has(name));
+}
+
 /**
  * Assembles the real shipped built-in tool catalog from `apps/orchestrator/src/`
- * plus simulated MCP tools, with every tool's execute handler optionally
- * replaced by a harmless mock responder for live tool-choice eval runs.
+ * plus simulated MCP tools. The built-in handlers reach services that are not
+ * there, so a live run answers for them (`mock-results.ts`).
  */
-export function buildEvalToolCatalog(options?: {
-  readonly includeMcp?: boolean | undefined;
-  readonly mockResult?: ((toolName: string, args: unknown) => unknown) | undefined;
-}): EvalToolCatalog {
+export function buildEvalToolCatalog(): EvalToolCatalog {
   const registry = new ToolRegistry();
   const groupsByTool = new Map<
     string,
@@ -225,6 +238,7 @@ export function buildEvalToolCatalog(options?: {
   registerGroup('visual', visualTools());
   registerGroup('plan', planTools());
   registerGroup('browser', browserTools());
+  registerGroup('web', webSearchTools({ webSearch: inertPort('WebSearchService') }));
   registerGroup('computer', computerTools({ machines: inertPort('AgentBrowserService') }));
   registerGroup('coding', codingTools());
   registerGroup(
@@ -283,71 +297,40 @@ export function buildEvalToolCatalog(options?: {
     ...skillDiscoveryTools({ catalog: inertPort('SkillsService') }),
     ...skillAuthoringTools({ skills: inertPort('SkillsService') }),
   ]);
+  registerGroup('templates', templateTools(inertPort('TemplateService')));
   registerGroup('recall', [createRecallTool(inertPort('RecallScope'))]);
   registerGroup(
     'local-connectors',
     localConnectorTools({
       userId: 'eval-user',
-      botId: 'eval-bot-main',
+      botId: EVAL_BOT_ID,
       botName: 'Crewaid',
       connectors: inertPort('LocalConnectorToolsStore'),
       runner: inertPort('LocalConnectorTaskRunner'),
     }),
   );
 
-  const built = registry.toolSetFor(offlineToolContext());
-  const toolSet: ToolSet = {};
-
-  for (const [name, def] of Object.entries(built)) {
-    toolSet[name] =
-      options?.mockResult !== undefined
-        ? {
-            ...def,
-            execute: (args) => Promise.resolve(options.mockResult?.(name, args) ?? { ok: true }),
-          }
-        : def;
+  const mcpTools = buildSimulatedMcpTools();
+  for (const name of Object.keys(mcpTools)) {
+    groupsByTool.set(name, { source: 'mcp', group: `mcp:${name.split('__')[0] ?? 'mcp'}` });
   }
 
-  if (options?.includeMcp !== false) {
-    const mcp = buildSimulatedMcpTools();
-    for (const [name, def] of Object.entries(mcp)) {
-      const serverGroup = name.split('__')[0] ?? 'mcp';
-      groupsByTool.set(name, { source: 'mcp', group: `mcp:${serverGroup}` });
-      toolSet[name] =
-        options?.mockResult !== undefined
-          ? {
-              ...def,
-              execute: (args) => Promise.resolve(options.mockResult?.(name, args) ?? { ok: true }),
-            }
-          : def;
-    }
-  }
-
-  return {
-    toolSet,
-    groupsByTool,
-    eagerToolNames: EAGER_CORE_TOOLS,
-  };
+  return { toolSet: { ...registry.toolSetFor(offlineToolContext()), ...mcpTools }, groupsByTool };
 }
 
-/** Realistic estimate (~4 UTF-8 bytes per token for JSON schemas & English prompts). */
-function estimateTokens(bytes: number): number {
-  return Math.ceil(bytes / 4);
-}
-
-/**
- * Computes exact byte and estimated token overhead for the system prompt and
- * every shipped built-in + simulated MCP tool under both eager and deferred
- * (`AGENT_DEFERRED_TOOLS=true` / `LAZY_TOOLS_CONFIG`) modes.
- */
-export function analyzeToolContext(): ToolContextBudgetReport {
-  const catalog = buildEvalToolCatalog({ includeMcp: true });
-  const systemPrompt = agentInstructions({
+/** The system prompt a main assistant with this catalog gets, from the production renderer. */
+export function evalSystemPrompt(toolSet: ToolSet, memory?: string): string {
+  return agentInstructions({
     identity: { name: 'Crewaid', role: 'Main Assistant' },
     mainAssistant: true,
+    edition: 'selfhosted',
+    // The catalog always holds plugin tools, which are always deferred.
     hasLazyTools: true,
-    availableTools: new Set(Object.keys(catalog.toolSet)),
+    availableTools: new Set(Object.keys(toolSet)),
+    hasWebSearch: true,
     hasLocalConnectors: true,
+    workspace: { home: `/home/bot/agents/${EVAL_BOT_ID}` },
+    ...(memory === undefined ? {} : { memory }),
     plugins: [
       { name: 'Gmail', toolCount: 3 },
       { name: 'GitHub', toolCount: 1 },
@@ -359,84 +342,71 @@ export function analyzeToolContext(): ToolContextBudgetReport {
       { id: 'bot-bolt', name: 'Bolt', role: 'DevOps Engineer' },
     ],
   });
-  const systemPromptBytes = Buffer.byteLength(systemPrompt, 'utf8');
+}
 
-  const tools: CatalogToolInfo[] = [];
-  for (const [name, def] of Object.entries(catalog.toolSet)) {
-    const meta = catalog.groupsByTool.get(name) ?? { source: 'builtin' as const, group: 'unknown' };
-    const description = def.description ?? name;
-    const jsonSchema = inlineJsonSchemaRefs(toolInputJsonSchema(def.inputSchema));
-    const descriptionBytes = Buffer.byteLength(description, 'utf8');
-    const schemaBytes = Buffer.byteLength(JSON.stringify(jsonSchema), 'utf8');
-    const serializedTool = JSON.stringify({
-      name,
-      description,
-      inputSchema: jsonSchema,
-    });
-    const totalBytes = Buffer.byteLength(serializedTool, 'utf8');
+/** Realistic estimate (~4 UTF-8 bytes per token for JSON schemas & English prompts). */
+function estimateTokens(bytes: number): number {
+  return Math.ceil(bytes / 4);
+}
 
-    tools.push({
-      name,
-      source: meta.source,
-      group: meta.group,
-      eager: catalog.eagerToolNames.has(name),
-      schemaBytes,
-      descriptionBytes,
-      totalBytes,
-      estimatedTokens: estimateTokens(totalBytes),
-    });
-  }
+interface ToolDeclaration {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema?: unknown;
+}
 
-  tools.sort((a, b) => b.totalBytes - a.totalBytes);
-
-  const builtinToolCount = tools.filter((t) => t.source === 'builtin').length;
-  const mcpToolCount = tools.filter((t) => t.source === 'mcp').length;
-  const eagerTools = tools.filter((t) => t.eager);
-  const deferredTools = tools.filter((t) => !t.eager);
-
-  // Measure the real serialized TanStack tool declarations for eager vs deferred.
-  const eagerDeclared = tanstackTools(catalog.toolSet);
-  const deferredDeclared = tanstackTools(catalog.toolSet, {
-    lazy: (name) => !catalog.eagerToolNames.has(name),
+/**
+ * The tool declarations a provider receives on the first model call, taken from
+ * the real chat loop so the search tool it adds is measured rather than guessed.
+ */
+async function firstCallDeclarations(toolSet: ToolSet, deferBuiltins: boolean) {
+  const { spec, requests } = scriptedModel([{ messages: ['ok'] }]);
+  await chat({
+    adapter: spec.adapter,
+    debug: false,
+    threadId: 'eval-context',
+    messages: [{ role: 'user', content: 'ok' }],
+    tools: tanstackTools(toolSet, { lazy: (name) => isLazyTool(name, deferBuiltins) }),
+    lazyToolsConfig: LAZY_TOOLS_CONFIG,
+    stream: false,
   });
-  const firstTurnDeferredTools = deferredDeclared.filter((t) => t.lazy !== true);
+  return (requests[0]?.tools ?? []).map((declared: ToolDeclaration): ToolDeclaration => ({
+    name: declared.name,
+    description: declared.description,
+    inputSchema: declared.inputSchema,
+  }));
+}
 
-  // Account for TanStack's synthetic `DISCOVERY_TOOL_NAME` discovery tool added when lazyTools is enabled.
-  const discoveryToolOverheadBytes = Buffer.byteLength(
-    JSON.stringify({
-      name: DISCOVERY_TOOL_NAME,
-      description: 'Search available deferred tools by keyword or capability.',
-      inputSchema: {
-        type: 'object',
-        properties: { query: { type: 'string' } },
-        required: ['query'],
-      },
-    }),
-    'utf8',
-  );
+const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
 
-  const eagerTotalToolBytes = Buffer.byteLength(
-    JSON.stringify(
-      eagerDeclared.map((t) => ({
-        name: t.name,
-        description: t.description,
-        inputSchema: t.inputSchema,
-      })),
-    ),
-    'utf8',
-  );
-  const deferredFirstTurnToolBytes =
-    Buffer.byteLength(
-      JSON.stringify(
-        firstTurnDeferredTools.map((t) => ({
-          name: t.name,
-          description: t.description,
-          inputSchema: t.inputSchema,
-        })),
-      ),
-      'utf8',
-    ) + discoveryToolOverheadBytes;
+/**
+ * Computes exact byte and estimated token overhead for the system prompt and
+ * every shipped built-in + simulated MCP tool, with built-in tools offered up
+ * front and with them deferred (`AGENT_DEFERRED_TOOLS=true`).
+ */
+export async function analyzeToolContext(): Promise<ToolContextBudgetReport> {
+  const { toolSet, groupsByTool } = buildEvalToolCatalog();
+  const systemPromptBytes = Buffer.byteLength(evalSystemPrompt(toolSet), 'utf8');
 
+  const tools = tanstackTools(toolSet)
+    .map(({ name, description, inputSchema }): CatalogToolInfo => {
+      const meta = groupsByTool.get(name) ?? { source: 'builtin' as const, group: 'unknown' };
+      const totalBytes = jsonBytes({ name, description, inputSchema });
+      return {
+        name,
+        source: meta.source,
+        group: meta.group,
+        eager: !isLazyTool(name, true),
+        schemaBytes: jsonBytes(inputSchema),
+        descriptionBytes: Buffer.byteLength(description, 'utf8'),
+        totalBytes,
+        estimatedTokens: estimateTokens(totalBytes),
+      };
+    })
+    .sort((a, b) => b.totalBytes - a.totalBytes);
+
+  const eagerTotalToolBytes = jsonBytes(await firstCallDeclarations(toolSet, false));
+  const deferredFirstTurnToolBytes = jsonBytes(await firstCallDeclarations(toolSet, true));
   const savedBytesOnFirstTurn = Math.max(0, eagerTotalToolBytes - deferredFirstTurnToolBytes);
   const savedPct =
     eagerTotalToolBytes > 0
@@ -446,11 +416,11 @@ export function analyzeToolContext(): ToolContextBudgetReport {
   return {
     systemPromptBytes,
     systemPromptEstimatedTokens: estimateTokens(systemPromptBytes),
-    builtinToolCount,
-    mcpToolCount,
+    builtinToolCount: tools.filter((t) => t.source === 'builtin').length,
+    mcpToolCount: tools.filter((t) => t.source === 'mcp').length,
     totalToolCount: tools.length,
-    eagerCoreCount: eagerTools.length,
-    deferredToolCount: deferredTools.length,
+    eagerCoreCount: tools.filter((t) => t.eager).length,
+    deferredToolCount: tools.filter((t) => !t.eager).length,
     eagerTotalToolBytes,
     eagerEstimatedToolTokens: estimateTokens(eagerTotalToolBytes),
     deferredFirstTurnToolBytes,
@@ -474,20 +444,20 @@ export function renderContextReport(report: ToolContextBudgetReport): string {
     '',
     '| Mode | First-turn Tool Bytes | Est. Tool Tokens | First-turn Total (System + Tools) |',
     '| --- | ---: | ---: | ---: |',
-    `| Eager (all tools) | ${String(report.eagerTotalToolBytes)} | ~${String(report.eagerEstimatedToolTokens)} | ~${String(report.systemPromptEstimatedTokens + report.eagerEstimatedToolTokens)} tok |`,
-    `| Deferred (\`EAGER_CORE_TOOLS\`) | ${String(report.deferredFirstTurnToolBytes)} | ~${String(report.deferredFirstTurnEstimatedToolTokens)} | ~${String(report.systemPromptEstimatedTokens + report.deferredFirstTurnEstimatedToolTokens)} tok |`,
+    `| Built-in tools up front (plugins deferred) | ${String(report.eagerTotalToolBytes)} | ~${String(report.eagerEstimatedToolTokens)} | ~${String(report.systemPromptEstimatedTokens + report.eagerEstimatedToolTokens)} tok |`,
+    `| Built-in tools deferred (\`EAGER_CORE_TOOLS\` only) | ${String(report.deferredFirstTurnToolBytes)} | ~${String(report.deferredFirstTurnEstimatedToolTokens)} | ~${String(report.systemPromptEstimatedTokens + report.deferredFirstTurnEstimatedToolTokens)} tok |`,
     '',
     `**First-turn schema savings:** ${String(report.savedBytesOnFirstTurn)} bytes (~${String(report.savedEstimatedTokensOnFirstTurn)} tokens, **${report.savedPct.toFixed(1)}%** reduction).`,
     '',
     '## Top 15 Heaviest Tool Definitions',
     '',
-    '| Tool | Source | Group | Mode | Total Bytes | Est. Tokens |',
+    '| Tool | Source | Group | With built-ins deferred | Total Bytes | Est. Tokens |',
     '| --- | --- | --- | --- | ---: | ---: |',
   ];
 
   for (const item of report.tools.slice(0, 15)) {
     lines.push(
-      `| \`${item.name}\` | ${item.source} | ${item.group} | ${item.eager ? 'eager' : 'deferred'} | ${String(item.totalBytes)} | ~${String(item.estimatedTokens)} |`,
+      `| \`${item.name}\` | ${item.source} | ${item.group} | ${item.eager ? 'offered' : 'behind search'} | ${String(item.totalBytes)} | ~${String(item.estimatedTokens)} |`,
     );
   }
 

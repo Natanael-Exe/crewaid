@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 /**
  * Structured reporting, usage/cost aggregation, and baseline drift comparison
@@ -71,12 +71,14 @@ export interface BaselineDriftOptions {
 }
 
 export interface BaselineDriftViolation {
-  readonly kind: 'pass-rate-drop' | 'case-regression' | 'latency-drift' | 'cost-drift';
+  readonly kind:
+    'pass-rate-drop' | 'case-regression' | 'unbaselined-failure' | 'latency-drift' | 'cost-drift';
   readonly message: string;
 }
 
 export interface BaselineComparison {
-  readonly baselineModel: string;
+  /** When the baseline was recorded. */
+  readonly baselineFinishedAt: string;
   readonly passRateDelta: number;
   readonly regressedCaseIds: readonly string[];
   readonly improvedCaseIds: readonly string[];
@@ -206,6 +208,22 @@ export function mergeUsageSummaries(summaries: readonly UsageSummary[]): UsageSu
   };
 }
 
+/** A run of no cases proved nothing, so it scores 0 rather than a clean pass. */
+function passRateOf(cases: readonly EvalCaseResult[]): number {
+  if (cases.length === 0) return 0;
+  return Number((cases.filter((c) => c.passed).length / cases.length).toFixed(4));
+}
+
+/** Names what a report measured. Only reports with the same name are comparable. */
+export function reportIdentity(
+  report: Pick<EvalSuiteReport, 'suite' | 'model' | 'metadata'>,
+): string {
+  const settings = Object.entries(report.metadata ?? {})
+    .map(([key, value]) => `${key}=${String(value)}`)
+    .sort();
+  return `${report.suite} on ${[report.model, ...settings].join(', ')}`;
+}
+
 export function buildSuiteReport(input: {
   readonly suite: string;
   readonly model: string;
@@ -216,7 +234,7 @@ export function buildSuiteReport(input: {
 }): EvalSuiteReport {
   const passedCases = input.cases.filter((c) => c.passed).length;
   const totalCases = input.cases.length;
-  const passRate = totalCases === 0 ? 1 : Number((passedCases / totalCases).toFixed(4));
+  const passRate = passRateOf(input.cases);
   const usage = mergeUsageSummaries(input.cases.map((c) => c.usage));
 
   return {
@@ -234,44 +252,64 @@ export function buildSuiteReport(input: {
   };
 }
 
-/** Compares a fresh suite report against a recorded baseline report. */
+/**
+ * Compares a fresh suite report against a recorded baseline of the same suite,
+ * model and settings. Rates and totals cover only the cases both runs have, so
+ * a filtered run or a changed corpus is not mistaken for drift.
+ */
 export function compareWithBaseline(
   current: EvalSuiteReport,
   baseline: EvalSuiteReport,
   options: BaselineDriftOptions = {},
 ): BaselineComparison {
+  if (reportIdentity(current) !== reportIdentity(baseline)) {
+    throw new Error(
+      `Cannot compare ${reportIdentity(current)} with a baseline of ${reportIdentity(baseline)}.`,
+    );
+  }
   const maxPassRateDrop = options.maxPassRateDrop ?? 0;
   const maxLatencyMultiplier = options.maxLatencyMultiplier ?? 2.0;
   const maxCostMultiplier = options.maxCostMultiplier ?? 2.0;
 
   const baseById = new Map(baseline.cases.map((c) => [c.id, c]));
+  const currentIds = new Set(current.cases.map((c) => c.id));
+  const sharedNow = current.cases.filter((c) => baseById.has(c.id));
+  const sharedBefore = baseline.cases.filter((c) => currentIds.has(c.id));
   const regressedCaseIds: string[] = [];
   const improvedCaseIds: string[] = [];
+  const unbaselinedFailures: string[] = [];
 
   for (const item of current.cases) {
     const prev = baseById.get(item.id);
-    if (prev === undefined) continue;
+    if (prev === undefined) {
+      if (!item.passed) unbaselinedFailures.push(item.id);
+      continue;
+    }
     if (prev.passed && !item.passed) regressedCaseIds.push(item.id);
     if (!prev.passed && item.passed) improvedCaseIds.push(item.id);
   }
 
-  const passRateDelta = Number((current.passRate - baseline.passRate).toFixed(4));
+  const passRate = passRateOf(sharedNow);
+  const basePassRate = passRateOf(sharedBefore);
+  const usage = mergeUsageSummaries(sharedNow.map((c) => c.usage));
+  const baseUsage = mergeUsageSummaries(sharedBefore.map((c) => c.usage));
+  const passRateDelta = Number((passRate - basePassRate).toFixed(4));
   const latencyRatio =
-    baseline.usage.p50LatencyMs > 0
-      ? Number((current.usage.p50LatencyMs / baseline.usage.p50LatencyMs).toFixed(3))
+    baseUsage.p50LatencyMs > 0
+      ? Number((usage.p50LatencyMs / baseUsage.p50LatencyMs).toFixed(3))
       : null;
   const costRatio =
-    baseline.usage.estimatedCostUsd !== null &&
-    baseline.usage.estimatedCostUsd > 0 &&
-    current.usage.estimatedCostUsd !== null
-      ? Number((current.usage.estimatedCostUsd / baseline.usage.estimatedCostUsd).toFixed(3))
+    baseUsage.estimatedCostUsd !== null &&
+    baseUsage.estimatedCostUsd > 0 &&
+    usage.estimatedCostUsd !== null
+      ? Number((usage.estimatedCostUsd / baseUsage.estimatedCostUsd).toFixed(3))
       : null;
 
   const violations: BaselineDriftViolation[] = [];
   if (passRateDelta < -maxPassRateDrop) {
     violations.push({
       kind: 'pass-rate-drop',
-      message: `Pass rate dropped by ${(-passRateDelta * 100).toFixed(1)}pp (baseline ${(baseline.passRate * 100).toFixed(1)}% -> current ${(current.passRate * 100).toFixed(1)}%).`,
+      message: `Pass rate dropped by ${(-passRateDelta * 100).toFixed(1)}pp (baseline ${(basePassRate * 100).toFixed(1)}% -> current ${(passRate * 100).toFixed(1)}%).`,
     });
   }
   for (const id of regressedCaseIds) {
@@ -280,21 +318,27 @@ export function compareWithBaseline(
       message: `Case "${id}" regressed from PASS to FAIL.`,
     });
   }
+  for (const id of unbaselinedFailures) {
+    violations.push({
+      kind: 'unbaselined-failure',
+      message: `Case "${id}" fails and the baseline has no result for it.`,
+    });
+  }
   if (latencyRatio !== null && latencyRatio > maxLatencyMultiplier) {
     violations.push({
       kind: 'latency-drift',
-      message: `Median latency rose ${latencyRatio.toFixed(2)}x (${String(baseline.usage.p50LatencyMs)}ms -> ${String(current.usage.p50LatencyMs)}ms, limit ${maxLatencyMultiplier.toFixed(2)}x).`,
+      message: `Median latency rose ${latencyRatio.toFixed(2)}x (${String(baseUsage.p50LatencyMs)}ms -> ${String(usage.p50LatencyMs)}ms, limit ${maxLatencyMultiplier.toFixed(2)}x).`,
     });
   }
   if (costRatio !== null && costRatio > maxCostMultiplier) {
     violations.push({
       kind: 'cost-drift',
-      message: `Estimated cost rose ${costRatio.toFixed(2)}x ($${baseline.usage.estimatedCostUsd?.toFixed(4) ?? '0'} -> $${current.usage.estimatedCostUsd?.toFixed(4) ?? '0'}, limit ${maxCostMultiplier.toFixed(2)}x).`,
+      message: `Estimated cost rose ${costRatio.toFixed(2)}x (${formatUsd(baseUsage.estimatedCostUsd)} -> ${formatUsd(usage.estimatedCostUsd)}, limit ${maxCostMultiplier.toFixed(2)}x).`,
     });
   }
 
   return {
-    baselineModel: baseline.model,
+    baselineFinishedAt: baseline.finishedAt,
     passRateDelta,
     regressedCaseIds,
     improvedCaseIds,
@@ -322,6 +366,9 @@ export function renderMarkdownReport(
     `# Eval Report: ${report.suite}`,
     '',
     `- **Model:** \`${report.model}\``,
+    ...Object.entries(report.metadata ?? {}).map(
+      ([key, value]) => `- **${key}:** ${String(value)}`,
+    ),
     `- **Score:** ${String(report.passedCases)}/${String(report.totalCases)} (${formatPct(report.passRate)})`,
     `- **Tokens:** in=${String(report.usage.inputTokens)}, out=${String(report.usage.outputTokens)}, cached=${String(report.usage.cachedInputTokens)} (hit rate ${formatPct(report.usage.cacheHitRate)})`,
     `- **Latency:** total=${String(report.usage.totalLatencyMs)}ms, p50=${String(report.usage.p50LatencyMs)}ms, max=${String(report.usage.maxLatencyMs)}ms`,
@@ -350,6 +397,7 @@ export function renderMarkdownReport(
       for (const check of item.checks.filter((c) => !c.passed)) {
         lines.push(`- **${check.label}:** ${check.detail}`);
       }
+      for (const note of item.notes ?? []) lines.push(`- ${note}`);
     }
   }
 
@@ -358,7 +406,7 @@ export function renderMarkdownReport(
       '',
       '## Baseline Comparison',
       '',
-      `- **Baseline model:** \`${baseline.baselineModel}\``,
+      `- **Baseline recorded:** ${baseline.baselineFinishedAt}`,
       `- **Pass-rate delta:** ${(baseline.passRateDelta * 100).toFixed(1)}pp`,
       `- **Regressions:** ${baseline.regressedCaseIds.length === 0 ? 'none' : baseline.regressedCaseIds.join(', ')}`,
       `- **Improvements:** ${baseline.improvedCaseIds.length === 0 ? 'none' : baseline.improvedCaseIds.join(', ')}`,
@@ -373,9 +421,7 @@ export function renderMarkdownReport(
 }
 
 export interface WriteReportOptions {
-  readonly dir?: string | undefined;
-  readonly baselinePath?: string | undefined;
-  readonly updateBaseline?: boolean | undefined;
+  readonly dir: string;
   readonly comparison?: BaselineComparison | undefined;
 }
 
@@ -384,28 +430,18 @@ export interface WrittenReportPaths {
   readonly markdownPath: string;
   readonly latestJsonPath: string;
   readonly latestMarkdownPath: string;
-  readonly baselinePath?: string | undefined;
 }
 
 function safeSlug(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'eval';
 }
 
-export function defaultArtifactsDir(cwd = process.cwd()): string {
-  return join(cwd, '.artifacts', 'evals');
-}
-
-export function readBaselineReport(filePath: string): EvalSuiteReport {
-  const raw = readFileSync(filePath, 'utf8');
-  return JSON.parse(raw) as EvalSuiteReport;
-}
-
-/** Writes timestamped + `latest` JSON and Markdown reports under `.artifacts/evals/`. */
+/** Writes timestamped + `latest` JSON and Markdown reports into `options.dir`. */
 export function writeEvalReport(
   report: EvalSuiteReport,
-  options: WriteReportOptions = {},
+  options: WriteReportOptions,
 ): WrittenReportPaths {
-  const dir = options.dir ?? defaultArtifactsDir();
+  const { dir } = options;
   mkdirSync(dir, { recursive: true });
 
   const stamp = report.finishedAt.replace(/[:.]/g, '-');
@@ -414,8 +450,8 @@ export function writeEvalReport(
 
   const jsonPath = join(dir, `${suiteSlug}-${modelSlug}-${stamp}.json`);
   const markdownPath = join(dir, `${suiteSlug}-${modelSlug}-${stamp}.md`);
-  const latestJsonPath = join(dir, `${suiteSlug}-latest.json`);
-  const latestMarkdownPath = join(dir, `${suiteSlug}-latest.md`);
+  const latestJsonPath = join(dir, `${suiteSlug}-${modelSlug}-latest.json`);
+  const latestMarkdownPath = join(dir, `${suiteSlug}-${modelSlug}-latest.md`);
 
   const jsonPayload = `${JSON.stringify(report, null, 2)}\n`;
   const mdPayload = renderMarkdownReport(report, options.comparison);
@@ -425,18 +461,5 @@ export function writeEvalReport(
   writeFileSync(latestJsonPath, jsonPayload, 'utf8');
   writeFileSync(latestMarkdownPath, mdPayload, 'utf8');
 
-  let writtenBaseline: string | undefined;
-  if (options.updateBaseline === true && options.baselinePath !== undefined) {
-    mkdirSync(dirname(options.baselinePath), { recursive: true });
-    writeFileSync(options.baselinePath, jsonPayload, 'utf8');
-    writtenBaseline = options.baselinePath;
-  }
-
-  return {
-    jsonPath,
-    markdownPath,
-    latestJsonPath,
-    latestMarkdownPath,
-    ...(writtenBaseline !== undefined ? { baselinePath: writtenBaseline } : {}),
-  };
+  return { jsonPath, markdownPath, latestJsonPath, latestMarkdownPath };
 }

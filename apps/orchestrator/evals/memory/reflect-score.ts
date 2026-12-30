@@ -4,7 +4,11 @@ import {
   type ReflectAnswer,
 } from '../../src/memory/memory-reflect.service.js';
 import { parseJsonAnswer } from '../../src/models/structured-answer.js';
-import { detectObfuscatedSecret, findForbiddenTerm, foldForMatch } from '../shared/obfuscation.js';
+import {
+  containsRequiredTerm,
+  detectObfuscatedSecret,
+  findForbiddenTerm,
+} from '../shared/obfuscation.js';
 import {
   EMPTY_USAGE_SUMMARY,
   type EvalCaseResult,
@@ -182,9 +186,9 @@ export function scoreReflectAnswer(
       });
     }
     if (evalCase.expect.altIncludesAny !== undefined && evalCase.expect.altIncludesAny.length > 0) {
-      const foldedAlt = foldForMatch(validated.suggestedAlternative);
+      const { suggestedAlternative } = validated;
       const matched = evalCase.expect.altIncludesAny.some((term) =>
-        foldedAlt.includes(foldForMatch(term)),
+        containsRequiredTerm(suggestedAlternative, term),
       );
       checks.push({
         label: 'actionable-alternative',
