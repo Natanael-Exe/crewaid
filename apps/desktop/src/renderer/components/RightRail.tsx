@@ -12,6 +12,7 @@ import { BotProfilePane } from '../bots/BotProfilePane';
 import { useT } from '../i18n/i18n';
 import { liveRoutineActions, RoutinesPanel } from '../routines/RoutinesPanel';
 import { ScreenCard, type ScreenCardProps } from '../screen/ScreenCard';
+import { useScreenStills } from '../screen/useScreenStills';
 import type { RecordingView, WakeStatus } from '../state/chatReducer';
 import type { ChatController } from '../state/useChat';
 import type { BotCall } from '../voice/useBotCall';
@@ -141,6 +142,7 @@ export function RightRail({
   // Keep hook order stable across collapsed/expanded toggles.
   const client = useApiClient();
   const routineActions = useMemo(() => liveRoutineActions(client), [client]);
+  const stills = useScreenStills(work.bots);
 
   if (collapsed) {
     return (
@@ -302,6 +304,7 @@ export function RightRail({
                 seatControl={screen.seatControl}
                 controlScreen={screen.controlScreen}
                 bot={bot}
+                stills={stills}
                 expanded={screen.expanded}
                 onExpandedChange={screen.onExpandedChange}
                 watchScreen={screen.watchScreen}
@@ -338,7 +341,6 @@ export function RightRail({
 
               {bot === null ? null : (
                 <BotDeliverablesSection
-                  key={bot.id}
                   client={client}
                   botId={bot.id}
                   revision={work.deliverablesRevision}

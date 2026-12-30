@@ -32,6 +32,8 @@ declare module '@novnc/novnc' {
      */
     focus(options?: FocusOptions): void;
     disconnect(): void;
+    /** The framebuffer as an image, at the desktop's own size. */
+    toDataURL(type?: string, quality?: number): string;
     addEventListener(type: string, listener: (event: Event) => void): void;
     removeEventListener(type: string, listener: (event: Event) => void): void;
   }

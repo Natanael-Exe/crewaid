@@ -1,6 +1,7 @@
 import type { Message } from '@ag-ui/core';
 import type { RequestReceipt, RunDisplayStatus } from '@crewaid/shared';
 import type { ChatEndpoint } from './chatEndpoint';
+import type { LiveRun } from './crewaidChat';
 import { createTranscriptProjection } from './uiMessage';
 
 const DEFAULT_MAX_THREADS = 20;
@@ -16,6 +17,8 @@ export interface ThreadSnapshot {
   readonly cursor: string | undefined;
   readonly runStatuses: ReadonlyMap<string, RunDisplayStatus>;
   readonly liveRunId: string | null;
+  /** The live run's steps and progress as shown with `messages`, and how far into it they are. */
+  readonly liveRun: LiveRun | null;
   readonly runDurations: ReadonlyMap<string, number>;
   /** Remembered scroll offset; null means pinned at the bottom. */
   readonly scrollTop: number | null;
@@ -110,6 +113,7 @@ export class ThreadStore {
       cursor: undefined,
       runStatuses: EMPTY_RUN_STATUSES,
       liveRunId: null,
+      liveRun: null,
       runDurations: EMPTY_RUN_DURATIONS,
       scrollTop: null,
       draft: '',
@@ -123,6 +127,7 @@ export class ThreadStore {
       cursor: 'cursor' in patch ? patch.cursor : base.cursor,
       runStatuses: patch.runStatuses ?? base.runStatuses,
       liveRunId: 'liveRunId' in patch ? (patch.liveRunId ?? null) : base.liveRunId,
+      liveRun: 'liveRun' in patch ? (patch.liveRun ?? null) : base.liveRun,
       runDurations: patch.runDurations ?? base.runDurations,
       scrollTop: 'scrollTop' in patch ? (patch.scrollTop ?? null) : base.scrollTop,
       draft: patch.draft ?? base.draft,

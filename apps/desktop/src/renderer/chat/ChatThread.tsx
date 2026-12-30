@@ -242,6 +242,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
               cursor: cached.cursor,
               runStatuses: cached.runStatuses,
               runDurations: cached.runDurations,
+              liveRun: cached.liveRun,
             },
           }
         : {}),
@@ -522,6 +523,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
       cursor: chat.cursor,
       runStatuses: chat.runStatuses,
       liveRunId: chat.activeRunId,
+      liveRun: chat.liveRun,
       runDurations: chat.runDurations,
     });
   }, [
@@ -535,6 +537,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     chat.cursor,
     chat.runStatuses,
     chat.activeRunId,
+    chat.liveRun,
     chat.runDurations,
   ]);
 

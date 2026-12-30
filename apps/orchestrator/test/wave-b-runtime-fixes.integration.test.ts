@@ -240,7 +240,8 @@ describe.skipIf(!hasDb)('Wave B4/B5/B6 integration fixes', () => {
   });
 
   it('B6: undismiss sets unmutedAt and excludes old cooldowns while preserving newer skips', async () => {
-    const now = new Date('2026-12-15T12:00:00Z');
+    // The digest is built at the real time, and its cooldown reaches back 14 days.
+    const now = new Date();
     const twoDaysAgo = new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000);
     const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
 

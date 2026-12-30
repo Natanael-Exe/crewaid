@@ -200,9 +200,13 @@ export function useChat(selectedBotId: string | null): ChatController {
   // out of order. One that was asked for before the roster on screen is older
   // than it, and must neither replace it nor report its own failure over it.
   const rosterReads = useRef({ started: 0, shown: 0 });
+  // Counts this window's group writes: a list asked for before one was answered
+  // may not have it, and would undo it on screen.
+  const groupWrites = useRef(0);
   const reloadBots = useCallback(async () => {
     const reads = rosterReads.current;
     const read = (reads.started += 1);
+    const writes = groupWrites.current;
     dispatch({ type: 'bots/loading' });
     // the groups ride along, and never decide whether the roster
     // loads. An orchestrator from before groups answers 404 here, and the
@@ -218,7 +222,8 @@ export function useChat(selectedBotId: string | null): ChatController {
       dispatch({ type: 'bots/failed', error: failureOf(error) });
     }
     const loaded = await groups;
-    if (loaded !== null && read >= reads.shown) dispatch({ type: 'groups/loaded', groups: loaded });
+    if (loaded !== null && read >= reads.shown && writes === groupWrites.current)
+      dispatch({ type: 'groups/loaded', groups: loaded });
   }, [client]);
 
   /**
@@ -537,6 +542,7 @@ export function useChat(selectedBotId: string | null): ChatController {
     (body: CreateBotGroupBody): Promise<BotMutation<BotGroup>> =>
       runMutation(async () => {
         const group = await createGroup(client, body);
+        groupWrites.current += 1;
         dispatch({ type: 'group/saved', group });
         return group;
       }),
@@ -547,6 +553,7 @@ export function useChat(selectedBotId: string | null): ChatController {
     (groupId: string, body: UpdateBotGroupBody): Promise<BotMutation<BotGroup>> =>
       runMutation(async () => {
         const group = await updateGroup(client, groupId, body);
+        groupWrites.current += 1;
         dispatch({ type: 'group/saved', group });
         return group;
       }),
@@ -557,6 +564,7 @@ export function useChat(selectedBotId: string | null): ChatController {
     (groupId: string): Promise<BotMutation<void>> =>
       runMutation(async () => {
         await deleteGroup(client, groupId);
+        groupWrites.current += 1;
         dispatch({ type: 'group/removed', groupId });
       }),
     [client],
