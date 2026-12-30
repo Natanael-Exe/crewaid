@@ -2159,21 +2159,21 @@ enum ApprovalMode {
 /// without anything having to zero it. A trial's period is the trial itself.
 /// Money is micro-dollars in a BigInt: summing per-call costs as floats drifts.
 model UsageLedger {
-  id             String   @id @default(cuid())
-  userId         String
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  periodStart    DateTime
-  periodEnd      DateTime
-  computeSeconds Int      @default(0)
-  modelMicroUsd  BigInt   @default(0)
+  id                String   @id @default(cuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  periodStart       DateTime
+  periodEnd         DateTime
+  computeSeconds    Int      @default(0)
+  modelMicroUsd     BigInt   @default(0)
   /// D-223: seconds of audio heard (dictation, voice messages) on Crewaid's key.
-  listenSeconds  Int      @default(0)
+  listenSeconds     Int      @default(0)
   /// D-223: seconds of audio made (spoken replies) on Crewaid's key.
   speakSeconds      Int      @default(0)
   /// Hosted Exa web search & fetch spend in micro-dollars for this billing period.
   webSearchMicroUsd BigInt   @default(0)
   createdAt         DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  updatedAt         DateTime @updatedAt
 
   @@unique([userId, periodStart])
 }

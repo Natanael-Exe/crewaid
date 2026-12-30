@@ -100,19 +100,17 @@ describe('AgentTurn.webSources at-rest sealing', () => {
     const testKeyring = makeKeyring(1);
     const hookWithRing = makeHook(() => testKeyring);
 
-    let capturedDbNull: unknown;
-    await hookWithRing({
-      model: 'AgentTurn',
-      operation: 'update',
-      args: { where: { id: 'turn_1' }, data: { webSources: Prisma.DbNull } },
-      query: async (args) => {
-        capturedDbNull = args;
-        return { id: 'turn_1', webSources: null };
-      },
-    });
-    expect((capturedDbNull as { data: { webSources: unknown } }).data.webSources).toBe(
-      Prisma.DbNull,
-    );
+    for (const webSources of [null, Prisma.DbNull]) {
+      await hookWithRing({
+        model: 'AgentTurn',
+        operation: 'update',
+        args: { where: { id: 'turn_1' }, data: { webSources } },
+        query: async (args) => {
+          expect((args as { data: { webSources: unknown } }).data.webSources).toBe(webSources);
+          return { id: 'turn_1', webSources: null };
+        },
+      });
+    }
 
     const hookWithoutRing = makeHook(() => null);
     let capturedUnsealed: unknown;
