@@ -238,6 +238,9 @@ export function toolResultFailed(name: string, output: unknown, input?: unknown)
     if (object['isError'] === true || (resolved.includes('__') && object['successful'] === false)) {
       return true;
     }
+    if (resolved === 'web_fetch' && Array.isArray(object['pages'])) {
+      return object['pages'].every((page) => typeof asRecord(page)?.['error'] === 'string');
+    }
     if (resolved === 'local_code_task') {
       const outcome = asRecord(object['outcome']);
       if (outcome?.['status'] === 'refused') return true;

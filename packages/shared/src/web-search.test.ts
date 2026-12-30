@@ -63,6 +63,7 @@ describe('web-search shared contracts', () => {
     expect(canonicalizeWebSourceUrl('javascript:void(0)')).toBeNull();
     expect(canonicalizeWebSourceUrl('file:///etc/passwd')).toBeNull();
     expect(canonicalizeWebSourceUrl('not-a-url')).toBeNull();
+    expect(canonicalizeWebSourceUrl('https://user:password@example.com/')).toBeNull();
   });
 
   it('deduplicates equivalent URLs, drops invalid URLs, and caps at WEB_SOURCES_MAX_PER_TURN (25)', () => {
@@ -85,6 +86,7 @@ describe('web-search shared contracts', () => {
     }));
     expect(mergeWebSources([], many)).toHaveLength(WEB_SOURCES_MAX_PER_TURN);
     expect(mergeWebSources([], many, 0)).toEqual([]);
+    expect(mergeWebSources([], many, Number.NaN)).toEqual([]);
   });
 
   it('defaults RequestReceiptSchema.webSources to [] and enforces the 25-source cap', () => {
@@ -131,6 +133,7 @@ describe('web-search shared contracts', () => {
   });
 
   it('validates web_search date filters and web_fetch url bounds', () => {
+    expect(NativeToolInputs.web_search.safeParse({ query: '   ' }).success).toBe(false);
     expect(
       NativeToolInputs.web_search.safeParse({
         query: 'exa api updates',

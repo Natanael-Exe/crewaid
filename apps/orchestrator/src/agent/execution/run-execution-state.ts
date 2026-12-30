@@ -106,7 +106,7 @@ export class RunExecutionState {
 
   usage: ExecutionUsage;
   billingModelId: string | undefined;
-  readWebSources: (() => readonly WebSource[]) | undefined;
+  private readonly readWebSources: (() => readonly WebSource[]) | undefined;
   private readonly delegated: DelegatedCounters[] = [];
 
   billingProgress() {

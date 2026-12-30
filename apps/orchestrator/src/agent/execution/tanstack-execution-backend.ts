@@ -124,7 +124,6 @@ export class TanStackExecutionBackend implements ExecutionBackend {
     if (ports.signal?.aborted) cancel();
 
     const state = new RunExecutionState(request);
-    state.readWebSources = request.readWebSources;
     const crashCheckpoint = new CrashCheckpointTracker();
     const close = createBoundaryCloser(state, crashCheckpoint, request.threadId);
     const append = createEventAppender(ports, state);

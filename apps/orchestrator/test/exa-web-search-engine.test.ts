@@ -79,6 +79,7 @@ describe('ExaWebSearchEngine', () => {
     const call = calls[0];
     expect(call?.url).toBe('https://api.exa.ai/search');
     expect(call?.init?.method).toBe('POST');
+    expect(call?.init?.redirect).toBe('error');
     expect(new Headers(call?.init?.headers).get('x-api-key')).toBe(TEST_API_KEY);
     expect(new Headers(call?.init?.headers).get('content-type')).toBe('application/json');
 
@@ -210,6 +211,7 @@ describe('ExaWebSearchEngine', () => {
   });
 
   it('maps deep search and falls back to 12_000 micro-USD when costDollars is omitted', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
     const { fetchImpl, calls } = mockFetchReturning(() => Response.json({ results: [] }));
     const engine = new ExaWebSearchEngine({ fetchImpl });
     const result = await engine.search(TEST_API_KEY, {
@@ -218,6 +220,7 @@ describe('ExaWebSearchEngine', () => {
     });
 
     expect(calls[0]?.body['type']).toBe('deep');
+    expect(timeout).toHaveBeenCalledWith(45_000);
     expect(result.costMicroUsd).toBe(12_000);
   });
 
@@ -313,6 +316,83 @@ describe('ExaWebSearchEngine', () => {
       livecrawlTimeout: 10_000,
       maxAgeHours: 0,
     });
+  });
+
+  it('reports missing pages and empty results, honoring explicit crawl errors over result stubs', async () => {
+    const urls = ['ok', 'missing', 'blank', 'stub', 'omitted'].map(
+      (id) => `https://test.example/${id}`,
+    );
+    const { fetchImpl, calls } = mockFetchReturning(() =>
+      Response.json({
+        results: [
+          { url: urls[0], text: 'readable' },
+          { url: urls[1], title: 'No text field' },
+          { url: urls[2], text: '  ' },
+          { url: urls[3], text: 'Provider stub' },
+        ],
+        statuses: [
+          { id: urls[1], status: 'success' },
+          { id: urls[3], status: 'error', error: { tag: 'CRAWL_TIMEOUT' } },
+        ],
+      }),
+    );
+    const result = await new ExaWebSearchEngine({ fetchImpl }).fetch(TEST_API_KEY, { urls });
+    expect(calls[0]?.init?.redirect).toBe('error');
+    expect(result.pages).toHaveLength(5);
+    for (const url of urls.slice(1)) {
+      const page = result.pages.find((entry) => entry.url === url);
+      expect(page?.error).toBe(url === urls[3] ? 'CRAWL_TIMEOUT' : 'NO_CONTENT');
+      expect(page?.text).toBeUndefined();
+    }
+    expect(result.sources.map((row) => row.url)).toEqual([urls[0]]);
+    expect(result.costMicroUsd).toBe(1_000);
+  });
+
+  it('keeps redirects and separates crawl errors for URLs that share a citation key', async () => {
+    const url = 'https://test.example/article';
+    const www = 'https://www.test.example/article';
+    const original = 'https://test.example/old';
+    const final = 'https://test.example/new';
+    const { fetchImpl } = mockFetchReturning(() =>
+      Response.json({
+        results: [
+          { url: www, text: 'Article' },
+          { url: final, id: 'opaque', text: 'Redirected' },
+        ],
+        statuses: [
+          { id: url, status: 'error', error: { tag: 'CRAWL_NOT_FOUND' } },
+          { id: www, status: 'success' },
+          { id: original, status: 'success' },
+        ],
+      }),
+    );
+    const result = await new ExaWebSearchEngine({ fetchImpl }).fetch(TEST_API_KEY, {
+      urls: [url, www, original],
+    });
+    expect(result.pages).toHaveLength(3);
+    expect(result.pages.find((page) => page.url === url)?.error).toBe('CRAWL_NOT_FOUND');
+    expect(result.sources.map((row) => row.url)).toEqual([www, final]);
+    expect(result.costMicroUsd).toBe(2_000);
+  });
+
+  it('enforces result, highlight and page limits even if the provider ignores them', async () => {
+    const url = 'https://test.example/first';
+    const { fetchImpl } = mockFetchReturning(() =>
+      Response.json({
+        results: [
+          { url, highlights: ['a'.repeat(800), 'b'.repeat(800)], text: 'a'.repeat(900) },
+          { url: 'https://test.example/second', highlights: ['more'] },
+        ],
+      }),
+    );
+    const engine = new ExaWebSearchEngine({ fetchImpl });
+    const search = await engine.search(TEST_API_KEY, { query: 'example', numResults: 1 });
+    expect(search.results).toHaveLength(1);
+    expect(search.results[0]?.highlights.join('')).toHaveLength(1_200);
+    expect(search.sources).toHaveLength(1);
+    const fetched = await engine.fetch(TEST_API_KEY, { urls: [url], maxCharacters: 500 });
+    expect(fetched.pages).toHaveLength(1);
+    expect(fetched.pages[0]?.text).toHaveLength(500);
   });
 
   describe('error sanitization and timeouts', () => {

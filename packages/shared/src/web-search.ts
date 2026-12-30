@@ -7,15 +7,10 @@ const httpUrlSchema = z
   .string()
   .min(1)
   .max(2048)
-  .refine((value) => {
-    let url: URL;
-    try {
-      url = new URL(value);
-    } catch {
-      return false;
-    }
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== '';
-  }, 'must be an absolute http:// or https:// URL');
+  .refine(
+    (value) => canonicalizeWebSourceUrl(value) !== null,
+    'must be an absolute http:// or https:// URL without credentials',
+  );
 
 export const WebSourceSchema = z.object({
   url: httpUrlSchema,
@@ -29,7 +24,7 @@ export type WebSource = z.infer<typeof WebSourceSchema>;
  * Canonicalizes an http(s) URL for deduplication and citation matching:
  * lowercases scheme and host, strips a leading `www.`, drops the fragment,
  * trims trailing slashes from non-root paths, and preserves query parameters.
- * Returns `null` for non-http(s) or unparseable URLs.
+ * Returns `null` for invalid, non-http(s), or credential-bearing URLs.
  */
 export function canonicalizeWebSourceUrl(rawUrl: string): string | null {
   let url: URL;
@@ -40,6 +35,7 @@ export function canonicalizeWebSourceUrl(rawUrl: string): string | null {
   }
   const protocol = url.protocol.toLowerCase();
   if (protocol !== 'http:' && protocol !== 'https:') return null;
+  if (url.username !== '' || url.password !== '') return null;
   const rawHost = url.hostname.toLowerCase();
   if (rawHost === '') return null;
   const hostname = rawHost.startsWith('www.') && rawHost.length > 4 ? rawHost.slice(4) : rawHost;
@@ -57,7 +53,7 @@ export function mergeWebSources(
   incoming: readonly WebSource[],
   max = WEB_SOURCES_MAX_PER_TURN,
 ): WebSource[] {
-  if (max <= 0) return [];
+  if (!(max > 0)) return [];
   const seen = new Set<string>();
   const merged: WebSource[] = [];
   for (const source of [...existing, ...incoming]) {

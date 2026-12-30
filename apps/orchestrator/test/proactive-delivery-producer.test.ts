@@ -80,7 +80,7 @@ describe('RunProducerService proactive delivery lifecycle', () => {
       instructions: {
         botPrompt: 'system',
         hasWebSearch: true,
-        plugins: [{ name: 'linear', description: 'Linear', tools: [] }],
+        plugins: [{ name: 'linear', toolCount: 0 }],
       },
       language: 'en',
       resolvedTools: {

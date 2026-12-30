@@ -160,17 +160,24 @@ describe('webSearchTools', () => {
     expect(invalidResult).toMatch(/^web_fetch failed:/);
     expect(toolResultFailed('web_fetch', invalidResult)).toBe(true);
 
+    const privateResult = await built.execute?.(
+      { urls: ['https://user:private-password@example.com/'] },
+      stubOptions(),
+    );
+    expect(privateResult).toMatch(/^web_fetch failed:/);
+    expect(privateResult).not.toContain('private-password');
+
     expect(fetchMock).not.toHaveBeenCalled();
     expect(recordWebSources).not.toHaveBeenCalled();
   });
 
   it('web_fetch caps combined text across 5 URLs to <= 40_000 chars and records only successful pages', async () => {
-    const pages = [1, 2, 3, 4, 5].map((index) => ({
+    const pages = [1, 2, 3, 4].map((index) => ({
       url: `https://example.com/page-${String(index)}`,
       title: `Page ${String(index)}`,
       domain: 'example.com',
       ...(index === 1 ? { publishedDate: '2026-12-21' } : {}),
-      text: `P${String(index)} `.repeat(4_000), // 12,000 chars each -> 60,000 combined
+      text: `P${String(index)} `.repeat(4_000), // 12,000 chars each -> 48,000 combined
     }));
     const failedPage = {
       url: 'https://blocked.example.com/secret',
@@ -179,7 +186,7 @@ describe('webSearchTools', () => {
       error: 'CRAWL_TIMEOUT',
     };
     const fetchMock = vi.fn().mockResolvedValue({
-      pages: [...pages.slice(0, 4), failedPage, pages[4]!],
+      pages: [...pages, failedPage],
       sources: [
         ...pages.map((p) => ({
           url: p.url,
@@ -234,7 +241,9 @@ describe('webSearchTools', () => {
     expect(totalText).toBeGreaterThan(35_000);
     // Every successful page retains substantial readable text.
     const successfulPages = output.pages.filter((page) => page.error === undefined);
-    expect(successfulPages).toHaveLength(5);
+    expect(successfulPages).toHaveLength(4);
+    expect(toolResultFailed('web_fetch', output)).toBe(false);
+    expect(toolResultFailed('web_fetch', { pages: [failedPage] })).toBe(true);
     for (const page of successfulPages) {
       expect(page.text?.length ?? 0).toBeGreaterThan(1_000);
     }
@@ -250,6 +259,30 @@ describe('webSearchTools', () => {
     const recorded = recordWebSources.mock.calls[0]?.[0] as WebSource[];
     expect(recorded.map((source) => source.url)).toEqual(pages.map((p) => p.url));
     expect(recorded.some((source) => source.url === failedPage.url)).toBe(false);
+  });
+
+  it('shares the byte budget across multibyte pages without losing the last page', async () => {
+    const pages = Array.from({ length: 5 }, (_, i) => ({
+      url: `https://example.com/${i}`,
+      domain: 'example.com',
+      title: 'Read',
+      text: i === 0 ? '短' : '文📖'.repeat(4_000),
+    }));
+    const webSearch = {
+      fetch: vi.fn().mockResolvedValue({ pages, sources: [] }),
+    } as unknown as WebSearchService;
+    const [, fetchTool] = webSearchTools({ webSearch });
+    const output = (await fetchTool!
+      .build(stubToolContext())
+      .execute?.({ urls: pages.map((page) => page.url) }, stubOptions())) as {
+      pages: Array<{ text: string }>;
+    };
+    expect(output.pages[0]?.text).toBe('短');
+    const texts = output.pages.map((page) => page.text);
+    expect(Buffer.byteLength(texts.join(''))).toBeLessThanOrEqual(40_000);
+    for (const text of texts.slice(1)) {
+      expect(text).toMatch(/^(?:文📖)+文?…$/u);
+    }
   });
 
   it('returns plain recovery messages for allowance exhaustion and request errors without throwing or leaking upstream details', async () => {

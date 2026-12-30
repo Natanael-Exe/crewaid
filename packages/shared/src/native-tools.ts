@@ -772,6 +772,7 @@ export const NativeToolInputs = {
   web_search: z.object({
     query: z
       .string()
+      .trim()
       .min(1)
       .max(500)
       .describe('Search query for finding web pages or recent news.'),

@@ -153,6 +153,7 @@ export class ExaWebSearchEngine implements WebSearchEngine {
     const rawSources: WebSource[] = [];
 
     for (const entry of rawResults) {
+      if (results.length >= numResults) break;
       if (!isRecord(entry)) continue;
       const rawUrl = readTrimmedString(entry['url']);
       const normalized = rawUrl !== undefined ? parseValidHttpUrl(rawUrl) : null;
@@ -164,7 +165,7 @@ export class ExaWebSearchEngine implements WebSearchEngine {
       const rawFavicon = readTrimmedString(entry['favicon']);
       const favicon =
         rawFavicon !== undefined && parseValidHttpUrl(rawFavicon) !== null ? rawFavicon : undefined;
-      const highlights = readStringArray(entry['highlights']);
+      const highlights = readHighlights(entry['highlights']);
 
       results.push({
         title,
@@ -225,8 +226,16 @@ export class ExaWebSearchEngine implements WebSearchEngine {
       );
     }
 
+    // Match exact requests first. Two URLs can share a citation key (e.g.
+    // www and non-www hosts) but still have different crawl outcomes.
+    const requested = new Set(query.urls);
+    const aliases = new Map(query.urls.map((url) => [canonicalizeWebSourceUrl(url), url]));
+    const requestFor = (id: string) => {
+      if (requested.has(id)) return id;
+      const key = canonicalizeWebSourceUrl(id);
+      return key === null ? undefined : aliases.get(key);
+    };
     const statusErrorMap = new Map<string, string>();
-    const statusErrors: Array<{ readonly id: string; readonly error: string }> = [];
     const rawStatuses = payload['statuses'];
     if (Array.isArray(rawStatuses)) {
       for (const entry of rawStatuses) {
@@ -234,22 +243,17 @@ export class ExaWebSearchEngine implements WebSearchEngine {
         if (entry['status'] !== 'error') continue;
         const id = readTrimmedString(entry['id']);
         if (id === undefined) continue;
-        const errorText = formatStatusError(entry['error']);
-        statusErrorMap.set(id, errorText);
-        const canonical = canonicalizeWebSourceUrl(id);
-        if (canonical !== null) {
-          statusErrorMap.set(canonical, errorText);
-        }
-        statusErrors.push({ id, error: errorText });
+        statusErrorMap.set(requestFor(id) ?? id, formatStatusError(entry['error']));
       }
     }
 
     const pages: WebFetchPage[] = [];
     const rawSources: WebSource[] = [];
-    const handledKeys = new Set<string>();
-    let successfulUrlCount = 0;
+    const handled = new Set<string>();
+    const unmatched: WebFetchPage[] = [];
 
     for (const entry of rawResults) {
+      if (pages.length >= requested.size) break;
       if (!isRecord(entry)) continue;
       const rawUrl = readTrimmedString(entry['url']) ?? readTrimmedString(entry['id']);
       if (rawUrl === undefined) continue;
@@ -257,16 +261,15 @@ export class ExaWebSearchEngine implements WebSearchEngine {
       if (normalized === null) continue;
 
       const rawId = readTrimmedString(entry['id']) ?? normalized.url;
-      const canonicalId = canonicalizeWebSourceUrl(rawId);
-      const isMarkedError =
+      const original = requestFor(rawId) ?? requestFor(normalized.url);
+      if (
         statusErrorMap.has(rawId) ||
-        statusErrorMap.has(normalized.url) ||
-        statusErrorMap.has(normalized.canonical) ||
-        (canonicalId !== null && statusErrorMap.has(canonicalId));
-      if (isMarkedError) continue;
+        (original !== undefined && (statusErrorMap.has(original) || handled.has(original)))
+      )
+        continue;
 
       const text = typeof entry['text'] === 'string' ? entry['text'] : undefined;
-      if (text === undefined) continue;
+      if (text === undefined || text.trim() === '') continue;
 
       const title = readBoundedString(entry['title'], MAX_TITLE_LENGTH) ?? normalized.domain;
       const publishedDate = readBoundedString(entry['publishedDate'], MAX_DATE_LENGTH);
@@ -275,49 +278,51 @@ export class ExaWebSearchEngine implements WebSearchEngine {
       const favicon =
         rawFavicon !== undefined && parseValidHttpUrl(rawFavicon) !== null ? rawFavicon : undefined;
 
-      pages.push({
+      const page = {
         url: normalized.url,
         title,
         domain: normalized.domain,
         ...(publishedDate !== undefined ? { publishedDate } : {}),
         ...(author !== undefined ? { author } : {}),
         ...(favicon !== undefined ? { favicon } : {}),
-        text,
-      });
-
-      rawSources.push({
-        url: normalized.url,
-        title,
-        domain: normalized.domain,
-        ...(publishedDate !== undefined ? { publishedDate } : {}),
-      });
-
-      handledKeys.add(rawId);
-      handledKeys.add(normalized.url);
-      handledKeys.add(normalized.canonical);
-      if (canonicalId !== null) handledKeys.add(canonicalId);
-      successfulUrlCount += 1;
+        text: truncate(text, maxCharacters),
+      };
+      if (original === undefined) {
+        // A redirect can have both a different final URL and an opaque ID.
+        if (unmatched.length < requested.size) unmatched.push(page);
+      } else {
+        handled.add(original);
+        pages.push(page);
+      }
     }
 
-    for (const failed of statusErrors) {
-      const canonical = canonicalizeWebSourceUrl(failed.id);
-      if (handledKeys.has(failed.id) || (canonical !== null && handledKeys.has(canonical))) {
-        continue;
+    // A provider can omit a result or return metadata without extracted text,
+    // even alongside a success status. Account for each unread page, using
+    // only URLs we requested and keeping explicit crawl errors authoritative.
+    for (const url of requested) {
+      if (handled.has(url)) continue;
+      const error = statusErrorMap.get(url);
+      const redirected = error === undefined ? unmatched.shift() : undefined;
+      if (redirected !== undefined) {
+        pages.push(redirected);
+      } else {
+        const domain = extractDomain(url);
+        pages.push({ url, title: domain, domain, error: error ?? 'NO_CONTENT' });
       }
-      const domain = extractDomain(failed.id);
-      pages.push({
-        url: failed.id,
-        title: domain !== '' ? domain : failed.id.slice(0, MAX_TITLE_LENGTH),
-        domain,
-        error: failed.error,
-      });
-      handledKeys.add(failed.id);
-      if (canonical !== null) handledKeys.add(canonical);
+    }
+    for (const { url, title, domain, publishedDate, error } of pages) {
+      if (error === undefined) {
+        rawSources.push({
+          url,
+          title,
+          domain,
+          ...(publishedDate !== undefined ? { publishedDate } : {}),
+        });
+      }
     }
 
     const costMicroUsd =
-      extractCostMicroUsd(payload) ??
-      WEB_SEARCH_FALLBACK_MICRO_USD.fetchPerUrl * successfulUrlCount;
+      extractCostMicroUsd(payload) ?? WEB_SEARCH_FALLBACK_MICRO_USD.fetchPerUrl * rawSources.length;
 
     return {
       pages,
@@ -341,6 +346,8 @@ export class ExaWebSearchEngine implements WebSearchEngine {
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method: 'POST',
+        // Never forward the custom API key header to a redirect target.
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
           'x-api-key': apiKey,
@@ -442,30 +449,39 @@ function readTrimmedString(value: unknown): string | undefined {
   return trimmed === '' ? undefined : trimmed;
 }
 
-function readBoundedString(value: unknown, maxLength: number): string | undefined {
-  const trimmed = readTrimmedString(value);
-  return trimmed === undefined ? undefined : trimmed.slice(0, maxLength);
+function truncate(text: string, maxLength: number): string {
+  // Slicing through a surrogate pair leaves a value Postgres JSONB rejects.
+  return text.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '');
 }
 
-function readStringArray(value: unknown): string[] {
+function readBoundedString(value: unknown, maxLength: number): string | undefined {
+  const trimmed = readTrimmedString(value);
+  return trimmed === undefined ? undefined : truncate(trimmed, maxLength);
+}
+
+function readHighlights(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const items: string[] = [];
+  let remaining = DEFAULT_HIGHLIGHT_CHARS;
   for (const entry of value) {
-    const trimmed = readTrimmedString(entry);
-    if (trimmed !== undefined) items.push(trimmed);
+    const excerpt = readBoundedString(entry, remaining);
+    if (excerpt === undefined) continue;
+    items.push(excerpt);
+    remaining -= excerpt.length;
+    if (remaining === 0) break;
   }
   return items;
 }
 
 function parseValidHttpUrl(
   rawUrl: string,
-): { readonly url: string; readonly canonical: string; readonly domain: string } | null {
+): { readonly url: string; readonly domain: string } | null {
   if (rawUrl.length > MAX_URL_LENGTH) return null;
   const canonical = canonicalizeWebSourceUrl(rawUrl);
   if (canonical === null) return null;
   const domain = extractDomain(rawUrl);
   if (domain === '') return null;
-  return { url: rawUrl, canonical, domain };
+  return { url: rawUrl, domain };
 }
 
 function extractDomain(rawUrl: string): string {

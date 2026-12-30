@@ -1,4 +1,5 @@
 import { NativeToolInputs, canonicalizeWebSourceUrl, type WebSource } from '@crewaid/shared';
+import { cutToBytes } from './tool-result-projection.js';
 import { tool } from './tool-contract.js';
 import {
   OBSERVING_BUILTIN,
@@ -34,8 +35,8 @@ export const WEB_SEARCH_BEHAVIOR: ToolBehavior = {
   forbidSecretResolution: true,
 };
 
-/** Combined character ceiling across all pages returned by one `web_fetch` call. */
-export const WEB_FETCH_COMBINED_MAX_CHARS = 40_000;
+/** Combined UTF-8 byte ceiling across all pages returned by one `web_fetch` call. */
+export const WEB_FETCH_COMBINED_MAX_BYTES = 40_000;
 
 export interface WebSearchToolsDeps {
   readonly webSearch: WebSearchService;
@@ -109,7 +110,7 @@ export function webSearchTools(deps: WebSearchToolsDeps): RegisteredTool[] {
               );
               const boundedTexts = boundCombinedPageText(
                 response.pages,
-                WEB_FETCH_COMBINED_MAX_CHARS,
+                WEB_FETCH_COMBINED_MAX_BYTES,
               );
               const successfulSources = filterSuccessfulSources(response.pages, response.sources);
               if (successfulSources.length > 0) {
@@ -151,7 +152,7 @@ function validateFetchUrls(
     } catch {
       return {
         ok: false,
-        reason: `${JSON.stringify(rawUrl)} is not a valid absolute URL. Pass http:// or https:// URLs.`,
+        reason: 'One of the URLs is invalid. Pass absolute http:// or https:// URLs.',
       };
     }
     if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.hostname === '') {
@@ -160,68 +161,39 @@ function validateFetchUrls(
         reason: `${parsed.protocol} is not a supported URL scheme. Pass http:// or https:// URLs.`,
       };
     }
+    if (parsed.username !== '' || parsed.password !== '') {
+      return { ok: false, reason: 'Pass public URLs without embedded credentials.' };
+    }
     urls.push(parsed.toString());
   }
   return { ok: true, urls };
 }
 
 /**
- * Water-filling character budget so combined `web_fetch` page text never exceeds
- * `maxTotalChars` while keeping shorter pages intact and splitting remaining
- * capacity evenly across longer pages.
+ * Give short pages their full text first, then divide the remaining bytes
+ * among the longer pages. Counting UTF-8 keeps non-Latin batches below the
+ * registry's projection cap, where truncation would drop entire later pages.
  */
 function boundCombinedPageText(
   pages: readonly WebFetchPage[],
-  maxTotalChars: number,
+  maxBytes: number,
 ): Map<number, string> {
   const result = new Map<number, string>();
-  const active: Array<{ readonly index: number; readonly text: string }> = [];
-  let total = 0;
-
-  for (let index = 0; index < pages.length; index += 1) {
-    const page = pages[index];
-    if (page === undefined || page.text === undefined) continue;
-    result.set(index, page.text);
-    if (page.text.length > 0) {
-      active.push({ index, text: page.text });
-      total += page.text.length;
-    }
-  }
-
-  if (total <= maxTotalChars || active.length === 0) {
-    return result;
-  }
-
-  let remainingBudget = maxTotalChars;
-  let remaining = active;
-
-  while (remaining.length > 0) {
-    const share = Math.floor(remainingBudget / remaining.length);
-    const fits: Array<{ readonly index: number; readonly text: string }> = [];
-    const exceeds: Array<{ readonly index: number; readonly text: string }> = [];
-    for (const entry of remaining) {
-      if (entry.text.length <= share) {
-        fits.push(entry);
-      } else {
-        exceeds.push(entry);
-      }
-    }
-    if (fits.length === 0) {
-      for (const entry of exceeds) {
-        const trimmed =
-          share <= 1
-            ? entry.text.slice(0, Math.max(0, share))
-            : `${entry.text.slice(0, share - 1)}\u2026`;
-        result.set(entry.index, trimmed);
-      }
-      break;
-    }
-    for (const entry of fits) {
-      remainingBudget -= entry.text.length;
-    }
-    remaining = exceeds;
-  }
-
+  const readable = pages.flatMap(({ text, error }, index) =>
+    text === undefined || error !== undefined
+      ? []
+      : [{ index, text, bytes: Buffer.byteLength(text) }],
+  );
+  readable.sort((a, b) => a.bytes - b.bytes);
+  let remaining = maxBytes;
+  const marker = '…';
+  const markerBytes = Buffer.byteLength(marker);
+  readable.forEach(({ index, text, bytes }, position) => {
+    const share = Math.floor(remaining / (readable.length - position));
+    const kept = bytes <= share ? text : cutToBytes(text, share - markerBytes).text + marker;
+    result.set(index, kept);
+    remaining -= Buffer.byteLength(kept);
+  });
   return result;
 }
 
@@ -229,17 +201,14 @@ function filterSuccessfulSources(
   pages: readonly WebFetchPage[],
   sources: readonly WebSource[],
 ): WebSource[] {
-  const failedUrls = new Set<string>();
-  for (const page of pages) {
-    if (page.error === undefined) continue;
-    failedUrls.add(page.url);
-    const canonical = canonicalizeWebSourceUrl(page.url);
-    if (canonical !== null) failedUrls.add(canonical);
-  }
+  const read = new Set(
+    pages
+      .filter((page) => page.error === undefined && page.text !== undefined)
+      .map((page) => canonicalizeWebSourceUrl(page.url)),
+  );
   return sources.filter((source) => {
-    if (failedUrls.has(source.url)) return false;
     const canonical = canonicalizeWebSourceUrl(source.url);
-    return canonical !== null && !failedUrls.has(canonical);
+    return canonical !== null && read.has(canonical);
   });
 }
 
