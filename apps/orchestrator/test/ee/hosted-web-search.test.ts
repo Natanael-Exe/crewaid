@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type Stripe from 'stripe';
@@ -80,25 +81,14 @@ class FakeMeterPrisma {
 
   readonly tx = {
     usageLedger: {
-      upsert: async (args: {
-        where: { userId_periodStart: { userId: string; periodStart: Date } };
-        create: { userId: string; periodStart: Date; periodEnd: Date };
-        update: Record<string, never>;
+      createMany: async (args: {
+        data: { userId: string; periodStart: Date; periodEnd: Date };
+        skipDuplicates: true;
       }) => {
-        const k = this.key(
-          args.where.userId_periodStart.userId,
-          args.where.userId_periodStart.periodStart,
-        );
-        const existing = this.ledgers.get(k);
-        if (existing !== undefined) return existing;
-        const created: FakeLedgerRow = {
-          userId: args.create.userId,
-          periodStart: args.create.periodStart,
-          periodEnd: args.create.periodEnd,
-          webSearchMicroUsd: 0n,
-        };
-        this.ledgers.set(k, created);
-        return created;
+        const k = this.key(args.data.userId, args.data.periodStart);
+        if (this.ledgers.has(k)) return { count: 0 };
+        this.ledgers.set(k, { ...args.data, webSearchMicroUsd: 0n });
+        return { count: 1 };
       },
       updateMany: async (args: {
         where: {
@@ -207,7 +197,23 @@ describe('HostedWebSearchService (unit)', () => {
     vi.restoreAllMocks();
   });
 
-  describe('Review Focus #4 — isAvailable(userId)', () => {
+  it('wires BillingModule.register so HOSTED_WEB_SEARCH exposes config.exaKey', async () => {
+    const mod = await Test.createTestingModule({
+      imports: [BillingModule.register(BILLING_CONFIG)],
+    })
+      .overrideProvider(PrismaService)
+      .useValue({})
+      .overrideProvider(SANDBOX_PROVIDER)
+      .useValue(new FakeProvider())
+      .compile();
+    try {
+      expect(mod.get<HostedWebSearch>(HOSTED_WEB_SEARCH).apiKey).toBe('sk_exa_hosted');
+    } finally {
+      await mod.close();
+    }
+  });
+
+  describe('isAvailable(userId)', () => {
     it('returns false for plan none (unsubscribed, canceled, past_due)', async () => {
       for (const status of [null, 'canceled', 'past_due'] as const) {
         currentEntitlement = {
@@ -404,6 +410,7 @@ describe('HostedWebSearchService (unit)', () => {
 
   it('retries settlement up to 3 attempts on transient DB error and never throws after run succeeds', async () => {
     vi.useFakeTimers();
+    const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
 
     const firstPromise = service.meter(userId, 'search', 10_000, async () => {
       // Fail the first 2 settlement transactions, succeed on attempt 3.
@@ -412,6 +419,7 @@ describe('HostedWebSearchService (unit)', () => {
     });
     await vi.runAllTimersAsync();
     expect(await firstPromise).toBe('settled-on-3rd');
+    expect(logError).not.toHaveBeenCalled();
     expect(fakePrisma.ledgerOf(userId, PERIOD.start)?.webSearchMicroUsd).toBe(3_000n);
 
     // Fail all 3 settlement attempts: reservation stands and caller still gets the value.
@@ -421,6 +429,7 @@ describe('HostedWebSearchService (unit)', () => {
     });
     await vi.runAllTimersAsync();
     expect(await secondPromise).toBe('kept-reservation');
+    expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('reservation stands'));
     expect(fakePrisma.ledgerOf(userId, PERIOD.start)?.webSearchMicroUsd).toBe(11_000n);
   });
 
@@ -456,6 +465,13 @@ describe('HostedWebSearchService (unit)', () => {
 
     const starterStatus = await billingService.status(userId);
     expect(starterStatus.webSearch).toEqual({ usedUsd: 0.25, allowanceUsd: 2 });
+    const byokOnly = new BillingService(
+      prismaMock,
+      ledgerMock,
+      { ...BILLING_CONFIG, exaKey: null },
+      {} as Stripe,
+    );
+    expect(await byokOnly.status(userId)).not.toHaveProperty('webSearch');
     expect(findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({ webSearchMicroUsd: true }),
@@ -557,6 +573,18 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       expect(charge?.settledAt).not.toBeNull();
     });
 
+    it.each(['search', 'fetch'] as const)(
+      'meters simultaneous %s calls before the period has a ledger',
+      async (kind) => {
+        const calls = Array.from({ length: 5 }, (_, value) =>
+          service.meter(user, kind, 1_000, async () => ({ value, costMicroUsd: 1_000 })),
+        );
+        await expect(Promise.all(calls)).resolves.toEqual([0, 1, 2, 3, 4]);
+        expect(await ledger()).toMatchObject({ webSearchMicroUsd: 5_000n });
+        expect(await prisma.webSearchCharge.count({ where: { userId: user } })).toBe(5);
+      },
+    );
+
     it('lets only one of two concurrent requests through the last of the allowance', async () => {
       limits.webSearch = 10_000;
       await service.meter(user, 'search', 9_000, async () => ({ value: 0, costMicroUsd: 9_000 }));
@@ -569,23 +597,9 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         ),
       );
       expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
-      expect(outcomes.filter((o) => o.status === 'rejected')).toHaveLength(1);
-    });
-
-    it('wires BillingModule.register so HOSTED_WEB_SEARCH exposes config.exaKey', async () => {
-      const mod = await Test.createTestingModule({
-        imports: [BillingModule.register(BILLING_CONFIG)],
-      })
-        .overrideProvider(PrismaService)
-        .useValue(prisma)
-        .overrideProvider(SANDBOX_PROVIDER)
-        .useValue(new FakeProvider())
-        .compile();
-      try {
-        expect(mod.get<HostedWebSearch>(HOSTED_WEB_SEARCH).apiKey).toBe('sk_exa_hosted');
-      } finally {
-        await mod.close();
-      }
+      expect(outcomes.filter((o) => o.status === 'rejected')).toMatchObject([
+        { reason: { name: 'WebSearchAllowanceExhaustedError', reason: 'exhausted' } },
+      ]);
     });
   },
 );

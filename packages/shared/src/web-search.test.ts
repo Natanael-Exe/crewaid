@@ -108,7 +108,7 @@ describe('web-search shared contracts', () => {
     expect(RequestReceiptSchema.safeParse({ ...base, webSources: tooMany }).success).toBe(false);
   });
 
-  it('exposes plan webSearchAllowanceUsd values and defaults BillingResponseSchema.webSearch', () => {
+  it('distinguishes an older server without web search from unlimited access', () => {
     expect(BILLING_PLANS.trial.webSearchAllowanceUsd).toBe(0.5);
     expect(BILLING_PLANS.starter.webSearchAllowanceUsd).toBe(2);
     expect(BILLING_PLANS.pro.webSearchAllowanceUsd).toBe(10);
@@ -127,7 +127,7 @@ describe('web-search shared contracts', () => {
         speak: { usedSeconds: 0, limitSeconds: 1800 },
       },
     });
-    expect(parsed.webSearch).toEqual({ usedUsd: 0, allowanceUsd: null });
+    expect(parsed.webSearch).toBeUndefined();
   });
 
   it('validates web_search date filters and web_fetch url bounds', () => {

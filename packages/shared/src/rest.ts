@@ -1610,14 +1610,14 @@ export const BillingResponseSchema = z.object({
       limitSeconds: z.number().int().nonnegative().nullable(),
     }),
   }),
-  /** Hosted web search & page reading spend on Crewaid's key. Defaulted for older-server tolerance. */
+  /** Absent on older servers and when the server has no hosted search key. */
   webSearch: z
     .object({
       usedUsd: z.number().finite().nonnegative(),
       /** `null`: no limit. */
       allowanceUsd: z.number().finite().nonnegative().nullable(),
     })
-    .default({ usedUsd: 0, allowanceUsd: null }),
+    .optional(),
 });
 export type BillingResponse = z.infer<typeof BillingResponseSchema>;
 

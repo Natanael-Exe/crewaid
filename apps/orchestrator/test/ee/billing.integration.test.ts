@@ -66,6 +66,7 @@ const ENV = vi.hoisted(() => {
     // D-222: switches calls on. The agent is faked below; nothing calls ElevenLabs.
     CREWAID_ELEVENLABS_API_KEY: 'sk_el_billing_suite',
     CREWAID_ELEVENLABS_AGENT_ID: 'agent_billing_suite',
+    CREWAID_EXA_API_KEY: 'exa_billing_suite',
   };
   Object.assign(process.env, env);
   return env;

@@ -303,7 +303,7 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     scope: 'HostedWebSearchService.reserve',
     receiver: 'tx',
     model: 'usageLedger',
-    operation: 'upsert',
+    operation: 'createMany',
     policy: 'scoped',
     ownershipToken: 'userId',
   },

@@ -102,13 +102,15 @@ export class BillingService {
           limitSeconds: entitlement.speakLimitSeconds,
         },
       },
-      webSearch: {
-        usedUsd: Number(usage?.webSearchMicroUsd ?? 0n) / 1_000_000,
-        allowanceUsd:
-          entitlement.webSearchAllowanceMicroUsd === null
-            ? null
-            : entitlement.webSearchAllowanceMicroUsd / 1_000_000,
-      },
+      ...(this.config.exaKey !== null && {
+        webSearch: {
+          usedUsd: Number(usage?.webSearchMicroUsd ?? 0n) / 1_000_000,
+          allowanceUsd:
+            entitlement.webSearchAllowanceMicroUsd === null
+              ? null
+              : entitlement.webSearchAllowanceMicroUsd / 1_000_000,
+        },
+      }),
     };
   }
 

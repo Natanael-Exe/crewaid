@@ -134,6 +134,12 @@ describe('D-156 — what Plan & usage says', () => {
     ]);
   });
 
+  it('omits the search meter when the server does not offer hosted search', () => {
+    const legacy = { ...TRIAL, webSearch: undefined };
+    expect(meters(legacy, NOW)).toHaveLength(4);
+    expect(render(legacy)).not.toContain('Web search');
+  });
+
   it('renders the Web search USD meter across remaining, unlimited, and exhausted states while keeping usageGlance to 2 meters', () => {
     const starter: BillingResponse = {
       ...TRIAL,

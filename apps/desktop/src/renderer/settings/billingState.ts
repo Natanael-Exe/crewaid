@@ -179,7 +179,7 @@ export function meters(billing: BillingResponse, now: Date = new Date()): readon
       : left === null
         ? null
         : t('settings.plan.resetsIn', { left });
-  return [
+  const rows = [
     meter({
       label: t('settings.meter.compute'),
       used: usedSeconds,
@@ -209,14 +209,19 @@ export function meters(billing: BillingResponse, now: Date = new Date()): readon
       format: voiceTime,
       countdown,
     }),
-    meter({
-      label: t('settings.meter.webSearch'),
-      used: billing.webSearch.usedUsd,
-      limit: billing.webSearch.allowanceUsd,
-      format: usd,
-      countdown,
-    }),
   ];
+  if (billing.webSearch !== undefined) {
+    rows.push(
+      meter({
+        label: t('settings.meter.webSearch'),
+        used: billing.webSearch.usedUsd,
+        limit: billing.webSearch.allowanceUsd,
+        format: usd,
+        countdown,
+      }),
+    );
+  }
+  return rows;
 }
 
 function meter({

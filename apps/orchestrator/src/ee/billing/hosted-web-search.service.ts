@@ -90,10 +90,11 @@ export class HostedWebSearchService implements HostedWebSearch {
     costMicroUsd: bigint,
   ): Promise<string | null> {
     return this.prisma.$transaction(async (tx) => {
-      await tx.usageLedger.upsert({
-        where: { userId_periodStart: { userId, periodStart: period.start } },
-        create: { userId, periodStart: period.start, periodEnd: period.end },
-        update: {},
+      // An upsert with an empty update can read before inserting. Let
+      // Postgres resolve concurrent first reservations on the unique key.
+      await tx.usageLedger.createMany({
+        data: { userId, periodStart: period.start, periodEnd: period.end },
+        skipDuplicates: true,
       });
       const admitted = await tx.usageLedger.updateMany({
         where: {
