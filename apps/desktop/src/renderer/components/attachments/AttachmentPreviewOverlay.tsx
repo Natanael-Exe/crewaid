@@ -12,9 +12,10 @@ import {
 import { documentTitle } from '../reader/documentText';
 import { DocumentReaderOverlay } from '../reader/DocumentReaderOverlay';
 import type { MessageAttachment } from './AttachmentCard';
-import { isCsvAttachment } from './csv';
 import { CsvTable } from './CsvTable';
 import { PdfPreviewLoading } from './PdfPreviewLoading';
+import { previewKindOf, type PreviewKind } from './previewKind';
+import { PreviewStepper, usePreviewArrows, type PreviewNavigation } from './PreviewStepper';
 import { IconButtonTooltip } from '../ui';
 import { type PlainKey, useT } from '../../i18n/i18n';
 
@@ -26,22 +27,7 @@ import { type PlainKey, useT } from '../../i18n/i18n';
  */
 const PdfPreview = lazy(() => import('./pdfPreview'));
 
-export type PreviewKind = 'image' | 'video' | 'pdf' | 'markdown' | 'csv' | 'text';
-
-/** Which renderer a preview uses, from the wire mime type (and `.csv` extension). */
-export function previewKindOf(attachment: {
-  mimeType: string;
-  filename: string;
-}): PreviewKind | null {
-  const mime = attachment.mimeType;
-  if (mime.startsWith('image/')) return 'image';
-  if (mime === 'video/mp4' || mime === 'video/webm') return 'video';
-  if (mime === 'application/pdf') return 'pdf';
-  if (mime === 'text/markdown') return 'markdown';
-  if (isCsvAttachment(attachment)) return 'csv';
-  if (mime.startsWith('text/') || mime === 'application/json') return 'text';
-  return null;
-}
+export { previewKindOf, type PreviewKind };
 
 /** How much of a text file the overlay will render before it says it cut. */
 const MAX_TEXT_CHARS = 200_000;
@@ -69,24 +55,48 @@ function Loading({ label }: { label: string }) {
   );
 }
 
+interface LoadedPreview {
+  readonly attachmentId: string;
+  readonly failure: ApiFailure | null;
+  /** The PDF branch draws from bytes; every kind saves through the URL. */
+  readonly blob: Blob | null;
+  readonly url: string | null;
+  readonly text: string | null;
+  readonly truncatedText: boolean;
+}
+
+/**
+ * What was loaded, only if it belongs to the file being shown. Stepping to
+ * another file renders once before any effect can clear the old bytes, and
+ * that render must not hand an image to the PDF viewer.
+ */
+export function loadedFor<T extends { attachmentId: string }>(
+  loaded: T | null,
+  attachmentId: string,
+): T | null {
+  return loaded?.attachmentId === attachmentId ? loaded : null;
+}
+
 export function AttachmentPreviewOverlay({
   attachment,
   onClose,
+  navigation,
 }: {
   attachment: MessageAttachment;
   onClose: () => void;
+  /** Present when the file was opened from a message with others beside it. */
+  navigation?: PreviewNavigation | undefined;
 }) {
   const t = useT();
   const client = useApiClient();
   const kind = previewKindOf(attachment);
-  const [url, setUrl] = useState<string | null>(null);
-  const [text, setText] = useState<string | null>(null);
-  const [truncatedText, setTruncatedText] = useState(false);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
-  // Kept for the PDF branch, which draws from BYTES rather than from a URL —
-  // and the object URL is always created so Save works across all preview kinds
-  // (including markdown and text files).
-  const [blob, setBlob] = useState<Blob | null>(null);
+  const [loaded, setLoaded] = useState<LoadedPreview | null>(null);
+  const current = loadedFor(loaded, attachment.id);
+  const url = current?.url ?? null;
+  const blob = current?.blob ?? null;
+  const text = current?.text ?? null;
+  const truncatedText = current?.truncatedText ?? false;
+  const failure = current?.failure ?? null;
   const overlay = useOverlayState({
     isOpen: kind !== null,
     onOpenChange: (open) => {
@@ -94,51 +104,67 @@ export function AttachmentPreviewOverlay({
     },
   });
 
+  usePreviewArrows(navigation);
+
   useEffect(() => {
     if (kind === null) return undefined;
     const mounted = { current: true };
     const controller = new AbortController();
-    setUrl(null);
-    setText(null);
-    setTruncatedText(false);
-    setFailure(null);
-    setBlob(null);
+    let objectUrl: string | null = null;
+    setLoaded(null);
     void (async () => {
+      const attachmentId = attachment.id;
       try {
-        const fetched = await downloadAttachment(client, attachment.id, controller.signal);
+        const fetched = await downloadAttachment(client, attachmentId, controller.signal);
         if (!mounted.current) return;
-        const objectUrl = URL.createObjectURL(fetched);
-        setUrl(objectUrl);
-        setBlob(fetched);
+        objectUrl = URL.createObjectURL(fetched);
+        const base = {
+          attachmentId,
+          failure: null,
+          blob: fetched,
+          url: objectUrl,
+          text: null,
+          truncatedText: false,
+        };
+        setLoaded(base);
         if (kind === 'markdown' || kind === 'text' || kind === 'csv') {
           const full = await fetched.text();
           if (!mounted.current) return;
           // A preview that renders 40 MB of log is a frozen window; say it is
           // cut instead. The download still carries the whole file.
-          setTruncatedText(full.length > MAX_TEXT_CHARS);
-          setText(full.length > MAX_TEXT_CHARS ? full.slice(0, MAX_TEXT_CHARS) : full);
+          const truncated = full.length > MAX_TEXT_CHARS;
+          setLoaded({
+            ...base,
+            text: truncated ? full.slice(0, MAX_TEXT_CHARS) : full,
+            truncatedText: truncated,
+          });
         }
       } catch (caught: unknown) {
         if (!mounted.current || isAbortError(caught)) return;
-        setFailure(failureOf(caught));
+        setLoaded({
+          attachmentId,
+          failure: failureOf(caught),
+          blob: null,
+          url: objectUrl,
+          text: null,
+          truncatedText: false,
+        });
       }
     })();
     return () => {
       mounted.current = false;
       controller.abort();
+      // The blob URL must not outlive the file being shown.
+      if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
     };
   }, [client, attachment.id, kind]);
 
-  // The blob URL outlives the fetch that made it and must not outlive the
-  // overlay: revoked here, on unmount, where the overlay's lifetime is the
-  // URL's.
-  useEffect(() => {
-    return () => {
-      if (url !== null) URL.revokeObjectURL(url);
-    };
-  }, [url]);
-
   if (kind === null) return null;
+
+  const stepper =
+    navigation !== undefined && navigation.total > 1 ? (
+      <PreviewStepper navigation={navigation} />
+    ) : null;
 
   const saveAttachment = () => {
     if (url === null) return;
@@ -187,6 +213,7 @@ export function AttachmentPreviewOverlay({
           text !== null && text.length >= MAX_TEXT_CHARS ? t('attachments.truncated') : undefined
         }
         onDownload={url === null ? undefined : saveAttachment}
+        navigation={stepper}
       />
     );
   }
@@ -203,6 +230,7 @@ export function AttachmentPreviewOverlay({
               <Modal.Heading className="min-w-0 flex-1 truncate text-callout font-semibold">
                 {attachment.filename}
               </Modal.Heading>
+              {stepper}
               <Chip color="default" variant="soft" size="sm">
                 <Chip.Label>{t(PREVIEW_KIND_KEY[kind])}</Chip.Label>
               </Chip>
@@ -298,7 +326,9 @@ export function AttachmentPreviewBody({
       <div className="max-h-[75vh] w-[min(720px,85vw)] overflow-y-auto rounded-xl border border-separator bg-background p-4">
         <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-foreground">
           {text === null ? t('attachments.loading') : text}
-          {text !== null && text.length >= MAX_TEXT_CHARS ? `\n\n${t('attachments.truncated')}` : null}
+          {text !== null && text.length >= MAX_TEXT_CHARS
+            ? `\n\n${t('attachments.truncated')}`
+            : null}
         </pre>
       </div>
     );
@@ -325,7 +355,7 @@ export function AttachmentPreviewBody({
     <img
       alt={filename}
       src={url}
-      className="max-h-[75vh] max-w-[85vw] rounded-xl object-contain"
+      className="mx-auto max-h-[75vh] max-w-[85vw] rounded-xl object-contain"
     />
   );
 }

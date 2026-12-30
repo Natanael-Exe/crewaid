@@ -86,6 +86,7 @@ export const tools = {
   'tools.title.captureScreen': 'Capture the screen',
   'tools.title.mouseMove': 'Move the pointer',
   'tools.title.mouseClick': 'Click on the screen',
+  'tools.title.mouseDrag': 'Drag on the screen',
   'tools.title.mouseScroll': 'Scroll',
   'tools.title.keyboard': 'Type on the computer',
   'tools.title.recordStart': 'Record the screen',

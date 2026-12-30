@@ -189,6 +189,10 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   Copy or message actions) interleaved with tool rows and an inline "Show all" fetch for truncated
   tool outputs. With "Show thinking and actions" on, receipts start open and live work lists its
   steps in place; with it off, the typing bubble is the sole live row until the run finishes.
+- A message's files (`AttachmentGroup`): one keeps its full card, two sit side by side as equal
+  tiles, and three or more fold into a stack with `See all N` that opens in place into a grid. The
+  stack is the one exception to "never a stack of cards": its back edges are flat, told apart by
+  tone, with no shadow. The person's files sit above their words, a bot's below its reply.
 - When opening a conversation with unread replies, a subtle `New messages` separator
   (`UnreadDivider`, `bg-accent-soft` / `text-accent-soft-foreground`) sits above the first unread
   reply and opens the viewport there before falling back to the remembered scroll offset or bottom.

@@ -12,6 +12,7 @@ import {
   ContextBudgetError,
 } from '../src/models/context-budget.js';
 import {
+  RETAINED_SCREENSHOTS,
   projectToolHistory,
   placeToolImages,
   FOLLOW_UP_LEAD,
@@ -122,6 +123,7 @@ describe('Wave A Task 5 — compaction #2, screenshot hysteresis, checkpoint dur
     expect(images).toHaveLength(3);
 
     // Build MAX_SCREENSHOTS_BEFORE_COMPACT + 1 screenshots and pass through providerCompaction
+    expect(MAX_SCREENSHOTS_BEFORE_COMPACT).toBeGreaterThan(RETAINED_SCREENSHOTS);
     const many: ModelMessage[] = [{ role: 'user', content: 'watch many' }];
     for (let i = 1; i <= MAX_SCREENSHOTS_BEFORE_COMPACT + 1; i++) {
       many.push(
@@ -154,7 +156,7 @@ describe('Wave A Task 5 — compaction #2, screenshot hysteresis, checkpoint dur
     const keptImages = (out?.providerMessages ?? []).filter(
       (m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image'),
     );
-    expect(keptImages).toHaveLength(1);
+    expect(keptImages).toHaveLength(RETAINED_SCREENSHOTS);
     expect(summarize).not.toHaveBeenCalled();
     expect(out?.providerMessages).toHaveLength(many.length);
     const upload: ModelMessage = {
@@ -174,9 +176,11 @@ describe('Wave A Task 5 — compaction #2, screenshot hysteresis, checkpoint dur
     expect(await step(followUps.slice(0, -4))).toBeUndefined();
     const after = (await step(followUps))?.providerMessages;
     expect(after?.at(-1)).toEqual(upload);
+    expect(JSON.stringify(after)).toContain('"p5"');
+    expect(JSON.stringify(after)).toContain('"p6"');
     expect(JSON.stringify(after)).toContain('"p7"');
-    expect(JSON.stringify(after)).not.toContain('"p6"');
-    expect(JSON.stringify(followUps)).toContain('"p6"');
+    expect(JSON.stringify(after)).not.toContain('"p4"');
+    expect(JSON.stringify(followUps)).toContain('"p4"');
   });
 
   it('pins <session_state> at index 0 when eviction fallback runs after summarizeHead', async () => {

@@ -30,7 +30,8 @@ import { processVoiceConfig, type VoiceConfig } from '../../voice/voice.config.j
  *
  * Global, for exports the rest of the server asks for optionally:
  * `COMPUTE_POLICY` for the sandbox lifecycle, `INCLUDED_MODELS` for the
- * model layer when Crewaid's own OpenRouter key is configured, and `HOSTED_VOICE`
+ * model layer when Crewaid's own OpenRouter key or custom included endpoint is
+ * configured, and `HOSTED_VOICE`
  * when a key for the active speech provider is. Global rather than imported by
  * `SandboxModule`, because the lifecycle must not depend on billing — where
  * this module is absent the token is simply unregistered and nothing is limited.

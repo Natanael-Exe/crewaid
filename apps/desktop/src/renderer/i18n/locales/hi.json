@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "स्क्रीन कैप्चर करें",
   "tools.title.mouseMove": "पॉइंटर खिसकाएँ",
   "tools.title.mouseClick": "स्क्रीन पर क्लिक करें",
+  "tools.title.mouseDrag": "स्क्रीन पर खींचें",
   "tools.title.mouseScroll": "स्क्रॉल करें",
   "tools.title.keyboard": "कंप्यूटर पर टाइप करें",
   "tools.title.recordStart": "स्क्रीन रिकॉर्ड करें",

@@ -5,6 +5,7 @@ import type { GroupDraft } from '../bots/GroupDialog';
 import type { GroupDialogState } from '../components/AppModals';
 import type { BotRowActions, GroupActions } from '../components/BotSidebar';
 import type { BotMutation, useChat } from './useChat';
+import type { useGroupFolds } from './useGroupFolds';
 import type { BotRowView } from './viewTypes';
 
 type ChatController = ReturnType<typeof useChat>;
@@ -16,6 +17,7 @@ export function useBotActions({
   rows,
   groups,
   chatController,
+  foldGroup,
   groupDialog,
   onSelectBot,
   onEditProfile,
@@ -26,6 +28,7 @@ export function useBotActions({
   readonly rows: readonly BotRowView[];
   readonly groups: readonly BotGroup[];
   readonly chatController: ChatController;
+  readonly foldGroup: ReturnType<typeof useGroupFolds>['foldGroup'];
   readonly groupDialog: GroupDialogState | null;
   readonly onSelectBot: (botId: string) => void;
   readonly onEditProfile: (botId: string) => void;
@@ -86,9 +89,7 @@ export function useBotActions({
   const groupActions = useMemo<GroupActions>(
     () => ({
       toggleCollapsed: (group) =>
-        void reportBotMutation(() =>
-          chatController.saveGroup(group.id, { collapsed: !group.collapsed }),
-        ),
+        void reportBotMutation(() => foldGroup(group.id, !group.collapsed)),
       edit: (group) => onOpenGroupDialog({ group }),
       // Rewrite contiguous 0..n-1 positions so previously equal orders still move.
       move: (group, direction) => {
@@ -108,7 +109,14 @@ export function useBotActions({
       },
       remove: (group) => onDeleteGroup(group),
     }),
-    [groups, chatController.saveGroup, onDeleteGroup, onOpenGroupDialog, reportBotMutation],
+    [
+      groups,
+      chatController.saveGroup,
+      foldGroup,
+      onDeleteGroup,
+      onOpenGroupDialog,
+      reportBotMutation,
+    ],
   );
 
   const saveGroupDraft = useCallback(

@@ -7,10 +7,15 @@ import {
 } from '../src/renderer/components/attachments/AttachmentCard';
 import {
   AttachmentPreviewBody,
+  loadedFor,
   previewKindLabelKey,
   previewKindOf,
 } from '../src/renderer/components/attachments/AttachmentPreviewOverlay';
 import { CsvTable } from '../src/renderer/components/attachments/CsvTable';
+import {
+  PreviewStepper,
+  type PreviewNavigation,
+} from '../src/renderer/components/attachments/PreviewStepper';
 import { t } from '../src/renderer/i18n/i18n';
 
 /**
@@ -33,7 +38,10 @@ function attachment(mimeType: string, filename?: string): MessageAttachment {
   };
 }
 
-function renderCsv(text: string, props: { variant?: 'modal' | 'rail'; textTruncated?: boolean } = {}) {
+function renderCsv(
+  text: string,
+  props: { variant?: 'modal' | 'rail'; textTruncated?: boolean } = {},
+) {
   return renderToStaticMarkup(
     <I18nProvider>
       <CsvTable text={text} {...props} />
@@ -173,5 +181,40 @@ describe('CsvTable', () => {
     expect(html).toContain('data-csv-variant="modal"');
     expect(html).toContain('<table');
     expect(html).not.toContain('<pre');
+  });
+});
+
+describe('stepping between a message’s files', () => {
+  const noop = () => undefined;
+  function renderStepper(navigation: PreviewNavigation) {
+    return renderToStaticMarkup(
+      <I18nProvider>
+        <PreviewStepper navigation={navigation} />
+      </I18nProvider>,
+    );
+  }
+
+  it('names the position and both steps', () => {
+    const html = renderStepper({ index: 1, total: 5, onPrevious: noop, onNext: noop });
+    expect(html).toContain('2 of 5');
+    expect(html).toContain('aria-label="Previous file"');
+    expect(html).toContain('aria-label="Next file"');
+    expect(html).not.toContain('aria-disabled="true"');
+  });
+
+  // Reaching the last file must not drop keyboard focus to the page, which a
+  // truly disabled button does.
+  it('keeps an unavailable step focusable', () => {
+    const html = renderStepper({ index: 0, total: 2, onPrevious: null, onNext: noop });
+    expect(html.match(/aria-disabled="true"/g)).toHaveLength(1);
+    expect(html).not.toMatch(/\sdisabled=""/);
+  });
+
+  // Otherwise the PDF viewer is handed the previous image's bytes for a frame.
+  it('ignores bytes loaded for another file', () => {
+    const loaded = { attachmentId: 'a' };
+    expect(loadedFor(loaded, 'a')).toBe(loaded);
+    expect(loadedFor(loaded, 'b')).toBeNull();
+    expect(loadedFor(null, 'a')).toBeNull();
   });
 });

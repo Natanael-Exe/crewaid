@@ -377,6 +377,7 @@
   "tools.title.captureScreen": "จับภาพหน้าจอ",
   "tools.title.mouseMove": "เลื่อนตัวชี้",
   "tools.title.mouseClick": "คลิกบนหน้าจอ",
+  "tools.title.mouseDrag": "ลากบนหน้าจอ",
   "tools.title.mouseScroll": "เลื่อน",
   "tools.title.keyboard": "พิมพ์บนคอมพิวเตอร์",
   "tools.title.recordStart": "บันทึกหน้าจอ",

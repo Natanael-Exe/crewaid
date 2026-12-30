@@ -243,6 +243,7 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
     const html = renderToStaticMarkup(
       <ScreenCard
         bot={makeBot()}
+        stills={new Map()}
         expanded={false}
         onExpandedChange={vi.fn()}
         watchScreen={() => () => undefined}

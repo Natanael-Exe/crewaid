@@ -21,6 +21,7 @@ export const SEAT_TOOL_KINDS: Readonly<Record<string, SeatActionKind | 'observat
   browser_select: 'targeted',
   mouse_move: 'targeted',
   mouse_click: 'targeted',
+  mouse_drag: 'targeted',
   mouse_scroll: 'targeted',
   keyboard: 'targeted',
   // Acting on the seat without aiming at what is shown.

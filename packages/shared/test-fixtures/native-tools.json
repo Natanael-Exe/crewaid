@@ -107,6 +107,17 @@
     "valid": { "x": 100, "y": 40, "button": "double" },
     "invalid": { "x": 100, "y": 40, "button": "back" }
   },
+  "mouse_drag": {
+    "valid": {
+      "fromX": 100,
+      "fromY": 200,
+      "toX": 400,
+      "toY": 200,
+      "button": "left",
+      "captureAfter": true
+    },
+    "invalid": { "fromX": 1.5, "fromY": 0, "toX": 10, "toY": 10 }
+  },
   "mouse_scroll": {
     "valid": { "direction": "down", "amount": 3 },
     "invalid": { "direction": "down", "amount": 11 }

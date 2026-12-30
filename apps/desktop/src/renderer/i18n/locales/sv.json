@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "Ta en skärmbild",
   "tools.title.mouseMove": "Flytta pekaren",
   "tools.title.mouseClick": "Klicka på skärmen",
+  "tools.title.mouseDrag": "Dra på skärmen",
   "tools.title.mouseScroll": "Rulla",
   "tools.title.keyboard": "Skriv på datorn",
   "tools.title.recordStart": "Spela in skärmen",

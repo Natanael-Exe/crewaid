@@ -51,6 +51,10 @@ describe('cloud worker billing', () => {
       openrouterKey: 'sk-test',
       includedModel: 'vendor/main',
       includedReasoningEffort: null,
+      includedBaseUrl: null,
+      includedApiKey: null,
+      includedSupportedEfforts: null,
+      includedPriceRates: null,
       utilityModel: 'vendor/background',
       utilityReasoningEffort: null,
       elevenlabsKey: null,
@@ -148,6 +152,28 @@ describe('cloud worker billing', () => {
       expect(() => app.get(INCLUDED_MODELS)).toThrow();
       expect(() => app.get(HOSTED_VOICE)).toThrow();
       expect(() => app.get(HOSTED_WEB_SEARCH)).toThrow();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('registers INCLUDED_MODELS when includedBaseUrl is configured even if openrouterKey is null', async () => {
+    const config = readWorkerBillingConfig('cloud', {
+      CREWAID_INCLUDED_BASE_URL: 'https://vllm.crewaid.internal/v1',
+      CREWAID_INCLUDED_API_KEY: 'sk-vllm-internal',
+      CREWAID_INCLUDED_SUPPORTED_EFFORTS: 'low,medium,high,xhigh',
+      CREWAID_INCLUDED_PRICE_INPUT_PER_M: '0.2',
+      CREWAID_INCLUDED_PRICE_OUTPUT_PER_M: '0.8',
+    });
+    assert.isNotNull(config);
+    const billing = WorkerBillingModule.register(config, voice);
+    const app = await Test.createTestingModule({ imports: [billing] })
+      .overrideProvider(PrismaService)
+      .useValue({})
+      .compile();
+    try {
+      expect(billing.exports).toContain(INCLUDED_MODELS);
+      expect(app.get(INCLUDED_MODELS)).toBeInstanceOf(IncludedModelsService);
     } finally {
       await app.close();
     }

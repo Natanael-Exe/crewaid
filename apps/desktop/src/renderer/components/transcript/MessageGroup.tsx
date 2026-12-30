@@ -10,7 +10,7 @@ import {
 } from '../../state/transcriptRows';
 import { incompleteReason, type TranscriptMessage } from '../../state/viewTypes';
 import { TaskBriefCard } from '../../work/TaskBriefCard';
-import { AttachmentCardRow } from '../attachments/AttachmentCard';
+import { AttachmentGroup } from '../attachments/AttachmentGroup';
 import { VoiceNoteBubble } from '../attachments/VoiceNoteBubble';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
 import { partField, renderPart, type PartRenderContext } from '../PartRenderer';
@@ -28,10 +28,7 @@ import {
   type PeerSummary,
 } from './MessageBubble';
 import { IncompleteNote } from './TranscriptStates';
-import {
-  ProactiveInitiativeBar,
-  type TranscriptProactiveProps,
-} from './ProactiveInitiativeBar';
+import { ProactiveInitiativeBar, type TranscriptProactiveProps } from './ProactiveInitiativeBar';
 import { WebSourcesBar } from './WebSourcesBar';
 
 /**
@@ -256,6 +253,23 @@ export function MessageGroup({
       ? (peerId: string) => onOpenPeerExchange(peerId, msg)
       : renderContext?.onBotMention;
 
+  // A person hands files over and then says what to do with them; a bot says
+  // what it made and then hands it over.
+  const fileGroup =
+    files.length > 0 ? (
+      <div
+        data-message-attachments={author === 'USER' ? 'user' : 'bot'}
+        className={`flex ${author === 'USER' ? 'justify-end' : 'justify-start'} px-1`}
+      >
+        <AttachmentGroup
+          attachments={files}
+          align={author === 'USER' ? 'end' : 'start'}
+          filedTask={work?.filedTask}
+          onOpenTask={work?.onOpenTask}
+        />
+      </div>
+    ) : null;
+
   return (
     <div
       data-message={msg.id}
@@ -271,6 +285,7 @@ export function MessageGroup({
           />
         </div>
       )}
+      {author === 'USER' ? fileGroup : null}
       {collapsiblePeer ? (
         <>
           <Bubble
@@ -372,18 +387,7 @@ export function MessageGroup({
           ))}
         </div>
       ) : null}
-      {files.length > 0 ? (
-        <div
-          data-message-attachments={author === 'USER' ? 'user' : 'bot'}
-          className={`flex ${author === 'USER' ? 'justify-end' : 'justify-start'} px-1`}
-        >
-          <AttachmentCardRow
-            attachments={files}
-            filedTask={work?.filedTask}
-            onOpenTask={work?.onOpenTask}
-          />
-        </div>
-      ) : null}
+      {author === 'USER' ? null : fileGroup}
       {incomplete === null ? null : (
         <Aside>
           <IncompleteNote text={incomplete} />

@@ -25,7 +25,7 @@ import {
   stop,
 } from './composerState';
 import { ApprovalModeMenu } from './ApprovalModeMenu';
-import { ModelPicker } from './ModelPicker';
+import { ModelPicker, type CatalogMemory } from './ModelPicker';
 import { ReasoningEffortMenu } from './ReasoningEffortMenu';
 import { reasoningOptionsForModel } from './reasoningEffortState';
 import { QueuedMessageList } from './QueuedMessageRow';
@@ -114,6 +114,7 @@ export function Composer({
   tools,
   bots,
   catalogVersion,
+  catalogMemory,
   voice,
   seed,
   onSeedApplied,
@@ -175,6 +176,7 @@ export function Composer({
    * modal, and the picker's mount-time read must not outlive the edit.
    */
   catalogVersion?: number | undefined;
+  catalogMemory?: CatalogMemory | undefined;
   /**
    * Dictation and voice messages. Absent where there is no account to
    * listen with, which leaves the voice-message circle disabled in its slot.
@@ -655,6 +657,7 @@ export function Composer({
                 botId={botId}
                 botModelId={botModelId}
                 catalogVersion={catalogVersion}
+                catalogMemory={catalogMemory}
                 onModelChange={handleModelChange}
                 onResolvedModelChange={handleResolvedModelChange}
                 onOpenModels={onOpenModels}

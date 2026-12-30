@@ -82,6 +82,7 @@ describe('useBotActions', () => {
       .mockResolvedValue(
         overrides?.createGroupResult ?? { ok: true, value: makeGroup('g_new', 2) },
       );
+    const foldGroup = vi.fn().mockResolvedValue({ ok: true, value: undefined });
     const onSelectBot = vi.fn();
     const onEditProfile = vi.fn();
     const onOpenGroupDialog = vi.fn();
@@ -110,6 +111,7 @@ describe('useBotActions', () => {
           saveGroup,
           createNewGroup,
         } as unknown as Parameters<typeof useBotActions>[0]['chatController'],
+        foldGroup,
         groupDialog: overrides?.groupDialog ?? null,
         onSelectBot,
         onEditProfile,
@@ -128,6 +130,7 @@ describe('useBotActions', () => {
         markUnread,
         saveGroup,
         createNewGroup,
+        foldGroup,
         onSelectBot,
         onEditProfile,
         onOpenGroupDialog,
@@ -189,6 +192,16 @@ describe('useBotActions', () => {
     expect(mocks.saveGroup.mock.calls).toEqual([
       ['g1', { sortOrder: 0 }],
       ['g0', { sortOrder: 1 }],
+    ]);
+  });
+
+  it('folds an open group and opens a folded one', () => {
+    const { result, mocks } = setup();
+    result.groupActions.toggleCollapsed(makeGroup('g1', 1));
+    result.groupActions.toggleCollapsed({ ...makeGroup('g2', 2), collapsed: true });
+    expect(mocks.foldGroup.mock.calls).toEqual([
+      ['g1', true],
+      ['g2', false],
     ]);
   });
 

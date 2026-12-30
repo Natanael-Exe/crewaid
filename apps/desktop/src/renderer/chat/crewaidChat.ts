@@ -30,6 +30,17 @@ import { crewaidMetadataIn } from './messageMetadata';
 export type RunAnnouncements = {
   readonly subscribe: (listener: (runId: string) => void) => () => void;
 };
+/**
+ * What a run being read has shown so far beside its messages, and how far into
+ * its log that is. A run's log only grows and is read in order, so the count of
+ * events says when a second read of it has caught up with the first.
+ */
+export type LiveRun = {
+  readonly runId: string;
+  readonly events: number;
+  readonly turnPlan: readonly TurnPlanStep[];
+  readonly codingProgress: ReadonlyMap<string, CodingTaskProgress>;
+};
 export type CrewaidChatOptions = {
   readonly endpoint: ChatEndpoint;
   readonly runs: RunAnnouncements;
@@ -49,6 +60,7 @@ export type CrewaidChatOptions = {
     readonly cursor?: string | undefined;
     readonly runStatuses?: ReadonlyMap<string, RunDisplayStatus>;
     readonly runDurations?: ReadonlyMap<string, number>;
+    readonly liveRun?: LiveRun | null;
   };
 };
 
@@ -151,6 +163,8 @@ export type ChatSnapshot = {
   readonly codingProgress: ReadonlyMap<string, CodingTaskProgress>;
   /** Latest live step checklist emitted by `update_plan` during the active turn. */
   readonly turnPlan: readonly TurnPlanStep[];
+  /** The run on screen and how much of it is shown, stored with the messages; null when idle. */
+  readonly liveRun: LiveRun | null;
   /** Mid-run user message ids folded into the active turn via soft-steering (D-248). */
   readonly steeredMessageIds: ReadonlySet<string>;
   /** Already worded for the person; rendered as given. */
@@ -173,7 +187,13 @@ function object(value: unknown): Record<string, unknown> | undefined {
 
 /** One transcript and one sequential run reader per mounted thread. */
 export class CrewaidChat {
-  private readonly transcript = new ChatTranscript(() => this.changed());
+  private transcript = new ChatTranscript(() => this.changed());
+  /**
+   * The cached copy of a run this thread was left in the middle of. The run is
+   * read again from its first event, and that rebuild is not news: the copy
+   * stays on screen until `transcript` holds everything it shows.
+   */
+  private held: { readonly run: LiveRun; readonly transcript: ChatTranscript } | undefined;
   private interrupts: readonly Interrupt[] = [];
   private lifetime = new AbortController();
   private reader: AbortController | undefined;
@@ -181,6 +201,7 @@ export class CrewaidChat {
   private readonly waiting: QueuedRun[] = [];
   private reading = false;
   private readingRunId: string | undefined;
+  private readingEvents = 0;
   // The trigger of each bot step a run streamed, kept for this window's life:
   // streamed steps carry no metadata, and the transcript reads where the bot's
   // next request starts from it. Learned from the run's `crewaid.run.trigger`.
@@ -239,6 +260,13 @@ export class CrewaidChat {
     if (seed.runDurations !== undefined && seed.runDurations.size > 0) {
       this.runDurations = new Map(seed.runDurations);
     }
+    if (seed.liveRun != null) this.held = { run: seed.liveRun, transcript: this.transcript };
+  }
+  /** Changes the thread itself, so also the copy on screen while a run is read again. */
+  private edit(change: (transcript: ChatTranscript) => void): void {
+    const { transcript, held } = this;
+    change(transcript);
+    if (held !== undefined && held.transcript !== transcript) change(held.transcript);
   }
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -264,7 +292,7 @@ export class CrewaidChat {
   private visibleMessages(): Message[] {
     this.recordStreamedTriggers();
     return stampRunTriggers(
-      this.transcript.rows(),
+      (this.held?.transcript ?? this.transcript).rows(),
       this.streamedTriggers,
       this.streamedRuns,
       this.streamedInitiatives,
@@ -284,7 +312,24 @@ export class CrewaidChat {
     if (this.runStatuses.get(runId) === status) return;
     this.runStatuses = new Map([...this.runStatuses, [runId, status]]);
   }
+  /** The run on screen: the cached copy of it while that is held, else the one being read. */
+  private liveRun(): LiveRun | null {
+    if (this.held !== undefined) return this.held.run;
+    if (this.readingRunId === undefined) return null;
+    return {
+      runId: this.readingRunId,
+      events: this.readingEvents,
+      turnPlan: this.activeTurnPlan,
+      codingProgress: this.codingProgress(),
+    };
+  }
+  private codingProgress(): ReadonlyMap<string, CodingTaskProgress> {
+    return this.codingProgressByCall.size === 0
+      ? EMPTY_CODING_PROGRESS
+      : new Map(this.codingProgressByCall);
+  }
   private capture(): ChatSnapshot {
+    const liveRun = this.liveRun();
     return {
       messages: this.visibleMessages(),
       interrupts: this.interrupts.map((interrupt) => {
@@ -315,11 +360,9 @@ export class CrewaidChat {
           !NON_RETRYABLE_ERRORS.has(this.error.code)),
       hasOlderMessages: this.cursor !== undefined,
       cursor: this.cursor,
-      codingProgress:
-        this.codingProgressByCall.size === 0
-          ? EMPTY_CODING_PROGRESS
-          : new Map(this.codingProgressByCall),
-      turnPlan: this.activeTurnPlan,
+      codingProgress: liveRun?.codingProgress ?? this.codingProgress(),
+      turnPlan: liveRun?.turnPlan ?? EMPTY_TURN_PLAN,
+      liveRun,
       steeredMessageIds:
         this.steeredIds.size === 0 ? EMPTY_STEERED_MESSAGE_IDS : new Set(this.steeredIds),
       error: this.error,
@@ -329,7 +372,8 @@ export class CrewaidChat {
     };
   }
   private changed(immediate = false): void {
-    if (!immediate && this.notification !== undefined) return;
+    // While the copy is held, replayed events change nothing on screen: there is nothing to draw.
+    if (!immediate && (this.notification !== undefined || this.held !== undefined)) return;
     const publish = () => {
       this.notification = undefined;
       this.snapshot = this.capture();
@@ -347,6 +391,7 @@ export class CrewaidChat {
     this.hydration = this.hydrate()
       .catch(() => {
         if (!signal.aborted) {
+          this.held = undefined;
           this.error = { code: 'HISTORY_FAILED', message: t('chat.chatFailure.historyFailed') };
           this.changed(true);
         }
@@ -375,18 +420,20 @@ export class CrewaidChat {
     this.codingProgressByCall.clear();
     this.activeTurnPlan = EMPTY_TURN_PLAN;
     this.steeredIds.clear();
+    // A started client can be started again: it goes back to the copy it held.
+    if (this.held !== undefined) this.transcript = this.held.transcript;
   }
   readonly stop = (): void => {
     this.reader?.abort();
   };
   /** Take rows out of the transcript: some by id, or the whole conversation. */
   readonly removeMessages = (ids: ReadonlySet<string> | 'all'): void => {
-    this.transcript.remove(ids);
+    this.edit((transcript) => transcript.remove(ids));
     this.changed(true);
   };
 
   readonly applyAttachments = (payload: AttachmentOverlay): void => {
-    this.transcript.attach(payload);
+    this.edit((transcript) => transcript.attach(payload));
     this.changed(true);
   };
   /**
@@ -394,11 +441,13 @@ export class CrewaidChat {
    * window, a teammate's, a routine's prompt, a notice.
    */
   readonly appendStored = (message: Message): void => {
-    if (!this.transcript.has(message.id)) this.transcript.append(message);
-    else {
-      const { attachments } = crewaidMetadataIn(message);
-      if (attachments.length > 0) this.transcript.attach({ messageId: message.id, attachments });
-    }
+    this.edit((transcript) => {
+      if (!transcript.has(message.id)) transcript.append(message);
+      else {
+        const { attachments } = crewaidMetadataIn(message);
+        if (attachments.length > 0) transcript.attach({ messageId: message.id, attachments });
+      }
+    });
     this.changed(true);
   };
   private fetch(url: string, init?: RequestInit): Promise<Response> {
@@ -430,7 +479,7 @@ export class CrewaidChat {
       this.receiptsByTrigger.set(receipt.triggerId, receipt);
     this.receipts = [...this.receiptsByTrigger.values()];
     if (before !== undefined) {
-      this.transcript.prepend(messages);
+      this.edit((transcript) => transcript.prepend(messages));
       this.changed(true);
       return;
     }
@@ -440,6 +489,10 @@ export class CrewaidChat {
     const paused =
       (hydration.interrupts?.pending.length ?? 0) > 0 &&
       (active === undefined || hydration.interrupts?.runId === active);
+    // The copy stands only for the run it was taken from, while that run is read again.
+    if (active !== undefined && !paused && active === this.held?.run.runId)
+      this.transcript = new ChatTranscript(() => this.changed());
+    else this.held = undefined;
     // Replay supplies current-run content. Seeding its partial snapshot would append it twice.
     this.transcript.load(
       active !== undefined && !paused
@@ -499,7 +552,9 @@ export class CrewaidChat {
           },
         }
       : message;
-    if (!this.transcript.has(displayed.id)) this.transcript.append(displayed);
+    this.edit((transcript) => {
+      if (!transcript.has(displayed.id)) transcript.append(displayed);
+    });
     this.changed(true);
     try {
       await this.admit(
@@ -511,7 +566,7 @@ export class CrewaidChat {
       );
       this.lastFailedSend = null;
     } catch (error) {
-      this.transcript.remove(new Set([message.id]));
+      this.edit((transcript) => transcript.remove(new Set([message.id])));
       const refusal = error instanceof RefusedAdmission ? error.failure.code : undefined;
       if (error instanceof RefusedAdmission && error.failure.code === 'TARGET_RUN_CHANGED') {
         this.lastFailedSend = null;
@@ -778,6 +833,9 @@ export class CrewaidChat {
         }
       }
     }
+    this.readingEvents++;
+    if (this.held !== undefined && this.readingEvents >= this.held.run.events)
+      this.held = undefined;
     this.changed();
   }
   /** A run's events to its end: from the send that started it, or joined from its log. */
@@ -840,17 +898,21 @@ export class CrewaidChat {
     try {
       while (this.waiting.length > 0 && !lifetime.aborted) {
         const next = this.waiting.shift()!;
+        if (next.runId !== this.held?.run.runId) this.held = undefined;
         this.readingRunId = next.runId;
+        this.readingEvents = 0;
         this.readingTrigger = undefined;
         this.readingInitiativeId = undefined;
         this.readingFrom = new Set(this.transcript.rows().map((message) => message.id));
         const reader = next.controller ?? new AbortController();
         this.reader = reader;
         this.transcript.beginRun();
+        let lost = false;
         try {
           for await (const chunk of this.read(next, reader.signal)) this.receive(chunk, next.runId);
         } catch {
           if (!reader.signal.aborted && !lifetime.aborted) {
+            lost = true;
             // Let Retry read this run again, and keep half-streamed step text
             // folded as running instead of promoting it to a reply bubble.
             this.opened.delete(next.runId);
@@ -861,12 +923,18 @@ export class CrewaidChat {
             };
           }
         } finally {
+          const cutShort = lost || reader.signal.aborted;
           // A read the person stopped ends the run's text where it stood.
           if (reader.signal.aborted && !lifetime.aborted && !this.runStatuses.has(next.runId))
             this.ended(next.runId, 'aborted');
           reader.abort();
           this.reader = undefined;
           this.recordStreamedTriggers();
+          if (this.held !== undefined && !lifetime.aborted) {
+            // Cut short before it caught up, the replay has less of the run than the copy.
+            if (cutShort) this.transcript = this.held.transcript;
+            this.held = undefined;
+          }
           this.readingRunId = undefined;
           this.readingTrigger = undefined;
           this.readingInitiativeId = undefined;

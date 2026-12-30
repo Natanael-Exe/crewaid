@@ -20,10 +20,13 @@ import {
   type SeatControlView,
 } from './seatControlState';
 import { screenCardPresentation, VIEWER_DISPLAY_POLICY } from './screenCardState';
+import type { ScreenStills } from './useScreenStills';
 import { useT } from '../i18n/i18n';
 
 export interface ScreenCardProps {
   readonly bot: BotWithSandbox | null;
+  /** What each display last showed, for the moment it takes to connect again. */
+  readonly stills: ScreenStills;
   /** The full-window viewer is open. Owned by the shell, not by this card. */
   readonly expanded: boolean;
   readonly onExpandedChange: (expanded: boolean) => void;
@@ -96,6 +99,7 @@ export interface ScreenCardProps {
  */
 export function ScreenCard({
   bot,
+  stills,
   expanded,
   onExpandedChange,
   watchScreen,
@@ -295,6 +299,7 @@ export function ScreenCard({
               widthPx={live.widthPx}
               heightPx={live.heightPx}
               name={live.caption}
+              stills={stills}
               quality={quality}
               interactive={driving}
               watchScreen={watchScreen}
@@ -416,6 +421,7 @@ function ScreenViewer({
   widthPx,
   heightPx,
   name,
+  stills,
   quality,
   interactive,
   watchScreen,
@@ -426,6 +432,7 @@ function ScreenViewer({
   widthPx: number;
   heightPx: number;
   name: string;
+  stills: ScreenStills;
   quality: number;
   interactive: boolean;
   watchScreen: ScreenCardProps['watchScreen'];
@@ -436,6 +443,7 @@ function ScreenViewer({
   const containerRef = useRef<HTMLDivElement>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [hasPicture, setHasPicture] = useState(false);
+  const still = stills.get(botId);
   const [attempt, setAttempt] = useState(0);
 
   const streamRef = useRef<ScreenStreamHandle | null>(null);
@@ -540,13 +548,17 @@ function ScreenViewer({
     rfb.addEventListener('disconnect', onDisconnect);
     channel.start();
 
+    let painted = false;
     const stream = openScreenStream(botId, initial.quality, {
       onRfb: (bytes) => {
         channel.deliver(bytes);
         // A server message type 0 is a FramebufferUpdate. Keep the connecting
         // treatment over noVNC's empty canvas until at least one rectangle is
         // available to paint; zero-rectangle keepalives are not a picture.
-        if (hasFramebufferRectangles(bytes)) setHasPicture(true);
+        if (hasFramebufferRectangles(bytes)) {
+          painted = true;
+          setHasPicture(true);
+        }
       },
       onEnded: (ending) => {
         setFailure(
@@ -594,6 +606,7 @@ function ScreenViewer({
       container.removeEventListener('focus', onCanvasFocus, true);
       window.removeEventListener('blur', onWindowBlur, true);
       window.removeEventListener('focus', onWindowFocus, true);
+      if (painted) stills.set(botId, rfb.toDataURL('image/jpeg', 0.7));
       // `disconnect` tears down noVNC's canvas and its decoders; closing the
       // channel underneath it first would make that look like a server drop.
       rfb.removeEventListener('disconnect', onDisconnect);
@@ -601,7 +614,7 @@ function ScreenViewer({
       if (rfbRef.current === rfb) rfbRef.current = null;
       channel.close();
     };
-  }, [attempt, botId, heightPx, openScreenStream, widthPx]);
+  }, [attempt, botId, heightPx, openScreenStream, stills, widthPx]);
 
   // DECLARED AFTER the two above, for the same reason the interactivity effect
   // is declared first: cleanups run in declaration order, so held keys are let
@@ -627,7 +640,21 @@ function ScreenViewer({
   return (
     <>
       <div ref={containerRef} data-screen-state="live" className="absolute inset-0" />
-      {failure === null && !hasPicture ? (
+      {failure === null && !hasPicture && still !== undefined ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-screen-loading="true"
+          className="absolute inset-0 z-10"
+        >
+          <img data-screen-still src={still} alt="" className="size-full object-contain" />
+          {/* Says the picture is not live yet, which the picture alone cannot. */}
+          <span className="absolute start-2 bottom-2 flex items-center gap-1.5 rounded-full border border-border bg-surface/80 px-2 py-1 text-micro font-medium text-muted shadow-surface backdrop-blur-md">
+            <Spinner size="sm" color="current" aria-hidden className="size-3" />
+            {t('screen.screenCard.connectingToDisplay')}
+          </span>
+        </div>
+      ) : failure === null && !hasPicture ? (
         <div
           role="status"
           aria-live="polite"

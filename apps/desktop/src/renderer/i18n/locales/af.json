@@ -381,6 +381,7 @@
   "tools.title.captureScreen": "Neem die skerm vas",
   "tools.title.mouseMove": "Skuif die wyser",
   "tools.title.mouseClick": "Klik op die skerm",
+  "tools.title.mouseDrag": "Sleep op die skerm",
   "tools.title.mouseScroll": "Rol",
   "tools.title.keyboard": "Tik op die rekenaar",
   "tools.title.recordStart": "Neem die skerm op",

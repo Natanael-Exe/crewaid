@@ -22,7 +22,7 @@ const OPENER = new RegExp(
     '<(?<open>function_calls(?=[\\s>])|invoke(?=\\s)|function(?==[a-z0-9_.-]))',
     `<(?<native>${NATIVE_TOOL_NAMES})(?=[\\s>])`,
     // A provider's own marker: everything after it is the call.
-    '(?<sentinel><\\|(?:tool_call|python_tag|tool_calls_begin)\\|>|<｜tool▁calls▁begin｜>|<[｜|]DSML[｜|]|\\[TOOL_CALLS\\]\\s*[\\{\\[])',
+    '(?<sentinel><\\|(?:tool_call|python_tag|tool_calls_begin)\\|>|<｜tool▁calls▁begin｜>|<[｜|]DSML[｜|]|<atem:(?:function_calls|invoke)\\b|<\\|start\\|>assistant\\s+to=|\\[TOOL_CALLS\\]\\s*[\\{\\[])',
   ].join('|'),
   'gi',
 );

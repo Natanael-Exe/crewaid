@@ -377,6 +377,7 @@
   "tools.title.captureScreen": "화면 캡처",
   "tools.title.mouseMove": "포인터 이동",
   "tools.title.mouseClick": "화면 클릭",
+  "tools.title.mouseDrag": "화면 드래그",
   "tools.title.mouseScroll": "스크롤",
   "tools.title.keyboard": "컴퓨터에 입력",
   "tools.title.recordStart": "화면 녹화",

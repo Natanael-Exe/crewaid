@@ -1,18 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Spinner } from '@heroui/react';
 import { IconDownload } from '@tabler/icons-react';
 import { fileMark } from './artifactMarks';
 import { artifactIdentity } from './artifactIdentity';
-import {
-  downloadAttachment,
-  failureOf,
-  isAbortError,
-  isRetryable,
-  useApiClient,
-  type ApiFailure,
-} from '../../api';
-import { saveBlobAs } from './saveBlob';
+import { downloadAttachment, useApiClient } from '../../api';
 import { AttachmentPreviewOverlay, previewKindOf } from './AttachmentPreviewOverlay';
+import { useAttachmentDownload } from './useAttachmentDownload';
+import { useAttachmentImageUrl } from './useAttachmentImageUrl';
 import { useT } from '../../i18n/i18n';
 import { formatFileSize } from '../../i18n/fileSize';
 import { DocumentPreviewCard } from '../reader/DocumentPreviewCard';
@@ -35,45 +29,6 @@ export interface MessageAttachment {
   /** A voice note plays inline instead of showing as a file. */
   kind?: 'FILE' | 'VOICE_NOTE';
   durationMs?: number | null;
-}
-
-/**
- * Fetches an image attachment's blob URL on mount and revokes it on unmount so
- * the image can render full-bleed without a heavy card wrapper around it.
- */
-function useAttachmentImageUrl(attachmentId: string, enabled: boolean): string | null {
-  const client = useApiClient();
-  const [url, setUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!enabled) {
-      setUrl(null);
-      return undefined;
-    }
-    const mounted = { current: true };
-    const controller = new AbortController();
-    void (async () => {
-      try {
-        const blob = await downloadAttachment(client, attachmentId, controller.signal);
-        if (mounted.current) setUrl(URL.createObjectURL(blob));
-      } catch {
-        // Fallback file pill remains interactive when inline image fetch fails.
-      }
-    })();
-    return () => {
-      mounted.current = false;
-      controller.abort();
-    };
-  }, [client, attachmentId, enabled]);
-
-  // The blob URL must not outlive the element that shows it.
-  useEffect(() => {
-    return () => {
-      if (url !== null) URL.revokeObjectURL(url);
-    };
-  }, [url]);
-
-  return url;
 }
 
 /** A Markdown or text attachment as a page with its title and opening lines. */
@@ -126,55 +81,14 @@ function DocumentAttachment({
 
 export function AttachmentCard({ attachment }: { attachment: MessageAttachment }) {
   const t = useT();
-  const client = useApiClient();
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const { busy, failure, permanent, download } = useAttachmentDownload(attachment);
   const [previewing, setPreviewing] = useState(false);
-  const inFlight = useRef<AbortController | null>(null);
-  const mounted = useRef(true);
 
   const kind = previewKindOf(attachment);
   const identity = artifactIdentity(attachment);
   const mark = fileMark(attachment);
   const imageUrl = useAttachmentImageUrl(attachment.id, kind === 'image');
 
-  // A transcript re-renders under the operator — a reconnect resync, a page of
-  // older history, switching bots. Without this the fetch keeps buffering a
-  // whole file into the heap for a card nobody can see, then saves it.
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      inFlight.current?.abort();
-    };
-  }, []);
-
-  async function handleDownload(): Promise<void> {
-    // The button stays focusable while busy, so it can still be activated;
-    // the in-flight ref is what makes that safe even before React re-renders.
-    if (inFlight.current !== null) return;
-    const controller = new AbortController();
-    inFlight.current = controller;
-    setBusy(true);
-    setFailure(null);
-    try {
-      const blob = await downloadAttachment(client, attachment.id, controller.signal);
-      // Abort is cooperative. A cached/small response can settle just before
-      // cleanup calls abort, so gate the side effect as well as state writes.
-      if (!mounted.current) return;
-      saveBlobAs(blob, attachment.filename);
-    } catch (caught: unknown) {
-      // An abort is this card unmounting, not something to report — and a
-      // component that is gone must not be told about it either way.
-      if (!mounted.current || isAbortError(caught)) return;
-      setFailure(failureOf(caught));
-    } finally {
-      if (mounted.current) setBusy(false);
-      if (inFlight.current === controller) inFlight.current = null;
-    }
-  }
-
-  const permanent = failure !== null && !isRetryable(failure.code);
   const sizeLabel = formatFileSize(attachment.sizeBytes);
   const downloadLabel = failure
     ? t('attachments.retryDownloadNamed', { name: attachment.filename })
@@ -209,7 +123,7 @@ export function AttachmentCard({ attachment }: { attachment: MessageAttachment }
             aria-disabled={busy}
             aria-busy={busy}
             aria-label={downloadLabel}
-            onClick={() => void handleDownload()}
+            onClick={() => void download()}
           >
             <IconDownload aria-hidden className="size-3.5" />
             {busy ? t('attachments.downloading') : t('attachments.download')}
@@ -268,7 +182,7 @@ export function AttachmentCard({ attachment }: { attachment: MessageAttachment }
                 placement="top"
                 aria-disabled={busy}
                 aria-busy={busy}
-                onPress={() => void handleDownload()}
+                onPress={() => void download()}
                 className="crewaid-media-overlay-btn size-8 min-w-8 rounded-full p-0"
               >
                 {busy ? (
@@ -359,7 +273,7 @@ export function AttachmentCard({ attachment }: { attachment: MessageAttachment }
               placement="top"
               aria-disabled={busy}
               aria-busy={busy}
-              onPress={() => void handleDownload()}
+              onPress={() => void download()}
               className="size-8 min-w-8 rounded-full p-0 text-muted hover:text-foreground"
             >
               {busy ? (
@@ -381,40 +295,6 @@ export function AttachmentCard({ attachment }: { attachment: MessageAttachment }
       {previewing ? (
         <AttachmentPreviewOverlay attachment={attachment} onClose={() => setPreviewing(false)} />
       ) : null}
-    </div>
-  );
-}
-
-export function AttachmentCardRow({
-  attachments,
-  filedTask,
-  onOpenTask,
-}: {
-  attachments: MessageAttachment[];
-  /** The task an attachment's deliverable is filed under, if any. */
-  filedTask?: ((attachmentId: string) => { taskId: string; title: string } | undefined) | undefined;
-  onOpenTask?: ((taskId: string) => void) | undefined;
-}) {
-  if (attachments.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-1.5">
-      {attachments.map((a) => {
-        const task = filedTask?.(a.id);
-        return (
-          <div key={a.id} className="flex flex-col gap-0.5">
-            <AttachmentCard attachment={a} />
-            {task === undefined || onOpenTask === undefined ? null : (
-              <button
-                type="button"
-                onClick={() => onOpenTask(task.taskId)}
-                className="self-start px-1 text-micro text-muted hover:text-foreground"
-              >
-                → {task.title}
-              </button>
-            )}
-          </div>
-        );
-      })}
     </div>
   );
 }

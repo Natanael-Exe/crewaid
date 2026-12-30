@@ -28,7 +28,11 @@ export function BotTasksSection({
   onSeeAll: () => void;
 }) {
   const t = useT();
-  const [cards, setCards] = useState<readonly TaskCard[]>([]);
+  // By bot: going back to one shows its last list at once, and never another bot's.
+  const [cardsByBot, setCardsByBot] = useState<ReadonlyMap<string, readonly TaskCard[]>>(
+    () => new Map(),
+  );
+  const cards = cardsByBot.get(botId) ?? [];
 
   useEffect(() => {
     let live = true;
@@ -37,12 +41,11 @@ export function BotTasksSection({
       status: ['TODO', 'IN_PROGRESS', 'BLOCKED', 'IN_REVIEW'],
     })
       .then((rows) => {
-        if (live) setCards(rows);
+        if (live) setCardsByBot((held) => new Map(held).set(botId, rows));
       })
-      // An older server has no /tasks; the rail simply shows no section.
-      .catch(() => {
-        if (live) setCards([]);
-      });
+      // An older server has no /tasks, and the rail simply shows no section.
+      // Otherwise the last list stays; the next read replaces it.
+      .catch(() => undefined);
     return () => {
       live = false;
     };

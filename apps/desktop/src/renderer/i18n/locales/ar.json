@@ -397,6 +397,7 @@
   "tools.title.captureScreen": "التقاط الشاشة",
   "tools.title.mouseMove": "تحريك المؤشر",
   "tools.title.mouseClick": "النقر على الشاشة",
+  "tools.title.mouseDrag": "السحب على الشاشة",
   "tools.title.mouseScroll": "التمرير",
   "tools.title.keyboard": "الكتابة على الكمبيوتر",
   "tools.title.recordStart": "تسجيل الشاشة",

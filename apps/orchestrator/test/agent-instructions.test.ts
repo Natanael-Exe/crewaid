@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  agentInstructionBlocks,
   agentInstructions,
   CONVERSATION_STYLE_INSTRUCTIONS,
   DEFAULT_BOT_CHARACTER,
@@ -9,6 +10,7 @@ import {
   identityHeader,
   MACHINE_INSTRUCTIONS,
   MEMORY_INSTRUCTIONS,
+  OPERATOR_MINDSET_INSTRUCTIONS,
   personInstructions,
   pluginInstructions,
   teamInstructions,
@@ -102,6 +104,7 @@ describe('shared conversation style', () => {
     const shared = [
       CONVERSATION_STYLE_INSTRUCTIONS,
       HOUSE_CHARACTER_INSTRUCTIONS,
+      OPERATOR_MINDSET_INSTRUCTIONS,
       MACHINE_INSTRUCTIONS,
       MEMORY_INSTRUCTIONS,
       DEFAULT_BOT_CHARACTER,
@@ -621,5 +624,50 @@ describe('D-131 a bot is told its group, and what the group shares', () => {
     expect(withNone).not.toContain('tool search');
     expect(withNone).not.toContain('board_read / board_write');
     expect(withNone).not.toContain('list_skills / run_skill');
+  });
+});
+
+describe('Task 5 — founder operator mindset & desktop captureAfter instructions', () => {
+  it('places OPERATOR_MINDSET_INSTRUCTIONS right after HOUSE_CHARACTER_INSTRUCTIONS in sharedPrefix', () => {
+    const { sharedPrefix } = agentInstructionBlocks({});
+    expect(sharedPrefix).toContain(OPERATOR_MINDSET_INSTRUCTIONS);
+
+    const houseIdx = sharedPrefix.indexOf(HOUSE_CHARACTER_INSTRUCTIONS);
+    const mindsetIdx = sharedPrefix.indexOf(OPERATOR_MINDSET_INSTRUCTIONS);
+    const machineIdx = sharedPrefix.indexOf(MACHINE_INSTRUCTIONS);
+    expect(houseIdx).toBeGreaterThan(-1);
+    expect(mindsetIdx).toBe(houseIdx + HOUSE_CHARACTER_INSTRUCTIONS.length + 2);
+    expect(machineIdx).toBeGreaterThan(mindsetIdx);
+  });
+
+  it('covers founder ROI, competitor checks, anti-slop craft, verify-then-admit honesty, and §5.1(7) approval boundaries', () => {
+    const { sharedPrefix } = agentInstructionBlocks({});
+    expect(sharedPrefix).toContain('saves the user time');
+    expect(sharedPrefix).toContain('grows revenue');
+    expect(sharedPrefix).toContain('check live competitors');
+    expect(sharedPrefix).toContain('AI clichés');
+    expect(sharedPrefix).toContain('Verify before you claim');
+    expect(sharedPrefix).toContain('preview_email');
+    expect(sharedPrefix).toContain('BEFORE clicking Send, Post, Publish, Pay');
+    expect(sharedPrefix).toContain("Crewaid's native approval card gates execution");
+    expect(sharedPrefix).toContain('do not double-ask in chat first');
+  });
+
+  it('documents mouse_drag and captureAfter: true in MACHINE_INSTRUCTIONS inside sharedPrefix', () => {
+    const { sharedPrefix } = agentInstructionBlocks({});
+    expect(sharedPrefix).toContain('mouse_drag');
+    expect(sharedPrefix).toContain('captureAfter: true');
+  });
+
+  it('keeps sharedPrefix byte-identical across repeated calls with identical static inputs', () => {
+    const first = agentInstructionBlocks({}).sharedPrefix;
+    const second = agentInstructionBlocks({}).sharedPrefix;
+    const withBotA = agentInstructionBlocks({
+      identity: { name: 'Alpha', role: 'Growth' },
+      botPrompt: 'Focus on outbound.',
+      memory: 'What you already know:\n\n- Fact 1',
+    }).sharedPrefix;
+    expect(first).toBe(second);
+    expect(withBotA).toBe(first);
   });
 });

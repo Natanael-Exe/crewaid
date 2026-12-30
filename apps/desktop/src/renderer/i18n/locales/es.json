@@ -385,6 +385,7 @@
   "tools.title.captureScreen": "Capturar la pantalla",
   "tools.title.mouseMove": "Mover el puntero",
   "tools.title.mouseClick": "Hacer clic en la pantalla",
+  "tools.title.mouseDrag": "Arrastrar en la pantalla",
   "tools.title.mouseScroll": "Desplazar",
   "tools.title.keyboard": "Escribir en la computadora",
   "tools.title.recordStart": "Grabar la pantalla",

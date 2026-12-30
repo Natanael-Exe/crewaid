@@ -24,6 +24,7 @@ import { AppModals } from './components/AppModals';
 import { BotSidebar } from './components/BotSidebar';
 import { CallBar, CallBridge } from './components/call/CallControls';
 import { consumeComposerSeed, type ComposerSeed } from './components/composer/composerState';
+import type { CatalogMemory } from './components/composer/ModelPicker';
 import type { ComposerVoice } from './components/composer/useVoiceCapture';
 import { deleteFailureMessage } from './components/DeleteMessagesDialog';
 import { SIDEBAR_BOUNDS, TRANSCRIPT_MIN_WIDTH } from './components/layout/paneLayout';
@@ -68,6 +69,7 @@ import { runMutation } from './state/botMutation';
 import { useBotActions } from './state/useBotActions';
 import { useBotWorkflows } from './state/useBotWorkflows';
 import { useChat } from './state/useChat';
+import { useGroupFolds } from './state/useGroupFolds';
 import { useShellModals } from './state/useShellModals';
 import { useShellNavigation } from './state/useShellNavigation';
 import type { TranscriptMessage } from './state/viewTypes';
@@ -196,6 +198,7 @@ function AppShell({ session }: { session: LaunchSession }) {
     };
   }, [client, nav.selectedId, chat.work.deliverables]);
 
+  const { groups, foldGroup } = useGroupFolds(chat.groups, chatController.saveGroup);
   const {
     botActionFailure,
     setBotActionFailure,
@@ -205,8 +208,9 @@ function AppShell({ session }: { session: LaunchSession }) {
     saveGroupDraft,
   } = useBotActions({
     rows,
-    groups: chat.groups,
+    groups,
     chatController,
+    foldGroup,
     groupDialog: modals.groupDialog,
     onSelectBot: nav.setSelectedId,
     onEditProfile: nav.setProfileBotId,
@@ -267,8 +271,8 @@ function AppShell({ session }: { session: LaunchSession }) {
     [rows],
   );
   const sections = useMemo(
-    () => sidebarSections(sidebarRows, chat.groups, chat.unreadByBot),
-    [sidebarRows, chat.groups, chat.unreadByBot],
+    () => sidebarSections(sidebarRows, groups, chat.unreadByBot),
+    [sidebarRows, groups, chat.unreadByBot],
   );
   const shortcutBotIds = useMemo(
     () =>
@@ -536,6 +540,9 @@ function AppShell({ session }: { session: LaunchSession }) {
   const call = useBotCall(callBot, (text) => queue.postMessageId(text, []), onBotFrames);
   const edition = useAppEdition();
   const modelCatalogKey = `${edition ?? 'none'}:${session.user.id}:${credentialRevision}:${modals.catalogVersion}`;
+  // A new holder with each key, so a list read for another account, credential
+  // or edit of the catalog is never shown as this one's.
+  const modelCatalogMemory = useMemo<CatalogMemory>(() => ({ current: null }), [modelCatalogKey]);
   const [modelCatalogState, setModelCatalogState] = useState<TaggedCatalogStatus>({
     key: '',
     status: 'idle',
@@ -713,7 +720,7 @@ function AppShell({ session }: { session: LaunchSession }) {
             searchInputRef={searchInputRef}
             session={session}
             sections={sections}
-            groups={chat.groups}
+            groups={groups}
             unreadByBot={chat.unreadByBot}
             onGroupAction={groupActions}
             onSearchEverything={modals.setSearchQuery}
@@ -933,6 +940,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                     onViewComputer={nav.viewComputer}
                     receiptSteps={view.receiptSteps}
                     catalogVersion={modals.catalogVersion}
+                    catalogMemory={modelCatalogMemory}
                     proactive={proactiveProps}
                     onOpenModels={modals.openModels}
                     onSend={(text, attachmentIds) => {

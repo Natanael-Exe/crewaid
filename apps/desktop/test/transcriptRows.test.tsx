@@ -96,6 +96,27 @@ describe('Transcript', () => {
     expect(html.match(/data-attachment-card=/g)).toHaveLength(2);
   });
 
+  it('puts a person’s files above their words and a bot’s below', () => {
+    const render = (author: 'USER' | 'BOT') =>
+      transcript([
+        message({
+          author,
+          parts: [{ type: 'text', text: 'Look at these' }],
+          attachments: ['a.pdf', 'b.pdf'].map((filename) => ({
+            id: filename,
+            filename,
+            mimeType: 'application/pdf',
+            sizeBytes: 1024,
+          })),
+        }),
+      ]);
+    const user = render('USER');
+    expect(user.indexOf('data-message-attachments')).toBeGreaterThan(-1);
+    expect(user.indexOf('data-message-attachments')).toBeLessThan(user.indexOf('Look at these'));
+    const bot = render('BOT');
+    expect(bot.indexOf('data-message-attachments')).toBeGreaterThan(bot.indexOf('Look at these'));
+  });
+
   it('shows an accessible loading indicator until history arrives', () => {
     const loading = transcript([], false);
     expect(loading).toContain('data-transcript-loading');
@@ -131,7 +152,11 @@ describe('Transcript', () => {
     // a turn may contain several independently actionable bubbles.
     const html = transcript([
       message({ author: 'BOT', parts: [{ type: 'text', text: 'hi' }] }),
-      message({ id: 'clxaaaaaaaaaaaaaaaaaaaa2', author: 'USER', parts: [{ type: 'text', text: 'yo' }] }),
+      message({
+        id: 'clxaaaaaaaaaaaaaaaaaaaa2',
+        author: 'USER',
+        parts: [{ type: 'text', text: 'yo' }],
+      }),
     ]);
     expect(html).toContain('data-copy-message');
     expect(html).toContain('group/bubble');
@@ -147,7 +172,10 @@ describe('Transcript', () => {
     expect(html).toContain('bg-message-bot');
     expect(html).toContain('bg-message-user');
     // Copy sits closest to the bubble edge on both sides (before time on bot, after time on user).
-    const botPill = html.slice(html.indexOf('data-footer-tone="bot"'), html.indexOf('data-footer-side="start"'));
+    const botPill = html.slice(
+      html.indexOf('data-footer-tone="bot"'),
+      html.indexOf('data-footer-side="start"'),
+    );
     expect(botPill.indexOf('data-copy-message')).toBeLessThan(botPill.indexOf('4:19 PM'));
     const userPill = html.slice(html.indexOf('data-footer-tone="user"'));
     expect(userPill.indexOf('4:19 PM')).toBeLessThan(userPill.indexOf('data-copy-message'));

@@ -13,7 +13,10 @@ import {
   estimatePromptTokens,
 } from '../../src/ee/billing/included-models.service.js';
 import { crossedLevel } from '../../src/ee/billing/usage-notice.js';
-import { ModelAllowanceExhaustedError } from '../../src/models/included-models.port.js';
+import {
+  IncludedModelsUnavailableError,
+  ModelAllowanceExhaustedError,
+} from '../../src/models/included-models.port.js';
 import { normalizeModelError } from '../../src/models/normalize-error.js';
 import type { OpenRouterCatalogService } from '../../src/models/openrouter-catalog.service.js';
 import { catalogPriceForModel, modelKeyOf } from '../../src/telemetry/ai-telemetry.js';
@@ -173,6 +176,10 @@ describe('IncludedModelsService — OpenRouter catalog metadata integration', ()
         openrouterKey: 'sk-or-test',
         includedModel: 'meta/muse-ember-1.1',
         includedReasoningEffort: 'max',
+        includedBaseUrl: null,
+        includedApiKey: null,
+        includedSupportedEfforts: null,
+        includedPriceRates: null,
         utilityModel: 'meta/muse-ember-1.1',
         utilityReasoningEffort: 'minimal',
         elevenlabsKey: null,
@@ -263,5 +270,197 @@ describe('IncludedModelsService — OpenRouter catalog metadata integration', ()
     expect(utility.reasoning).toBe(false);
     expect(utility.reasoningEffort).toBe('minimal');
     expect(utility.reasoningConstraints).toBeUndefined();
+  });
+});
+
+describe('IncludedModelsService — dual-upstream custom included endpoint', () => {
+  const makeDualService = (options?: {
+    openrouterKey?: string | null;
+    includedModel?: string;
+    includedBaseUrl?: string;
+    includedSupportedEfforts?: readonly ('off' | 'low' | 'medium' | 'high' | 'xhigh')[] | null;
+  }) => {
+    const reserveModelCharge = vi.fn().mockResolvedValue('charge-1');
+    const settleModelCharge = vi.fn().mockResolvedValue({ before: 0, after: 100 });
+    const ledger = {
+      entitlementFor: vi.fn().mockResolvedValue({
+        period: { start: new Date('2026-10-01T00:00:00Z'), end: new Date('2026-11-01T00:00:00Z') },
+        modelAllowanceMicroUsd: 5_000_000,
+      }),
+      modelMicroUsdUsed: vi.fn().mockResolvedValue(0),
+      reserveModelCharge,
+      settleModelCharge,
+    } as unknown as EntitlementLedgerService;
+    const lookup = vi.fn().mockResolvedValue({
+      id: 'openai/gpt-6-luna',
+      reasoning: null,
+      vision: true,
+      contextWindow: 128_000,
+      pricing: { input: 0.1, output: 0.5 },
+    });
+    const catalog = {
+      lookup,
+      peek: vi.fn().mockReturnValue(null),
+    } as unknown as OpenRouterCatalogService;
+    const service = new IncludedModelsService(
+      {} as PrismaService,
+      {
+        openrouterKey: options?.openrouterKey === undefined ? 'sk-or-test' : options.openrouterKey,
+        includedModel: options?.includedModel ?? 'openai/gpt-6.1-terra',
+        includedReasoningEffort: null,
+        includedBaseUrl: options?.includedBaseUrl ?? 'http://127.0.0.1:8000/v1',
+        includedApiKey: 'sk-vllm-internal',
+        includedSupportedEfforts:
+          options?.includedSupportedEfforts === undefined
+            ? ['low', 'medium', 'high', 'xhigh']
+            : options.includedSupportedEfforts,
+        includedPriceRates: { input: 0.2, cacheRead: 0.05, output: 0.8 },
+        utilityModel: 'openai/gpt-6-luna',
+        utilityReasoningEffort: null,
+        elevenlabsKey: null,
+        fishKey: null,
+      },
+      ledger,
+      { emitUsageNotice: vi.fn() } as unknown as TurnEventBus,
+      catalog,
+    );
+    return { service, reserveModelCharge, settleModelCharge, lookup };
+  };
+
+  it('routes crewaid/default to custom upstream and meters with includedPriceRates while utility stays on OpenRouter', async () => {
+    const { service, reserveModelCharge, settleModelCharge, lookup } = makeDualService();
+    const structuredOutput = vi.fn().mockResolvedValue({
+      data: { ok: true },
+      rawText: '{"ok":true}',
+      usage: {
+        promptTokens: 1_000_000,
+        promptTokensDetails: { cachedTokens: 500_000 },
+        completionTokens: 500_000,
+        totalTokens: 1_500_000,
+      },
+    });
+    const upstreamSpy = vi
+      .spyOn(service, 'upstreamText')
+      .mockReturnValue({ structuredOutput } as unknown as AnyTextAdapter);
+
+    const text = await service.textAdapter('user-1', CREWAID_DEFAULT_MODEL_ID);
+    expect(text).toMatchObject({
+      kind: 'custom',
+      upstreamModelId: 'openai/gpt-6.1-terra',
+      reasoning: true,
+      reasoningConstraints: {
+        mandatory: true,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(upstreamSpy).toHaveBeenCalledWith('openai/gpt-6.1-terra', 'custom');
+
+    await text.adapter.structuredOutput({
+      chatOptions: { model: 'openai/gpt-6.1-terra', messages: [] },
+      outputSchema: { type: 'object' },
+    });
+    expect(reserveModelCharge).toHaveBeenCalledTimes(1);
+    // 0.5M fresh input @ $0.20 + 0.5M cached @ $0.05 + 0.5M output @ $0.80 = $0.525 = 525_000 micro-USD
+    // (must NOT use openrouter:openai/gpt-6.1-terra static rate).
+    expect(settleModelCharge).toHaveBeenCalledWith('user-1', 'charge-1', 525_000);
+
+    const utility = await service.utilityAdapter('user-1');
+    expect(utility.kind ?? 'openrouter').toBe('openrouter');
+    expect(utility.upstreamModelId).toBe('openai/gpt-6-luna');
+    expect(lookup).toHaveBeenCalledWith('openai/gpt-6-luna');
+    expect(upstreamSpy).toHaveBeenCalledWith('openai/gpt-6-luna', 'openrouter');
+  });
+
+  it('ignores usage.cost on custom upstream and still bills from includedPriceRates', async () => {
+    const { service, reserveModelCharge, settleModelCharge } = makeDualService();
+    const structuredOutput = vi.fn().mockResolvedValue({
+      data: { ok: true },
+      rawText: '{"ok":true}',
+      usage: {
+        cost: 0,
+        promptTokens: 1_000_000,
+        promptTokensDetails: { cachedTokens: 500_000 },
+        completionTokens: 500_000,
+        totalTokens: 1_500_000,
+      },
+    });
+    vi.spyOn(service, 'upstreamText').mockReturnValue({
+      structuredOutput,
+    } as unknown as AnyTextAdapter);
+
+    const text = await service.textAdapter('user-1', CREWAID_DEFAULT_MODEL_ID);
+    await text.adapter.structuredOutput({
+      chatOptions: { model: 'openai/gpt-6.1-terra', messages: [] },
+      outputSchema: { type: 'object' },
+    });
+
+    expect(reserveModelCharge).toHaveBeenCalledTimes(1);
+    expect(settleModelCharge).toHaveBeenCalledWith('user-1', 'charge-1', 525_000);
+  });
+
+  it('sets mandatory: false when custom supported efforts include off', async () => {
+    const { service } = makeDualService({
+      includedModel: 'crewaid/internal-v1',
+      includedSupportedEfforts: ['off', 'low', 'medium', 'high', 'xhigh'],
+    });
+    vi.spyOn(service, 'upstreamText').mockReturnValue({} as AnyTextAdapter);
+
+    const text = await service.textAdapter('user-1', CREWAID_DEFAULT_MODEL_ID);
+    expect(text.reasoningConstraints).toEqual({
+      mandatory: false,
+      supportedEfforts: ['off', 'low', 'medium', 'high', 'xhigh'],
+    });
+  });
+
+  it('throws IncludedModelsUnavailableError from utilityAdapter when openrouterKey is null', async () => {
+    const { service } = makeDualService({ openrouterKey: null });
+    await expect(service.utilityAdapter('user-1')).rejects.toThrow(IncludedModelsUnavailableError);
+  });
+
+  it('allows private http custom included endpoint without SSRF guard refusal', async () => {
+    const { service } = makeDualService({
+      includedModel: 'crewaid/internal-v1',
+      includedBaseUrl: 'http://127.0.0.1:8000/v1',
+    });
+    const sse =
+      'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"crewaid/internal-v1","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}\n\n' +
+      'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"crewaid/internal-v1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\n' +
+      'data: [DONE]\n\n';
+    const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(sse, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const adapter = service.upstreamText('crewaid/internal-v1', 'custom');
+      const logger = {
+        request: vi.fn(),
+        response: vi.fn(),
+        provider: vi.fn(),
+        errors: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        debug: vi.fn(),
+      };
+      const chunks: Array<{ type: string }> = [];
+      for await (const chunk of adapter.chatStream({
+        model: 'crewaid/internal-v1',
+        messages: [{ role: 'user', content: 'hello' }],
+        logger,
+      } as Parameters<AnyTextAdapter['chatStream']>[0])) {
+        chunks.push(chunk);
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toBe('http://127.0.0.1:8000/v1/chat/completions');
+      const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+      expect(headers.get('authorization')).toBe('Bearer sk-vllm-internal');
+      expect(chunks.filter((c) => c.type === 'RUN_ERROR')).toEqual([]);
+      expect(chunks.some((c) => c.type === 'RUN_FINISHED')).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

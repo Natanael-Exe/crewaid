@@ -146,6 +146,11 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
     label: 'Click',
     summary: 'Clicks the screen like a person — canvases, captchas, native dialogs.',
   },
+  mouse_drag: {
+    alias: 'drag',
+    label: 'Drag the mouse',
+    summary: 'Drags from one pixel position to another on the screen.',
+  },
   mouse_scroll: {
     alias: 'scroll',
     label: 'Scroll',
