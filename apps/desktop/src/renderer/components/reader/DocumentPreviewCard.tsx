@@ -30,7 +30,7 @@ export function DocumentPreviewCard({
       onClick={onOpen}
       aria-label={t('reader.open', { title })}
       data-document-preview
-      className="crewaid-doc-card flex w-[min(100%,420px)] cursor-[var(--cursor-interactive)] flex-col gap-3 rounded-[20px] bg-message-bot p-5 text-start text-message-bot-foreground outline-none focus-visible:ring-2 focus-visible:ring-focus/50"
+      className="crewaid-doc-card flex w-[420px] max-w-full cursor-[var(--cursor-interactive)] flex-col gap-3 rounded-[20px] bg-message-bot p-5 text-start text-message-bot-foreground outline-none focus-visible:ring-2 focus-visible:ring-focus/50"
     >
       <span className="flex flex-col gap-1">
         <span className="crewaid-doc-card-title">{title}</span>

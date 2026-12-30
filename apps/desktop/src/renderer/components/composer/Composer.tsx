@@ -2,7 +2,7 @@ import type { ApprovalMode, ModelOption, ReasoningEffort } from '@crewaid/shared
 import { IconArrowUp, IconSquareFilled } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ToolInfo } from '@crewaid/shared';
-import { AttachButton, ComposerDropZone } from '../attachments/AttachmentDropZone';
+import { AttachButton } from '../attachments/AttachmentDropZone';
 import {
   claimableIds,
   hasInFlight,
@@ -66,8 +66,8 @@ import { useT } from '../../i18n/i18n';
  * records a voice message instead, in the same place and size, so the
  * layout never shifts; dictation sits beside the send/stop control.
  *
- * Attachments: the pill sits inside a DropZone (drop anywhere on it
- * to stage files), the `+` opens the OS picker via FileTrigger, and staged
+ * Attachments: dropping files anywhere on the conversation pane stages them,
+ * the `+` opens the OS picker via FileTrigger, and staged
  * uploads render as chips above the pill. Ready uploads are claimed by the
  * next send via attachmentIds; failed uploads offer Retry.
  *
@@ -500,212 +500,210 @@ export function Composer({
         onMove={(from, to) => onMoveQueued?.(from, to)}
       />
       <PendingAttachmentRow items={pending} onRemove={onRemovePending} onRetry={onRetryPending} />
-      <ComposerDropZone onFiles={onFiles}>
-        <div className="relative">
-          {palette?.kind === 'tool' ? (
-            <ToolPalette
-              commands={matchingCommands}
-              tools={matchingTools}
-              selected={palette.selected}
-              onPickCommand={runCommand}
-              onPick={pickTool}
-              onSelectedChanged={(index) => setPalette({ ...palette, selected: index })}
+      <div className="relative">
+        {palette?.kind === 'tool' ? (
+          <ToolPalette
+            commands={matchingCommands}
+            tools={matchingTools}
+            selected={palette.selected}
+            onPickCommand={runCommand}
+            onPick={pickTool}
+            onSelectedChanged={(index) => setPalette({ ...palette, selected: index })}
+          />
+        ) : palette?.kind === 'bot' ? (
+          <BotPalette
+            bots={matchingBots}
+            selected={palette.selected}
+            onPick={pickBot}
+            onSelectedChanged={(index) => setPalette({ ...palette, selected: index })}
+          />
+        ) : null}
+        <div
+          ref={pillRef}
+          data-composer-stacked={stacked || undefined}
+          className={`crewaid-composer-pill gap-2.5 border border-transparent ps-4 pe-2 py-2 ${
+            // `rounded-full` resolves to half the height, so a stacked pill
+            // would bow its corners into the text. 23px is the inline pill's
+            // own radius (36px picker trigger + py-1 + border = 46px tall),
+            // which keeps the corner curvature identical across the switch.
+            stacked ? 'rounded-[23px]' : 'rounded-full'
+          }`}
+        >
+          <div ref={attachRef} data-composer-slot="attach" className="flex items-center">
+            <AttachButton onFiles={onFiles} />
+            <ApprovalModeMenu
+              key={botId}
+              botId={botId}
+              mode={botApprovalMode}
+              onModeChange={onApprovalModeChanged}
             />
-          ) : palette?.kind === 'bot' ? (
-            <BotPalette
-              bots={matchingBots}
-              selected={palette.selected}
-              onPick={pickBot}
-              onSelectedChanged={(index) => setPalette({ ...palette, selected: index })}
-            />
-          ) : null}
-          <div
-            ref={pillRef}
-            data-composer-stacked={stacked || undefined}
-            className={`crewaid-composer-pill gap-2.5 border border-transparent ps-4 pe-2 py-2 ${
-              // `rounded-full` resolves to half the height, so a stacked pill
-              // would bow its corners into the text. 23px is the inline pill's
-              // own radius (36px picker trigger + py-1 + border = 46px tall),
-              // which keeps the corner curvature identical across the switch.
-              stacked ? 'rounded-[23px]' : 'rounded-full'
-            }`}
-          >
-            <div ref={attachRef} data-composer-slot="attach" className="flex items-center">
-              <AttachButton onFiles={onFiles} />
-              <ApprovalModeMenu
-                key={botId}
-                botId={botId}
-                mode={botApprovalMode}
-                onModeChange={onApprovalModeChanged}
-              />
-            </div>
-            {/* One line is 7 + 22 + 7 = 36px, the height of the row the model
+          </div>
+          {/* One line is 7 + 22 + 7 = 36px, the height of the row the model
                 picker sets. The pill aligns its slots to the bottom so a long
                 draft grows upward, and at 36px a single line's text sits on
                 the row's centre line with the icons beside it. */}
-            <VoiceMessageStrip capture={capture} />
-            <textarea
-              dir="auto"
-              data-composer-slot={recordingMessage ? undefined : 'text'}
-              hidden={recordingMessage}
-              ref={taRef}
-              aria-label={t('composer.message', { bot: botName })}
-              aria-controls={
-                palette === null
-                  ? undefined
-                  : palette.kind === 'tool'
-                    ? TOOL_PALETTE_LIST_ID
-                    : BOT_PALETTE_LIST_ID
+          <VoiceMessageStrip capture={capture} />
+          <textarea
+            dir="auto"
+            data-composer-slot={recordingMessage ? undefined : 'text'}
+            hidden={recordingMessage}
+            ref={taRef}
+            aria-label={t('composer.message', { bot: botName })}
+            aria-controls={
+              palette === null
+                ? undefined
+                : palette.kind === 'tool'
+                  ? TOOL_PALETTE_LIST_ID
+                  : BOT_PALETTE_LIST_ID
+            }
+            aria-activedescendant={
+              palette === null
+                ? undefined
+                : palette.kind === 'tool'
+                  ? matchingCommands.length + matchingTools.length > 0
+                    ? toolPaletteOptionId(palette.selected)
+                    : undefined
+                  : matchingBots.length > 0
+                    ? botPaletteOptionId(palette.selected)
+                    : undefined
+            }
+            placeholder={
+              queueing
+                ? t('composer.queueing')
+                : (placeholder ?? t('composer.message', { bot: botName }))
+            }
+            rows={1}
+            value={state.draft}
+            onPaste={(event) => {
+              const pasted = clipboardFiles(event);
+              if (pasted.length === 0) {
+                const textFile = pastedTextAttachment(event.clipboardData.getData('text/plain'));
+                if (textFile !== null) pasted.push(textFile);
               }
-              aria-activedescendant={
-                palette === null
-                  ? undefined
-                  : palette.kind === 'tool'
-                    ? matchingCommands.length + matchingTools.length > 0
-                      ? toolPaletteOptionId(palette.selected)
-                      : undefined
-                    : matchingBots.length > 0
-                      ? botPaletteOptionId(palette.selected)
-                      : undefined
-              }
-              placeholder={
-                queueing
-                  ? t('composer.queueing')
-                  : (placeholder ?? t('composer.message', { bot: botName }))
-              }
-              rows={1}
-              value={state.draft}
-              onPaste={(event) => {
-                const pasted = clipboardFiles(event);
-                if (pasted.length === 0) {
-                  const textFile = pastedTextAttachment(event.clipboardData.getData('text/plain'));
-                  if (textFile !== null) pasted.push(textFile);
-                }
-                if (pasted.length === 0) return;
-                event.preventDefault();
-                onFiles(pasted);
-              }}
-              onChange={(e) => {
-                const next = e.target.value;
-                const caret = e.target.selectionStart ?? next.length;
-                setState((s) => draftChanged(s, next));
-                refreshPalette(next, caret);
-              }}
-              onSelect={(e) => {
-                // Moving the caret with arrows (palette closed) re-evaluates the
-                // query, so landing back inside a `/token` reopens the palette.
-                const caret = e.currentTarget.selectionStart ?? state.draft.length;
-                refreshPalette(state.draft, caret);
-              }}
-              onKeyDown={(e) => {
-                // The palette owns navigation keys while it is open — the same
-                // keys the pill would otherwise read as "submit" or "nothing".
-                if (palette !== null) {
-                  const count =
-                    palette.kind === 'tool'
-                      ? matchingCommands.length + matchingTools.length
-                      : matchingBots.length;
-                  if (e.key === 'ArrowDown' && count > 0) {
-                    e.preventDefault();
-                    setPalette({ ...palette, selected: (palette.selected + 1) % count });
-                    return;
-                  }
-                  if (e.key === 'ArrowUp' && count > 0) {
-                    e.preventDefault();
-                    setPalette({
-                      ...palette,
-                      selected: (palette.selected - 1 + count) % count,
-                    });
-                    return;
-                  }
-                  if ((e.key === 'Enter' || e.key === 'Tab') && count > 0) {
-                    e.preventDefault();
-                    if (palette.kind === 'tool') {
-                      const command = matchingCommands[palette.selected];
-                      const picked = matchingTools[palette.selected - matchingCommands.length];
-                      if (command !== undefined) runCommand(command);
-                      else if (picked !== undefined) pickTool(picked);
-                    } else {
-                      const picked = matchingBots[palette.selected];
-                      if (picked !== undefined) pickBot(picked);
-                    }
-                    return;
-                  }
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setPalette(null);
-                    return;
-                  }
-                }
-                if (shouldSubmitOnEnter(e.nativeEvent)) {
+              if (pasted.length === 0) return;
+              event.preventDefault();
+              onFiles(pasted);
+            }}
+            onChange={(e) => {
+              const next = e.target.value;
+              const caret = e.target.selectionStart ?? next.length;
+              setState((s) => draftChanged(s, next));
+              refreshPalette(next, caret);
+            }}
+            onSelect={(e) => {
+              // Moving the caret with arrows (palette closed) re-evaluates the
+              // query, so landing back inside a `/token` reopens the palette.
+              const caret = e.currentTarget.selectionStart ?? state.draft.length;
+              refreshPalette(state.draft, caret);
+            }}
+            onKeyDown={(e) => {
+              // The palette owns navigation keys while it is open — the same
+              // keys the pill would otherwise read as "submit" or "nothing".
+              if (palette !== null) {
+                const count =
+                  palette.kind === 'tool'
+                    ? matchingCommands.length + matchingTools.length
+                    : matchingBots.length;
+                if (e.key === 'ArrowDown' && count > 0) {
                   e.preventDefault();
-                  // Enter during a turn queues instead of doing nothing,
-                  // which is what it did before — the keystroke was swallowed
-                  // and the draft just sat there.
-                  if (state.mode === 'idle' || queueing) submit();
+                  setPalette({ ...palette, selected: (palette.selected + 1) % count });
+                  return;
                 }
-              }}
-              className="max-h-[160px] min-h-[24px] min-w-0 resize-none overflow-hidden bg-transparent px-1 py-[7px] text-callout leading-[22px] text-field-foreground outline-none placeholder:text-field-placeholder"
+                if (e.key === 'ArrowUp' && count > 0) {
+                  e.preventDefault();
+                  setPalette({
+                    ...palette,
+                    selected: (palette.selected - 1 + count) % count,
+                  });
+                  return;
+                }
+                if ((e.key === 'Enter' || e.key === 'Tab') && count > 0) {
+                  e.preventDefault();
+                  if (palette.kind === 'tool') {
+                    const command = matchingCommands[palette.selected];
+                    const picked = matchingTools[palette.selected - matchingCommands.length];
+                    if (command !== undefined) runCommand(command);
+                    else if (picked !== undefined) pickTool(picked);
+                  } else {
+                    const picked = matchingBots[palette.selected];
+                    if (picked !== undefined) pickBot(picked);
+                  }
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setPalette(null);
+                  return;
+                }
+              }
+              if (shouldSubmitOnEnter(e.nativeEvent)) {
+                e.preventDefault();
+                // Enter during a turn queues instead of doing nothing,
+                // which is what it did before — the keystroke was swallowed
+                // and the draft just sat there.
+                if (state.mode === 'idle' || queueing) submit();
+              }
+            }}
+            className="max-h-[160px] min-h-[24px] min-w-0 resize-none overflow-hidden bg-transparent px-1 py-[7px] text-callout leading-[22px] text-field-foreground outline-none placeholder:text-field-placeholder"
+          />
+          <div
+            ref={controlsRef}
+            data-composer-slot="controls"
+            className="flex min-w-0 items-center gap-1"
+          >
+            <ModelPicker
+              key={`model:${botId}`}
+              botId={botId}
+              botModelId={botModelId}
+              catalogVersion={catalogVersion}
+              catalogMemory={catalogMemory}
+              onModelChange={handleModelChange}
+              onResolvedModelChange={handleResolvedModelChange}
+              onOpenModels={onOpenModels}
             />
-            <div
-              ref={controlsRef}
-              data-composer-slot="controls"
-              className="flex min-w-0 items-center gap-1"
-            >
-              <ModelPicker
-                key={`model:${botId}`}
+            {reasoningOptions === null ? null : (
+              <ReasoningEffortMenu
+                key={`reasoning:${botId}`}
                 botId={botId}
-                botModelId={botModelId}
-                catalogVersion={catalogVersion}
-                catalogMemory={catalogMemory}
-                onModelChange={handleModelChange}
-                onResolvedModelChange={handleResolvedModelChange}
-                onOpenModels={onOpenModels}
+                effort={botReasoningEffort ?? null}
+                options={reasoningOptions}
+                onEffortChange={onReasoningEffortChanged}
               />
-              {reasoningOptions === null ? null : (
-                <ReasoningEffortMenu
-                  key={`reasoning:${botId}`}
-                  botId={botId}
-                  effort={botReasoningEffort ?? null}
-                  options={reasoningOptions}
-                  onEffortChange={onReasoningEffortChanged}
-                />
-              )}
-              <DictationButton voice={voice} capture={capture} />
-              {recordingMessage ? (
-                <VoiceMessageButton voice={voice} capture={capture} />
-              ) : state.mode === 'active' ? (
-                <IconButtonTooltip
-                  variant="primary"
-                  size="sm"
-                  label={t('composer.stop')}
-                  tooltip={t('composer.stop.hint')}
-                  placement="top"
-                  onPress={handleStop}
-                  className="crewaid-compose-action me-0.5 size-8 min-w-8 shrink-0 rounded-full"
-                >
-                  <IconSquareFilled className="size-4" />
-                </IconButtonTooltip>
-              ) : uploadsPending || canSend(state, readyIds.length > 0) ? (
-                <IconButtonTooltip
-                  variant="primary"
-                  size="sm"
-                  label={t('composer.send')}
-                  tooltip={t('composer.send.hint')}
-                  placement="top"
-                  isDisabled={uploadsPending}
-                  onPress={submit}
-                  className="crewaid-compose-action me-0.5 size-8 min-w-8 shrink-0 rounded-full"
-                >
-                  <IconArrowUp className="size-4" stroke={1.8} />
-                </IconButtonTooltip>
-              ) : (
-                <VoiceMessageButton voice={voice} capture={capture} />
-              )}
-            </div>
+            )}
+            <DictationButton voice={voice} capture={capture} />
+            {recordingMessage ? (
+              <VoiceMessageButton voice={voice} capture={capture} />
+            ) : state.mode === 'active' ? (
+              <IconButtonTooltip
+                variant="primary"
+                size="sm"
+                label={t('composer.stop')}
+                tooltip={t('composer.stop.hint')}
+                placement="top"
+                onPress={handleStop}
+                className="crewaid-compose-action me-0.5 size-8 min-w-8 shrink-0 rounded-full"
+              >
+                <IconSquareFilled className="size-4" />
+              </IconButtonTooltip>
+            ) : uploadsPending || canSend(state, readyIds.length > 0) ? (
+              <IconButtonTooltip
+                variant="primary"
+                size="sm"
+                label={t('composer.send')}
+                tooltip={t('composer.send.hint')}
+                placement="top"
+                isDisabled={uploadsPending}
+                onPress={submit}
+                className="crewaid-compose-action me-0.5 size-8 min-w-8 shrink-0 rounded-full"
+              >
+                <IconArrowUp className="size-4" stroke={1.8} />
+              </IconButtonTooltip>
+            ) : (
+              <VoiceMessageButton voice={voice} capture={capture} />
+            )}
           </div>
         </div>
-      </ComposerDropZone>
+      </div>
       <VoiceError capture={capture} />
     </div>
   );

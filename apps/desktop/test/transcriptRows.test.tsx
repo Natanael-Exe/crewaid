@@ -117,6 +117,28 @@ describe('Transcript', () => {
     expect(bot.indexOf('data-message-attachments')).toBeGreaterThan(bot.indexOf('Look at these'));
   });
 
+  it('renders a user-uploaded markdown file as a compact right-aligned attachment while keeping bot markdown as a document preview card', () => {
+    const mdAttachments = [
+      {
+        id: 'file-md-1',
+        filename: 'cold-outreach-playbook.md',
+        mimeType: 'text/markdown',
+        sizeBytes: 8192,
+      },
+    ];
+    const userHtml = transcript([message({ author: 'USER', attachments: mdAttachments })]);
+    expect(userHtml).toContain('data-message-attachments="user" class="flex justify-end px-1"');
+    expect(userHtml).toContain('crewaid-file-attachment');
+    expect(userHtml).toContain('items-end');
+    expect(userHtml).toContain('Preview cold-outreach-playbook.md');
+    expect(userHtml).not.toContain('data-document-preview');
+
+    const botHtml = transcript([message({ author: 'BOT', attachments: mdAttachments })]);
+    expect(botHtml).toContain('data-message-attachments="bot" class="flex justify-start px-1"');
+    expect(botHtml).toContain('data-document-preview');
+    expect(botHtml).toContain('items-start');
+  });
+
   it('shows an accessible loading indicator until history arrives', () => {
     const loading = transcript([], false);
     expect(loading).toContain('data-transcript-loading');

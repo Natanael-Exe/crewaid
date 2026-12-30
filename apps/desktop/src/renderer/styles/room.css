@@ -1594,6 +1594,16 @@
   color: var(--muted);
   cursor: progress;
 }
+.crewaid-file-drop-overlay {
+  border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+  background: color-mix(in oklab, var(--accent) 6%, var(--glass));
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+[data-theme='crewaid-dark'] .crewaid-file-drop-overlay {
+  border-color: color-mix(in oklab, var(--accent) 65%, transparent);
+  background: color-mix(in oklab, var(--accent) 12%, var(--glass));
+}
 .crewaid-resource-body {
   max-height: 240px;
   line-height: 20px;

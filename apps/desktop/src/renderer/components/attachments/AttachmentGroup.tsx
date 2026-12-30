@@ -71,7 +71,7 @@ export function AttachmentGroup({
       <button
         type="button"
         onClick={() => onOpenTask(task.taskId)}
-        className="max-w-full self-start truncate px-1 text-micro text-muted hover:text-foreground"
+        className={`max-w-full ${align === 'end' ? 'self-end' : 'self-start'} truncate px-1 text-micro text-muted hover:text-foreground`}
       >
         → {task.title}
       </button>
@@ -81,8 +81,12 @@ export function AttachmentGroup({
   const layout = attachmentLayout(attachments.length, expanded);
   if (layout === 'single') {
     return (
-      <div className="flex flex-col gap-0.5">
-        <AttachmentCard attachment={first} />
+      <div
+        className={`flex min-w-0 max-w-full flex-col gap-0.5 ${
+          align === 'end' ? 'items-end' : 'items-start'
+        }`}
+      >
+        <AttachmentCard attachment={first} align={align} />
         {taskLink(first.id)}
       </div>
     );
