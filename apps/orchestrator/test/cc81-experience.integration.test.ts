@@ -259,7 +259,9 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       for (const id of results[0]!.botIds) expect(group.instructions).toContain(id);
       expect(group.instructions).toContain('Publish weekly');
       expect(group.instructions).toContain('For solo founders');
-      expect(group.instructions).toContain('send_message');
+      expect(group.instructions).toContain('Use the collaboration method available in this turn');
+      expect(group.instructions).toContain('hand work on by member id');
+      expect(group.instructions).not.toContain('send_message');
       expect(await prisma.conversation.count({ where: { bot: { userId, groupId } } })).toBe(4);
       expect(await prisma.routine.count({ where: { bot: { userId, groupId } } })).toBe(0);
       expect(await prisma.agentTurn.count({ where: { bot: { userId, groupId } } })).toBe(0);
