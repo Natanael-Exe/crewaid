@@ -29,6 +29,7 @@ export function DocumentReaderOverlay({
   status,
   footer,
   onDownload,
+  navigation,
 }: {
   readonly isOpen: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -38,6 +39,8 @@ export function DocumentReaderOverlay({
   /** A line under the body, e.g. that the preview was cut short. */
   readonly footer?: ReactNode;
   readonly onDownload?: (() => void) | undefined;
+  /** Steps to the files beside this one, when it was opened from a set. */
+  readonly navigation?: ReactNode;
 }) {
   const t = useT();
   const source = doc.source;
@@ -72,7 +75,12 @@ export function DocumentReaderOverlay({
         <SheetButton label={t('reader.close')} onPress={() => onOpenChange(false)}>
           <IconArrowsMinimize className="size-4" stroke={1.8} aria-hidden />
         </SheetButton>
-        <span className="truncate text-callout font-medium text-room-foreground">{doc.label}</span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-callout font-medium text-room-foreground">
+            {doc.label}
+          </span>
+          {navigation}
+        </div>
         <div className="flex justify-end">
           <Dropdown>
             <Dropdown.Trigger

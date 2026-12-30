@@ -21,6 +21,13 @@ import type { PendingVoiceNote } from '../../voice/useVoiceOutbox';
 /** The row entrances in room.css: a sent message rises from the composer, a reply settles in. */
 const ENTRANCE_ANIMATIONS: ReadonlySet<string> = new Set(['crewaid-message-in', 'crewaid-send-in']);
 
+/**
+ * Dispatched, bubbling, by a transcript element the person is about to open in
+ * place. A following view then holds at that element's top instead of chasing
+ * the new bottom past the control they just used.
+ */
+export const EXPAND_EVENT = 'crewaid:expand';
+
 /** How long a jumped-to message stays highlighted before fading. */
 const FOCUS_MARK_MS = 2400;
 
@@ -173,9 +180,10 @@ export function useTranscriptScroll({
   const lastScrollTop = useRef(0);
   // Suppresses user-scroll detection while a smooth programmatic jump animates.
   const jumping = useRef(false);
-  // The newest bot row that arrived while following; the follow holds at its
-  // first line once it outgrows the view (see `followTarget`).
-  const readingAnchor = useRef<string | null>(null);
+  // The newest bot row that arrived while following, or the element the person
+  // just opened; the follow holds at its first line once it outgrows the view
+  // (see `followTarget`).
+  const readingAnchor = useRef<string | HTMLElement | null>(null);
   const setFollowing = useCallback((value: boolean) => {
     following.current = value;
     // While following, the layout effects and ResizeObserver own the scroll.
@@ -214,20 +222,23 @@ export function useTranscriptScroll({
   const pinToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el === null) return;
-    const anchorId = readingAnchor.current;
+    const anchor = readingAnchor.current;
     const row =
-      anchorId === null
-        ? null
-        : (contentRef.current?.querySelector<HTMLElement>(
-            `[data-motion-message="${CSS.escape(anchorId)}"]`,
-          ) ?? null);
-    const reply =
-      row === null
-        ? null
-        : {
-            top: row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop,
-            height: row.offsetHeight,
-          };
+      typeof anchor === 'string'
+        ? (contentRef.current?.querySelector<HTMLElement>(
+            `[data-motion-message="${CSS.escape(anchor)}"]`,
+          ) ?? null)
+        : anchor?.isConnected === true
+          ? anchor
+          : null;
+    let reply: { top: number; height: number } | null = null;
+    if (row !== null) {
+      const top = row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+      // An opened element carries the control that closes it at its top, which
+      // whatever sits below the element can push out of view as well.
+      const height = typeof anchor === 'string' ? row.offsetHeight : el.scrollHeight - top;
+      reply = { top, height };
+    }
     const target = followTarget(el, reply);
     el.scrollTop = target.top;
     lastScrollTop.current = el.scrollTop;
@@ -422,6 +433,17 @@ export function useTranscriptScroll({
       row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.top;
     lastScrollTop.current = scroller.scrollTop;
   }, [messages]);
+
+  useEffect(() => {
+    const content = contentRef.current;
+    if (content === null) return;
+    const onExpand = (event: Event) => {
+      if (following.current && event.target instanceof HTMLElement)
+        readingAnchor.current = event.target;
+    };
+    content.addEventListener(EXPAND_EVENT, onExpand);
+    return () => content.removeEventListener(EXPAND_EVENT, onExpand);
+  }, []);
 
   // Single ResizeObserver handles both async content growth (media/reflow) and pane resizes.
   useEffect(() => {
