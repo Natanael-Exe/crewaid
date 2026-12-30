@@ -3,7 +3,7 @@ import { NativeToolInputs } from '@crewaid/shared';
 
 import type { CreateBotBody, UpdateBotBody } from '@crewaid/shared';
 
-import { AUTHORITY_BUILTIN } from './tool-registry.js';
+import { ALWAYS_ASK_AUTHORITY_BUILTIN, AUTHORITY_BUILTIN } from './tool-registry.js';
 import type { RegisteredTool, ToolContext } from './tool-registry.js';
 
 /**
@@ -16,17 +16,16 @@ import type { RegisteredTool, ToolContext } from './tool-registry.js';
  * the model so "set up a writer bot and brief it" is one sentence instead of
  * a form the operator fills in themselves.
  *
- * WHY ALL THREE ARE `sensitive`
+ * WHY ALL THREE ARE `sensitive` (AND `delete_bot` IS `alwaysAsk`)
  *
  * Not because the operations are dangerous to the machine — they are plain
  * row writes through `BotsService` — but because of what they DECIDE on the
  * user's behalf. A teammate created by a confused model is a persona the
  * operator never asked for; a deleted one is work and history gone with no
- * undo. Every call is therefore put in front of the operator (M5-BE-08's
- * matcher asks about every `sensitive` call unless a bot's own rules say
- * otherwise), which is the approval the feature was asked for. A model that
- * says what it is about to do in the same turn reads the prompt the operator
- * actually answers.
+ * undo. `create_bot` and `edit_bot` ask the operator in Ask and Approve for me
+ * modes (Full access runs them directly unless a deny rule stops them).
+ * `delete_bot` carries `alwaysAsk: true` so permanent deletion pauses for a
+ * fresh confirmation in every mode, including Full access.
  *
  * `delete_bot` refuses the ONE target no approval can make safe: the calling
  * bot itself. Its own turn is running on the row a deletion would tear out —
@@ -95,9 +94,10 @@ export function botTools(deps: {
         tool({
           description:
             'Create a new teammate bot on the user’s team — a name, a role and a character ' +
-            'brief. This always needs the user’s approval, so say in your reply who you are ' +
-            'creating and why. You cannot message the new bot yourself until it exists and has ' +
-            'its own conversation.',
+            'brief. Requires the user’s approval unless this bot is in Full access mode; say in ' +
+            'your reply who you are creating and why, and report whether it was applied, is ' +
+            'waiting for approval, or was blocked. You cannot message the new bot yourself until ' +
+            'it exists and has its own conversation.',
           inputSchema: NativeToolInputs.create_bot,
           execute: async (input: {
             name: string;
@@ -130,8 +130,9 @@ export function botTools(deps: {
           description:
             "Edit one of the user's existing bots: rename it, change its role, rewrite its " +
             'character brief, point it at another model or coding model, or hide or pin it in their sidebar. ' +
-            'This always needs the user’s approval, so say in your reply what you are changing ' +
-            'and why.',
+            'Requires the user’s approval unless this bot is in Full access mode; say in your ' +
+            'reply what you are changing and why, and report whether it was applied, is waiting ' +
+            'for approval, or was blocked.',
           inputSchema: NativeToolInputs.edit_bot,
           execute: async (input: {
             botId: string;
@@ -159,14 +160,15 @@ export function botTools(deps: {
     },
     {
       name: 'delete_bot',
-      behavior: AUTHORITY_BUILTIN,
+      behavior: ALWAYS_ASK_AUTHORITY_BUILTIN,
       mainOnly: true,
       build: (context: ToolContext) =>
         tool({
           description:
             "Permanently delete one of the user's bots — its profile, its conversations and " +
-            'its history. There is no undo. This always needs the user’s approval, so say in ' +
-            'your reply which bot you are deleting and why. You can never delete yourself.',
+            'its history. There is no undo. This always needs the user’s approval in every mode, ' +
+            'including Full access, so say in your reply which bot you are deleting and why. You ' +
+            'can never delete yourself.',
           inputSchema: NativeToolInputs.delete_bot,
           execute: async ({ botId }: { botId: string }) => {
             if (botId === context.botId) {

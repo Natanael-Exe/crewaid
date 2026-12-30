@@ -202,7 +202,7 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
     alias: 'start-process',
     label: 'Start a background process',
     summary:
-      'Starts a managed background command (such as a dev server or long test run) — always asks first.',
+      'Starts a managed background command (such as a dev server or long test run) — asks unless Full access is on.',
   },
   process_output: {
     alias: 'process-output',
@@ -236,12 +236,12 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
   create_bot: {
     alias: 'new-bot',
     label: 'Create a bot',
-    summary: 'Creates a new teammate bot — always asks first.',
+    summary: 'Creates a new teammate bot — asks unless Full access is on.',
   },
   edit_bot: {
     alias: 'edit-bot',
     label: 'Edit a bot',
-    summary: 'Changes a teammate’s name, role, brief or model — always asks first.',
+    summary: 'Changes a teammate’s name, role, brief or model — asks unless Full access is on.',
   },
   delete_bot: {
     alias: 'delete-bot',
@@ -307,7 +307,7 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
   save_skill: {
     alias: 'save-skill',
     label: 'Save a skill',
-    summary: 'Saves a reusable procedure as a skill — always asks first.',
+    summary: 'Saves a reusable procedure as a skill — asks unless Full access is on.',
   },
   list_skills: {
     alias: 'skills',
@@ -322,7 +322,7 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
   revise_skill: {
     alias: 'revise-skill',
     label: 'Repair a skill',
-    summary: 'Repairs a skill whose last run failed — always asks first.',
+    summary: 'Repairs a skill whose last run failed — asks unless Full access is on.',
   },
   attach_file: {
     alias: 'attach',

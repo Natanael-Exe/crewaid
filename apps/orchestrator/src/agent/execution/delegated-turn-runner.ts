@@ -133,6 +133,7 @@ export interface DelegatedTurnInput {
   readonly resolved: ResolvedTextModel;
   readonly resolveUtility?: () => Promise<ResolvedTextModel>;
   readonly observationTools?: readonly string[];
+  readonly secretMaskedTools?: readonly string[];
   readonly reasoningEffort?: ReasoningEffort | null | undefined;
   readonly sharedPrefix?: string;
   readonly systemPrefix: string;
@@ -299,6 +300,7 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
 
   const pendingNotices: string[] = [];
   const observationTools = new Set(input.observationTools ?? ['capture_screen']);
+  const secretMaskedTools = new Set(input.secretMaskedTools ?? []);
   const warned = new Set<string>();
   let closing = false;
   let closingStarted = false;
@@ -340,7 +342,11 @@ export async function runDelegatedTurn(input: DelegatedTurnInput): Promise<Deleg
       // TanStack validates before it invokes execute. A placeholder may
       // fail the schema even when the real argument is valid.
       if (vault && Object.hasOwn(input.toolSet, hook.toolName)) {
-        return { type: 'transformArgs', args: vault.resolveValue(hook.args) };
+        const maskSecrets = secretMaskedTools.has(hook.toolName);
+        return {
+          type: 'transformArgs',
+          args: vault.resolveValue(hook.args, maskSecrets ? { maskSecrets: true } : undefined),
+        };
       }
       return undefined;
     },

@@ -61,11 +61,25 @@ function setup(): {
 }
 
 describe('bot management tools', () => {
-  it('classifies all three as sensitive — every call asks the operator', () => {
+  it('marks delete_bot alwaysAsk while keeping create_bot and edit_bot authority-gated', () => {
     const { describe } = setup();
     for (const name of ['create_bot', 'edit_bot', 'delete_bot']) {
       expect(describe(name).description, name).toContain('approval');
     }
+    const group = botTools({
+      bots: {
+        create: async () => ({ id: '1', name: 'a' }),
+        update: async () => ({ id: '1', name: 'a' }),
+        remove: async () => undefined,
+      },
+    });
+    const byName = new Map(group.map((entry) => [entry.name, entry.behavior]));
+    expect(byName.get('create_bot')?.authority).toBe(true);
+    expect(byName.get('create_bot')?.alwaysAsk).toBeUndefined();
+    expect(byName.get('edit_bot')?.authority).toBe(true);
+    expect(byName.get('edit_bot')?.alwaysAsk).toBeUndefined();
+    expect(byName.get('delete_bot')?.authority).toBe(true);
+    expect(byName.get('delete_bot')?.alwaysAsk).toBe(true);
   });
 
   it('creates a bot and hands the model its id', async () => {

@@ -216,7 +216,7 @@ export class RunProducerService {
       ...(trigger.initiativeId === undefined ? {} : { initiativeId: trigger.initiativeId }),
       instructions:
         trigger.proactiveDelivery || trigger.closing
-          ? { ...instructions, plugins: [], hasWebSearch: false }
+          ? { ...instructions, plugins: [], hasWebSearch: false, hasLocalConnectors: false }
           : instructions,
       tools: toolSet,
       observationTools: Object.keys(toolSet).filter(

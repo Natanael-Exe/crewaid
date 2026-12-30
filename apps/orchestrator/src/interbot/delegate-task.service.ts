@@ -6,7 +6,7 @@ import {
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
-import { JsonSchema, type Json } from '@crewaid/shared';
+import { JsonSchema, mergeWebSources, type Json, type WebSource } from '@crewaid/shared';
 import { agentInstructionBlocks } from '../agent/agent-instructions.js';
 import { AgentBrowserService } from '../agent/agent-browser.service.js';
 import { readMemoryBudgetChars } from '../agent/agent-loop.config.js';
@@ -32,6 +32,7 @@ import { SEAT_BUILTIN, ToolRegistry, type ToolContext } from '../agent/tool-regi
 import { TanStackTurns } from '../agent/tanstack-turns.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { TURN_BOT_SELECT } from '../agent/turn-assembly.js';
+import { webSearchTools } from '../agent/web-search-tools.js';
 import { createTurnBrowser } from '../agent/turn-browser.js';
 import { createTurnFileTracker } from '../agent/turn-file-tracker.js';
 import {
@@ -55,6 +56,7 @@ import { IdentityService } from '../sandbox/identity.service.js';
 import { SandboxReadinessService } from '../sandbox/sandbox-readiness.service.js';
 import { SeatService } from '../sandbox/seat.service.js';
 import { SeatControlService } from '../screen/seat-control.service.js';
+import { WebSearchService } from '../web-search/web-search.service.js';
 import { modelKeyOf, AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
 import { effectiveTokenBudget, isWithinHopLimit, isWithinTokenBudget, nextHop } from './chain.js';
 import { ChainBudgetService } from './chain-budget.service.js';
@@ -262,6 +264,9 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(AgentAttachmentService)
     private readonly agentAttachments?: AgentAttachmentService,
+    @Optional()
+    @Inject(WebSearchService)
+    private readonly webSearch?: WebSearchService,
   ) {}
 
   onModuleInit(): void {
@@ -727,7 +732,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
       chainId: params.chainId,
     });
 
-    const [resolvedModel, memory, pluginTools, teammateRows] = await Promise.all([
+    const [resolvedModel, memory, pluginTools, teammateRows, hasWebSearch] = await Promise.all([
       this.models.resolveText(params.userId, specialist.modelId),
       buildMemoryBlock(this.memories, this.memoryBudgetChars, {
         userId: params.userId,
@@ -747,6 +752,16 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         select: { id: true, name: true, role: true, sandboxId: true, groupId: true },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
       }),
+      // Background prep stays independently restricted by prep-policy.ts; synchronous
+      // specialists share the account's native web search/fetch capability and metering.
+      mode === 'delegate' && this.webSearch !== undefined
+        ? this.webSearch.isAvailable(params.userId).catch((error: unknown): boolean => {
+            specialistLogger.warn('interbot.delegate.web_search_unavailable', {
+              detail: error instanceof Error ? error.message : 'unknown',
+            });
+            return false;
+          })
+        : Promise.resolve(false),
     ]);
 
     const computer = createTurnComputer({
@@ -885,6 +900,7 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
           }
         : undefined;
 
+    let webSources: WebSource[] = [];
     const preferences = userPreferences(specialist.user?.settings);
     const resolvedTools = this.tools.resolveFor(
       {
@@ -933,7 +949,18 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
           ? {}
           : { reportDelegatedUsage: params.context.reportDelegatedUsage }),
       },
-      pluginTools.tools,
+      [
+        ...(hasWebSearch && this.webSearch !== undefined
+          ? webSearchTools({
+              webSearch: this.webSearch,
+              recordWebSources: (incoming) => {
+                webSources = mergeWebSources(webSources, incoming);
+                params.context?.reportWebSources?.(incoming);
+              },
+            })
+          : []),
+        ...pluginTools.tools,
+      ],
     );
     resolvedToolsHolder.current = resolvedTools;
 
@@ -978,16 +1005,20 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
           };
 
     const note = mode === 'prep' ? BACKGROUND_PREP_NOTE : DELEGATED_SPECIALIST_NOTE;
+    const availableTools = new Set(Object.keys(filteredToolSet));
     const blocks = agentInstructionBlocks({
       identity: { name: specialist.name, role: specialist.role },
       mainAssistant: specialist.kind === 'MAIN',
       ...(specialist.kind === 'MAIN' && { edition: readEdition(process.env) }),
+      availableTools,
+      hasLazyTools: lazyToolNames.size > 0,
       ...(group !== undefined && { group }),
       // A prep turn must not advertise a write-only plugin it cannot search.
       plugins: pluginTools.servers.flatMap(({ name, serverId }) => {
         const toolCount = counts.get(serverId);
         return toolCount === undefined ? [] : [{ name, toolCount }];
       }),
+      ...(hasWebSearch && { hasWebSearch: true }),
       workspace: { home: `${MACHINE_HOME}/agents/${specialist.id}` },
       person: {
         ...(preferences.language !== null && { languageName: languageName(preferences.language) }),
@@ -1016,6 +1047,9 @@ export class DelegateTaskService implements OnModuleInit, OnModuleDestroy {
         resolveUtility: () => this.models.resolveUtility(params.userId),
         observationTools: Object.keys(filteredToolSet).filter(
           (name) => resolvedTools.behaviorOf(name)?.effect === 'read',
+        ),
+        secretMaskedTools: Object.keys(filteredToolSet).filter(
+          (name) => resolvedTools.behaviorOf(name)?.forbidSecretResolution === true,
         ),
         maxSteps: params.maxSteps,
         signal: params.signal,

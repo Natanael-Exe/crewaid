@@ -286,6 +286,7 @@ export async function assembleTurn(
     userId,
     language: preferences.language,
     reportDelegatedUsage: (usage) => delegatedUsageReporter?.(usage),
+    reportWebSources: recordWebSources,
     updatePlan: (steps) => {
       activePlan = steps;
     },

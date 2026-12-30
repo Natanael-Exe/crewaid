@@ -305,7 +305,12 @@ describe('D-176 canonical TanStack execution backend (real library, controlled m
     expect(h.ports.persistUsage).toHaveBeenCalledTimes(1);
     expect(result.usage.reportedCalls).toBe(1);
     expect(result.usage.unreportedCalls).toBe(1);
-    expect(h.adapter.prompts[0]).toEqual([agentInstructions(h.request.instructions)]);
+    expect(h.adapter.prompts[0]).toEqual([
+      agentInstructions({
+        ...h.request.instructions,
+        availableTools: new Set(Object.keys(h.request.tools)),
+      }),
+    ]);
   });
   it('sends a continuation only on the first provider call and leaves the transcript intact', async () => {
     const h = fixture();
@@ -784,7 +789,10 @@ describe('D-176 canonical TanStack execution backend (real library, controlled m
   });
   it('uses the existing stable instruction prefix for Anthropic cache metadata', () => {
     const h = fixture();
-    const { sharedPrefix, botPrefix } = agentInstructionBlocks(h.request.instructions);
+    const { sharedPrefix, botPrefix } = agentInstructionBlocks({
+      ...h.request.instructions,
+      availableTools: new Set(Object.keys(h.request.tools)),
+    });
     expect(executionSystemPrompts(h.request, 'anthropic')).toEqual([
       { content: sharedPrefix, metadata: { cache_control: { type: 'ephemeral' } } },
       { content: botPrefix, metadata: { cache_control: { type: 'ephemeral' } } },
