@@ -191,4 +191,8 @@ export const transcript = {
   'transcript.proactive.status.skipped': 'Skipped',
   'transcript.proactive.status.dismissedAngle': 'Angle muted',
   'transcript.proactive.status.ignored': 'No reply',
+  'transcript.sources.label': 'Sources',
+  'transcript.sources.count': 'Sources ({count})',
+  'transcript.sources.more': '+{count} more',
+  'transcript.sources.less': 'Show fewer',
 } as const;

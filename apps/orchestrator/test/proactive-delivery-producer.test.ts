@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { StagedPrepAttachment } from '../src/interbot/prep-policy.js';
+import { agentInstructions, WEB_SEARCH_INSTRUCTIONS } from '../src/agent/agent-instructions.js';
 import { assembleTurn, type AssembledTurn, type TurnBot } from '../src/agent/turn-assembly.js';
 import { createTurnFileTracker } from '../src/agent/turn-file-tracker.js';
 import { executeOwned } from '../src/agent/persistence/owned-tanstack-persistence.js';
 import type { ExecutionOutcome } from '../src/agent/execution/execution-backend.port.js';
 import type { AgentAttachmentService } from '../src/agent/agent-attachment.service.js';
 import { RunProducerService } from '../src/chat/run-producer.service.js';
+import type { ProducedTrigger } from '../src/chat/chat-run.types.js';
 import type { StructuredLogger } from '../src/logging/structured-logger.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import type { WorkspaceFileCaptureService } from '../src/work/workspace-file-capture.service.js';
@@ -69,18 +71,25 @@ function createLogger(): StructuredLogger {
 }
 
 describe('RunProducerService proactive delivery lifecycle', () => {
-  function setup() {
+  function setup(triggerOverride?: Partial<ProducedTrigger>) {
+    vi.mocked(executeOwned).mockClear();
     const order: string[] = [];
     const tracker = createTurnFileTracker();
 
     vi.mocked(assembleTurn).mockResolvedValue({
-      instructions: { systemPrompt: 'system' },
+      instructions: {
+        botPrompt: 'system',
+        hasWebSearch: true,
+        plugins: [{ name: 'linear', toolCount: 0 }],
+      },
       language: 'en',
       resolvedTools: {
         toolSet: {
           shell: { description: 'shell' },
           browser_open: { description: 'browser' },
           delegate_task: { description: 'delegate' },
+          web_search: { description: 'web search' },
+          web_fetch: { description: 'web fetch' },
           present_visual: { description: 'visual' },
           memory_read: { description: 'memory' },
         },
@@ -148,7 +157,7 @@ describe('RunProducerService proactive delivery lifecycle', () => {
       agentAttachments as unknown as AgentAttachmentService,
     );
 
-    const trigger = {
+    const trigger: ProducedTrigger = {
       triggerMessageId: 'trig-1',
       triggerContent: '[System Event]',
       chainId: null,
@@ -160,6 +169,7 @@ describe('RunProducerService proactive delivery lifecycle', () => {
         goalId: 'goal-1',
         attachments: staged,
       },
+      ...triggerOverride,
     };
 
     return {
@@ -174,7 +184,7 @@ describe('RunProducerService proactive delivery lifecycle', () => {
     };
   }
 
-  it('commits staged prep attachments onto reply.id and links Initiative before disposal and return', async () => {
+  it('commits staged prep attachments onto reply.id, strips web tools and WEB_SEARCH_INSTRUCTIONS, and links Initiative before disposal', async () => {
     const completed: ExecutionOutcome = {
       runId: lease.runId,
       status: 'completed',
@@ -192,6 +202,10 @@ describe('RunProducerService proactive delivery lifecycle', () => {
         request: expect.objectContaining({
           initiativeId: 'init-1',
           maxSteps: 4,
+          instructions: expect.objectContaining({
+            plugins: [],
+            hasWebSearch: false,
+          }),
           tools: expect.objectContaining({
             present_visual: { description: 'visual' },
             memory_read: { description: 'memory' },
@@ -199,13 +213,14 @@ describe('RunProducerService proactive delivery lifecycle', () => {
         }),
       }),
     );
-    const passedTools = vi.mocked(executeOwned).mock.calls[0]?.[0].request.tools as Record<
-      string,
-      unknown
-    >;
+    const passedRequest = vi.mocked(executeOwned).mock.calls[0]?.[0].request;
+    const passedTools = passedRequest?.tools as Record<string, unknown>;
     expect(passedTools).not.toHaveProperty('shell');
     expect(passedTools).not.toHaveProperty('browser_open');
     expect(passedTools).not.toHaveProperty('delegate_task');
+    expect(passedTools).not.toHaveProperty('web_search');
+    expect(passedTools).not.toHaveProperty('web_fetch');
+    expect(agentInstructions(passedRequest?.instructions)).not.toContain(WEB_SEARCH_INSTRUCTIONS);
 
     expect(fixture.agentAttachments.commitStagedToReply).toHaveBeenCalledWith({
       userId: 'user-1',
@@ -217,6 +232,40 @@ describe('RunProducerService proactive delivery lifecycle', () => {
     });
     expect(fixture.agentAttachments.discardStaged).not.toHaveBeenCalled();
     expect(fixture.order).toEqual(['committed:reply-main-1', 'initiative.updated', 'disposed']);
+  });
+
+  it('clears hasWebSearch and omits WEB_SEARCH_INSTRUCTIONS on closing turns while keeping it on normal turns', async () => {
+    const completed: ExecutionOutcome = {
+      runId: lease.runId,
+      status: 'completed',
+      finishReason: 'stop',
+      workingMs: 5,
+      usage,
+    };
+    vi.mocked(executeOwned).mockResolvedValue(completed);
+
+    const closingFixture = setup({
+      proactiveDelivery: false,
+      closing: true,
+      initiativeId: undefined,
+      stagedPrep: undefined,
+    });
+    await expect(closingFixture.execute()).resolves.toEqual(completed);
+    const closingRequest = vi.mocked(executeOwned).mock.calls[0]?.[0].request;
+    expect(closingRequest?.instructions.hasWebSearch).toBe(false);
+    expect(closingRequest?.instructions.plugins).toEqual([]);
+    expect(agentInstructions(closingRequest?.instructions)).not.toContain(WEB_SEARCH_INSTRUCTIONS);
+
+    const normalFixture = setup({
+      proactiveDelivery: false,
+      closing: false,
+      initiativeId: undefined,
+      stagedPrep: undefined,
+    });
+    await expect(normalFixture.execute()).resolves.toEqual(completed);
+    const normalRequest = vi.mocked(executeOwned).mock.calls[0]?.[0].request;
+    expect(normalRequest?.instructions.hasWebSearch).toBe(true);
+    expect(agentInstructions(normalRequest?.instructions)).toContain(WEB_SEARCH_INSTRUCTIONS);
   });
 
   it('discards staged prep attachments when execution does not complete cleanly', async () => {

@@ -37,6 +37,7 @@ const NEVER: BillingResponse = {
     listen: { usedSeconds: 0, limitSeconds: 0 },
     speak: { usedSeconds: 0, limitSeconds: 0 },
   },
+  webSearch: { usedUsd: 0, allowanceUsd: 0 },
 };
 
 const STARTER: BillingResponse = {
@@ -47,6 +48,7 @@ const STARTER: BillingResponse = {
   period: { start: '2026-10-01T10:00:00.000Z', end: '2026-11-01T10:00:00.000Z' },
   compute: { usedSeconds: 0, limitSeconds: 360_000 },
   model: { usedUsd: 0, allowanceUsd: 5 },
+  webSearch: { usedUsd: 0, allowanceUsd: 2 },
 };
 
 function gate(initialState: PlanGateState | undefined, edition: Edition | null) {

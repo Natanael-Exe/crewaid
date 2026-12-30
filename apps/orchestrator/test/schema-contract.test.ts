@@ -319,6 +319,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'failedSteps',
     'displayRule',
     'displayStatus',
+    // Sealed at rest by messageSealing (agentTurn.webSources).
+    'webSources',
   ],
   // D-159 §3.6, D-165: a durable human-in-the-loop pause (InterruptStore).
   RunInterrupt: [
@@ -873,6 +875,16 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
   ],
   // D-223: one request's voice seconds, reserved then settled.
   VoiceCharge: ['id', 'userId', 'periodStart', 'kind', 'seconds', 'settledAt', 'createdAt'],
+  // Hosted Exa web search & fetch micro-USD charges, reserved then settled.
+  WebSearchCharge: [
+    'id',
+    'userId',
+    'periodStart',
+    'kind',
+    'costMicroUsd',
+    'settledAt',
+    'createdAt',
+  ],
   // D-222: a call's minutes, settled from the vendor's own count.
   VoiceCall: [
     'id',
@@ -897,6 +909,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     // D-223: the voice allowance, by audio heard and audio made.
     'listenSeconds',
     'speakSeconds',
+    'webSearchMicroUsd',
     'createdAt',
     'updatedAt',
   ],
@@ -1185,11 +1198,23 @@ const EXPECTED_ENUMS: Record<string, readonly string[]> = {
   //
   // D-221: ELEVENLABS, a self-hosted account's voice key. It has no models.
   // D-243: FISH, a Fish Audio account's voice key. It has no models.
-  ProviderKind: ['OPENAI', 'ANTHROPIC', 'OPENROUTER', 'CUSTOM', 'CREWAID', 'ELEVENLABS', 'FISH'],
+  // EXA: an Exa web search & page reading key. It has no models.
+  ProviderKind: [
+    'OPENAI',
+    'ANTHROPIC',
+    'OPENROUTER',
+    'CUSTOM',
+    'CREWAID',
+    'ELEVENLABS',
+    'FISH',
+    'EXA',
+  ],
   // D-221: `Attachment.kind`. A VOICE_NOTE on a USER message makes the reply spoken.
   AttachmentKind: ['FILE', 'VOICE_NOTE'],
   // D-223: `VoiceCharge.kind`.
   VoiceUsageKind: ['LISTEN', 'SPEAK'],
+  // `WebSearchCharge.kind`.
+  WebSearchUsageKind: ['SEARCH', 'FETCH'],
   // One member, deliberately (D-084). An enum rather than an inferred boolean
   // so a V2 subscription-backed kind arrives as a migration and a contract
   // change a client can refuse, instead of as a nullable column nobody reads.

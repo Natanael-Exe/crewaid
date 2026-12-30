@@ -24,6 +24,7 @@ import {
   resultPreview,
   toolFilePath,
   toolPresentation,
+  webToolDetail,
   type DisplayStatus,
 } from './toolPresentation';
 import { registerPartRenderer, type AnyPart, type PartRenderContext } from '../PartRenderer';
@@ -285,6 +286,7 @@ function ToolCallLine({
   const internalPath =
     filePath !== undefined && isInternalWorkspacePath(filePath) ? filePath : undefined;
   const filename = filePath !== undefined ? pathBasename(filePath) : undefined;
+  const webDetail = webToolDetail(row.toolName, row.input);
   const failure =
     status === 'error' || status === 'denied' || status === 'incomplete'
       ? failureText(row, status)
@@ -355,6 +357,11 @@ function ToolCallLine({
               </span>
               {filename === undefined ? null : (
                 <span className="truncate font-mono text-micro opacity-80">{filename}</span>
+              )}
+              {webDetail === undefined ? null : (
+                <span className="truncate text-micro opacity-80" title={webDetail}>
+                  · {webDetail}
+                </span>
               )}
               <Disclosure.Indicator className="size-3.5 shrink-0 text-muted" />
             </Disclosure.Trigger>

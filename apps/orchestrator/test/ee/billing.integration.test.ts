@@ -66,6 +66,7 @@ const ENV = vi.hoisted(() => {
     // D-222: switches calls on. The agent is faked below; nothing calls ElevenLabs.
     CREWAID_ELEVENLABS_API_KEY: 'sk_el_billing_suite',
     CREWAID_ELEVENLABS_AGENT_ID: 'agent_billing_suite',
+    CREWAID_EXA_API_KEY: 'exa_billing_suite',
   };
   Object.assign(process.env, env);
   return env;
@@ -455,6 +456,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           listen: { usedSeconds: 0, limitSeconds: 0 },
           speak: { usedSeconds: 0, limitSeconds: 0 },
         },
+        webSearch: { usedUsd: 0, allowanceUsd: 0 },
       });
     });
 
@@ -658,6 +660,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         trialEligible: false,
         compute: { usedSeconds: 0, limitSeconds: 36000 },
         model: { usedUsd: 0, allowanceUsd: 1 },
+        webSearch: { usedUsd: 0, allowanceUsd: 0.5 },
       });
       const periodEnd = subscription.items.data[0]?.current_period_end ?? 0;
       expect(billing.period?.end).toBe(new Date(periodEnd * 1000).toISOString());
@@ -832,6 +835,7 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         status: null,
         compute: { limitSeconds: null },
         model: { allowanceUsd: null },
+        webSearch: { usedUsd: 0, allowanceUsd: null },
       });
     });
 

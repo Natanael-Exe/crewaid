@@ -206,9 +206,13 @@ export class ProviderConnectionsService {
     input: CreateProviderModelBody,
   ): Promise<WireModel> {
     const connection = await this.findUserManaged(userId, connectionId);
-    if (SPEECH_KINDS.has(connection.kind)) {
+    if (KEY_ONLY_KINDS.has(connection.kind)) {
       // A model here would be offered to bots and fail every turn.
-      throw new BadRequestException('a speech connection is a voice key — it has no models');
+      throw new BadRequestException(
+        connection.kind === 'EXA'
+          ? 'an Exa connection is a web search key — it has no models'
+          : 'a speech connection is a voice key — it has no models',
+      );
     }
     const duplicate = await this.prisma.providerModel.findFirst({
       where: {
@@ -530,7 +534,7 @@ function modelToWire(row: ProviderModel): WireModel {
  * string, so a kind added on one side and not the other would fail at runtime
  * on a row nobody tested. These fail to compile.
  */
-const SPEECH_KINDS: ReadonlySet<DbProviderKind> = new Set(['ELEVENLABS', 'FISH']);
+const KEY_ONLY_KINDS: ReadonlySet<DbProviderKind> = new Set(['ELEVENLABS', 'FISH', 'EXA']);
 
 const DB_KIND: Record<ProviderKind, DbProviderKind> = {
   openai: 'OPENAI',
@@ -540,6 +544,7 @@ const DB_KIND: Record<ProviderKind, DbProviderKind> = {
   crewaid: 'CREWAID',
   elevenlabs: 'ELEVENLABS',
   fish: 'FISH',
+  exa: 'EXA',
 };
 
 const WIRE_KIND: Record<DbProviderKind, ProviderKind> = {
@@ -550,6 +555,7 @@ const WIRE_KIND: Record<DbProviderKind, ProviderKind> = {
   CREWAID: 'crewaid',
   ELEVENLABS: 'elevenlabs',
   FISH: 'fish',
+  EXA: 'exa',
 };
 
 export function toDbKind(kind: ProviderKind): DbProviderKind {

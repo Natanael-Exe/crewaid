@@ -1,4 +1,9 @@
-import { projectPublicSpeech, type BotWithSandbox, type MessageDisplay } from '@crewaid/shared';
+import {
+  projectPublicSpeech,
+  type BotWithSandbox,
+  type MessageDisplay,
+  type WebSource,
+} from '@crewaid/shared';
 import type { MessageAttachment } from '../components/attachments/AttachmentCard';
 import { formatPreviewInternalPaths } from '../components/markdown/internalPaths';
 import type { AnyPart } from '../components/PartRenderer';
@@ -93,6 +98,8 @@ export interface TranscriptMessage {
   startsTopic?: true;
   /** How D-259 classifies this own-bot row (`reply`, `ask`, `output`, `step`). */
   display?: MessageDisplay;
+  /** Deduplicated web sources consulted or cited for this reply (live or hydrated). */
+  webSources?: readonly WebSource[];
 }
 
 /**

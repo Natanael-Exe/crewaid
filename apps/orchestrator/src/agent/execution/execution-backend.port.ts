@@ -5,6 +5,7 @@ import type {
   ModelErrorCode,
   ReasoningEffort,
   ToolApprovalAnswer,
+  WebSource,
 } from '@crewaid/shared';
 import type { AgentInstructionsInput } from '../agent-instructions.js';
 import type { ToolSet } from '../tool-contract.js';
@@ -96,6 +97,8 @@ export type ExecutionRequest = {
   readonly bindDelegatedUsage?: (reporter: (usage: DelegatedUsageReport) => void) => void;
   /** Reads the turn's live `update_plan` checklist for the ephemeral `promptCacheTail`. */
   readonly readPlan?: () => readonly TurnPlanStep[] | undefined;
+  /** Reads deduplicated web sources consulted during this run for persistence on `AgentTurn`. */
+  readonly readWebSources?: () => readonly WebSource[];
   /** Only tools present in this turn's authorized set can be discovered. */
   readonly lazyToolNames?: ReadonlySet<string>;
   /** Per-turn local date/time/zone notice appended in the ephemeral `promptCacheTail`. */

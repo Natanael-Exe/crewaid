@@ -204,6 +204,28 @@ export function describeToolAsk(toolName: string, args: unknown): ToolAsk {
       return plain(t('tools.ask.type'), argOf(args, 'text') ?? null);
     case 'browser_read':
       return plain(t('tools.ask.readPage'));
+    case 'web_search': {
+      const query = argOf(args, 'query');
+      return plain(
+        t('tools.ask.webSearch'),
+        query === undefined ? null : truncateForDisplay(query, 160),
+      );
+    }
+    case 'web_fetch': {
+      const rawUrls =
+        typeof args === 'object' && args !== null && !Array.isArray(args)
+          ? (args as Record<string, unknown>)['urls']
+          : undefined;
+      const hosts = Array.isArray(rawUrls)
+        ? rawUrls
+            .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
+            .map((url) => host(url.trim()))
+        : [];
+      return plain(
+        t('tools.ask.webFetch'),
+        hosts.length > 0 ? truncateForDisplay(hosts.join(', '), 160) : null,
+      );
+    }
     case 'screenshot':
       return plain(t('tools.ask.screenshot'));
     case 'remember':

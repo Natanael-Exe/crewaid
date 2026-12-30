@@ -10,6 +10,18 @@ import {
 import type { Keyring } from '../credentials/keyring.js';
 
 /**
+ * Thrown when a Prisma write attempts to mutate a sealed model or column via a
+ * nested write under another model, which the per-model sealing hook would not
+ * intercept.
+ */
+export class SealedNestedWriteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SealedNestedWriteError';
+  }
+}
+
+/**
  * Seals message text on its way into the database and opens it on the way out,
  * as a Prisma client extension on the one client.
  *
@@ -26,19 +38,21 @@ import type { Keyring } from '../credentials/keyring.js';
  *
  * Raw SQL. A `$queryRaw` that selects `content` gets the stored value, and
  * Postgres cannot search or compare ciphertext, so those few queries open what
- * they read themselves (`openStoredMessageText`) and transcript search ranks
- * opened text (`work/transcript-search.ts`). Two things are refused outright
- * instead of being allowed to go quietly wrong:
+ * they read themselves (`openStoredMessageText`, `openStoredWebSources`) and
+ * transcript search ranks opened text (`work/transcript-search.ts`). Two things
+ * are refused outright instead of being allowed to go quietly wrong:
  *
  * - a `where` that compares `content` to anything but the empty string,
  * which could only ever match nothing;
- * - a message or run event written as a nested write of another model,
- * which this extension's per-model hook would not seal.
+ * - a message, run event, compaction checkpoint, or turn webSources written as
+ * a nested write of another model, which this extension's per-model hook would
+ * not seal.
  */
 
 const MESSAGE = 'Message';
 const RUN_EVENT = 'RunEvent';
 const CONVERSATION = 'Conversation';
+const AGENT_TURN = 'AgentTurn';
 
 /** Operations whose result holds rows, and so possibly a sealed value. */
 const ROW_RESULTS: ReadonlySet<string> = new Set([
@@ -101,23 +115,37 @@ export function openStoredMessageText(stored: string): string {
   return openText(stored, 'message.content', messageKeyring());
 }
 
+/**
+ * Open `AgentTurn.webSources` as a raw query returned it. For `$queryRaw`
+ * hydration (`owned-chat-hydration.ts`); everything that goes through a Prisma
+ * model is opened already.
+ */
+export function openStoredWebSources(
+  stored: unknown,
+  keyring: Keyring | null = messageKeyring(),
+): unknown {
+  if (stored === null || stored === undefined) return stored;
+  return openJson(stored, 'agentTurn.webSources', keyring);
+}
+
 function sealArguments<A>(model: string, args: A, keyring: Keyring | null): A {
   if (!isRow(args)) return args;
   if (model === MESSAGE) refuseContentComparison(args['where']);
-  if (model !== MESSAGE && model !== RUN_EVENT && model !== CONVERSATION) {
-    refuseNestedWrite(model, args['data']);
-    refuseNestedWrite(model, args['create']);
-    refuseNestedWrite(model, args['update']);
+  refuseNestedWrite(model, args['data']);
+  refuseNestedWrite(model, args['create']);
+  refuseNestedWrite(model, args['update']);
+  if (model !== MESSAGE && model !== RUN_EVENT && model !== CONVERSATION && model !== AGENT_TURN) {
     return args;
-  }
-  if (model === CONVERSATION) {
-    refuseNestedWrite(model, args['data']);
-    refuseNestedWrite(model, args['create']);
-    refuseNestedWrite(model, args['update']);
   }
   if (keyring === null) return args;
   const seal =
-    model === MESSAGE ? sealMessage : model === RUN_EVENT ? sealRunEvent : sealConversation;
+    model === MESSAGE
+      ? sealMessage
+      : model === RUN_EVENT
+        ? sealRunEvent
+        : model === CONVERSATION
+          ? sealConversation
+          : sealAgentTurn;
   const sealed: Row = { ...args };
   for (const key of ['data', 'create', 'update']) {
     const value = args[key];
@@ -157,13 +185,20 @@ function sealConversation(data: Row, keyring: Keyring): Row {
     : data;
 }
 
+function sealAgentTurn(data: Row, keyring: Keyring): Row {
+  const webSources = data['webSources'];
+  return isJsonValue(webSources)
+    ? { ...data, webSources: sealJson(webSources, 'agentTurn.webSources', keyring) }
+    : data;
+}
+
 /** A value for a `Json` column, as opposed to "leave it" or one of Prisma's nulls. */
 function isJsonValue(value: unknown): value is SealableJson {
   if (value === undefined || value === null) return false;
   return value !== Prisma.DbNull && value !== Prisma.JsonNull && value !== Prisma.AnyNull;
 }
 
-/** Opens every message and run event in a result, following the relations it includes. */
+/** Opens every sealed field in a result, following the relations it includes. */
 function openRows(model: string, value: unknown, keyring: Keyring | null): unknown {
   if (Array.isArray(value)) {
     for (const entry of value) openRows(model, entry, keyring);
@@ -185,6 +220,8 @@ function openRows(model: string, value: unknown, keyring: Keyring | null): unkno
       'conversation.compactionState',
       keyring,
     );
+  } else if (model === AGENT_TURN && value['webSources'] !== undefined) {
+    value['webSources'] = openJson(value['webSources'], 'agentTurn.webSources', keyring);
   }
   for (const [field, target] of RELATIONS.get(model) ?? []) {
     const related = value[field];
@@ -233,7 +270,7 @@ function refuseNestedWrite(model: string, data: unknown): void {
       const written = nested[verb];
       if (written === undefined) continue;
       if (target === MESSAGE || target === RUN_EVENT) {
-        throw new Error(
+        throw new SealedNestedWriteError(
           `${target} rows are sealed by their own model's writes. Write this one with ` +
             `${target === MESSAGE ? 'message' : 'runEvent'}.create, not nested under ${model}.`,
         );
@@ -241,9 +278,14 @@ function refuseNestedWrite(model: string, data: unknown): void {
       // `update`, `upsert` and `connectOrCreate` wrap the data one level down.
       for (const entry of Array.isArray(written) ? written : [written]) {
         if (!isRow(entry)) continue;
-        if (target === CONVERSATION && writesCompactionState(entry)) {
-          throw new Error(
+        if (target === CONVERSATION && writesSealedField(entry, 'compactionState')) {
+          throw new SealedNestedWriteError(
             `Conversation.compactionState is sealed by conversation writes. Write it with conversation.update, not nested under ${model}.`,
+          );
+        }
+        if (target === AGENT_TURN && writesSealedField(entry, 'webSources')) {
+          throw new SealedNestedWriteError(
+            `AgentTurn.webSources is sealed by agentTurn writes. Write it with agentTurn.update, not nested under ${model}.`,
           );
         }
         refuseNestedWrite(target, entry);
@@ -253,11 +295,15 @@ function refuseNestedWrite(model: string, data: unknown): void {
   }
 }
 
-function writesCompactionState(entry: Row): boolean {
-  if (entry['compactionState'] !== undefined) return true;
+function writesSealedField(entry: Row, field: string): boolean {
+  if (entry[field] !== undefined) return true;
   for (const key of ['data', 'create', 'update']) {
     const nested = entry[key];
-    if (isRow(nested) && nested['compactionState'] !== undefined) return true;
+    if (Array.isArray(nested)) {
+      if (nested.some((item) => isRow(item) && item[field] !== undefined)) return true;
+    } else if (isRow(nested) && nested[field] !== undefined) {
+      return true;
+    }
   }
   return false;
 }

@@ -65,6 +65,7 @@ export class BillingService {
               modelMicroUsd: true,
               listenSeconds: true,
               speakSeconds: true,
+              webSearchMicroUsd: true,
             },
           });
 
@@ -101,6 +102,15 @@ export class BillingService {
           limitSeconds: entitlement.speakLimitSeconds,
         },
       },
+      ...(this.config.exaKey !== null && {
+        webSearch: {
+          usedUsd: Number(usage?.webSearchMicroUsd ?? 0n) / 1_000_000,
+          allowanceUsd:
+            entitlement.webSearchAllowanceMicroUsd === null
+              ? null
+              : entitlement.webSearchAllowanceMicroUsd / 1_000_000,
+        },
+      }),
     };
   }
 

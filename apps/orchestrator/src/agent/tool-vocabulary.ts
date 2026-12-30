@@ -57,6 +57,17 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
     label: 'Update plan',
     summary: 'Updates the live step checklist shown during multi-step work.',
   },
+  // Web search and page reading
+  web_search: {
+    alias: 'web-search',
+    label: 'Search the web',
+    summary: 'Searches the web and recent news and returns cited excerpts.',
+  },
+  web_fetch: {
+    alias: 'read-url',
+    label: 'Read web pages',
+    summary: 'Reads clean text from one or more web URLs without opening the browser.',
+  },
   // The browser
   browser_navigate: {
     alias: 'open-page',
@@ -190,7 +201,8 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
   process_start: {
     alias: 'start-process',
     label: 'Start a background process',
-    summary: 'Starts a managed background command (such as a dev server or long test run) — always asks first.',
+    summary:
+      'Starts a managed background command (such as a dev server or long test run) — always asks first.',
   },
   process_output: {
     alias: 'process-output',
@@ -210,12 +222,14 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
   list_local_connectors: {
     alias: 'local-connectors',
     label: 'List local connectors',
-    summary: 'Lists paired local repositories connected from your machine and their available coding harnesses.',
+    summary:
+      'Lists paired local repositories connected from your machine and their available coding harnesses.',
   },
   local_code_task: {
     alias: 'local-code-task',
     label: 'Run a local coding task',
-    summary: 'Delegates a coding task to a local harness on your machine via a paired connector — always asks first.',
+    summary:
+      'Delegates a coding task to a local harness on your machine via a paired connector — always asks first.',
   },
 
   // The team

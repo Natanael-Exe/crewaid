@@ -23,7 +23,7 @@ async function main(): Promise<number> {
   try {
     const sealed = await sealStoredMessages(prisma, keyring);
     process.stdout.write(
-      `Sealed ${String(sealed.messages)} message(s), ${String(sealed.runEvents)} run event(s), and ${String(sealed.compactionStates)} compaction checkpoint(s) ` +
+      `Sealed ${String(sealed.messages)} message(s), ${String(sealed.runEvents)} run event(s), ${String(sealed.compactionStates)} compaction checkpoint(s), and ${String(sealed.webSources)} turn web source set(s) ` +
         `under key version ${String(keyring.activeVersion)}.\n`,
     );
     if (sealed.unreadable > 0) {

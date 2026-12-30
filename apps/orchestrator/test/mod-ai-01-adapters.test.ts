@@ -453,6 +453,12 @@ describe('MOD-AI-01 a dynamic model id is checked at runtime', () => {
   it('refuses a Fish Audio speech key, which is not a model provider', () => {
     expect(() => build(openrouter, { kind: 'fish' })).toThrow(/voice key, not a model provider/);
   });
+
+  it('refuses an Exa web search key, which is not a model provider', () => {
+    expect(() => build(openrouter, { kind: 'exa' })).toThrow(
+      /web search key, not a model provider/,
+    );
+  });
 });
 
 describe('prompt cache wire format', () => {

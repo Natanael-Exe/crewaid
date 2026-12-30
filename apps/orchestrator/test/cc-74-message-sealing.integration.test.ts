@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { ChatHydrationSchema } from '@crewaid/shared';
 import type { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { SEALED_PREFIX, messageKeyring, sealedVersion } from '../src/credentials/message-cipher.js';
+import { hydrateOwnedChat } from '../src/agent/persistence/owned-chat-hydration.js';
 import type { Keyring } from '../src/credentials/keyring.js';
 import { sealStoredMessages } from '../src/messages/seal-stored-messages.js';
 import { searchTranscripts } from '../src/messages/transcript-search.js';
@@ -298,13 +300,53 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const again = await sealStoredMessages(stored, useKeyring({ 1: KEY_1 }));
       expect(again.messages).toBe(0);
       expect(again.runEvents).toBe(0);
+      expect(again.webSources).toBe(0);
     });
 
     it('moves every row to the new key on rotation, so the old one can be retired', async () => {
+      // Earlier cases intentionally wrote non-transcript fixtures. Hydrate
+      // a separate thread containing only valid operator messages.
+      const sourceBot = await prisma.bot.create({
+        data: {
+          userId,
+          name: 'Research',
+          role: 'fixture',
+          avatarColor: '#8B6F47',
+          systemPrompt: '',
+          modelId: 'default',
+        },
+      });
+      const thread = await prisma.conversation.create({ data: { botId: sourceBot.id } });
+      const trigger = await prisma.message.create({
+        data: {
+          conversationId: thread.id,
+          author: 'USER',
+          content: 'Look this up',
+          parts: { role: 'user', content: 'Look this up' },
+        },
+      });
+      const sources = [
+        { url: 'https://example.com/overview', title: 'Overview', domain: 'example.com' },
+      ];
+      const run = await prisma.agentTurn.create({
+        data: {
+          botId: sourceBot.id,
+          conversationId: thread.id,
+          triggerMessageId: trigger.id,
+          status: 'completed',
+          endedAt: new Date(),
+          webSources: sources,
+        },
+      });
+      const readStoredSources = async () =>
+        (await stored.agentTurn.findUniqueOrThrow({ where: { id: run.id } })).webSources;
+      expect(sealedVersion(await readStoredSources())).toBe(1);
       const rotated = useKeyring({ 1: KEY_1, 2: KEY_2 }, 2);
       const moved = await sealStoredMessages(stored, rotated);
       expect(moved.messages).toBeGreaterThan(0);
       expect(moved.runEvents).toBeGreaterThan(0);
+      expect(moved.webSources).toBeGreaterThan(0);
+      expect(sealedVersion(await readStoredSources())).toBe(2);
 
       const rows = await stored.message.findMany({
         where: { conversationId: threadId, content: { startsWith: SEALED_PREFIX } },
@@ -324,6 +366,16 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         take: 1,
       });
       expect(read[0]?.content).toBe(SAID);
+      // The slim read uses raw SQL, so Prisma's read extension cannot open it.
+      const response = await hydrateOwnedChat(
+        prisma,
+        { botId: sourceBot.id, userId, threadId: thread.id },
+        new Request(`http://localhost/bots/${sourceBot.id}/chat?threadId=${thread.id}&view=slim`),
+        'slim',
+      );
+      expect(response.ok).toBe(true);
+      const { receipts } = ChatHydrationSchema.parse(await response.json());
+      expect(receipts?.find((row) => row.triggerId === trigger.id)?.webSources).toEqual(sources);
     });
   },
 );

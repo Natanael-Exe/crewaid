@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   callSiteKey,
   discoverPrismaCallSites,
@@ -6390,6 +6390,15 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'userId',
   },
   {
+    file: 'apps/orchestrator/src/web-search/web-search.service.ts',
+    scope: 'WebSearchService.ownConnectionId',
+    receiver: 'prisma',
+    model: 'providerConnection',
+    operation: 'findFirst',
+    policy: 'scoped',
+    ownershipToken: 'userId',
+  },
+  {
     file: 'apps/orchestrator/src/work/bot-departure.ts',
     scope: 'recordBotDeparture',
     receiver: 'tx',
@@ -10378,6 +10387,17 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     scope: 'sealStoredMessages',
     receiver: 'prisma',
     model: '$client',
+    operation: '$executeRaw',
+    occurrence: 4,
+    policy: 'exempt',
+    reason:
+      'Web search sealing pass: rewrites one agentTurn webSources, by the id the pass just read, with the same sources sealed, and only if the row still holds what was read.',
+  },
+  {
+    file: 'apps/orchestrator/src/messages/seal-stored-messages.ts',
+    scope: 'sealStoredMessages',
+    receiver: 'prisma',
+    model: '$client',
     operation: '$queryRaw',
     policy: 'exempt',
     reason:
@@ -10404,6 +10424,17 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'D-246 sealing pass: the same pass over persisted conversation compaction checkpoints, outside any request. It returns no row to a caller.',
+  },
+  {
+    file: 'apps/orchestrator/src/messages/seal-stored-messages.ts',
+    scope: 'sealStoredMessages',
+    receiver: 'prisma',
+    model: '$client',
+    operation: '$queryRaw',
+    occurrence: 4,
+    policy: 'exempt',
+    reason:
+      'Web search sealing pass: the same pass over persisted agentTurn webSources, outside any request. It returns no row to a caller.',
   },
   {
     file: 'apps/orchestrator/src/messages/transcript-search.ts',
@@ -12144,8 +12175,14 @@ const discoverCoreCallSites = () =>
   discoverPrismaCallSites(SOURCE_ROOT, { skipDirectories: ['ee'] });
 
 describe('Prisma call-site ownership allowlist', () => {
+  // Both audits use the same source tree. Parse it once with a separate
+  // budget for the full TypeScript scan on shared CI runners.
+  let actual: ReturnType<typeof discoverCoreCallSites>;
+  beforeAll(() => {
+    actual = discoverCoreCallSites();
+  }, 30_000);
+
   it('allowlists every production Prisma call site by enclosing scope and checks ownership tokens', () => {
-    const actual = discoverCoreCallSites();
     const actualKeys = actual.map(callSiteKey).sort();
     const listedKeys = PRISMA_ALLOWLIST.map(callSiteKey).sort();
 
@@ -12153,8 +12190,9 @@ describe('Prisma call-site ownership allowlist', () => {
     expect(actualKeys).toEqual(listedKeys);
     expect(unlistedCallSites(actual, PRISMA_ALLOWLIST)).toEqual([]);
 
+    const byKey = new Map(actual.map((site) => [callSiteKey(site), site]));
     for (const entry of SCOPED_ALLOWLIST) {
-      const site = actual.find((candidate) => callSiteKey(candidate) === callSiteKey(entry));
+      const site = byKey.get(callSiteKey(entry));
       expect(site, `missing scoped call site ${callSiteKey(entry)}`).toBeDefined();
       expect(site?.sourceText).toContain(entry.ownershipToken);
     }
@@ -12167,7 +12205,6 @@ describe('Prisma call-site ownership allowlist', () => {
   });
 
   it('fails closed when an existing allowlist entry is removed', () => {
-    const actual = discoverCoreCallSites();
     const reducedAllowlist = PRISMA_ALLOWLIST.slice(0, -1);
     const removed = PRISMA_ALLOWLIST.at(-1);
 

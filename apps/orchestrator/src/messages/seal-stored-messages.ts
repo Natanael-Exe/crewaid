@@ -15,10 +15,11 @@ import type { Keyring } from '../credentials/keyring.js';
  * Seal what is already stored.
  *
  * New writes are sealed as they are made. This is for the rows that were not:
- * messages and run events written before sealing existed, or while no keyring
- * was configured, and — after a key rotation — rows still sealed under a
- * version that is no longer the active one. One pass leaves every row under
- * the active key, so the old key can then be retired.
+ * messages, run events, compaction checkpoints, and turn web sources written
+ * before sealing existed, or while no keyring was configured, and — after a key
+ * rotation — rows still sealed under a version that is no longer the active one.
+ * One pass leaves every row under the active key, so the old key can then be
+ * retired.
  *
  * It takes a client WITHOUT the sealing extension, because it has to see what
  * is stored rather than what it means.
@@ -40,6 +41,7 @@ export type SealStoredResult = {
   readonly messages: number;
   readonly runEvents: number;
   readonly compactionStates: number;
+  readonly webSources: number;
   /** Rows sealed under a key the ring no longer holds; left untouched. */
   readonly unreadable: number;
 };
@@ -157,7 +159,40 @@ export async function sealStoredMessages(
     }
     after = rows.at(-1)?.id ?? after;
   }
-  return { messages, runEvents, compactionStates, unreadable };
+
+  let webSources = 0;
+  for (let after = ''; ;) {
+    const rows = await prisma.$queryRaw<{ id: string; webSources: unknown }[]>`
+      SELECT id, "webSources" FROM "AgentTurn"
+      WHERE id > ${after}
+        AND "webSources" IS NOT NULL
+        AND (jsonb_typeof("webSources") <> 'string' OR "webSources" #>> '{}' NOT LIKE ${current})
+      ORDER BY id ASC
+      LIMIT ${BATCH}
+    `;
+    if (rows.length === 0) break;
+    for (const row of rows) {
+      let sources: string;
+      try {
+        sources = sealJson(
+          openJson(row.webSources, 'agentTurn.webSources', keyring) as SealableJson,
+          'agentTurn.webSources',
+          keyring,
+        );
+      } catch (error: unknown) {
+        if (!(error instanceof MessageDecryptError)) throw error;
+        unreadable += 1;
+        continue;
+      }
+      webSources += await prisma.$executeRaw`
+        UPDATE "AgentTurn" SET "webSources" = ${jsonb(sources)}::jsonb
+        WHERE id = ${row.id} AND "webSources" = ${jsonb(row.webSources)}::jsonb
+      `;
+    }
+    after = rows.at(-1)?.id ?? after;
+  }
+
+  return { messages, runEvents, compactionStates, webSources, unreadable };
 }
 
 function isCurrent(stored: unknown, keyring: Keyring): boolean {
