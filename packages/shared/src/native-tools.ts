@@ -784,5 +784,62 @@ export const NativeToolInputs = {
       .max(12)
       .describe('Ordered live checklist of steps for the current multi-step task.'),
   }),
+  web_search: z.object({
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .max(500)
+      .describe('Search query for finding web pages or recent news.'),
+    topic: z
+      .enum(['general', 'news'])
+      .optional()
+      .describe('Search topic: "general" for web pages (default) or "news" for recent articles.'),
+    depth: z
+      .enum(['fast', 'auto', 'deep'])
+      .optional()
+      .describe('Search depth: "fast" (cached), "auto" (default), or "deep" (thorough).'),
+    numResults: z
+      .number()
+      .int()
+      .min(1)
+      .max(10)
+      .optional()
+      .describe('Number of results to return (1–10, default 5).'),
+    publishedAfter: workDate
+      .optional()
+      .describe('Only include results published on or after this YYYY-MM-DD date.'),
+    publishedBefore: workDate
+      .optional()
+      .describe('Only include results published on or before this YYYY-MM-DD date.'),
+    includeDomains: z
+      .array(z.string().min(1).max(200))
+      .max(20)
+      .optional()
+      .describe('Restrict results to these domains or domain paths (up to 20).'),
+    excludeDomains: z
+      .array(z.string().min(1).max(200))
+      .max(20)
+      .optional()
+      .describe('Exclude results from these domains or domain paths (up to 20).'),
+  }),
+  web_fetch: z.object({
+    urls: z
+      .array(z.string().min(1).max(2048))
+      .min(1)
+      .max(5)
+      .describe('One to five http(s) URLs to fetch and read clean text from.'),
+    maxCharacters: z
+      .number()
+      .int()
+      .min(500)
+      .max(20_000)
+      .optional()
+      .describe('Maximum characters of extracted text per page (500–20000, default 8000).'),
+    fresh: z
+      .boolean()
+      .optional()
+      .describe('When true, force a fresh live crawl instead of cached page contents.'),
+  }),
 } as const;
 export type NativeToolName = keyof typeof NativeToolInputs;

@@ -529,11 +529,15 @@ export function ConnectionCard({
             </div>
           )}
 
-          {connection.kind === 'elevenlabs' || connection.kind === 'fish' ? (
-            // A speech key has no models; it is what bots listen and
-            // speak with, so the card says that instead of offering a list.
+          {connection.kind === 'elevenlabs' ||
+          connection.kind === 'fish' ||
+          connection.kind === 'exa' ? (
+            // A speech or web-search key has no models, so the card explains
+            // what the key is for instead of offering a list.
             <p className="border-t border-separator px-4 py-2.5 text-caption text-muted">
-              {t('settings.connection.speechKey')}
+              {connection.kind === 'exa'
+                ? t('settings.connection.webSearchKey')
+                : t('settings.connection.speechKey')}
             </p>
           ) : (
             <div className="border-t border-separator">

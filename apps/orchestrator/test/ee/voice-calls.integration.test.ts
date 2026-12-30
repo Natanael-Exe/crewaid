@@ -51,6 +51,7 @@ const CONFIG: BillingConfig = {
   elevenlabsAgentId: 'agent_relay',
   fishKey: null,
   fishAgentId: null,
+  exaKey: null,
 };
 
 /**

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ToolRegistry, CONTAINED_BUILTIN, SENSITIVE_BUILTIN } from '../src/agent/tool-registry.js';
 import { ToolsController } from '../src/agent/tools.controller.js';
+import type { WebSearchService } from '../src/web-search/web-search.service.js';
 
 /**
  * `GET /tools` — the directory the composer's palette reads.
@@ -34,9 +35,9 @@ describe('ToolsController', () => {
     return registry;
   }
 
-  it('lists every registered tool with its description and reach', () => {
+  it('lists every registered tool with its description and reach', async () => {
     const controller = new ToolsController(registryWith());
-    const list = controller.list({ userId: 'user-under-test' });
+    const list = await controller.list({ userId: 'user-under-test' });
 
     expect(list.map((tool) => tool.name)).toEqual(['sample_safe', 'sample_asked']);
     const safe = list.find((tool) => tool.name === 'sample_safe');
@@ -56,14 +57,14 @@ describe('ToolsController', () => {
     });
   });
 
-  it('gives a built-in its curated user-facing words', () => {
+  it('gives a built-in its curated user-facing words', async () => {
     const registry = new ToolRegistry();
     registry.register({
       name: 'browser_read',
       behavior: CONTAINED_BUILTIN,
       build: () => ({ description: 'Read the page. Verbatim.', inputSchema: {} }) as never,
     });
-    const [info] = new ToolsController(registry).list({ userId: 'user-under-test' });
+    const [info] = await new ToolsController(registry).list({ userId: 'user-under-test' });
 
     expect(info).toMatchObject({
       name: 'browser_read',
@@ -75,11 +76,58 @@ describe('ToolsController', () => {
     });
   });
 
-  it('answers with the shared contract shape', () => {
+  it('answers with the shared contract shape', async () => {
     // `list` parses its own answer through ListToolsResponseSchema, so a
     // registry entry that cannot be projected fails here rather than on the
     // client.
     const controller = new ToolsController(registryWith());
-    expect(() => controller.list({ userId: 'user-under-test' })).not.toThrow();
+    await expect(controller.list({ userId: 'user-under-test' })).resolves.toHaveLength(2);
+  });
+
+  it('appends web_search and web_fetch when WebSearchService.isAvailable returns true', async () => {
+    const webSearch = {
+      isAvailable: vi.fn().mockResolvedValue(true),
+    } as unknown as WebSearchService;
+    const controller = new ToolsController(registryWith(), webSearch);
+    const list = await controller.list({ userId: 'user-with-exa' });
+
+    expect(webSearch.isAvailable).toHaveBeenCalledWith('user-with-exa');
+    expect(list.map((tool) => tool.name)).toEqual([
+      'sample_safe',
+      'sample_asked',
+      'web_search',
+      'web_fetch',
+    ]);
+    expect(list.find((tool) => tool.name === 'web_search')).toMatchObject({
+      name: 'web_search',
+      alias: 'web-search',
+      label: 'Search the web',
+      summary: 'Searches the web and recent news and returns cited excerpts.',
+      reach: 'contained',
+      origin: 'builtin',
+    });
+    expect(list.find((tool) => tool.name === 'web_fetch')).toMatchObject({
+      name: 'web_fetch',
+      alias: 'read-url',
+      label: 'Read web pages',
+      summary: 'Reads clean text from one or more web URLs without opening the browser.',
+      reach: 'contained',
+      origin: 'builtin',
+    });
+  });
+
+  it('omits web_search and web_fetch when WebSearchService.isAvailable returns false or is absent', async () => {
+    const unavailable = {
+      isAvailable: vi.fn().mockResolvedValue(false),
+    } as unknown as WebSearchService;
+    const listUnavailable = await new ToolsController(registryWith(), unavailable).list({
+      userId: 'user-no-exa',
+    });
+    expect(listUnavailable.map((tool) => tool.name)).toEqual(['sample_safe', 'sample_asked']);
+
+    const listNoService = await new ToolsController(registryWith()).list({
+      userId: 'user-no-service',
+    });
+    expect(listNoService.map((tool) => tool.name)).toEqual(['sample_safe', 'sample_asked']);
   });
 });

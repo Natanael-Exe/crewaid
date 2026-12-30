@@ -44,6 +44,7 @@ import { RoutinesModule } from './routines/routines.module.js';
 import { WebhooksModule } from './webhooks/webhooks.module.js';
 import { VoiceConfigModule } from './voice/voice-config.module.js';
 import { VoiceModule } from './voice/voice.module.js';
+import { WebSearchModule } from './web-search/web-search.module.js';
 import { TelegramModule } from './telegram/telegram.module.js';
 import { AccountModule } from './account/account.module.js';
 import { ProactiveModule } from './proactive/proactive.module.js';
@@ -152,6 +153,8 @@ const policy = resolveProcessPolicy();
     VoiceConfigModule,
     // Dictation, voice messages and spoken replies, in both editions.
     VoiceModule,
+    // Provider-agnostic web search and page reading (BYOK Exa or Cloud hosted).
+    WebSearchModule,
     // Proactive Chief of Staff reflections, background prep, and sweep scheduling.
     ProactiveModule,
     // The hosted service's plans are not here: they live in ee/ and are

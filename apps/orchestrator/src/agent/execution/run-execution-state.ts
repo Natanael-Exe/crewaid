@@ -8,6 +8,7 @@ import type {
   Locale,
   ModelCapabilities,
   ProviderExplanation,
+  WebSource,
 } from '@crewaid/shared';
 import type { ResolvedTextModel } from '../../models/model-resolution.service.js';
 import type { ModelErrorContext } from '../../models/normalize-error.js';
@@ -45,6 +46,8 @@ export type TanStackExecutionPersistence = {
     readonly delegated?: readonly DelegatedCounters[];
     /** Cumulative counters. Persistence subtracts the ancestor runs. */
     readonly usage?: Omit<ExecutionUsage, 'modelId'>;
+    /** Deduplicated web sources consulted during this run. */
+    readonly webSources?: readonly WebSource[];
   }) => Promise<void>;
   readonly budget: {
     readonly steps: number;
@@ -103,12 +106,15 @@ export class RunExecutionState {
 
   usage: ExecutionUsage;
   billingModelId: string | undefined;
+  private readonly readWebSources: (() => readonly WebSource[]) | undefined;
   private readonly delegated: DelegatedCounters[] = [];
 
   billingProgress() {
+    const sources = this.readWebSources?.() ?? [];
     return {
       ...(this.billingModelId === undefined ? {} : { modelId: this.billingModelId }),
       ...(this.delegated.length ? { delegated: this.delegated } : {}),
+      ...(sources.length > 0 ? { webSources: sources } : {}),
     };
   }
 
@@ -126,6 +132,7 @@ export class RunExecutionState {
 
   constructor(request: ExecutionRequest) {
     this.language = request.language ?? null;
+    this.readWebSources = request.readWebSources;
     this.usage = {
       modelId: request.model.modelRef,
       inputTokens: 0,

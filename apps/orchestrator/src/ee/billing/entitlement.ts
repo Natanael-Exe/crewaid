@@ -35,6 +35,8 @@ export type Entitlement = {
   readonly computeLimitSeconds: number | null;
   /** `null`: no limit. */
   readonly modelAllowanceMicroUsd: number | null;
+  /** Hosted web search & page reading allowance this period, in micro-dollars. `null`: no limit. */
+  readonly webSearchAllowanceMicroUsd: number | null;
   /** Call time this period. `null`: no limit. `0`: no calls. */
   readonly callLimitSeconds: number | null;
   /** Audio heard (dictation, voice messages) this period. `null`: no limit. */
@@ -62,6 +64,7 @@ export const NO_PLAN: Entitlement = {
   cancelAtPeriodEnd: false,
   computeLimitSeconds: 0,
   modelAllowanceMicroUsd: 0,
+  webSearchAllowanceMicroUsd: 0,
   callLimitSeconds: 0,
   listenLimitSeconds: 0,
   speakLimitSeconds: 0,
@@ -94,6 +97,7 @@ export function entitlementFrom(
       cancelAtPeriodEnd: false,
       computeLimitSeconds: limits.computeHours,
       modelAllowanceMicroUsd: limits.modelAllowanceUsd,
+      webSearchAllowanceMicroUsd: limits.webSearchAllowanceUsd,
       callLimitSeconds: limits.callMinutes === null ? null : limits.callMinutes * 60,
       listenLimitSeconds: limits.listenMinutes === null ? null : limits.listenMinutes * 60,
       speakLimitSeconds: limits.speakMinutes === null ? null : limits.speakMinutes * 60,
@@ -124,6 +128,7 @@ export function entitlementFrom(
       cancelAtPeriodEnd: row.cancelAtPeriodEnd === true || row.cancelAt !== null,
       computeLimitSeconds: limits.computeHours === null ? null : limits.computeHours * 3600,
       modelAllowanceMicroUsd: limits.modelAllowanceUsd * 1_000_000,
+      webSearchAllowanceMicroUsd: Math.round(limits.webSearchAllowanceUsd * 1_000_000),
       callLimitSeconds: limits.callMinutes * 60,
       listenLimitSeconds: limits.listenMinutes * 60,
       speakLimitSeconds: limits.speakMinutes * 60,

@@ -666,4 +666,167 @@ describe('step text stays out of the bubbles', () => {
     expect(activity?.calls?.map((c) => c.toolName)).toEqual(['docs__GOOGLEDOCS_CREATE_DOCUMENT']);
     expect(speech(rows)).toEqual(['Ready.']);
   });
+
+  it('attaches deduplicated live webSources from successful web_search and web_fetch steps onto the final reply', () => {
+    const searchPayload = JSON.stringify({
+      query: 'acme pricing 2026',
+      results: [
+        {
+          title: 'Acme Pricing',
+          url: 'https://www.acme.io/pricing/',
+          domain: 'acme.io',
+          publishedDate: '2026-03-01',
+          highlights: ['Plans start at $20/mo.'],
+        },
+        {
+          title: 'Acme Docs',
+          url: 'https://docs.acme.io/guide',
+          domain: 'docs.acme.io',
+          highlights: ['Guide excerpt.'],
+        },
+      ],
+    });
+    const fetchPayload = JSON.stringify({
+      pages: [
+        {
+          url: 'https://acme.io/pricing#tiers',
+          title: 'Duplicate Acme Pricing',
+          domain: 'acme.io',
+          text: 'Duplicate canonical URL',
+        },
+        {
+          url: 'https://blog.acme.io/launch',
+          title: 'Launch Post',
+          domain: 'blog.acme.io',
+          text: 'Launched today.',
+        },
+        {
+          url: 'https://broken.acme.io/page',
+          title: 'Broken',
+          domain: 'broken.acme.io',
+          error: 'CRAWL_TIMEOUT',
+        },
+      ],
+    });
+
+    const rows = toTranscript(
+      [
+        you,
+        step('a1', 'Searching...', [
+          {
+            id: 'c-search',
+            name: 'web_search',
+            args: JSON.stringify({ query: 'acme pricing 2026' }),
+          },
+          {
+            id: 'c-fetch',
+            name: 'web_fetch',
+            args: JSON.stringify({ urls: ['https://blog.acme.io/launch'] }),
+          },
+          { id: 'c-fail', name: 'web_search', args: JSON.stringify({ query: 'fail' }) },
+        ]),
+        result('t1', 'c-search', searchPayload),
+        result('t2', 'c-fetch', fetchPayload),
+        result('t3', 'c-fail', 'web_search failed: rate limited'),
+        step('a2', 'Here is the [Acme Pricing](https://acme.io/pricing) summary.'),
+      ],
+      SELF,
+      false,
+    );
+
+    const reply = rows.find((row) => row.id === 'a2');
+    const receipt = rows.find((row) => row.id === 'receipt:you');
+    expect(reply?.webSources).toEqual([
+      {
+        url: 'https://www.acme.io/pricing/',
+        title: 'Acme Pricing',
+        domain: 'acme.io',
+        publishedDate: '2026-03-01',
+      },
+      {
+        url: 'https://docs.acme.io/guide',
+        title: 'Acme Docs',
+        domain: 'docs.acme.io',
+      },
+      {
+        url: 'https://blog.acme.io/launch',
+        title: 'Launch Post',
+        domain: 'blog.acme.io',
+      },
+    ]);
+    expect(receipt?.webSources).toBeUndefined();
+  });
+
+  it('attaches sources to an unclassified reply only within its own request', () => {
+    const source = { url: 'https://acme.io/docs', title: 'Docs', domain: 'acme.io' };
+    const rows = toTranscript(
+      [
+        you,
+        step('search', '', [{ id: 'search-call', name: 'web_search' }]),
+        result('found', 'search-call', JSON.stringify({ results: [source] })),
+        step('fallback', 'See the docs.', [], { runId: null }),
+        { ...you, id: 'other' },
+        step('later', 'Another answer.', [], { runId: null, triggerId: 'other' }),
+      ],
+      SELF,
+      false,
+    );
+    expect(rows.find((row) => row.id === 'fallback')?.webSources).toEqual([source]);
+    expect(rows.find((row) => row.id === 'later')?.webSources).toBeUndefined();
+  });
+
+  it('attaches receipt.webSources onto the final reply in slim hydration and refreshes cache when sources change', () => {
+    const project = createTranscriptProjection(SELF);
+    const replyMsg = step('a9', 'Done with sources.', [], { display: 'reply' });
+    const sourcesV1 = [
+      {
+        url: 'https://docs.acme.io/pricing',
+        title: 'Acme Docs Pricing',
+        domain: 'docs.acme.io',
+      },
+    ];
+    const sourcesV2 = [
+      ...sourcesV1,
+      {
+        url: 'https://blog.acme.io/news',
+        title: 'Acme News',
+        domain: 'blog.acme.io',
+      },
+    ];
+
+    const first = project([you, replyMsg], false, [], {
+      receipts: [
+        {
+          triggerId: 'you',
+          runIds: ['run'],
+          startedAt: new Date(AT),
+          endedAt: new Date(Date.parse(AT) + 5_000),
+          workingMs: 5_000,
+          steps: 2,
+          failed: 0,
+          webSources: sourcesV1,
+        },
+      ],
+    });
+    const firstReply = first.find((row) => row.id === 'a9');
+    expect(firstReply?.webSources).toEqual(sourcesV1);
+
+    const second = project([you, replyMsg], false, [], {
+      receipts: [
+        {
+          triggerId: 'you',
+          runIds: ['run'],
+          startedAt: new Date(AT),
+          endedAt: new Date(Date.parse(AT) + 5_000),
+          workingMs: 5_000,
+          steps: 2,
+          failed: 0,
+          webSources: sourcesV2,
+        },
+      ],
+    });
+    const secondReply = second.find((row) => row.id === 'a9');
+    expect(secondReply).not.toBe(firstReply);
+    expect(secondReply?.webSources).toEqual(sourcesV2);
+  });
 });

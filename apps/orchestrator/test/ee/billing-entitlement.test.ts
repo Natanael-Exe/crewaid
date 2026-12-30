@@ -37,6 +37,7 @@ describe('D-156 — entitlementFrom', () => {
       period: null,
       computeLimitSeconds: 0,
       modelAllowanceMicroUsd: 0,
+      webSearchAllowanceMicroUsd: 0,
     });
   });
 
@@ -59,6 +60,7 @@ describe('D-156 — entitlementFrom', () => {
       status: 'trialing',
       computeLimitSeconds: 10 * 3600,
       modelAllowanceMicroUsd: 1_000_000,
+      webSearchAllowanceMicroUsd: 500_000,
       callLimitSeconds: 0,
       // D-223: half an hour of listening and five minutes of speaking.
       listenLimitSeconds: 30 * 60,
@@ -73,6 +75,7 @@ describe('D-156 — entitlementFrom', () => {
       plan: 'starter',
       computeLimitSeconds: 100 * 3600,
       modelAllowanceMicroUsd: 5_000_000,
+      webSearchAllowanceMicroUsd: 2_000_000,
       callLimitSeconds: 0,
       listenLimitSeconds: 5 * 3600,
       speakLimitSeconds: 30 * 60,
@@ -82,6 +85,7 @@ describe('D-156 — entitlementFrom', () => {
       plan: 'pro',
       computeLimitSeconds: null,
       modelAllowanceMicroUsd: 20_000_000,
+      webSearchAllowanceMicroUsd: 10_000_000,
       // D-222: Pro's 30 call minutes a period.
       callLimitSeconds: 30 * 60,
       // D-223: twenty hours of listening, two of speaking.
@@ -114,6 +118,7 @@ describe('D-156 — entitlementFrom', () => {
       const entitlement = entitlementFrom([row({ status })], USER, NOW);
       expect(entitlement.plan).toBe('none');
       expect(entitlement.computeLimitSeconds).toBe(0);
+      expect(entitlement.webSearchAllowanceMicroUsd).toBe(0);
       expect(entitlement.status).toBe(status);
     },
   );
@@ -149,6 +154,7 @@ describe('D-156 — entitlementFrom', () => {
       status: null,
       computeLimitSeconds: null,
       modelAllowanceMicroUsd: null,
+      webSearchAllowanceMicroUsd: null,
       callLimitSeconds: null,
       listenLimitSeconds: null,
       speakLimitSeconds: null,

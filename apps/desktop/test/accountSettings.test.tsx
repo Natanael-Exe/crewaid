@@ -38,6 +38,7 @@ const STARTER: BillingResponse = {
     listen: { usedSeconds: 0, limitSeconds: 18000 },
     speak: { usedSeconds: 0, limitSeconds: 1800 },
   },
+  webSearch: { usedUsd: 0.25, allowanceUsd: 2 },
 };
 
 function index(props: Partial<Parameters<typeof SettingsIndex>[0]> = {}) {

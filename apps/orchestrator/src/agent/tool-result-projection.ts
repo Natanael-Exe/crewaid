@@ -86,7 +86,7 @@ function marker(keptBytes: number, totalBytes: number): string {
  * string may legitimately contain U+FFFD and silently eating a real one would
  * be the same class of mistake this function exists to avoid.
  */
-function cutToBytes(value: string, budget: number): { text: string; totalBytes: number } {
+export function cutToBytes(value: string, budget: number): { text: string; totalBytes: number } {
   const buffer = Buffer.from(value, 'utf8');
   if (buffer.byteLength <= budget) return { text: value, totalBytes: buffer.byteLength };
   let text = buffer.subarray(0, budget).toString('utf8');

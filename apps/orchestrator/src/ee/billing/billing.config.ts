@@ -77,6 +77,12 @@ export type BillingConfig = {
    * only with it and the key above; an agent with no key refuses to boot.
    */
   readonly fishAgentId: string | null;
+  /**
+   * Crewaid's own Exa API key for hosted web search and page reading, metered
+   * against each plan's monthly web-search allowance. Optional: without it
+   * every account brings its own Exa key under Settings -> Connections.
+   */
+  readonly exaKey: string | null;
 };
 
 export type WorkerBillingConfig = Pick<
@@ -92,6 +98,7 @@ export type WorkerBillingConfig = Pick<
   | 'utilityReasoningEffort'
   | 'elevenlabsKey'
   | 'fishKey'
+  | 'exaKey'
 >;
 
 const DEFAULT_RETURN_URL = 'https://crewaid.io/billing/done';
@@ -249,6 +256,7 @@ function meteringConfig(value: (name: string) => string): WorkerBillingConfig {
     utilityReasoningEffort: utility.reasoningEffort,
     elevenlabsKey: value('CREWAID_ELEVENLABS_API_KEY') || null,
     fishKey: value('CREWAID_FISH_API_KEY') || null,
+    exaKey: value('CREWAID_EXA_API_KEY') || null,
   };
 }
 

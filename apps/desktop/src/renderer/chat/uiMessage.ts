@@ -3,6 +3,7 @@ import {
   decideRunDisplay,
   isHiddenOperatorMessage,
   isOutputToolCall,
+  mergeWebSources,
   messageDisplay,
   projectPublicSpeech,
   toolResultFailed,
@@ -11,8 +12,10 @@ import {
   type RequestReceipt,
   type RunDisplayStatus,
   type RunStep,
+  type WebSource,
 } from '@crewaid/shared';
 import { crewaidMetadataIn } from './messageMetadata';
+import { extractWebSourcesFromToolOutput } from './webSources';
 export { crewaidMetadataIn } from './messageMetadata';
 import type { PendingApproval } from '../state/chatReducer';
 import type { Message } from '@ag-ui/core';
@@ -195,6 +198,7 @@ function row(
   fallback: number,
   approvals: readonly PendingApproval[] = [],
   display?: MessageDisplay,
+  webSources?: readonly WebSource[],
 ): TranscriptMessage {
   const crewaid = crewaidMetadataIn(message);
   const stamp = object(metadata(message)?.['tanstack'])?.['createdAt'];
@@ -225,6 +229,7 @@ function row(
     ...(crewaid.chainId !== null ? { chainId: crewaid.chainId } : {}),
     ...(crewaid.startsTopic ? { startsTopic: true as const } : {}),
     ...(display === undefined ? {} : { display }),
+    ...(webSources !== undefined && webSources.length > 0 ? { webSources } : {}),
     ...(crewaid.author === 'BOT' && crewaid.fromBotId !== null && crewaid.fromBotId !== botId
       ? { fromBotId: crewaid.fromBotId }
       : {}),
@@ -361,6 +366,7 @@ interface CallFact {
   readonly input: unknown;
   readonly resultMessageId: string | null;
   readonly failed: boolean;
+  readonly webSources?: readonly WebSource[];
   readonly approvalRequested: boolean;
   /** A card the person keeps (D-215). */
   readonly output: boolean;
@@ -399,6 +405,9 @@ function callFacts(
       input,
       resultMessageId: result?.id ?? null,
       failed,
+      ...(!failed && part?.type === 'tool-result' && (name === 'web_search' || name === 'web_fetch')
+        ? { webSources: extractWebSourcesFromToolOutput(name, part['output']) }
+        : {}),
       approvalRequested,
       output: isOutputToolCall(name, failed, input),
       asks: approvalRequested || (name === 'present_visual' && !failed && visualAsksPerson(input)),
@@ -462,6 +471,7 @@ interface Placed extends Group {
   liveRun?: true;
   /** Failed calls of this step, counted for a receipt the server did not send. */
   failed?: number;
+  webSources?: readonly WebSource[];
   runId?: string | undefined;
 }
 
@@ -505,6 +515,11 @@ function placeRows(
     if (!isOwnStep(message, botId)) continue;
     const facts = callFacts(message, related, approvals);
     at.failed = facts.filter((call) => call.failed).length;
+    for (const call of facts) {
+      if (call.webSources?.length) {
+        at.webSources = mergeWebSources(at.webSources ?? [], call.webSources);
+      }
+    }
     at.runId = runIdOf(message);
     const stored = crewaidMetadataIn(message).display;
     if (stored !== undefined) {
@@ -600,6 +615,7 @@ export function createTranscriptProjection(botId: string) {
     const project = (
       { message, related, display }: Placed,
       live: boolean,
+      webSources?: readonly WebSource[],
     ): { row: TranscriptMessage; signature: string } => {
       kept.add(message.id);
       const signature = JSON.stringify([
@@ -609,6 +625,7 @@ export function createTranscriptProjection(botId: string) {
         related,
         live,
         display ?? null,
+        webSources ?? null,
         message.role === 'assistant'
           ? approvals.filter((approval) =>
               message.toolCalls?.some((call) => call.id === approval.toolCallId),
@@ -627,6 +644,7 @@ export function createTranscriptProjection(botId: string) {
           previous?.row.createdAt ?? Date.now(),
           approvals,
           display,
+          webSources,
         ),
       };
       cached.set(message.id, projected);
@@ -656,6 +674,9 @@ export function createTranscriptProjection(botId: string) {
       shown: number;
       first?: number;
       trigger?: number;
+      reply?: number;
+      fallbackReply?: number;
+      webSources?: readonly WebSource[];
     }
     const requests = new Map<string, Request>();
     const requestOf = (key: string) => {
@@ -669,17 +690,32 @@ export function createTranscriptProjection(botId: string) {
     placed.forEach((at, index) => {
       if (at.message.role === 'user' && byTrigger.has(at.message.id))
         requestOf(at.message.id).trigger ??= index;
-      if (at.display === undefined) return;
+      if (at.display === undefined) {
+        if (isOwnStep(at.message, botId)) requestOf(at.request).fallbackReply = index;
+        return;
+      }
       const request = requestOf(at.request);
+      if (at.display === 'reply') request.reply = index;
+      if (at.webSources !== undefined) {
+        request.webSources = mergeWebSources(request.webSources ?? [], at.webSources);
+      }
       request.own.push(index);
       if (at.display === 'step') request.held.push(index);
       else request.shown += 1;
       if (at.display === 'step' || at.display === 'output') request.first ??= index;
     });
+    const webSourcesByIndex = new Map<number, readonly WebSource[]>();
     const receiptBefore = new Map<number, string>();
     const receiptAfter = new Map<number, string>();
     for (const [key, request] of requests) {
       const server = byTrigger.get(key);
+      const reply = request.reply ?? request.fallbackReply;
+      if (reply !== undefined && (request.webSources?.length || server?.webSources?.length)) {
+        webSourcesByIndex.set(
+          reply,
+          mergeWebSources(request.webSources ?? [], server?.webSources ?? []),
+        );
+      }
       const hidden =
         request.held.length > 0 || (server !== undefined && server.steps > request.shown);
       if (!hidden) continue;
@@ -779,7 +815,11 @@ export function createTranscriptProjection(botId: string) {
         if (key !== undefined) rows.push(receipt(key, undefined));
         return;
       }
-      const drawn = project(at, at.display === undefined && liveAt(index)).row;
+      const drawn = project(
+        at,
+        at.display === undefined && liveAt(index),
+        webSourcesByIndex.get(index),
+      ).row;
       const before = receiptBefore.get(index);
       if (before !== undefined) rows.push(receipt(before, drawn));
       rows.push(drawn);

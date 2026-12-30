@@ -50,6 +50,7 @@ const CONFIG: BillingConfig = {
   elevenlabsAgentId: null,
   fishKey: 'sk_fish_hosted',
   fishAgentId: null,
+  exaKey: null,
 };
 
 /**

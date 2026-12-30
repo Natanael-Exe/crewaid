@@ -40,6 +40,7 @@ const EVERYTHING_ON: BillingConfig = {
   elevenlabsAgentId: 'agent_route_coverage',
   fishKey: 'sk_fish_route_coverage',
   fishAgentId: 'fish_agent_route_coverage',
+  exaKey: 'sk_exa_route_coverage',
 };
 
 const discoverRoutes = () =>

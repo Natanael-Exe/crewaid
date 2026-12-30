@@ -110,6 +110,18 @@ describe('V1-12 — which connections can still be added', () => {
       'Already connected',
     );
   });
+
+  it('offers Exa web search on a fresh account and marks it blocked once connected', () => {
+    const fresh = addableKinds([], 'elevenlabs');
+    expect(fresh).toContainEqual({
+      kind: 'exa',
+      label: 'Exa (web search)',
+      blocked: null,
+    });
+
+    const withExa = addableKinds([connection({ kind: 'exa' })], 'elevenlabs');
+    expect(withExa.find((kind) => kind.kind === 'exa')?.blocked).toContain('Already connected');
+  });
 });
 
 describe('V1-12 — what is said about the key, which is never the key', () => {

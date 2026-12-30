@@ -2,11 +2,15 @@ import { uiMessagesToWire, type UIMessage } from '@tanstack/ai';
 import {
   ChatHydrationSchema,
   CrewaidMessageMetadataSchema,
+  mergeWebSources,
+  WebSourceSchema,
   type ChatHydration,
   type RequestReceipt,
+  type WebSource,
 } from '@crewaid/shared';
 import { Prisma, type TurnStatus } from '@prisma/client';
 import { defineAIPersistence, reconstructChat, type MessageStore } from '@tanstack/ai-persistence';
+import { openStoredWebSources } from '../../prisma/message-sealing.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { createPrismaInterruptStore, InterruptStoreError } from './prisma-interrupt-store.js';
 import { createPrismaMessageStore } from './prisma-message-store.js';
@@ -127,7 +131,30 @@ type ReceiptRun = {
   readonly workingMs: number;
   readonly startedAt: Date;
   readonly endedAt: Date | null;
+  readonly webSources: unknown;
 };
+
+/**
+ * Safely opens and validates one `AgentTurn.webSources` raw SQL column value.
+ * Tolerates `null`, sealed envelopes, legacy plaintext JSON arrays, and
+ * corrupt or non-array payloads without failing chat hydration.
+ */
+function parseRunWebSources(raw: unknown): WebSource[] {
+  if (raw === null || raw === undefined) return [];
+  let opened: unknown;
+  try {
+    opened = openStoredWebSources(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(opened)) return [];
+  const parsed: WebSource[] = [];
+  for (const entry of opened) {
+    const result = WebSourceSchema.safeParse(entry);
+    if (result.success) parsed.push(result.data);
+  }
+  return parsed;
+}
 
 /**
  * One receipt per request on the page, built from run columns only.
@@ -176,7 +203,7 @@ async function requestReceipts(
         });
   const runs = await prisma.$queryRaw<ReceiptRun[]>`
     SELECT r.id, r."triggerMessageId", r.status, r."stepIndex", r."failedSteps",
-      r."workingMs", r."startedAt", r."endedAt"
+      r."workingMs", r."startedAt", r."endedAt", r."webSources"
     FROM "AgentTurn" r
     JOIN "Bot" b ON b.id = r."botId"
     LEFT JOIN "Message" t ON t.id = r."triggerMessageId" AND t."conversationId" = r."conversationId"
@@ -200,6 +227,13 @@ async function requestReceipts(
     const closed = all.filter((run) => run.status !== 'running');
     if (closed.length === 0) continue;
     const working = closed.length !== all.length;
+    let webSources: WebSource[] = [];
+    for (const run of closed) {
+      const runSources = parseRunWebSources(run.webSources);
+      if (runSources.length > 0) {
+        webSources = mergeWebSources(webSources, runSources);
+      }
+    }
     receipts.push({
       triggerId,
       runIds: closed.map((run) => run.id),
@@ -210,6 +244,7 @@ async function requestReceipts(
       workingMs: closed.reduce((sum, run) => sum + run.workingMs, 0),
       steps: closed.reduce((sum, run) => sum + run.stepIndex, 0),
       failed: closed.reduce((sum, run) => sum + run.failedSteps, 0),
+      webSources,
     });
   }
   return receipts;

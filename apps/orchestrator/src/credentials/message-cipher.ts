@@ -50,7 +50,11 @@ export const SEALED_PREFIX = 'cwsealed1.';
 
 /** Which column a value belongs to; bound into the tag. */
 export type SealedColumn =
-  'message.content' | 'message.parts' | 'runEvent.chunk' | 'conversation.compactionState';
+  | 'message.content'
+  | 'message.parts'
+  | 'runEvent.chunk'
+  | 'conversation.compactionState'
+  | 'agentTurn.webSources';
 
 /** Any JSON a `Json` column can hold, as Prisma hands it over. */
 export type SealableJson = string | number | boolean | null | readonly unknown[] | object;

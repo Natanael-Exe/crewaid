@@ -1177,12 +1177,13 @@ const pairs: Record<string, Pair> = {
   ProviderKindSchema: {
     schema: shared.ProviderKindSchema,
     valid: 'custom',
-    validEach: ['crewaid', 'fish'],
+    validEach: ['crewaid', 'fish', 'exa'],
     invalid: 'bedrock',
   },
   CreatableProviderKindSchema: {
     schema: shared.CreatableProviderKindSchema,
     valid: 'openrouter',
+    validEach: ['exa'],
     invalid: 'crewaid',
   },
   ConnectionAuthKindSchema: {
@@ -2592,6 +2593,39 @@ const pairs: Record<string, Pair> = {
     validEach: ['ask', 'output', 'step'],
     invalid: 'thinking',
   },
+  WebSourceSchema: {
+    schema: shared.WebSourceSchema,
+    valid: {
+      url: 'https://docs.example.com/guide',
+      title: 'Guide',
+      domain: 'docs.example.com',
+      publishedDate: '2026-12-01',
+    },
+    validEach: [
+      {
+        url: 'http://example.com/article',
+        title: 'Article',
+        domain: 'example.com',
+      },
+    ],
+    invalid: {
+      url: 'javascript:alert(1)',
+      title: 'Bad',
+      domain: 'example.com',
+    },
+    invalidEach: [
+      {
+        url: 'file:///etc/passwd',
+        title: 'Bad',
+        domain: 'localhost',
+      },
+      {
+        url: 'https://example.com/ok',
+        title: '',
+        domain: 'example.com',
+      },
+    ],
+  },
   RequestReceiptSchema: {
     schema: shared.RequestReceiptSchema,
     valid: {
@@ -2603,6 +2637,25 @@ const pairs: Record<string, Pair> = {
       steps: 212,
       failed: 2,
     },
+    validEach: [
+      {
+        triggerId: 'clz1234567890abcdefghijkl',
+        runIds: ['run_1'],
+        startedAt: NOW,
+        endedAt: NOW,
+        workingMs: 4200,
+        steps: 3,
+        failed: 0,
+        webSources: [
+          {
+            url: 'https://docs.example.com/guide',
+            title: 'Guide',
+            domain: 'docs.example.com',
+            publishedDate: '2026-12-01',
+          },
+        ],
+      },
+    ],
     invalid: {
       triggerId: 'clz1234567890abcdefghijkl',
       runIds: [],
@@ -2621,6 +2674,22 @@ const pairs: Record<string, Pair> = {
         workingMs: 0,
         steps: 0,
         failed: -1,
+      },
+      {
+        triggerId: 'clz1234567890abcdefghijkl',
+        runIds: ['run_1'],
+        startedAt: NOW,
+        endedAt: NOW,
+        workingMs: 0,
+        steps: 0,
+        failed: 0,
+        webSources: [
+          {
+            url: 'javascript:alert(1)',
+            title: 'Bad',
+            domain: 'example.com',
+          },
+        ],
       },
     ],
   },
@@ -3491,6 +3560,21 @@ const pairs: Record<string, Pair> = {
           speak: { usedSeconds: 0, limitSeconds: null },
         },
       },
+      // Starter with explicit webSearch metering.
+      {
+        plan: 'starter',
+        status: 'active',
+        period: { start: '2026-10-01T10:00:00.000Z', end: '2026-11-01T10:00:00.000Z' },
+        cancelAtPeriodEnd: false,
+        trialEligible: false,
+        compute: { usedSeconds: 1200, limitSeconds: 360000 },
+        model: { usedUsd: 1.5, allowanceUsd: 5 },
+        voice: {
+          listen: { usedSeconds: 60, limitSeconds: 18000 },
+          speak: { usedSeconds: 0, limitSeconds: 1800 },
+        },
+        webSearch: { usedUsd: 0.12, allowanceUsd: 2 },
+      },
     ],
     invalid: {
       plan: 'starter',
@@ -3505,6 +3589,22 @@ const pairs: Record<string, Pair> = {
         speak: { usedSeconds: 0, limitSeconds: 1800 },
       },
     },
+    invalidEach: [
+      {
+        plan: 'starter',
+        status: 'active',
+        period: null,
+        cancelAtPeriodEnd: false,
+        trialEligible: false,
+        compute: { usedSeconds: 0, limitSeconds: 360000 },
+        model: { usedUsd: 0, allowanceUsd: 5 },
+        voice: {
+          listen: { usedSeconds: 0, limitSeconds: 18000 },
+          speak: { usedSeconds: 0, limitSeconds: 1800 },
+        },
+        webSearch: { usedUsd: -0.01, allowanceUsd: 2 },
+      },
+    ],
   },
   BillingCheckoutBodySchema: {
     schema: shared.BillingCheckoutBodySchema,

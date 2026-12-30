@@ -427,3 +427,15 @@ describe('D-243 — speech provider settings for either ElevenLabs or Fish Audio
     await expect(resolveSpeechKind(failingClient)).resolves.toBe('elevenlabs');
   });
 });
+
+describe('Exa web search provider connection card', () => {
+  it('renders the web-search key explanation and omits Add model for an Exa card', () => {
+    const html = render({ kind: 'exa', name: 'Exa', models: [] });
+    expect(html).toContain('Exa (web search)');
+    expect(html).toContain(
+      'Web search key — used by your bots to search the web and read pages without opening a browser.',
+    );
+    expect(html).not.toContain('Add model');
+    expect(html).not.toContain('No models yet');
+  });
+});

@@ -33,6 +33,7 @@ const NEVER: BillingResponse = {
     listen: { usedSeconds: 0, limitSeconds: 0 },
     speak: { usedSeconds: 0, limitSeconds: 0 },
   },
+  webSearch: { usedUsd: 0, allowanceUsd: 0 },
 };
 
 const TRIAL: BillingResponse = {
@@ -47,6 +48,7 @@ const TRIAL: BillingResponse = {
     listen: { usedSeconds: 600, limitSeconds: 1800 },
     speak: { usedSeconds: 60, limitSeconds: 300 },
   },
+  webSearch: { usedUsd: 0.1, allowanceUsd: 0.5 },
 };
 
 /** Two days and three hours before TRIAL's period ends. */
@@ -123,7 +125,77 @@ describe('D-156 — what Plan & usage says', () => {
         detail: 'Trial ends in 2d 3h',
         fraction: 0.8,
       },
+      {
+        label: 'Web search',
+        remaining: '$0.40 of $0.50 left',
+        detail: 'Trial ends in 2d 3h',
+        fraction: 0.8,
+      },
     ]);
+  });
+
+  it('omits the search meter when the server does not offer hosted search', () => {
+    const legacy = { ...TRIAL, webSearch: undefined };
+    expect(meters(legacy, NOW)).toHaveLength(4);
+    expect(render(legacy)).not.toContain('Web search');
+  });
+
+  it('renders the Web search USD meter across remaining, unlimited, and exhausted states while keeping usageGlance to 2 meters', () => {
+    const starter: BillingResponse = {
+      ...TRIAL,
+      plan: 'starter',
+      status: 'active',
+      webSearch: { usedUsd: 0.25, allowanceUsd: 2 },
+    };
+    expect(meters(starter, NOW)[4]).toEqual({
+      label: 'Web search',
+      remaining: '$1.75 of $2.00 left',
+      detail: 'Resets in 2d 3h',
+      fraction: 0.875,
+    });
+    const starterHtml = render(starter);
+    expect(starterHtml).toContain('Web search');
+    expect(starterHtml).toContain('$1.75 of $2.00 left');
+    expect(usageGlance(starter, NOW)).toHaveLength(2);
+    expect(usageGlance(starter, NOW).map((item) => item.label)).toEqual([
+      'Computer time',
+      'Model use',
+    ]);
+
+    const exhausted: BillingResponse = {
+      ...starter,
+      webSearch: { usedUsd: 2, allowanceUsd: 2 },
+    };
+    expect(meters(exhausted, NOW)[4]).toMatchObject({
+      label: 'Web search',
+      remaining: 'Used up',
+      fraction: 0,
+    });
+    const exhaustedHtml = render(exhausted);
+    expect(exhaustedHtml).toContain('Web search');
+    expect(exhaustedHtml).toContain('Used up');
+
+    const internal: BillingResponse = {
+      ...NEVER,
+      plan: 'internal',
+      compute: { usedSeconds: 3600, limitSeconds: null },
+      model: { usedUsd: 2, allowanceUsd: null },
+      voice: {
+        listen: { usedSeconds: 0, limitSeconds: null },
+        speak: { usedSeconds: 0, limitSeconds: null },
+      },
+      webSearch: { usedUsd: 1.25, allowanceUsd: null },
+    };
+    expect(meters(internal, NOW)[4]).toEqual({
+      label: 'Web search',
+      remaining: 'Unlimited',
+      detail: '$1.25 used',
+      fraction: null,
+    });
+    const internalHtml = render(internal);
+    expect(internalHtml).toContain('Web search');
+    expect(internalHtml).toContain('Unlimited');
+    expect(internalHtml).toContain('$1.25 used');
   });
 
   it('counts a paid plan down to its reset, in its two largest units', () => {
@@ -212,6 +284,7 @@ describe('D-156 — what Plan & usage says', () => {
       plan: 'internal',
       compute: { usedSeconds: 3600, limitSeconds: null },
       model: { usedUsd: 2, allowanceUsd: null },
+      webSearch: { usedUsd: 0, allowanceUsd: null },
     };
     expect(planActions(internal)).toEqual({ choose: [], manage: false });
     const html = render(internal);

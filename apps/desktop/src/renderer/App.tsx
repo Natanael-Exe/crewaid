@@ -167,10 +167,12 @@ function AppShell({ session }: { session: LaunchSession }) {
   useEffect(() => {
     const controller = new AbortController();
     listTools(client, controller.signal)
-      .then((directory) => setTools(directory))
+      .then((directory) => {
+        if (!controller.signal.aborted) setTools(directory);
+      })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [client]);
+  }, [client, credentialRevision, modals.catalogVersion]);
 
   const remountThread = useCallback(() => setThreadEpoch((epoch) => epoch + 1), []);
 
