@@ -1,6 +1,6 @@
 # Question card: let a bot ask, and let the person answer with a click
 
-**Status:** draft, waiting for approval. The approach below is a recommendation and has not been picked yet.
+**Status:** approved on 2026-12-31 with approach 1, asking ends the turn. Plan: `docs/superpowers/plans/2026-12-31-ask-user-card.md`.
 
 ## Intent and why
 
@@ -44,7 +44,7 @@ A separate fix, `fix/handoff-one-click-reply`, makes a one-question handoff card
 
 ## Approaches
 
-### 1. `ask_user` tool that ends the turn (recommended)
+### 1. `ask_user` tool that ends the turn (chosen)
 
 The bot calls `ask_user`. The card appears, and the run finishes. The answer is sent as the person's message and starts the next turn, exactly as handoff choices do now.
 
