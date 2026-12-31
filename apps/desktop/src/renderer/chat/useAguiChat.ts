@@ -19,6 +19,7 @@ export function useAguiChat(connection: CrewaidChat) {
     sendMessage: connection.sendMessage,
     retry: connection.retry,
     stop: connection.stop,
+    resync: connection.resync,
     loadOlderMessages: connection.loadOlderMessages,
   };
 }

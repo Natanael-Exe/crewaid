@@ -131,4 +131,18 @@ describe('D-259 — ThreadStore switching cache', () => {
     expect(afterScroll?.liveRun?.turnPlan).toEqual([{ title: 'Run tests', status: 'in_progress' }]);
     expect(afterScroll?.runDurations.get('run-1')).toBe(4200);
   });
+
+  it('forgets the history after a dropped connection, and keeps every unsent draft', () => {
+    const store = new ThreadStore({ maxThreads: 20 });
+    store.write(SCOPE_A, 'read', { messages: [msg('m1')] });
+    store.write(SCOPE_A, 'typing', { messages: [msg('m2')], draft: 'Half-written note' });
+
+    store.dropHistory();
+
+    expect(store.read(SCOPE_A, 'read')).toBeUndefined();
+    const typing = store.read(SCOPE_A, 'typing');
+    expect(typing?.draft).toBe('Half-written note');
+    expect(typing?.messages).toEqual([]);
+    expect(typing?.messagesLoaded).toBe(false);
+  });
 });

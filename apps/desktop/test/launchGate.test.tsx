@@ -5,6 +5,7 @@ import type { Edition } from '@crewaid/shared';
 import type { AuthStatus } from '../src/preload';
 import type { AuthPort } from '../src/renderer/bridge';
 import { LaunchGate } from '../src/renderer/launch/LaunchGate';
+import { LaunchScreen } from '../src/renderer/launch/LaunchScreen';
 import type { LaunchState } from '../src/renderer/launch/launchState';
 
 /**
@@ -31,7 +32,8 @@ function render(initialState: LaunchState, edition: Edition | null = 'selfhosted
 const CLOSED: LaunchState[] = [
   { kind: 'checking' },
   { kind: 'needs-address' },
-  { kind: 'unreachable' },
+  { kind: 'unreachable', cause: 'offline' },
+  { kind: 'unreachable', cause: 'server-error' },
   { kind: 'signed-out' },
   { kind: 'blocked', reason: 'storage' },
   { kind: 'blocked', reason: 'ipc' },
@@ -54,16 +56,13 @@ describe('V1-18 — the launch gate', () => {
     ).toContain(SHELL);
   });
 
-  it('shows a loading state rather than a blank frame while it checks', () => {
+  it('leaves the loading to the launch screen while it checks', () => {
+    // One screen covers every startup step, so the gate draws only the colour
+    // behind it: a card of its own would be a second loading look.
     const html = render({ kind: 'checking' });
-    expect(html).toContain('Connecting');
-    // Announced, because a spinner alone says nothing to a screen reader.
-    expect(html).toContain('aria-live="polite"');
-    // It does not say what it is checking, or for whom.
-    expect(html).not.toMatch(/orchestrator|signed in/i);
-    // And no action, because there is nothing to do but wait.
-    expect(html).not.toContain('Sign in with browser');
-    expect(html).not.toContain('Try again');
+    expect(html).toContain('crewaid-launch-room');
+    expect(html).not.toContain('crewaid-gate');
+    expect(html).not.toContain('<button');
   });
 
   it('asks for an address before it asks for a sign-in', () => {
@@ -82,9 +81,9 @@ describe('V1-18 — the launch gate', () => {
   it('gives a hosted build nothing to correct, only to retry (D-152)', () => {
     // Its address is compiled in and the person never typed it, so neither the
     // button nor a sentence blaming "the address" belongs on this screen.
-    const unreachable = render({ kind: 'unreachable' }, 'cloud');
+    const unreachable = render({ kind: 'unreachable', cause: 'server-error' }, 'cloud');
     expect(unreachable).toContain('Try again');
-    expect(unreachable).toContain('Crewaid is not answering');
+    expect(unreachable).toContain('We’re having trouble connecting');
     expect(unreachable).not.toContain('Change orchestrator address');
     expect(unreachable).not.toContain('address may be wrong');
 
@@ -96,13 +95,15 @@ describe('V1-18 — the launch gate', () => {
   it('lets an unreachable address be corrected, not only retried', () => {
     // Retry alone is a trap when the address is the thing that is wrong: it
     // loops on the same failure with no way out of the gate.
-    const html = render({ kind: 'unreachable' });
+    const html = render({ kind: 'unreachable', cause: 'no-answer' });
     expect(html).toContain('Try again');
     expect(html).toContain('Change orchestrator address');
   });
 
   it('keeps the window draggable, since the shell that carries the title bars is behind it', () => {
-    for (const state of CLOSED) expect(render(state)).toContain('window-drag');
+    // The launch screen carries the drag strip while the gate is checking.
+    for (const state of CLOSED.filter(({ kind }) => kind !== 'checking'))
+      expect(render(state)).toContain('window-drag');
   });
 
   it('never shows a bot list, a composer or a details rail', () => {
@@ -137,11 +138,18 @@ describe('V1-18 — the gate asks the orchestrator, and listens', () => {
     const port = portReturning({ status: 'signed-out' });
     const html = renderToStaticMarkup(
       <I18nProvider>
-        <LaunchGate auth={port}>{() => <div>{SHELL}</div>}</LaunchGate>
+        <LaunchScreen>
+          <LaunchGate auth={port}>{() => <div>{SHELL}</div>}</LaunchGate>
+        </LaunchScreen>
       </I18nProvider>,
     );
     expect(html).not.toContain(SHELL);
     expect(html).toContain('Connecting');
+    // Announced, because a mark alone says nothing to a screen reader.
+    expect(html).toContain('aria-live="polite"');
+    expect(html).toContain('window-drag');
+    // It does not say what it is checking, or for whom.
+    expect(html).not.toMatch(/orchestrator|signed in|plan/i);
     expect(html).not.toContain('Sign in with browser');
   });
 });

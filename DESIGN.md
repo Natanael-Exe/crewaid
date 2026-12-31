@@ -168,6 +168,9 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   bottom-right corner (`crewaid-send-in`, `--motion-send`).
 - When a new reply is taller than the view, following stops at its first line so it is read from
   the top; the jump button offers the rest.
+- While the app starts, the character waves twice and rests, over and over (`CrewaidCharacter`), and
+  "Connecting…" fades in only after 3s. With reduced motion it stands still and the words show from
+  the start. The screen fades out over the finished shell (`--motion-enter`).
 - Respect both `prefers-reduced-motion` and the app's own `data-reduce-motion="true"`: turn the
   animation off and leave a readable still frame.
 
@@ -178,6 +181,28 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   `EmptyState`, `Kanban`, `KPI`, `Timeline`, `Stepper` and the charts already carry the look.
 - Restyle HeroUI through tokens or its BEM classes inside `@layer components` (as `glass.css`
   does), never with one-off overrides on a single instance.
+- **Starting up is one screen.** `LaunchScreen` is one flat blue (`--launch-background`: by day
+  between the wallpaper's sky and its hills, by night its deep blue) with the
+  app icon's character standing on it: no wallpaper, no card, and never the boxed icon. It covers
+  every check from opening the app to the first readable conversation. A startup step never draws
+  its own loading state: it calls `useLaunchHold` while it works and renders `LaunchBackdrop`. The
+  screen waits at most 4s for the shell and never returns for a later load or a switch of bot.
+- **A connection that fails says whose side it is on** (`ConnectionProblem`). "You’re offline" is only
+  for a computer with no network. Anything else is "We’re having trouble connecting", which offers
+  reopening the app and the support address. It is the launch screen with words on it, and the
+  character keeps its place. The hosted app never says "orchestrator" here, since the
+  person has none; a self-hosted app does, and offers to change its address. The app retries by
+  itself while the message holds still, and `Try again` asks at once.
+- **Losing the connection during work never covers the room.** `ConnectionNotice` is one pill in the
+  layout under the top bar, so it pushes the room down and hides nothing. It is the only place that
+  says so, and it keeps the same two sides: "You’re offline" at once for a computer with no network,
+  "Reconnecting to Crewaid…" for anything else, and only after 2s, since a blip is not news. After
+  30s that becomes "We’re having trouble connecting", the one state with a `Try again`. It leaves by
+  itself when the connection is back, with no "you’re back" message.
+- **A message that was not sent stays where it was typed.** It waits in the queue above the composer
+  with its words, its files and a red `Not sent` badge (`QueuedMessageRow`). It goes out on
+  `Try again`, on send now, or once edited, not because the connection came back: the person may no
+  longer mean it. What is typed next waits behind it, in order.
 - Icons come from `@tabler/icons-react`.
 - Full-window focus views use `Sheet`: the room stays visible behind it as a frosted, tinted blur,
   so the person keeps their place.

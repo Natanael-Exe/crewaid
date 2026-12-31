@@ -55,8 +55,9 @@ function estimateBytes(messages: readonly Message[]): number {
  * projection cache so switching between bots paints from memory at once and
  * merges with the live hydrate without flicker.
  *
- * Never written to disk (against at-rest sealing) and cleared on disconnect,
- * sign-out, account/server change or credential change. Evicts least-recently
+ * Never written to disk (against at-rest sealing) and cleared on sign-out,
+ * account/server change or credential change. A disconnect drops the cached
+ * history, which can have moved on, and keeps the drafts. Evicts least-recently
  * opened entries by count and estimated bytes, never evicting a thread that is
  * on screen, working, or holding an unsent draft.
  */
@@ -180,6 +181,14 @@ export class ThreadStore {
       this.projections.set(key, project);
     }
     return project;
+  }
+
+  /** Forget what the server said, which may be out of date, and keep what the person typed. */
+  dropHistory(): void {
+    const drafts = [...this.entries.values()].filter(({ snapshot }) => snapshot.draft !== '');
+    this.clear();
+    for (const { scope, threadId, snapshot } of drafts)
+      this.write(scope, threadId, { draft: snapshot.draft });
   }
 
   clear(): void {

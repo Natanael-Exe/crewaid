@@ -1,4 +1,4 @@
-import type { Page, Route } from '@playwright/test';
+import type { Page, Route, WebSocketRoute } from '@playwright/test';
 import { stampWireVersion, type ServerFrame, type TranscriptAttachment } from '@crewaid/shared';
 
 /**
@@ -174,6 +174,19 @@ export type StubSocket = {
   readonly send: (frame: ServerFrame) => void;
 };
 
+/** Answers the app's check that the connection is alive, as every server does. */
+export function answerCheck(ws: WebSocketRoute, data: string | Buffer): void {
+  const frame = JSON.parse(String(data)) as { id: string; type: string };
+  if (frame.type !== 'connection.ping') return;
+  const pong: ServerFrame = {
+    id: frame.id,
+    type: 'connection.pong',
+    ts: Date.now(),
+    payload: {},
+  };
+  ws.send(JSON.stringify(stampWireVersion(pong)));
+}
+
 /**
  * The §4.2 socket, held open so frames can be delivered.
  *
@@ -189,6 +202,7 @@ export async function routeSocket(page: Page): Promise<StubSocket> {
   const open: Array<(data: string) => void> = [];
   await page.routeWebSocket('**/ws?*', (ws) => {
     open.push((data) => ws.send(data));
+    ws.onMessage((data) => answerCheck(ws, data));
   });
   return {
     send: (frame) => {

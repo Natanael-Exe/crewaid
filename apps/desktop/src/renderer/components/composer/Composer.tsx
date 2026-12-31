@@ -567,7 +567,8 @@ export function Composer({
                     : undefined
             }
             placeholder={
-              queueing
+              // Behind a message that was not sent, no turn ending sends this.
+              queueing && queued?.[0]?.unsent !== true
                 ? t('composer.queueing')
                 : (placeholder ?? t('composer.message', { bot: botName }))
             }

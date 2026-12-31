@@ -50,6 +50,8 @@
  * contract with the hook (its sends in the refs, then whether the bot is
  * working and which run), and its chat follows `crewaidChat`'s: a failed
  * send is what Retry sends again, unless the send said who retries it.
+ * A message typed straight to the chat that does not arrive becomes the first
+ * row, under the same laws as one the queue sent.
  *
  * Limits. One bot's queue; the other bot is only somewhere to go. The stand-in
  * thread knows whether the bot works as soon as it mounts; the real one
@@ -538,9 +540,9 @@ class FakeChat {
 
   readonly snapshot = () => this.snap;
 
-  readonly send: ChatThreadView['send'] = async (text, attachmentIds) => {
-    const id = crypto.randomUUID();
-    const answer = await this.start('typed', id, text, attachmentIds, null, undefined);
+  readonly send: ChatThreadView['send'] = async (text, attachmentIds, _files, keeper) => {
+    const id = keeper?.messageId ?? crypto.randomUUID();
+    const answer = await this.start('typed', id, text, attachmentIds, null, keeper?.retry);
     return answer.kind === 'sent' ? id : null;
   };
 
@@ -1246,7 +1248,6 @@ function checkMoving(_plan: History, trace: ReadonlyArray<Observation>): Verdict
     // Within a step the server answers first; what the queue sends follows.
     for (const replied of now.replies) {
       if (replied.answer !== 'failed' || replied.dropped || replied.interrupt !== null) continue;
-      if (replied.via === 'typed') continue;
       const row = rowOf(replied.id);
       if (row === undefined) continue;
       refused.add(row.localId);
@@ -1459,6 +1460,10 @@ oracleProperty({
   owns: ['src/renderer/hooks/useMessageQueue.ts#useMessageQueue'],
   histories: histories([STATE.cameBackMidRun, STATE.changeWhileSending, STATE.openedOnQueue], 40, [
     refusedFixed,
+    {
+      name: 'reopening the bot while a typed message is on its way waits for it before draining',
+      history: { running: false, steps: [type(), type(), view('open', false), reply('accept')] },
+    },
   ]),
   model: () => ({}),
   driver: drive,

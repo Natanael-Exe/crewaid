@@ -4,9 +4,17 @@ import { WaitingError, type Job, type Worker } from 'bullmq';
 
 type LocalWorker = Pick<Worker, 'pause' | 'close'> & Partial<Pick<Worker, 'on' | 'opts'>>;
 type Claim = Pick<Job, 'id' | 'queueName' | 'moveToWait'>;
+/** How long open requests get once HTTP closes: a replaced server is unreachable from here on. */
+const HTTP_CLOSE_GRACE_MS = 15_000;
+/** The same at the deadline, inside the watchdog's five seconds. */
+const FORCED_HTTP_CLOSE_GRACE_MS = 2_000;
+
 export interface Shutdown {
   timeoutMs: number;
+  /** Stops background recovery from starting more work. Requests are still served. */
   stopAdmission?: () => Promise<void> | void;
+  /** Stops serving HTTP, and drops responses still open after `graceMs`. */
+  closeHttp?: (graceMs: number) => void;
   close: () => Promise<void>;
   force: () => Promise<void>;
 }
@@ -15,6 +23,7 @@ export interface Shutdown {
 export class WorkerDrainService {
   private readonly workers = new Set<LocalWorker>();
   private readonly active = new Map<Promise<unknown>, string>();
+  private readonly responses = new Set<Promise<void>>();
   private readonly claims = new WeakMap<Claim, () => void>();
   private readonly controller = new AbortController();
   private readonly logger = new Logger(WorkerDrainService.name);
@@ -68,6 +77,16 @@ export class WorkerDrainService {
     return work;
   }
 
+  /**
+   * An open HTTP response. Kept apart from `active`: requests keep arriving
+   * while jobs drain, so waiting for both at once would never end.
+   */
+  trackResponse(response: Promise<void>): void {
+    this.responses.add(response);
+    const remove = () => this.responses.delete(response);
+    void response.then(remove, remove);
+  }
+
   followOn<T>(id: string, run: () => Promise<T>): Promise<T> {
     return this.track(id, origin.run(this, run));
   }
@@ -100,25 +119,54 @@ export class WorkerDrainService {
     while (this.active.size) await Promise.allSettled(this.active.keys());
   }
 
+  private async answered(): Promise<void> {
+    while (this.responses.size) await Promise.allSettled(this.responses);
+  }
+
+  /**
+   * Jobs and turns first, with HTTP still served, then HTTP itself.
+   *
+   * The replacement container starts only after this process exits, so every
+   * second between closing the listener and exiting is an outage. Closing it
+   * first made the outage as long as the slowest turn.
+   */
+  private async quiesce(options: Shutdown, isForced: () => boolean): Promise<boolean> {
+    await Promise.all([
+      ...[...this.workers].map((worker) => worker.pause(true)),
+      options.stopAdmission?.(),
+    ]);
+    await this.idle();
+    // Forced shutdown may already have taken over after the deadline fired.
+    if (isForced()) return false;
+    if (!options.closeHttp) return true;
+    options.closeHttp(HTTP_CLOSE_GRACE_MS);
+    // The last requests can still have started a turn. It gets the same short
+    // grace: past that, the next server resuming it beats keeping HTTP closed.
+    let late: NodeJS.Timeout | undefined;
+    const expired = new Promise<false>((resolve) => {
+      late = setTimeout(() => resolve(false), HTTP_CLOSE_GRACE_MS + 1_000);
+      late.unref();
+    });
+    const settled = this.answered()
+      .then(() => this.idle())
+      .then(() => true);
+    return Promise.race([settled, expired]).finally(() => clearTimeout(late));
+  }
+
   shutdown(options: Shutdown): Promise<number> {
     return (this.stopping ??= this.drain(options));
   }
 
   private async drain(options: Shutdown): Promise<number> {
     this.draining = true;
+    let forced = false;
     const watchdog = setTimeout(() => process.exit(1), options.timeoutMs + 5000);
     let deadline: NodeJS.Timeout | undefined;
     const expired = new Promise<false>((resolve) => {
       deadline = setTimeout(() => resolve(false), options.timeoutMs);
     });
     try {
-      const stopped = Promise.all([
-        ...[...this.workers].map((worker) => worker.pause(true)),
-        options.stopAdmission?.(),
-      ])
-        .then(() => this.idle())
-        .then(() => true);
-      if (await Promise.race([stopped, expired])) {
+      if (await Promise.race([this.quiesce(options, () => forced), expired])) {
         clearTimeout(deadline);
         // BullMQ caches the first close promise, even if a subsequent call
         // requests force. Never start a graceful close with work outstanding.
@@ -131,14 +179,19 @@ export class WorkerDrainService {
     } catch {
       this.logger.error('Graceful consumer shutdown failed');
     }
+    forced = true;
     clearTimeout(deadline);
     this.logger.error(
       `Forcing consumer shutdown. Active jobs: ${[...this.active.values()].join(', ')}`,
     );
+    // Closed before the abort, so a client whose turn is cut off reconnects to
+    // the next server instead of starting another turn on this one.
+    options.closeHttp?.(FORCED_HTTP_CLOSE_GRACE_MS);
     this.controller.abort();
     await Promise.allSettled([
       ...[...this.workers].map((worker) => worker.close(true)),
-      options.force(),
+      // Responses still finishing need the connections `force` tears down.
+      (options.closeHttp ? this.answered() : Promise.resolve()).then(() => options.force()),
     ]);
     clearTimeout(watchdog);
     return 1;

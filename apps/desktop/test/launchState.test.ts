@@ -32,6 +32,15 @@ describe('V1-18 — resolveLaunchState', () => {
   it('separates a server that did not answer from a machine that cannot store credentials', () => {
     expect(resolveLaunchState({ status: 'error', code: 'NETWORK' })).toEqual({
       kind: 'unreachable',
+      cause: 'no-answer',
+    });
+    expect(resolveLaunchState({ status: 'error', code: 'SERVER' })).toEqual({
+      kind: 'unreachable',
+      cause: 'server-error',
+    });
+    expect(resolveLaunchState({ status: 'error', code: 'OFFLINE' })).toEqual({
+      kind: 'unreachable',
+      cause: 'offline',
     });
     expect(resolveLaunchState({ status: 'error', code: 'STORAGE' })).toEqual({
       kind: 'blocked',
@@ -54,7 +63,15 @@ describe('V1-18 — resolveLaunchState', () => {
     // A status added later must not fall through to whichever branch is last.
     // The compiler catches that in the switch; this catches a new code being
     // added to the union and quietly inheriting the REFUSED sentence.
-    const codes = ['NETWORK', 'REFUSED', 'STORAGE', 'IPC_ERROR', 'UNAUTHORIZED'] as const;
+    const codes = [
+      'OFFLINE',
+      'NETWORK',
+      'SERVER',
+      'REFUSED',
+      'STORAGE',
+      'IPC_ERROR',
+      'UNAUTHORIZED',
+    ] as const;
     const statuses: AuthStatus[] = [
       { status: 'signed-in', user: USER },
       { status: 'signed-out' },
@@ -70,7 +87,9 @@ describe('V1-18 — resolveLaunchState', () => {
 describe('V1-18 — launchCopy', () => {
   const states: LaunchState[] = [
     { kind: 'needs-address' },
-    { kind: 'unreachable' },
+    { kind: 'unreachable', cause: 'offline' },
+    { kind: 'unreachable', cause: 'no-answer' },
+    { kind: 'unreachable', cause: 'server-error' },
     { kind: 'signed-out' },
     { kind: 'blocked', reason: 'storage' },
     { kind: 'blocked', reason: 'ipc' },
@@ -84,7 +103,7 @@ describe('V1-18 — launchCopy', () => {
     expect(launchCopy({ kind: 'checking' }).action).toBeNull();
     expect(launchCopy({ kind: 'needs-address' }).action).toBe('set-address');
     expect(launchCopy({ kind: 'signed-out' }).action).toBe('sign-in');
-    expect(launchCopy({ kind: 'unreachable' }).action).toBe('retry');
+    expect(launchCopy({ kind: 'unreachable', cause: 'no-answer' }).action).toBe('retry');
   });
 
   it('never tells someone to sign in when there is nowhere to sign in to', () => {
@@ -110,6 +129,22 @@ describe('V1-18 — launchCopy', () => {
     expect(copy.body).toBe('');
   });
 
+  it('blames the connection only when the connection is what failed', () => {
+    const offline = launchCopy({ kind: 'unreachable', cause: 'offline' }, 'cloud');
+    expect(offline.title).toBe('You’re offline');
+    expect(offline.body).not.toContain('@');
+
+    for (const cause of ['no-answer', 'server-error'] as const) {
+      const server = launchCopy({ kind: 'unreachable', cause }, 'cloud');
+      expect(server.title).toBe('We’re having trouble connecting');
+      expect(server.body).toMatch(/close and reopen the app/);
+      expect(server.body).toContain('team@crewaid.io');
+      expect(server.body).not.toMatch(/wi-fi|internet/i);
+      // A hosted build has no orchestrator the person could know about.
+      expect(server.title + server.body).not.toMatch(/orchestrator|address/i);
+    }
+  });
+
   it('never blames the person for a machine-level failure', () => {
     for (const reason of ['storage', 'ipc'] as const) {
       const copy = launchCopy({ kind: 'blocked', reason });
@@ -124,7 +159,7 @@ describe('V1-18 — isReady', () => {
     for (const state of [
       { kind: 'checking' },
       { kind: 'needs-address' },
-      { kind: 'unreachable' },
+      { kind: 'unreachable', cause: 'server-error' },
       { kind: 'signed-out' },
       { kind: 'blocked', reason: 'storage' },
     ] satisfies LaunchState[]) {

@@ -5,6 +5,7 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  net,
   Notification,
   safeStorage,
   session,
@@ -165,6 +166,7 @@ function registerIpc(): void {
     store,
     exchange: createAuthExchange(EDITION.edition),
     onChanged: broadcastAuthStatus,
+    isOnline: () => net.isOnline(),
   });
   registerAuthIpc({ ipcMain, controller: signInController, isTrustedSender });
   // The one new capability, behind the SAME fence from the SAME call

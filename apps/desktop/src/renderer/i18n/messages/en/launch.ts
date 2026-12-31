@@ -16,7 +16,6 @@ export const launch = {
   'launch.launchGate.checking': 'Checking…',
   'launch.launchGate.continue': 'Continue',
   'launch.launchGate.cancel': 'Cancel',
-  'launch.planGate.readingYourPlan': 'Reading your plan…',
   'launch.planGate.yourPlanCouldNotBe': 'Your plan could not be read',
   'launch.planGate.tryAgain': 'Try again',
   'launch.planGate.chooseYourPlan': 'Choose your plan',
@@ -24,8 +23,13 @@ export const launch = {
   'launch.planGate.manageBilling': 'Manage billing',
   'launch.planGate.checkAgain': 'Check again',
   'launch.planGate.signOut': 'Sign out',
+  'launch.connection.offlineTitle': 'You’re offline',
+  'launch.connection.offlineBody':
+    'Check your Wi-Fi or network connection. Crewaid will reconnect as soon as you’re back online.',
+  'launch.connection.troubleTitle': 'We’re having trouble connecting',
+  'launch.connection.troubleBody':
+    'Something went wrong while connecting to Crewaid. We’ll keep trying. If this continues, close and reopen the app, or email us at {email}.',
   'launch.launchGate.signInWithBrowser': 'Sign in with browser',
-  'launch.launchState.crewaidIsNotAnswering': 'Crewaid is not answering',
   'launch.launchState.nothingAnsweredAtThatAddress': 'Nothing answered at that address',
   'launch.launchState.signInToCrewaid': 'Sign in to Crewaid',
   'launch.launchState.cannotSignInOnThis': 'Cannot sign in on this machine',
@@ -46,8 +50,6 @@ export const launch = {
     'The orchestrator answered with an error. It may still be starting up.',
   'launch.launchState.getStartedYouCanChangeFull':
     'Crewaid runs its agents on an orchestrator you host. Give this app its address to get started — you can change it later in Settings.',
-  'launch.launchState.unavailableNothingOnThisMachineFull':
-    'Check your internet connection. If it is working, Crewaid may be briefly unavailable. Nothing on this machine has been changed.',
   'launch.launchState.machineHasBeenChangedFull':
     'The orchestrator may not be running, or the address may be wrong. Nothing on this machine has been changed.',
   'launch.launchState.inOpensYourBrowserThisFull':

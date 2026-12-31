@@ -55,7 +55,7 @@ SkillCompileService.prototype.run = async function (id) {
   log('started-' + id);
   if (mode === 'hung') return hang();
   const work = async () => {
-    await sleep(mode === 'disconnect' ? 5 : 250);
+    await sleep(mode === 'disconnect' ? 5 : Number(process.env.TEST_WORK_MS ?? 250));
     await this.prisma.$executeRaw`CREATE TEMP TABLE test_drain AS SELECT 1 AS value`;
     this.events.emitRecordingState('fixture-bot', 'fixture-recording', 'READY');
     log('wrote');

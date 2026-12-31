@@ -25,6 +25,7 @@ import { parseTextWithdrawn } from './textWithdrawn';
 import { ChatTranscript, type AttachmentOverlay } from './chatTranscript';
 import { parseRunTriggerEvent, stampRunTriggers } from './runTrigger';
 import { t } from '../i18n/i18n';
+import { reconnectDelayMs } from '../connection/wsBackoff';
 import { crewaidMetadataIn } from './messageMetadata';
 
 export type RunAnnouncements = {
@@ -90,8 +91,22 @@ export class TargetRunChangedError extends Error {
 
 /** How long a dropped stream keeps reconnecting before it is called lost. */
 const RECONNECT_BUDGET_MS = 60_000;
+/** A history read on a link that just came back must not hang on the old one. */
+const CATCH_UP_TIMEOUT_MS = 10_000;
 /** What a proxy or a restarting server answers, as opposed to a refusal. */
 const TEMPORARY_STATUSES: ReadonlySet<number> = new Set([408, 429, 502, 503, 504]);
+
+/**
+ * A response whose body can be cut from this side. The reader then sees an
+ * ordinary dropped connection and carries on from its last event.
+ */
+function severable(response: Response, signal: AbortSignal): Response {
+  if (response.body === null) return response;
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  // Both ends failing is the point; the reader is told through `readable`.
+  void response.body.pipeTo(writable, { signal }).catch(() => undefined);
+  return new Response(readable, response);
+}
 
 type QueuedRun = {
   readonly runId: string;
@@ -221,6 +236,16 @@ export class CrewaidChat {
   private readonly codingProgressByCall = new Map<string, CodingTaskProgress>();
   private activeTurnPlan: readonly TurnPlanStep[] = EMPTY_TURN_PLAN;
   private readonly steeredIds = new Set<string>();
+  /** Something may have happened that this window was not told about. */
+  private behind = false;
+  private catchingUp = false;
+  private catchUpTries = 0;
+  private catchUpTimer: ReturnType<typeof setTimeout> | undefined;
+  private catchUpRequest: AbortController | undefined;
+  /** Counts this window's own edits, so a history read knows one overtook it. */
+  private edits = 0;
+  /** The connection the live reply is being read from. */
+  private link = new AbortController();
   private hydrated = false;
   private hydration: Promise<void> | undefined;
   private admitting = 0;
@@ -265,6 +290,7 @@ export class CrewaidChat {
   /** Changes the thread itself, so also the copy on screen while a run is read again. */
   private edit(change: (transcript: ChatTranscript) => void): void {
     const { transcript, held } = this;
+    this.edits++;
     change(transcript);
     if (held !== undefined && held.transcript !== transcript) change(held.transcript);
   }
@@ -401,6 +427,7 @@ export class CrewaidChat {
           this.hydrated = true;
           this.options.onHydrated?.();
           void this.drain();
+          void this.catchUp();
         }
       });
   }
@@ -408,6 +435,8 @@ export class CrewaidChat {
     this.unsubscribeRuns?.();
     this.lifetime.abort();
     this.reader?.abort();
+    clearTimeout(this.catchUpTimer);
+    this.behind = false;
     clearTimeout(this.notification);
     for (const pending of this.waiting) {
       pending.controller?.abort();
@@ -426,6 +455,74 @@ export class CrewaidChat {
   readonly stop = (): void => {
     this.reader?.abort();
   };
+  /**
+   * The connection is back after a gap. Whatever was announced meanwhile was
+   * announced to nobody, so the history is read again, and a reply that was
+   * streaming is asked for afresh: its old connection can be dead without
+   * having said so.
+   */
+  readonly resync = (): void => {
+    this.behind = true;
+    this.catchUpTries = 0;
+    this.link.abort(new Error('The connection was replaced.'));
+    this.link = new AbortController();
+    this.catchUpRequest?.abort();
+    void this.catchUp();
+  };
+  /** Whether a history read now would undo or miss what this window is in the middle of. */
+  private busy(): boolean {
+    return this.reading || this.admitting > 0 || this.resuming || this.retrying;
+  }
+  /**
+   * Read the missed history, once nothing is under way, and until it works.
+   *
+   * It waits out a streaming reply, because the page would replace the rows
+   * the reply is being written into; the reply's own log misses nothing. A
+   * page that something overtook on its way here is read again for the same
+   * reason.
+   */
+  private async catchUp(): Promise<void> {
+    const lifetime = this.lifetime.signal;
+    if (!this.behind || this.catchingUp || !this.hydrated || lifetime.aborted) return;
+    if (this.busy()) return;
+    clearTimeout(this.catchUpTimer);
+    this.catchingUp = true;
+    this.behind = false;
+    const request = new AbortController();
+    this.catchUpRequest = request;
+    const timeout = setTimeout(() => request.abort(), CATCH_UP_TIMEOUT_MS);
+    const failure = this.error;
+    let failed = false;
+    try {
+      await this.hydrate(undefined, request.signal);
+      if (lifetime.aborted) return;
+      this.catchUpTries = 0;
+      // The two failures this repairs. A message that was not sent still is not.
+      if (
+        !this.behind &&
+        this.error === failure &&
+        (failure?.code === 'HISTORY_FAILED' || failure?.code === 'RUN_DISCONNECTED')
+      ) {
+        this.error = undefined;
+        this.changed(true);
+      }
+    } catch {
+      // A fresh resync aborted this read on purpose, so retry immediately instead of backing off.
+      failed = !this.behind;
+      this.behind = true;
+    } finally {
+      clearTimeout(timeout);
+      this.catchUpRequest = undefined;
+      this.catchingUp = false;
+    }
+    if (lifetime.aborted || !this.behind) return;
+    if (failed)
+      this.catchUpTimer = setTimeout(
+        () => void this.catchUp(),
+        reconnectDelayMs(this.catchUpTries++),
+      );
+    else void this.catchUp();
+  }
   /** Take rows out of the transcript: some by id, or the whole conversation. */
   readonly removeMessages = (ids: ReadonlySet<string> | 'all'): void => {
     this.edit((transcript) => transcript.remove(ids));
@@ -450,31 +547,51 @@ export class CrewaidChat {
     });
     this.changed(true);
   };
-  private fetch(url: string, init?: RequestInit): Promise<Response> {
+  private request(url: string, init?: RequestInit): Promise<Response> {
     return (this.options.fetchFn ?? globalThis.fetch)(url, {
       ...init,
       headers: { ...this.options.endpoint.headers, ...init?.headers },
+    });
+  }
+  /** A request that ends with the conversation: nobody is left to read the answer. */
+  private fetch(url: string, init?: RequestInit): Promise<Response> {
+    return this.request(url, {
+      ...init,
       signal:
         init?.signal == null
           ? this.lifetime.signal
           : AbortSignal.any([init.signal, this.lifetime.signal]),
     });
   }
-  private async hydrate(before?: string): Promise<void> {
+  /**
+   * Reads one page of history: the newest, or the one before a cursor.
+   *
+   * `catchUp` marks a read behind a conversation already on screen. It keeps
+   * the older pages the person scrolled to, and gives way to anything that
+   * happened here while it was out.
+   */
+  private async hydrate(before?: string, catchUp?: AbortSignal): Promise<void> {
     const url = new URL(this.options.endpoint.url);
     url.searchParams.set('threadId', this.options.threadId);
     url.searchParams.set('limit', '150');
     url.searchParams.set('view', this.options.view ?? 'slim');
     if (before !== undefined) url.searchParams.set('before', before);
     const lifetime = this.lifetime.signal;
-    const response = await this.fetch(url.toString(), { signal: lifetime });
+    const edits = this.edits;
+    const response = await this.fetch(url.toString(), { signal: catchUp ?? lifetime });
     if (!response.ok) throw new AdmissionError('History could not load.');
     const hydration = ChatHydrationSchema.parse(await response.json());
     if (lifetime.aborted) return;
+    if (catchUp !== undefined && (this.busy() || this.edits !== edits)) {
+      this.behind = true;
+      return;
+    }
     const messages = hydration.messages.map((message) => MessageSchema.parse(message) as Message);
-    this.cursor = hydration.page?.truncated === true ? hydration.page.cursor : undefined;
+    const older = catchUp === undefined ? [] : this.rowsBefore(messages[0]);
+    if (older.length === 0)
+      this.cursor = hydration.page?.truncated === true ? hydration.page.cursor : undefined;
     // A request can sit on two pages; its receipt is the same on both.
-    if (before === undefined) this.receiptsByTrigger.clear();
+    if (before === undefined && older.length === 0) this.receiptsByTrigger.clear();
     for (const receipt of hydration.receipts)
       this.receiptsByTrigger.set(receipt.triggerId, receipt);
     this.receipts = [...this.receiptsByTrigger.values()];
@@ -484,6 +601,10 @@ export class CrewaidChat {
       return;
     }
     const active = hydration.activeRun?.runId;
+    // A run this window lost sight of is over unless the server says otherwise.
+    this.runStatuses = new Map(
+      [...this.runStatuses].filter(([runId, status]) => status !== 'running' || runId === active),
+    );
     if (active !== undefined && hydration.activeRun?.startedAt !== undefined)
       this.runStarts.set(active, hydration.activeRun.startedAt);
     const paused =
@@ -494,15 +615,16 @@ export class CrewaidChat {
       this.transcript = new ChatTranscript(() => this.changed());
     else this.held = undefined;
     // Replay supplies current-run content. Seeding its partial snapshot would append it twice.
-    this.transcript.load(
-      active !== undefined && !paused
+    this.transcript.load([
+      ...older,
+      ...(active !== undefined && !paused
         ? messages.filter((message) => {
             const metadata: unknown = message.metadata;
             const run = object(object(object(metadata)?.['tanstack'])?.['run']);
             return run?.['id'] !== active && crewaidMetadataIn(message).runId !== active;
           })
-        : messages,
-    );
+        : messages),
+    ]);
     this.park(
       paused
         ? (hydration.interrupts?.pending.map((interrupt) => InterruptSchema.parse(interrupt)) ?? [])
@@ -512,11 +634,25 @@ export class CrewaidChat {
     if (active !== undefined && !paused) this.enqueue(active);
     this.changed(true);
   }
+  /** The rows on screen above `first`; none when it is not on screen, so nothing says where it goes. */
+  private rowsBefore(first: Message | undefined): Message[] {
+    if (first === undefined) return [];
+    const rows = this.transcript.rows();
+    return rows.slice(
+      0,
+      Math.max(
+        0,
+        rows.findIndex((row) => row.id === first.id),
+      ),
+    );
+  }
   /** The questions this thread waits on, and the run that asked them. */
   private park(interrupts: readonly unknown[], runId?: string): void {
     this.interrupts = interrupts as readonly Interrupt[];
     this.pausedRunId = interrupts.length > 0 ? runId : undefined;
-    for (const id of Object.keys(this.answers)) delete this.answers[id];
+    // A question read again keeps the answer it was given while others are still open.
+    const open = new Set(this.interrupts.map((interrupt) => interrupt.id));
+    for (const id of Object.keys(this.answers)) if (!open.has(id)) delete this.answers[id];
   }
   readonly loadOlderMessages = async (): Promise<void> => {
     if (this.cursor !== undefined) await this.hydrate(this.cursor);
@@ -646,6 +782,7 @@ export class CrewaidChat {
         this.changed(true);
         try {
           await this.hydrate();
+          this.behind = false;
           this.hydrated = true;
           this.options.onHydrated?.();
           void this.drain();
@@ -688,6 +825,7 @@ export class CrewaidChat {
     } finally {
       this.retrying = false;
       this.changed(true);
+      void this.catchUp();
     }
   };
   private async admit(
@@ -699,13 +837,16 @@ export class CrewaidChat {
   ): Promise<void> {
     const runId = crypto.randomUUID();
     const controller = new AbortController();
+    const lifetime = this.lifetime.signal;
     const sending = resume === undefined ? 'message' : 'answer';
     this.opened.add(runId); // Reserve before HTTP: the announcement may beat the response.
     this.admitting++;
     if (!quietConflict) this.error = undefined;
     this.changed(true);
     try {
-      const response = await this.fetch(this.options.endpoint.url, {
+      // Leaving the conversation does not call back what was sent from it, so
+      // whoever sent it learns whether it arrived.
+      const response = await this.request(this.options.endpoint.url, {
         method: 'POST',
         signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
@@ -729,7 +870,7 @@ export class CrewaidChat {
           bodyCode(body),
         );
       }
-      if (response.status === 202) {
+      if (response.status === 202 || lifetime.aborted) {
         void response.body?.cancel();
         return;
       }
@@ -757,6 +898,7 @@ export class CrewaidChat {
     } finally {
       this.admitting--;
       this.changed(true);
+      void this.catchUp();
     }
   }
   private resolve(interrupt: Interrupt, answer: unknown): void {
@@ -790,6 +932,7 @@ export class CrewaidChat {
       .finally(() => {
         this.resuming = false;
         this.changed(true);
+        void this.catchUp();
       });
   }
   private enqueue(runId: string): void {
@@ -848,12 +991,17 @@ export class CrewaidChat {
         if (admitted !== undefined) {
           const response = admitted;
           admitted = undefined;
-          return response;
+          return severable(response, this.link.signal);
         }
         offset = new Headers(init?.headers).get('Last-Event-ID') ?? offset;
         const url = new URL(input instanceof Request ? input.url : input);
         url.searchParams.set('offset', offset);
-        return this.fetch(url.toString(), { signal });
+        // Taken before the request: one still out when the connection is replaced is cut too.
+        const link = this.link.signal;
+        const response = await this.fetch(url.toString(), {
+          signal: AbortSignal.any([signal, link]),
+        });
+        return severable(response, link);
       },
     });
     let ended = false;
@@ -910,9 +1058,14 @@ export class CrewaidChat {
         let lost = false;
         try {
           for await (const chunk of this.read(next, reader.signal)) this.receive(chunk, next.runId);
-        } catch {
+        } catch (error) {
           if (!reader.signal.aborted && !lifetime.aborted) {
             lost = true;
+            // A server that was only away is asked again until it answers. One
+            // that refused this run would refuse it the same way each time.
+            this.behind ||= !(
+              error instanceof StreamHttpError && !TEMPORARY_STATUSES.has(error.status)
+            );
             // Let Retry read this run again, and keep half-streamed step text
             // folded as running instead of promoting it to a reply bubble.
             this.opened.delete(next.runId);
@@ -947,6 +1100,7 @@ export class CrewaidChat {
       this.reading = false;
       this.changed(true);
       if (this.waiting.length > 0 && !this.lifetime.signal.aborted) void this.drain();
+      void this.catchUp();
     }
   }
 }
