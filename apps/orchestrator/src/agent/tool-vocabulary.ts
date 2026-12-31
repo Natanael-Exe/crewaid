@@ -52,6 +52,11 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
     label: 'Present visual',
     summary: 'Shows interactive charts, metrics, comparisons or tables in chat.',
   },
+  ask_user: {
+    alias: 'ask',
+    label: 'Ask you a question',
+    summary: 'Shows a question in chat that you answer by choosing an option.',
+  },
   update_plan: {
     alias: 'plan',
     label: 'Update plan',

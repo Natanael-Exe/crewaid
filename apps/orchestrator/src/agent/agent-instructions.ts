@@ -294,6 +294,12 @@ export function machineInstructions(availableTools?: ReadonlySet<string>): strin
     );
   }
 
+  if (hasTool(availableTools, 'ask_user')) {
+    bullets.push(
+      "- When you need a decision before you can continue, call ask_user instead of writing the choices as prose, with one short sentence before it that says why you are asking. Decide small things yourself. In a routine, go with your best guess and say what you assumed; ask only if the work cannot continue. Do not repeat a handoff's questions with ask_user.",
+    );
+  }
+
   if (hasTool(availableTools, 'present_visual')) {
     const csvPart = hasAnyTool(availableTools, ['shell', 'fs_write'])
       ? hasTool(availableTools, 'shell')

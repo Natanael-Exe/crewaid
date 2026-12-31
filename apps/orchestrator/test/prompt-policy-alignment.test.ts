@@ -273,6 +273,7 @@ describe('capability-aware prompt assembly, instruction hierarchy, and size budg
     'record_screen_start',
     'copy_file_to_computer',
     'update_plan',
+    'ask_user',
     'present_visual',
     'attach_file',
     'preview_email',
