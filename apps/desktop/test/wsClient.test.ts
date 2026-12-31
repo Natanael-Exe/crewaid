@@ -90,9 +90,9 @@ async function settle(): Promise<void> {
 }
 
 describe('reconnectDelayMs', () => {
-  it('doubles from one second and caps every later retry at 30 seconds', () => {
+  it('doubles from one second and caps every later retry at 10 seconds', () => {
     expect([0, 1, 2, 3, 4, 5, 6].map(reconnectDelayMs)).toEqual([
-      1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000,
+      1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 10_000,
     ]);
   });
 
@@ -300,7 +300,7 @@ describe('WsClient', () => {
     expect(sockets[0]?.sent).toEqual([]);
   });
 
-  it('reconnects with 1/2/4/8/16/30 second backoff after peer closes', async () => {
+  it('reconnects with 1/2/4/8/10 second backoff after peer closes', async () => {
     const timers = new FakeTimers();
     const sockets: FakeSocket[] = [];
     const statuses: WsConnectionState[] = [];
@@ -321,7 +321,7 @@ describe('WsClient', () => {
     sockets[0]?.open();
 
     const delays: number[] = [];
-    for (const expectedDelay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+    for (const expectedDelay of [1_000, 2_000, 4_000, 8_000, 10_000, 10_000]) {
       sockets.at(-1)?.closeFromPeer();
       const retry = timers.takeNext();
       expect(retry).toBeDefined();
@@ -335,7 +335,7 @@ describe('WsClient', () => {
       retry.run();
       await settle();
     }
-    expect(delays).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000]);
+    expect(delays).toEqual([1_000, 2_000, 4_000, 8_000, 10_000, 10_000]);
   });
 
   it('stops the socket and cancels a pending reconnect', async () => {
@@ -381,6 +381,121 @@ describe('WsClient', () => {
       attempt: 0,
       retryDelayMs: null,
     });
+  });
+});
+
+describe('a link that dies without closing', () => {
+  function connect() {
+    const timers = new FakeTimers();
+    const sockets: FakeSocket[] = [];
+    const errors: WsClientError[] = [];
+    const frames: unknown[] = [];
+    const client = new WsClient({
+      tokenProvider,
+      webSocketFactory: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      setTimeoutFn: timers.setTimeout,
+      clearTimeoutFn: timers.clearTimeout,
+      onError: (error) => errors.push(error),
+      onFrame: (frame) => frames.push(frame),
+    });
+    const lastPing = () => JSON.parse(String(sockets.at(-1)?.sent.at(-1))) as { id: string };
+    return { client, timers, sockets, errors, frames, lastPing };
+  }
+
+  it('asks a quiet server whether it is there, and reconnects when nothing answers', async () => {
+    const { client, timers, sockets, lastPing } = connect();
+    client.start();
+    await settle();
+    sockets[0]?.open();
+
+    const quiet = timers.takeNext();
+    expect(quiet?.delay).toBe(20_000);
+    quiet?.run();
+    expect(lastPing()).toMatchObject({ type: 'connection.ping', payload: {} });
+    expect(client.state.status).toBe('connected');
+
+    const unanswered = timers.takeNext();
+    expect(unanswered?.delay).toBe(8_000);
+    unanswered?.run();
+    // Without waiting for a close that a dead link never delivers.
+    expect(client.state).toMatchObject({ status: 'reconnecting', attempt: 1 });
+    expect(sockets[0]?.closeCalls).toBe(1);
+
+    timers.takeNext()?.run();
+    await settle();
+    expect(sockets).toHaveLength(2);
+    // The old socket's late close is not news about the new one.
+    sockets[0]?.closeFromPeer();
+    sockets[1]?.open();
+    expect(client.state.status).toBe('connected');
+  });
+
+  it('stays connected when the server answers, and keeps the answer to itself', async () => {
+    const { client, timers, sockets, frames, errors, lastPing } = connect();
+    client.start();
+    await settle();
+    sockets[0]?.open();
+    timers.takeNext()?.run();
+    sockets[0]?.receive(
+      JSON.stringify({
+        id: lastPing().id,
+        type: 'connection.pong',
+        ts: 1,
+        wireVersion: WIRE_VERSION,
+        payload: {},
+      }),
+    );
+    expect(client.state.status).toBe('connected');
+    expect(timers.takeNext()?.delay).toBe(20_000);
+    expect([frames, errors]).toEqual([[], []]);
+  });
+
+  it('takes a refusal from a server that predates the check as an answer', async () => {
+    const { client, timers, sockets, frames, errors, lastPing } = connect();
+    client.start();
+    await settle();
+    sockets[0]?.open();
+    timers.takeNext()?.run();
+    sockets[0]?.receive(
+      JSON.stringify({
+        id: lastPing().id,
+        type: 'error',
+        ts: 1,
+        wireVersion: WIRE_VERSION,
+        payload: { code: 'VALIDATION_ERROR', message: 'Unknown event type: connection.ping' },
+      }),
+    );
+    expect(client.state.status).toBe('connected');
+    expect([frames, errors]).toEqual([[], []]);
+  });
+
+  it('gives the server less time when asked to check at once', async () => {
+    const { client, timers, sockets } = connect();
+    client.start();
+    await settle();
+    client.check(3_000);
+    expect(sockets[0]?.sent).toEqual([]);
+    sockets[0]?.open();
+    client.check(3_000);
+    const unanswered = timers.takeNext();
+    expect(unanswered?.delay).toBe(3_000);
+    unanswered?.run();
+    expect(client.state.status).toBe('reconnecting');
+  });
+
+  it('does not wait forever for a socket to open', async () => {
+    const { client, timers, sockets } = connect();
+    client.start();
+    await settle();
+    const opening = timers.takeNext();
+    expect(opening?.delay).toBe(10_000);
+    opening?.run();
+    expect(sockets[0]?.closeCalls).toBe(1);
+    expect(client.state).toMatchObject({ status: 'reconnecting', attempt: 1 });
   });
 });
 

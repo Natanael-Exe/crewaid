@@ -27,9 +27,11 @@ import {
   botsWithQueue,
   editQueued,
   enqueue,
+  markUnsent,
   moveQueued,
   nextDrain,
   nextLocalId,
+  putBack,
   queueOf,
   readPersistedQueues,
   removeQueued,
@@ -86,15 +88,16 @@ export interface MessageQueueController {
   readonly retryPending: (localId: string) => void;
   readonly claimPending: (attachmentIds: readonly string[]) => void;
   readonly queuedFor: (botId: string) => readonly QueuedMessage[];
+  /** Sends now, and leaves a failure to the caller, which knows what to do with its words. */
   readonly postMessageId: (
     text: string,
     attachmentIds: readonly string[],
-    attachments?: readonly TranscriptAttachment[],
   ) => Promise<string | null>;
+  /** Sends now. A message that does not arrive stays above the composer, marked as not sent. */
   readonly postMessage: (
     text: string,
     attachmentIds: readonly string[],
-    attachments?: readonly TranscriptAttachment[],
+    options?: { readonly answer?: true },
   ) => Promise<boolean>;
   readonly queueMessage: (botId: string, text: string, attachmentIds: readonly string[]) => void;
   /** Queues what the person chose on a question card. */
@@ -256,54 +259,86 @@ export function useMessageQueue({
         if (threadSendQueued.current !== send) return;
         refused.add(item.localId);
         setQueues((current) =>
-          setQueuedNotice(current, botId, item.localId, t('composer.queue.sendFailed')),
+          markUnsent(current, botId, item.localId, t('composer.queue.sendFailed')),
         );
       });
     },
     [markSending, refused, retryQueued],
   );
 
-  const postMessageId = useCallback(
+  const post = useCallback(
     (
       text: string,
       attachmentIds: readonly string[],
-      explicitAttachments?: readonly TranscriptAttachment[],
+      kept?: { readonly botId: string; readonly answer?: true | undefined },
     ): Promise<string | null> => {
       const send = threadSend.current;
       // Only the mounted thread on screen has a live chat client.
       if (send === null) return Promise.resolve(null);
       const currentPending = pendingRef.current;
-      const attachments =
-        explicitAttachments !== undefined
-          ? explicitAttachments
-          : claimableAttachments(currentPending, attachmentIds);
+      const attachments = claimableAttachments(currentPending, attachmentIds);
+      // The ids it keeps if it fails: the server may have stored it before the
+      // answer was lost, and must know it when it comes again.
+      const localId = nextLocalId();
+      const messageId = crypto.randomUUID();
       const { claimed } = extractClaimedPending(currentPending, attachmentIds);
       // Move claimed chips out of the composer immediately so they transition
       // directly into the optimistic user message instead of lingering during POST.
       if (claimed.length > 0) {
         setPending((list) => claimedRemoved(list, attachmentIds));
       }
-      return send(text, attachmentIds, attachments.length > 0 ? attachments : undefined).then(
-        (id) => {
+      return send(
+        text,
+        attachmentIds,
+        attachments.length > 0 ? attachments : undefined,
+        kept === undefined
+          ? undefined
+          : { messageId, retry: () => retryQueued(kept.botId, localId) },
+      ).then((id) => {
+        if (id !== null) return id;
+        if (kept !== undefined) {
+          // Nobody was there to see it fail if its thread went away, so it is
+          // no refusal: it goes out when the person is back, like any row.
+          const seen = threadSend.current === send;
+          if (seen) refused.add(localId);
+          setQueues((current) =>
+            putBack(current, kept.botId, {
+              localId,
+              messageId,
+              text,
+              attachmentIds,
+              ...(attachments.length > 0 ? { attachments } : {}),
+              ...(kept.answer === undefined ? {} : { answer: kept.answer }),
+              ...(seen ? { unsent: true as const } : {}),
+            }),
+          );
+        } else if (claimed.length > 0) {
           // Restore already-uploaded chips if admission failed so nothing disappears.
-          if (id === null && claimed.length > 0) {
-            setPending((list) => restorePending(list, claimed));
-          }
-          return id;
-        },
-      );
+          setPending((list) => restorePending(list, claimed));
+        }
+        return null;
+      });
     },
-    [],
+    [refused, retryQueued],
+  );
+
+  const postMessageId = useCallback(
+    (text: string, attachmentIds: readonly string[]) => post(text, attachmentIds),
+    [post],
   );
 
   const postMessage = useCallback(
     (
       text: string,
       attachmentIds: readonly string[],
-      attachments?: readonly TranscriptAttachment[],
+      options?: { readonly answer?: true },
     ): Promise<boolean> =>
-      postMessageId(text, attachmentIds, attachments).then((id) => id !== null),
-    [postMessageId],
+      post(
+        text,
+        attachmentIds,
+        selectedId === null ? undefined : { botId: selectedId, answer: options?.answer },
+      ).then((id) => id !== null),
+    [post, selectedId],
   );
 
   // Drain one queued message at a time once the visible bot stops generating.

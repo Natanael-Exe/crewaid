@@ -78,6 +78,8 @@ export type ChatThreadView = {
     text: string,
     attachmentIds: readonly string[],
     attachments?: readonly TranscriptAttachment[],
+    /** For a caller that keeps the message if it fails: the id it is known by, and its Retry. */
+    keeper?: { readonly messageId: string; readonly retry: () => void },
   ) => Promise<string | null>;
   /** Idempotent send for queued messages, optionally targeting a run to stop and preempt. */
   readonly sendQueued: (input: {
@@ -116,6 +118,8 @@ export type ChatThreadProps = {
   readonly threadStore: ThreadStore;
   /** Whether the shell already knows this bot is working before hydrate joins the run. */
   readonly botWorking?: boolean;
+  /** How many times the live connection has come back; each one is a gap to read again. */
+  readonly reconnects?: number;
   /** Subscribes to this bot's WebSocket frames, for the two the client is told about. */
   readonly onFrames: (botId: string, listener: (frame: ServerFrame) => void) => () => void;
   /** Ends the thread's run on the server. Closing a stream is not a cancel. */
@@ -195,6 +199,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     endpoint,
     threadStore,
     botWorking = false,
+    reconnects = 0,
     onFrames,
     onCancel,
     children,
@@ -258,7 +263,22 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
   const hydrated = hydratedClient === connection;
 
   const chat = useAguiChat(connection);
-  const { removeMessages, appendStored, sendMessage, retry: retryChat, stop: stopChat } = chat;
+  const {
+    removeMessages,
+    appendStored,
+    sendMessage,
+    retry: retryChat,
+    stop: stopChat,
+    resync,
+  } = chat;
+
+  // A thread opened after a gap has just read its history, so only a later one counts.
+  const readAt = useRef(reconnects);
+  useEffect(() => {
+    if (readAt.current === reconnects) return;
+    readAt.current = reconnects;
+    resync();
+  }, [reconnects, resync]);
 
   /**
    * The WebSocket frames the chat client is told about.
@@ -440,12 +460,14 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
       text: string,
       attachmentIds: readonly string[],
       attachments?: readonly TranscriptAttachment[],
+      keeper?: { readonly messageId: string; readonly retry: () => void },
     ): Promise<string | null> => {
       try {
         return await sendMessage(text, {
           // The one key this server takes through `forwardedProps`.
           body: { attachmentIds: [...attachmentIds] },
           ...(attachments === undefined ? {} : { attachments }),
+          ...keeper,
         });
       } catch {
         // The failure is on screen through `error`; the composer keeps its

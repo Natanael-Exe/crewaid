@@ -102,6 +102,13 @@ export function buildWsUrl(baseUrl: string, token: string): string {
   return url.toString();
 }
 
+/** How long a socket may take to open before it is given up on. */
+const OPEN_TIMEOUT_MS = 10_000;
+/** After this long without a frame, the server is asked whether it is still there. */
+const QUIET_MS = 20_000;
+/** How long it has to answer. */
+const REPLY_TIMEOUT_MS = 8_000;
+
 /**
  * Small, typed renderer-side WS transport. It owns lifecycle/reconnect only;
  * server event interpretation remains in the shared Zod contract and callers'
@@ -118,6 +125,9 @@ export class WsClient {
   private readonly errorListeners = new Set<(error: WsClientError) => void>();
   private socket: WebSocketLike | null = null;
   private retryTimer: unknown = null;
+  /** The one thing this socket is waiting on: to open, to go quiet, or to answer. */
+  private watchTimer: unknown = null;
+  private pingId: string | null = null;
   private stopped = true;
   private opening = false;
   private attempt = 0;
@@ -157,6 +167,7 @@ export class WsClient {
       this.clearTimeoutFn(this.retryTimer);
       this.retryTimer = null;
     }
+    this.unwatch();
     const socket = this.socket;
     this.socket = null;
     this.seatEpochs.clear();
@@ -185,6 +196,52 @@ export class WsClient {
       });
       return false;
     }
+  }
+
+  /**
+   * Ask the server whether it is still there, and drop the socket if nothing
+   * comes back in time.
+   *
+   * A link can die without either end being told: Wi-Fi goes, a laptop wakes
+   * somewhere else, a router forgets the connection. The browser goes on
+   * calling that socket open for minutes, and it looks exactly like a server
+   * with nothing to say.
+   */
+  check(replyTimeoutMs: number = REPLY_TIMEOUT_MS): void {
+    if (this.socket === null || this.socket.readyState !== WS_OPEN) return;
+    const id = crypto.randomUUID();
+    this.pingId = id;
+    this.send({ id, type: 'connection.ping', ts: Date.now(), payload: {} });
+    this.watch(replyTimeoutMs, () => this.abandon());
+  }
+
+  private watch(delay: number, act: () => void): void {
+    this.unwatch();
+    this.watchTimer = this.setTimeoutFn(() => {
+      this.watchTimer = null;
+      act();
+    }, delay);
+  }
+
+  private unwatch(): void {
+    if (this.watchTimer === null) return;
+    this.clearTimeoutFn(this.watchTimer);
+    this.watchTimer = null;
+  }
+
+  /**
+   * Give up on a socket nobody is answering. It is let go before it is closed:
+   * on a dead link the close handshake has to time out too, and `onclose`
+   * would hold the reconnect back until it did.
+   */
+  private abandon(): void {
+    const socket = this.socket;
+    if (socket === null) return;
+    this.socket = null;
+    this.pingId = null;
+    this.seatEpochs.clear();
+    socket.close();
+    this.scheduleReconnect();
   }
 
   /** Send one D-036 RFB input event over the authenticated WebSocket. */
@@ -274,13 +331,18 @@ export class WsClient {
       // `blob` type would have to be read asynchronously.
       socket.binaryType = 'arraybuffer';
       this.socket = socket;
+      this.watch(OPEN_TIMEOUT_MS, () => this.abandon());
       socket.onopen = () => {
         if (this.socket !== socket || this.stopped) return;
         this.attempt = 0;
+        this.watch(QUIET_MS, () => this.check());
         this.publish({ status: 'connected', attempt: 0, retryDelayMs: null });
       };
       socket.onmessage = (event) => {
-        if (this.socket === socket && !this.stopped) this.receive(event.data);
+        if (this.socket !== socket || this.stopped) return;
+        // Any frame is proof of life, readable or not.
+        this.watch(QUIET_MS, () => this.check());
+        this.receive(event.data);
       };
       socket.onerror = () => {
         if (this.socket === socket && !this.stopped) {
@@ -292,6 +354,7 @@ export class WsClient {
       };
       socket.onclose = () => {
         if (this.socket !== socket) return;
+        this.unwatch();
         this.socket = null;
         this.seatEpochs.clear();
         if (!this.stopped) this.scheduleReconnect();
@@ -353,6 +416,12 @@ export class WsClient {
         code: 'PROTOCOL_ERROR',
         message: t('connection.wsClient.receivedAnInvalidServerEvent'),
       });
+      return;
+    }
+    // The answer to a check is this client's own business. A server from before
+    // the check refuses the ping by its id, which answers the question as well.
+    if (frame.frame.type === 'connection.pong' || frame.frame.id === this.pingId) {
+      this.pingId = null;
       return;
     }
     if (frame.frame.type === 'screen.control.state') {

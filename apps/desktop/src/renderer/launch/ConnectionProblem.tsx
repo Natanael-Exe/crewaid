@@ -39,7 +39,7 @@ export function ConnectionProblem({
         variant="primary"
         isDisabled={retrying}
         onPress={retry}
-        className="mt-6 h-10 min-w-36 rounded-pill px-6 text-callout font-medium"
+        className="mt-6 h-10 min-w-36 rounded-full px-6 text-callout font-medium"
       >
         {retrying ? t('launch.launchGate.connecting') : t('launch.planGate.tryAgain')}
       </Button>

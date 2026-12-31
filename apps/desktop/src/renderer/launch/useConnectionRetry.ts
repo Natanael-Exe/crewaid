@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { reconnectDelayMs } from '../connection/wsBackoff';
 
-/** Someone is looking at the message, so the wait stays short enough to notice a recovery. */
-const MAX_DELAY_MS = 10_000;
-
 /**
  * Try again until it works: on a backoff, and at once when the computer comes
  * back online. Runs for as long as the component using it is mounted.
@@ -41,7 +38,7 @@ export function useConnectionRetry(attempt: () => Promise<void>): {
     };
     const schedule = () => {
       clearTimeout(timer);
-      timer = setTimeout(tryAndSchedule, Math.min(MAX_DELAY_MS, reconnectDelayMs(tries)));
+      timer = setTimeout(tryAndSchedule, reconnectDelayMs(tries));
       tries += 1;
     };
     const onOnline = () => {

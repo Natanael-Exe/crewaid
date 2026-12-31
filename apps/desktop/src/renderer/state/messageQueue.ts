@@ -38,6 +38,8 @@ export interface QueuedMessage {
   readonly answer?: true;
   /** Inline feedback when an interruption target changed or could not complete. */
   readonly notice?: string;
+  /** It was sent and did not arrive, so it waits for the person rather than for the bot. */
+  readonly unsent?: true;
 }
 
 export type MessageQueues = Readonly<Record<string, readonly QueuedMessage[]>>;
@@ -64,6 +66,33 @@ export function enqueue(
   return { ...queues, [botId]: [...queueOf(queues, botId), message] };
 }
 
+/**
+ * Keep a message whose send failed, ahead of what was queued after it: it was
+ * written first, and the ones behind it may follow on from it.
+ */
+export function putBack(
+  queues: MessageQueues,
+  botId: string,
+  message: QueuedMessage,
+): MessageQueues {
+  return { ...queues, [botId]: [message, ...queueOf(queues, botId)] };
+}
+
+/** Marks a waiting message whose own turn to be sent came and failed. */
+export function markUnsent(
+  queues: MessageQueues,
+  botId: string,
+  localId: string,
+  notice: string,
+): MessageQueues {
+  return {
+    ...queues,
+    [botId]: queueOf(queues, botId).map((item) =>
+      item.localId === localId ? { ...item, notice, unsent: true } : item,
+    ),
+  };
+}
+
 export function removeQueued(queues: MessageQueues, botId: string, localId: string): MessageQueues {
   return { ...queues, [botId]: queueOf(queues, botId).filter((item) => item.localId !== localId) };
 }
@@ -88,7 +117,7 @@ export function editQueued(
     [botId]: queueOf(queues, botId).flatMap((item) => {
       if (item.localId !== localId) return [item];
       if (emptyText && item.attachmentIds.length === 0) return [];
-      const { notice: _cleared, ...rest } = item;
+      const { notice: _cleared, unsent: _tried, ...rest } = item;
       return [
         {
           ...rest,
@@ -112,7 +141,7 @@ export function setQueuedNotice(
     ...queues,
     [botId]: queueOf(queues, botId).map((item) => {
       if (item.localId !== localId) return item;
-      const { notice: _prev, ...rest } = item;
+      const { notice: _prev, unsent: _tried, ...rest } = item;
       return {
         ...rest,
         ...(nextTargetRunId === undefined ? {} : { targetRunId: nextTargetRunId }),
@@ -183,7 +212,7 @@ export function writePersistedQueues(
     const clean: Record<string, readonly QueuedMessage[]> = {};
     for (const [botId, items] of Object.entries(queues)) {
       if (items.length === 0) continue;
-      clean[botId] = items.map(({ notice: _notice, ...item }) => item);
+      clean[botId] = items.map(({ notice: _notice, unsent: _unsent, ...item }) => item);
     }
     storage.setItem(key, JSON.stringify(clean));
   } catch {

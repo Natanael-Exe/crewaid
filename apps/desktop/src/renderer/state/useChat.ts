@@ -12,7 +12,7 @@ import type {
   UpdateBotBody,
   UpdateBotGroupBody,
 } from '@crewaid/shared';
-import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   clearMessages,
   createBot,
@@ -84,6 +84,13 @@ export interface ChatController {
   /** close the plan-use notice. */
   readonly dismissUsageNotice: () => void;
   readonly connection: WsConnectionState;
+  /** Open the live connection again now, instead of waiting for its next try. */
+  readonly reconnect: () => void;
+  /**
+   * How many times the live connection has come back. Each one follows a gap
+   * whose frames nobody heard, so whatever is built from frames reads again.
+   */
+  readonly reconnects: number;
   /** Sidebar rows, derived from bots + their last settled message. */
   readonly rows: readonly BotRowView[];
   readonly cancel: (botId: string) => void;
@@ -405,14 +412,16 @@ export function useChat(selectedBotId: string | null): ChatController {
 
   /**
    * Repair the gap a dropped socket leaves behind. `stepResync` owns the
-   * decision; this effect owns the fetching. The transcript is re-hydrated by
-   * the chat client directly; this repairs missed roster/shell events.
+   * decision; this effect owns the fetching of roster and shell events. The
+   * open conversation reads its own history again, on `reconnects`.
    */
   const resyncMemory = useRef(initialResyncMemory(connection.status));
+  const [reconnects, setReconnects] = useState(0);
   useEffect(() => {
     const { memory, refetch } = stepResync(resyncMemory.current, connection.status);
     resyncMemory.current = memory;
     if (!refetch) return;
+    setReconnects((count) => count + 1);
     dispatch({ type: 'work/resync' });
     // A run that ended while the socket was down said so in a frame nobody
     // heard, and the roster is where the server keeps the same fact.
@@ -752,6 +761,8 @@ export function useChat(selectedBotId: string | null): ChatController {
   return {
     state,
     connection,
+    reconnect,
+    reconnects,
     rows,
     cancel,
     onBotFrames,

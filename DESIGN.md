@@ -193,6 +193,16 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   character keeps its place. The hosted app never says "orchestrator" here, since the
   person has none; a self-hosted app does, and offers to change its address. The app retries by
   itself while the message holds still, and `Try again` asks at once.
+- **Losing the connection during work never covers the room.** `ConnectionNotice` is one pill in the
+  layout under the top bar, so it pushes the room down and hides nothing. It is the only place that
+  says so, and it keeps the same two sides: "You’re offline" at once for a computer with no network,
+  "Reconnecting to Crewaid…" for anything else, and only after 2s, since a blip is not news. After
+  30s that becomes "We’re having trouble connecting", the one state with a `Try again`. It leaves by
+  itself when the connection is back, with no "you’re back" message.
+- **A message that was not sent stays where it was typed.** It waits in the queue above the composer
+  with its words, its files and a red `Not sent` badge (`QueuedMessageRow`). It goes out on
+  `Try again`, on send now, or once edited, not because the connection came back: the person may no
+  longer mean it. What is typed next waits behind it, in order.
 - Icons come from `@tabler/icons-react`.
 - Full-window focus views use `Sheet`: the room stays visible behind it as a frosted, tinted blur,
   so the person keeps their place.

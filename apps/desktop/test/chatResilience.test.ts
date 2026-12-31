@@ -48,6 +48,11 @@ class ChatServer {
     this.tails.clear();
   }
 
+  /** The connections stay open and nothing comes through them any more. */
+  silence(): void {
+    this.tails.clear();
+  }
+
   drop(): void {
     for (const tail of this.tails) tail.error(new TypeError('network changed'));
     this.tails.clear();
@@ -55,7 +60,11 @@ class ChatServer {
 
   readonly fetch: typeof globalThis.fetch = (input, init) => {
     if (this.offline) return Promise.reject(new TypeError('Failed to fetch'));
-    if (init?.method === 'POST') return Promise.resolve(new Response(null, { status: 202 }));
+    if (init?.method === 'POST') {
+      // Stored before it is accepted, as the real route does.
+      this.history.push(...(JSON.parse(String(init.body)) as { messages: Message[] }).messages);
+      return Promise.resolve(new Response(null, { status: 202 }));
+    }
     const query = new URL(input instanceof Request ? input.url : input).searchParams;
     if (query.has('runId')) return Promise.resolve(this.stream(Number(query.get('offset'))));
     const older = query.has('before');
@@ -205,6 +214,34 @@ describe('changing the thread while the bot works', () => {
     expect(ids()).toEqual(order);
   });
 
+  it('lets a message sent just before leaving arrive, and says so to whoever sent it', async () => {
+    const server = new ChatServer();
+    const { chat } = await open(server);
+
+    const sent = chat.sendMessage('On my way out');
+    await Promise.resolve();
+    chat.dispose();
+
+    await expect(sent).resolves.toBeTypeOf('string');
+    expect(server.history.map((message) => message.content)).toEqual(['On my way out']);
+  });
+
+  it('blames the network, not the server, for a message sent with no network', async () => {
+    const server = new ChatServer();
+    const { chat } = await open(server);
+    server.offline = true;
+    vi.stubGlobal('navigator', { onLine: false });
+    try {
+      await expect(chat.sendMessage('Anyone there?')).rejects.toThrow();
+      expect(chat.getSnapshot().error?.message).toContain('You were offline');
+      vi.stubGlobal('navigator', { onLine: true });
+      await expect(chat.sendMessage('Anyone there?')).rejects.toThrow();
+      expect(chat.getSnapshot().error?.message).not.toContain('offline');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows a message from another device at once', async () => {
     const { chat, ids } = await open(new ChatServer());
 
@@ -316,6 +353,37 @@ describe('a dropped connection', () => {
     expect(error()).toBeUndefined();
   });
 
+  it('picks the reply up by itself after a long outage', async () => {
+    const server = new ChatServer();
+    const { reply, error } = await open(server);
+
+    server.offline = true;
+    server.drop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(error()).toBe('RUN_DISCONNECTED');
+    server.offline = false;
+    server.push(say('reply', 'lo'));
+
+    await reconnected();
+    expect(reply()).toBe('Hello');
+    expect(error()).toBeUndefined();
+  });
+
+  it('reads on from a new connection when the old one died without saying so', async () => {
+    const server = new ChatServer();
+    const { chat, reply, error } = await open(server);
+
+    server.silence();
+    server.push(say('reply', 'lo'));
+    await reconnected();
+    expect(reply()).toBe('Hel');
+    chat.resync();
+
+    await reconnected();
+    expect(reply()).toBe('Hello');
+    expect(error()).toBeUndefined();
+  });
+
   it('gives up after a long outage, and Retry reads the same run again', async () => {
     const server = new ChatServer();
     const { chat, reply, error } = await open(server);
@@ -331,5 +399,99 @@ describe('a dropped connection', () => {
     await shown();
     expect(reply()).toBe('Hello');
     expect(error()).toBeUndefined();
+  });
+});
+
+describe('coming back after a gap', () => {
+  /** The reply has ended, and the server holds it with everything before it. */
+  async function finished(server = new ChatServer()) {
+    const window = await open(server);
+    server.history.push(bot('reply'));
+    server.push(end('reply'));
+    server.finish();
+    await shown();
+    return { server, ...window };
+  }
+
+  it('shows what arrived while nobody was told', async () => {
+    const { server, chat, ids } = await finished();
+    server.history.push(user('from-telegram'), bot('answer'));
+    await shown();
+    expect(ids()).toEqual(['reply']);
+
+    chat.resync();
+    await shown();
+    expect(ids()).toEqual(['reply', 'from-telegram', 'answer']);
+  });
+
+  it('takes away what was deleted meanwhile', async () => {
+    const { server, chat, ids } = await finished();
+    server.history.length = 0;
+    chat.resync();
+    await shown();
+    expect(ids()).toEqual([]);
+  });
+
+  it('keeps the older pages that were scrolled to', async () => {
+    const server = new ChatServer();
+    server.history.push(user('question'));
+    server.olderPage.push(user('long-ago'));
+    const { chat, ids } = await finished(server);
+    await chat.loadOlderMessages();
+    server.history.push(bot('answer'));
+
+    chat.resync();
+    await shown();
+    expect(ids()).toEqual(['long-ago', 'question', 'reply', 'answer']);
+    expect(chat.getSnapshot().hasOlderMessages).toBe(false);
+  });
+
+  it('waits for a reply that is being written, then reads what else happened', async () => {
+    const server = new ChatServer();
+    const { chat, reply, ids } = await open(server);
+    chat.resync();
+    server.history.push(bot('reply'), user('from-telegram'));
+    server.push(say('reply', 'lo'));
+    await reconnected();
+    expect(reply()).toBe('Hello');
+    expect(ids()).toEqual(['reply']);
+
+    server.push(end('reply'));
+    server.finish();
+    await shown();
+    expect(ids()).toEqual(['reply', 'from-telegram']);
+  });
+
+  it('never drops a message sent while the history was on its way', async () => {
+    const { chat, ids } = await finished();
+    chat.resync();
+    const sent = chat.sendMessage('right away', { body: { attachmentIds: [] }, messageId: 'mine' });
+    await shown();
+    await sent;
+    expect(ids()).toEqual(['reply', 'mine']);
+  });
+
+  it('keeps asking until the server answers, without a word about it', async () => {
+    const { server, chat, ids, error } = await finished();
+    server.history.push(bot('answer'));
+    server.offline = true;
+    chat.resync();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(ids()).toEqual(['reply']);
+    expect(error()).toBeUndefined();
+
+    server.offline = false;
+    await reconnected();
+    expect(ids()).toEqual(['reply', 'answer']);
+  });
+
+  it('leaves a failed send failed: reading history does not deliver it', async () => {
+    const { server, chat, error } = await finished();
+    server.offline = true;
+    await expect(chat.sendMessage('hello')).rejects.toThrow();
+    server.offline = false;
+    chat.resync();
+    await shown();
+    expect(error()).toBe('NETWORK');
   });
 });

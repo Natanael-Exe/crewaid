@@ -472,6 +472,25 @@ describe('WS frame validation (§4.2, no database)', () => {
     expect(frame.payload.message).toContain('not.a.real.type');
   });
 
+  it('answers a connection check under the id it was asked with', () => {
+    const { sent, closed, socket } = recordingSocket();
+    makeGateway(undefined, null).handleFrame(socket, {
+      id: FRAME_ID,
+      type: 'connection.ping',
+      ts: TS,
+      payload: {},
+    });
+
+    // A revoked session changes nothing here: the sweep is what ends it.
+    expect(closed).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(ServerFrameSchema.parse(JSON.parse(sent[0] ?? ''))).toMatchObject({
+      id: FRAME_ID,
+      type: 'connection.pong',
+      payload: {},
+    });
+  });
+
   it('rejects a frame missing the envelope id, replying with the uncorrelated id', () => {
     const { sent, socket } = recordingSocket();
     makeGateway().handleFrame(socket, {
