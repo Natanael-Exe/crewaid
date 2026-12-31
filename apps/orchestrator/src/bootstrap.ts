@@ -59,29 +59,33 @@ export async function bootstrap(rootModule: Type<unknown>): Promise<void> {
   const policy = app.get<ProcessPolicy>(PROCESS_POLICY);
   const drain = app.get(WorkerDrainService);
   const server = app.getHttpServer();
+  let httpClosed = false;
   // The server's close callback also waits for upgraded sockets. Those are
   // closed by Nest after the drain, so wait only for ordinary responses here.
-  app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
-    if (drain.isDraining) {
+  app.use((_req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    // A kept-alive connection can still carry a request after the listener closes.
+    if (httpClosed) {
       res.writeHead(503, { Connection: 'close' }).end();
       return;
     }
-    void drain.track(
-      req.method ?? 'HTTP',
-      new Promise<void>((resolve) => res.once('close', resolve)),
-    );
+    drain.trackResponse(new Promise<void>((resolve) => res.once('close', resolve)));
     next();
   });
-  installWorkerShutdown(app, policy, () => {
-    if (server.listening) server.close();
-    // Open SSE tails are tracked as in-flight HTTP responses above; destroy
-    // them here so graceful drain does not wait on passive readers before
-    // app.close() can invoke beforeApplicationShutdown().
-    app.get(ChatDeliveryController).closeOpenStreams();
-    return Promise.all([
-      app.get(RunRecoveryService).stop(),
-      app.get(TaskStartService).stopRecovery(),
-    ]).then(() => undefined);
+  installWorkerShutdown(app, policy, {
+    stopAdmission: () =>
+      Promise.all([
+        app.get(RunRecoveryService).stop(),
+        app.get(TaskStartService).stopRecovery(),
+      ]).then(() => undefined),
+    closeHttp: (graceMs) => {
+      httpClosed = true;
+      if (server.listening) server.close();
+      // Open SSE tails are tracked as responses above; destroy them here so the
+      // drain does not wait on passive readers before app.close() can invoke
+      // beforeApplicationShutdown().
+      app.get(ChatDeliveryController).closeOpenStreams();
+      setTimeout(() => server.closeAllConnections(), graceMs).unref();
+    },
   });
   // A RECORDING row whose tee died with the last process captures nothing
   // and still counts as work to the idle sweep, so it would pin that bot's

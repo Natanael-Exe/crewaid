@@ -115,7 +115,7 @@ it('lets an in-flight POST /chat admission commit and hand off to ChatSendServic
     setHeader: vi.fn(),
     destroyed: false,
   });
-  void drain.track('POST', new Promise<void>((resolve) => res.once('close', resolve)));
+  drain.trackResponse(new Promise<void>((resolve) => res.once('close', resolve)));
   const request = controller
     .send_('bot-1', {}, { userId: 'user-1' } as never, req, res as never)
     .catch((error: unknown) => {
@@ -125,12 +125,9 @@ it('lets an in-flight POST /chat admission commit and hand off to ChatSendServic
 
   await admitStarted.promise;
   const close = vi.fn();
-  const shutdown = drain.shutdown({
-    timeoutMs: 1000,
-    stopAdmission: () => controller.closeOpenStreams(),
-    close,
-    force: vi.fn(),
-  });
+  const closeHttp = vi.fn(() => controller.closeOpenStreams());
+  const shutdown = drain.shutdown({ timeoutMs: 1000, closeHttp, close, force: vi.fn() });
+  await vi.waitFor(() => expect(closeHttp).toHaveBeenCalled());
 
   releaseAdmit.resolve();
   expect(await request).toBeInstanceOf(ServiceUnavailableException);
@@ -141,6 +138,53 @@ it('lets an in-flight POST /chat admission commit and hand off to ChatSendServic
   finishProducer.resolve();
   expect(await shutdown).toBe(0);
   expect(close).toHaveBeenCalledOnce();
+});
+
+it('keeps serving HTTP until background work is done, then waits for open responses', async () => {
+  const drain = new WorkerDrainService();
+  const job = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<void>();
+  void drain.track('job', job.promise);
+  const order: string[] = [];
+  const shutdown = drain.shutdown({
+    timeoutMs: 1000,
+    stopAdmission: () => void order.push('recovery stopped'),
+    closeHttp: () => {
+      order.push('http closed');
+      // A request that was already open when the server closed.
+      drain.trackResponse(response.promise);
+    },
+    close: async () => void order.push('app closed'),
+    force: vi.fn(),
+  });
+  // A client polling throughout must not hold the job phase open.
+  drain.trackResponse(new Promise<void>((resolve) => setTimeout(resolve, 5)));
+
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(order).toEqual(['recovery stopped']);
+
+  job.resolve();
+  await vi.waitFor(() => expect(order).toContain('http closed'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(order).not.toContain('app closed');
+
+  response.resolve();
+  expect(await shutdown).toBe(0);
+  expect(order).toEqual(['recovery stopped', 'http closed', 'app closed']);
+});
+
+it('closes HTTP before it forces work that outlives the deadline', async () => {
+  const drain = new WorkerDrainService();
+  void drain.track('stuck', new Promise(() => {}));
+  const closeHttp = vi.fn(() => expect(drain.signal.aborted).toBe(false));
+  const close = vi.fn();
+  const force = vi.fn(async () => {});
+  const code = await drain.shutdown({ timeoutMs: 40, closeHttp, close, force });
+  expect(code).toBe(1);
+  expect(closeHttp).toHaveBeenCalledOnce();
+  expect(drain.signal.aborted).toBe(true);
+  expect(force).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
 });
 
 describe.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL)(
@@ -264,6 +308,75 @@ describe.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL)(
       },
       20000,
     );
+
+    it('answers requests while a job drains, and refuses them once it exits', async () => {
+      const prefix = randomUUID();
+      const port = await allocatePort();
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const options = { connection: workerRedisConnection(process.env.REDIS_URL!), prefix };
+      const queue = new Queue('skill.compile', options);
+      const child = spawn(
+        process.execPath,
+        ['--import', './test/worker-fixtures/lifecycle.mjs', 'dist/main.js'],
+        {
+          env: {
+            ...process.env,
+            CREWAID_EDITION: 'selfhosted',
+            CREWAID_PROCESS_ROLE: 'combined',
+            SKILL_COMPILE_WORKER: 'true',
+            CREWAID_WORKER_GROUPS: '',
+            PORT: String(port),
+            ARTIFACT_DIR: process.env.ARTIFACT_DIR || '/tmp',
+            ARTIFACT_SHARED_FS: 'true',
+            CREWAID_BULL_PREFIX: prefix,
+            CREWAID_REDIS_BUS_PREFIX: prefix,
+            LOG_LEVEL: 'error',
+            WORKER_SHUTDOWN_TIMEOUT_MS: '8000',
+            TEST_MODE: 'graceful',
+            TEST_WORK_MS: '1500',
+          },
+        },
+      );
+      const done = once(child, 'exit');
+      let log = '';
+      for (const stream of [child.stdout, child.stderr]) {
+        stream.on('data', (data) => {
+          log += data;
+        });
+      }
+      const status = () =>
+        fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(1000) }).then(
+          (response) => response.status,
+          () => 'refused' as const,
+        );
+      try {
+        await vi.waitFor(async () => expect(await status(), log).toBe(200), {
+          timeout: 9000,
+          interval: 50,
+        });
+        await queue.add('compile', { recordingId: 'first' });
+        await vi.waitFor(() => expect(log).toContain('fixture/started-first'), {
+          timeout: 5000,
+          interval: 10,
+        });
+        child.kill('SIGTERM');
+        await vi.waitFor(() => expect(log).toContain('fixture/pause-skill.compile-true'), {
+          timeout: 500,
+          interval: 10,
+        });
+        expect(log).not.toContain('fixture/wrote');
+        expect(await status(), log).toBe(200);
+        expect(log).not.toContain('fixture/wrote');
+
+        expect(await done, log).toEqual([0, null]);
+        expect(log).toMatch(/fixture\/wrote[\s\S]*fixture\/destroy/);
+        expect(await status()).toBe('refused');
+      } finally {
+        if (child.exitCode === null) child.kill('SIGKILL');
+        await queue.obliterate({ force: true });
+        await queue.close();
+      }
+    }, 30000);
 
     it('drains cleanly and exits 0 promptly after a job loses its Redis key and lock before process returns', async () => {
       const prefix = randomUUID();

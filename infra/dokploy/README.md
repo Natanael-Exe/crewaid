@@ -232,11 +232,14 @@ environment edit and no Deploy click.
    tab. Migrations only move forward, so a release whose migration is not
    backwards compatible needs its own rollback plan before it is tagged.
 
-Deploying on tag restarts the orchestrator as soon as the tag lands, which
-interrupts recordings, skill runs and turns in flight, and can put the new
-server live a few minutes before its desktop apps are published. Tag at a quiet
-time; for a release that must drain first, turn Autodeploy off for it and
-deploy by hand after draining.
+Deploying on tag replaces the orchestrator as soon as the image is built, and
+can put the new server live a few minutes before its desktop apps are published.
+The old container keeps answering requests while its jobs and turns finish, for
+up to `WORKER_SHUTDOWN_TIMEOUT_MS` (11 minutes by default), so the deployment
+can sit on `Recreate` for that long. It then closes HTTP and exits, and the
+server is unreachable until the new container has migrated and started. A turn
+still running at the deadline is resumed by the new server; a recording is
+interrupted. Tag at a quiet time.
 
 **Do not push prerelease tags** (`v1.2.0-rc.1` and the like). Every `v*` tag
 triggers the release workflows: it publishes the self-hosted installer to npm,

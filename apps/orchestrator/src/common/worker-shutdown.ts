@@ -12,7 +12,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import type { ProcessPolicy } from './process-policy.js';
 import { ProducerQueuesService } from './producer-queues.service.js';
 import { RedisBusService } from './redis-bus.service.js';
-import { WorkerDrainService } from './worker-drain.service.js';
+import { WorkerDrainService, type Shutdown } from './worker-drain.service.js';
 
 function isWorkerHost(instance: unknown): instance is WorkerHost {
   return instance instanceof WorkerHost;
@@ -58,13 +58,14 @@ export async function startConsumers(
 export function installWorkerShutdown(
   app: INestApplicationContext & { close(signal?: string): Promise<void> },
   policy: ProcessPolicy,
-  stopAdmission: () => Promise<void> | void,
+  { stopAdmission, closeHttp }: Pick<Shutdown, 'stopAdmission' | 'closeHttp'>,
 ): (signal?: string) => Promise<number> {
   const drain = app.get(WorkerDrainService);
   const shutdown = (signal?: string) =>
     drain.shutdown({
       timeoutMs: policy.shutdownTimeoutMs,
-      stopAdmission,
+      ...(stopAdmission && { stopAdmission }),
+      ...(closeHttp && { closeHttp }),
       close: () => app.close(signal),
       force: async () => {
         await Promise.allSettled([
