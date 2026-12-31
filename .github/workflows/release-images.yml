@@ -341,7 +341,7 @@ jobs:
           fi
           # shellcheck disable=SC2086
           pnpm --filter @crewaid/sandbox-runtime build-image "$RELEASE_TAG" \
-            --from "$REGISTRY/crewaid-sandbox:$version" --v2 $latest
+            --from "$REGISTRY/crewaid-sandbox:$version" $latest
           if [ -n "$latest" ]; then
             echo "Runtime: crewaid-sandbox:latest is now $RELEASE_TAG; computers switch on their next start." >> "$GITHUB_STEP_SUMMARY"
           else
