@@ -1,6 +1,6 @@
 import { delegatedCounters, type DelegatedCounters } from './run-usage.js';
 import type { Prisma } from '@prisma/client';
-import { JsonSchema, type WebSource } from '@crewaid/shared';
+import { JsonSchema, openingMessageId, type WebSource } from '@crewaid/shared';
 import { batchRunEvents } from './batched-events.js';
 import { EventType, type ModelMessage, type StreamChunk } from '@tanstack/ai';
 import { fromTranscriptRow, toolResultMessageId, toTranscriptRow } from './transcript.js';
@@ -121,6 +121,14 @@ export async function openOwnedTanStackPersistence(
   return {
     persistence: defineAIPersistence({ stores: { messages, runs, interrupts } }),
     reserve: messages.reserve,
+    opening: {
+      reserve: () =>
+        messages.reserve(lease.threadId, {
+          role: 'assistant',
+          id: openingMessageId(lease.runId),
+        }),
+      save: (content) => messages.saveOpening(lease.threadId, content),
+    },
     withdraw: messages.withdraw,
     assertLive: boundary.assertLive,
     boundary: close,

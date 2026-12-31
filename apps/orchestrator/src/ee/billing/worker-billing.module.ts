@@ -1,5 +1,9 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { TurnEventsModule } from '../../agent/turn-events.module.js';
+import {
+  HOSTED_DECISION_MODEL,
+  type HostedDecisionModel,
+} from '../../models/hosted-decision.port.js';
 import { INCLUDED_MODELS } from '../../models/included-models.port.js';
 import { OpenRouterCatalogModule } from '../../models/openrouter-catalog.module.js';
 import { HOSTED_VOICE } from '../../models/voice/hosted-voice.port.js';
@@ -19,6 +23,10 @@ import { IncludedModelsService } from './included-models.service.js';
 export function meteringProviders(config: WorkerBillingConfig, voice: VoiceConfig) {
   const includedModelsOn = config.openrouterKey !== null || config.includedBaseUrl !== null;
   const speechOn = hostedSpeechKey(config, voice.speech) !== null;
+  const decisionModel =
+    config.decisionModel !== null && config.openrouterKey !== null
+      ? ({ model: config.decisionModel, apiKey: config.openrouterKey } satisfies HostedDecisionModel)
+      : null;
   return {
     providers: [
       // Keep this module's explicit voice selection local to avoid overriding the global config.
@@ -38,12 +46,16 @@ export function meteringProviders(config: WorkerBillingConfig, voice: VoiceConfi
             HostedWebSearchService,
             { provide: HOSTED_WEB_SEARCH, useExisting: HostedWebSearchService },
           ]),
+      ...(decisionModel === null
+        ? []
+        : [{ provide: HOSTED_DECISION_MODEL, useValue: decisionModel }]),
     ],
     exports: [
       COMPUTE_POLICY,
       ...(includedModelsOn ? [INCLUDED_MODELS] : []),
       ...(speechOn ? [HOSTED_VOICE] : []),
       ...(config.exaKey === null ? [] : [HOSTED_WEB_SEARCH]),
+      ...(decisionModel === null ? [] : [HOSTED_DECISION_MODEL]),
     ],
   };
 }

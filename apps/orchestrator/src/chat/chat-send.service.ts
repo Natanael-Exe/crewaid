@@ -1244,6 +1244,7 @@ export class ChatSendService implements OnModuleInit, OnModuleDestroy {
       outcome = await this.producer.execute(lease, bot, trigger, controller, logger, {
         writeStatus: (botId, status) => this.writeStatus(botId, status),
         postSystemMessage: (botId, content) => this.settlement.postSystemMessage(botId, content),
+        runOpened: (botId, messageId) => this.events.noteRunOpened(botId, messageId),
       });
     } catch (error) {
       // A run can end and still throw. Whatever was sent while it worked is

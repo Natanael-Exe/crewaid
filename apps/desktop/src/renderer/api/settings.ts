@@ -1,6 +1,9 @@
 import {
   API_ROUTES,
+  DecisionStatusResponseSchema,
   UserSettingsResponseSchema,
+  type DecisionStatusResponse,
+  type SetProviderCredentialBody,
   type UpdateUserSettingsBody,
   type UserSettings,
 } from '@crewaid/shared';
@@ -25,4 +28,28 @@ export async function updateSettings(
     schema: UserSettingsResponseSchema,
   });
   return response.settings;
+}
+
+/** `GET /settings/decision`: active mode (hosted/selfhosted) and key readiness without secrets. */
+export function getDecisionStatus(
+  client: ApiClient,
+  signal?: AbortSignal,
+): Promise<DecisionStatusResponse> {
+  return client.request(API_ROUTES.settings.decisionStatus, {
+    schema: DecisionStatusResponseSchema,
+    ...(signal !== undefined && { signal }),
+  });
+}
+
+/** `PUT /settings/decision/credential`: write-only dedicated OpenRouter key (204). */
+export function setDecisionCredential(
+  client: ApiClient,
+  body: SetProviderCredentialBody,
+): Promise<void> {
+  return client.request(API_ROUTES.settings.setDecisionCredential, { body });
+}
+
+/** `DELETE /settings/decision/credential`: clear the dedicated OpenRouter key (204). */
+export function clearDecisionCredential(client: ApiClient): Promise<void> {
+  return client.request(API_ROUTES.settings.clearDecisionCredential);
 }

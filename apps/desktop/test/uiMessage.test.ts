@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as i18n from '../src/renderer/i18n/i18n';
 import type { Message } from '@ag-ui/core';
+import { openingMessageId } from '@crewaid/shared';
 import {
   crewaidMetadataIn,
   createTranscriptProjection,
+  toReceiptSteps,
   toTranscript,
   toTranscriptMessage,
 } from '../src/renderer/chat/uiMessage';
@@ -427,6 +429,47 @@ describe('step text stays out of the bubbles', () => {
     ]);
     // The step streaming now is the receipt's last; no row is a reply being written.
     expect(rows.some((row) => row.live === true)).toBe(false);
+  });
+
+  describe('the opening line of a run', () => {
+    // As streamed: no Crewaid metadata, only the id names its run.
+    const opening = (content: string) =>
+      ({ id: openingMessageId('run'), role: 'assistant', content }) as Message;
+
+    it('is a bubble while the run works, above the work', () => {
+      const alone = toTranscript([you, opening('On it, checking now.')], SELF, true);
+      expect(alone.map((row) => row.id)).toEqual(['you', openingMessageId('run')]);
+
+      const rows = toTranscript(
+        [you, opening('On it, checking now.'), step('a1', 'Checking.', [{ id: 'c1' }])],
+        SELF,
+        true,
+      );
+      expect(rows.map((row) => row.id)).toEqual(['you', openingMessageId('run'), 'receipt:you']);
+      expect(speech(rows)).toEqual(['On it, checking now.']);
+    });
+
+    it('stays a bubble beside the reply once the run ended, and is no step', () => {
+      const messages = [
+        you,
+        opening('On it, checking now.'),
+        step('a1', 'Checking.', [{ id: 'c1' }]),
+        result('t1', 'c1'),
+        step('a2', 'All 40 rows match.'),
+      ];
+      const rows = toTranscript(messages, SELF, false, {
+        runStatuses: new Map([['run', 'completed']]),
+      });
+      expect(speech(rows)).toEqual(['On it, checking now.', 'All 40 rows match.']);
+      expect(receipts(rows)).toEqual([expect.objectContaining({ stepMessageIds: ['a1'] })]);
+      expect(toReceiptSteps(messages, SELF).map((row) => row.id)).not.toContain(
+        openingMessageId('run'),
+      );
+    });
+
+    it('leaves no empty bubble when it was withdrawn', () => {
+      expect(speech(toTranscript([you, opening('')], SELF, true))).toEqual([]);
+    });
   });
 
   it('a run cut before it finished has no reply: every text is a step', () => {

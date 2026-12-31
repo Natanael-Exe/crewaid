@@ -80,6 +80,18 @@ describe('M5-BE-14 the computer is woken once per turn', () => {
     expect(computer.wasRequested()).toBe(true);
   });
 
+  it('prewarms on a guess without counting as a request, and a later ask reuses it', async () => {
+    const readiness = fakeReadiness();
+    const computer = computerWith(readiness.port);
+
+    await computer.prewarm();
+    expect(computer.wasRequested()).toBe(false);
+
+    await computer.ensure();
+    expect(computer.wasRequested()).toBe(true);
+    expect(readiness.calls()).toBe(1);
+  });
+
   it('reuses the settled computer for a later step', async () => {
     const readiness = fakeReadiness();
     const computer = computerWith(readiness.port);

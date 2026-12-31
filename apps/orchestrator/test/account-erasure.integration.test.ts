@@ -124,6 +124,10 @@ describe.skipIf(!process.env['DATABASE_URL'])('Account erasure', () => {
         defaultModelId: model.id,
         codingModelId: model.id,
         utilityModelId: model.id,
+        decisionModel: 'typesafe/jev-1.16',
+        decisionApiKeyCiphertext: 'sealed-decision-key',
+        decisionApiKeyVersion: 1,
+        decisionApiKeySetAt: new Date(),
         language: 'fr',
       },
     });
@@ -412,6 +416,10 @@ describe.skipIf(!process.env['DATABASE_URL'])('Account erasure', () => {
           defaultModelId: null,
           codingModelId: null,
           utilityModelId: null,
+          decisionModel: null,
+          decisionApiKeyCiphertext: null,
+          decisionApiKeyVersion: null,
+          decisionApiKeySetAt: null,
           language: 'fr',
         });
       } else {

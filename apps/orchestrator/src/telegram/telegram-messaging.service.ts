@@ -5,6 +5,7 @@ import {
   PresentVisualInputSchema,
   RUN_DISPLAY_RULE,
   formatVisualSummary,
+  isOpeningMessageId,
   resolveVisualForRender,
   toolResultFailed,
   type ProactiveRespondAction,
@@ -884,11 +885,15 @@ export class TelegramMessagingService {
         let live = false;
         let pendingSkipSequence: number | undefined;
         for (const message of messages) {
-          if (message.run?.status === 'running') {
+          const openingNow =
+            message.run?.status === 'running' &&
+            isOpeningMessageId(message.id) &&
+            message.content !== '';
+          if (message.run?.status === 'running' && !openingNow) {
             live = true;
             break;
           }
-          const shown = telegramShows(message);
+          const shown = openingNow ? 'whole' : telegramShows(message);
           const visuals =
             shown === 'none'
               ? []
@@ -1146,6 +1151,8 @@ export function telegramShows(message: {
 }): 'whole' | 'visuals' | 'none' {
   const run = message.run;
   if (message.runId === null || run === null) return 'whole';
+  // "On it" is sent while the run works (`deliver`); once it ended, it is stale.
+  if (isOpeningMessageId(message.id)) return 'none';
   const fresh = run.displayRule === RUN_DISPLAY_RULE && run.displayStatus === run.status;
   if (!fresh) {
     return run.status === 'failed' || run.status === 'aborted' ? 'none' : 'whole';

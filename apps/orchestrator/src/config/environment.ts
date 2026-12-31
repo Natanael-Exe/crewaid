@@ -23,6 +23,7 @@ import {
   readMemoryReflectMode,
   readSkillAutoRepair,
 } from '../agent/agent-loop.config.js';
+import { readDecisionTimeoutMs } from '../agent/turn-decision.service.js';
 import { readArtifactStorage } from '../attachments/artifact-store.config.js';
 import {
   readArtifactMaxTotalBytes,
@@ -125,6 +126,7 @@ export const ENVIRONMENT_VARIABLES = [
   'AGENT_TURN_CLOCK',
   'AGENT_MAX_TURN_TOKENS',
   'AGENT_MAX_TURN_MS',
+  'AGENT_DECISION_TIMEOUT_MS',
   'AGENT_MAX_CONTINUATIONS',
   'AGENT_MAX_RUN_RETRIES',
   'AGENT_CONTEXT_TRIM_TOKENS',
@@ -315,6 +317,7 @@ const CHECKS: Checks = [
   ['AGENT_MAX_STEPS', (env) => readMaxSteps(env['AGENT_MAX_STEPS'])],
   ['AGENT_MAX_TURN_TOKENS', (env) => readMaxTurnTokens(env['AGENT_MAX_TURN_TOKENS'])],
   ['AGENT_MAX_TURN_MS', (env) => readMaxTurnMs(env['AGENT_MAX_TURN_MS'])],
+  ['AGENT_DECISION_TIMEOUT_MS', (env) => readDecisionTimeoutMs(env['AGENT_DECISION_TIMEOUT_MS'])],
   ['AGENT_MAX_CONTINUATIONS', (env) => readMaxContinuations(env['AGENT_MAX_CONTINUATIONS'])],
   ['AGENT_MAX_RUN_RETRIES', (env) => readMaxRunRetries(env['AGENT_MAX_RUN_RETRIES'])],
   ['AGENT_DEFERRED_TOOLS', (env) => readDeferredToolsEnabled(env['AGENT_DEFERRED_TOOLS'])],

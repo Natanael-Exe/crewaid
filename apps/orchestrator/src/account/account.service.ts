@@ -331,6 +331,16 @@ export class AccountService {
       where: { userId, utilityModelId: { in: ids } },
       data: { utilityModelId: null },
     });
+    // The decision layer keeps its own OpenRouter key here, outside any connection.
+    await tx.userSettings.updateMany({
+      where: { userId },
+      data: {
+        decisionModel: null,
+        decisionApiKeyCiphertext: null,
+        decisionApiKeyVersion: null,
+        decisionApiKeySetAt: null,
+      },
+    });
     await tx.providerConnection.deleteMany({ where: { userId, kind: { not: 'CREWAID' } } });
   }
 

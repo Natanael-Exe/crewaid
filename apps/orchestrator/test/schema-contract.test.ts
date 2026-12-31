@@ -855,6 +855,10 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     'codingModelId',
     // D-245: the model background work runs on.
     'utilityModelId',
+    'decisionModel',
+    'decisionApiKeyCiphertext',
+    'decisionApiKeyVersion',
+    'decisionApiKeySetAt',
     'language',
     'timezone',
     'systemLanguage',

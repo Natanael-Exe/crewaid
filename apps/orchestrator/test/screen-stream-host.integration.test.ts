@@ -261,9 +261,17 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       const { ticket } = await grants.grant(id, Date.now() - SCREEN_TICKET_TTL_MS + 250);
       const { viewer } = await open(`ticket=${ticket}`);
       expect(await viewer!.closed).toBe(1000);
+      // The viewer hears the close before the host has dropped the stream, and a
+      // renewal in that gap joins the old upstream instead of opening its own.
+      await vi.waitFor(() => expect(FakeUpstream.opened.every((u) => u.closed)).toBe(true));
+      const expired = FakeUpstream.opened.length;
       const renewed = await open(`ticket=${await ticketFor(id)}`);
       expect(renewed.viewer?.socket.readyState).toBe(WebSocket.OPEN);
+      // Settled here for the same reason as the replay case above.
+      await vi.waitFor(() => expect(FakeUpstream.opened.length).toBeGreaterThan(expired));
       renewed.viewer?.socket.close();
+      await renewed.viewer?.closed;
+      await vi.waitFor(() => expect(latest().closed).toBe(true));
     });
 
     it('tells a viewer whose computer was replaced since its grant, and closes', async () => {

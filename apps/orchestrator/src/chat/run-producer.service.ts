@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import { openingMessageId } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ModelResolutionService } from '../models/model-resolution.service.js';
@@ -6,6 +7,13 @@ import { AttachmentsService } from '../attachments/attachments.service.js';
 import { AgentAttachmentService } from '../agent/agent-attachment.service.js';
 import type { ToolSet } from '../agent/tool-contract.js';
 import { MemoryService } from '../memory/memory.service.js';
+import { MemoryJobService } from '../memory/memory-job.service.js';
+import {
+  formatDecisionTailHints,
+  opensWithReply,
+  TurnDecisionService,
+  type TurnDecision,
+} from '../agent/turn-decision.service.js';
 import { ToolRegistry } from '../agent/tool-registry.js';
 import { TurnConnectors } from '../agent/turn-connectors.js';
 import { TurnPlugins, type UnavailableServer } from '../agent/turn-plugins.js';
@@ -54,6 +62,7 @@ import type { ProducedTrigger, StatusWriter, SystemMessagePoster } from './chat-
 export type ProducerHooks = {
   readonly writeStatus: StatusWriter;
   readonly postSystemMessage: SystemMessagePoster;
+  readonly runOpened?: (botId: string, messageId: string) => void;
 };
 
 // Delivery renders already prepared results. New integrations must never become
@@ -110,6 +119,8 @@ export class RunProducerService {
     @Inject(AgentAttachmentService)
     private readonly agentAttachments?: AgentAttachmentService,
     @Optional() @Inject(WebSearchService) private readonly webSearch?: WebSearchService,
+    @Optional() @Inject(TurnDecisionService) private readonly turnDecision?: TurnDecisionService,
+    @Optional() @Inject(MemoryJobService) private readonly memoryJobs?: MemoryJobService,
   ) {
     this.leases = new RunLeaseService(prisma);
   }
@@ -128,8 +139,16 @@ export class RunProducerService {
       trigger.chainId === null &&
       trigger.closing !== true &&
       trigger.proactiveDelivery !== true;
-    // Run memory selection and turn assembly concurrently so pre-flight DB lookups overlap (D-247).
-    const [memory, assembled] = await Promise.all([
+    const canDecide =
+      this.turnDecision !== undefined &&
+      trigger.chainId === null &&
+      trigger.closing !== true &&
+      trigger.proactiveDelivery !== true &&
+      trigger.resume === undefined &&
+      trigger.initiativeId === undefined &&
+      trigger.triggerContent.trim() !== '';
+    // Run memory selection, turn assembly, and optional decision pass concurrently (D-247).
+    const [memory, assembled, decision] = await Promise.all([
       buildMemoryBlock(this.memories, this.memoryBudgetChars, {
         userId: lease.userId,
         botId: bot.id,
@@ -190,7 +209,29 @@ export class RunProducerService {
           },
         ),
       ),
+      canDecide && this.turnDecision !== undefined
+        ? this.turnDecision
+            .evaluate({
+              userId: lease.userId,
+              bot: {
+                id: bot.id,
+                name: bot.name,
+                role: bot.role,
+                sandboxId: bot.sandboxId,
+              },
+              threadId: lease.threadId,
+              triggerMessageId: trigger.triggerMessageId,
+              triggerContent: trigger.triggerContent,
+              signal: controller.signal,
+              logger,
+            })
+            .catch((): TurnDecision | null => null)
+        : Promise.resolve(null),
     ]);
+    if (decision?.prewarmComputer === true && bot.sandboxId !== null) {
+      // High-confidence computer/browser task: wake the sandbox in the background while the model starts.
+      void assembled.computer.prewarm().catch(() => undefined);
+    }
     const assemblyMs = Math.max(0, Math.round(performance.now() - assemblyStart));
     await this.notePluginsUnavailable(
       bot.id,
@@ -226,8 +267,22 @@ export class RunProducerService {
         (name) => assembled.resolvedTools.behaviorOf(name)?.forbidSecretResolution === true,
       ),
       policy: assembled.policy,
-      ...(memory?.triggered == null ? {} : { turnContext: memory.triggered }),
-      reasoningEffort: readReasoningEffort(bot.reasoningEffort),
+      ...(() => {
+        const triggeredMemory =
+          decision?.needsMemorySearch === false ? undefined : (memory?.triggered ?? undefined);
+        const routingNotes = formatDecisionTailHints(decision?.tailHints ?? []);
+        const combinedContext = [triggeredMemory, routingNotes]
+          .filter((part): part is string => part !== undefined && part !== '')
+          .join('\n\n');
+        return combinedContext === '' ? {} : { turnContext: combinedContext };
+      })(),
+      reasoningEffort: decision?.reasoningEffort ?? readReasoningEffort(bot.reasoningEffort),
+      ...(decision?.reasoningEffort != null
+        ? { reasoningOverrideSource: 'internal' as const }
+        : {}),
+      ...(opensWithReply(decision, trigger)
+        ? { respondFirst: true, triggerContent: trigger.triggerContent }
+        : {}),
       ...(trigger.resume === undefined ? {} : { resume: trigger.resume }),
       ...(trigger.parentRunId === undefined ? {} : { parentRunId: trigger.parentRunId }),
       ...(trigger.continuation === undefined ? {} : { continuation: trigger.continuation }),
@@ -262,6 +317,7 @@ export class RunProducerService {
       },
       persistUsage: () => Promise.resolve(),
       status: (status) => hooks.writeStatus(bot.id, status),
+      openingSaved: (messageId) => hooks.runOpened?.(bot.id, messageId),
     };
     const withheld = assembled.withheld;
     if (withheld.length > 0) {
@@ -315,6 +371,11 @@ export class RunProducerService {
             detail: error instanceof Error ? error.message : String(error),
           });
         }
+      }
+      if (outcome.status === 'completed' && decision?.triggerImmediateCapture === true) {
+        void this.memoryJobs
+          ?.scheduleDebouncedCapture(lease.userId, bot.id, 0, { immediate: true })
+          .catch(() => undefined);
       }
       logger.info('turn.complete', { stopReason: outcome.finishReason ?? outcome.status });
       return outcome;
@@ -438,6 +499,7 @@ export class RunProducerService {
         runId,
         author: 'BOT',
         content: { not: '' },
+        NOT: { id: openingMessageId(runId) },
       },
       orderBy: { sequence: 'desc' },
       select: { id: true, content: true },

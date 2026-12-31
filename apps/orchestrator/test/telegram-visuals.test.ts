@@ -98,6 +98,7 @@ describe('Telegram visual summary delivery', () => {
     const { service, sent, cursorUpdates, messageFindMany } = harness({
       botMessages: [
         {
+          id: 'message-5',
           sequence: 5,
           runId: 'run-1',
           run: { status: 'completed' },
@@ -153,6 +154,7 @@ describe('Telegram visual summary delivery', () => {
     const { service, sent, cursorUpdates } = harness({
       botMessages: [
         {
+          id: 'message-6',
           sequence: 6,
           runId: 'run-3',
           run: { status: 'cancelled' },
@@ -206,6 +208,7 @@ describe('Telegram visual summary delivery', () => {
     const { service, sent, messageFindMany } = harness({
       botMessages: [
         {
+          id: 'message-8',
           sequence: 8,
           runId: 'run-2',
           run: { status: 'completed' },

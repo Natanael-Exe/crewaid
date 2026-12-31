@@ -672,6 +672,7 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
           if (where.conversationId === 'conv_b') {
             return [
               {
+                id: 'msg_11',
                 sequence: 11,
                 runId: 'run_b1',
                 run: { status: 'completed' },

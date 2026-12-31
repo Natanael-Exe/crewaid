@@ -1,5 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isHiddenOperatorMessage, messageDisplay, RUN_DISPLAY_RULE } from '@crewaid/shared';
+import {
+  isHiddenOperatorMessage,
+  isOpeningMessageId,
+  messageDisplay,
+  openingMessageId,
+  RUN_DISPLAY_RULE,
+} from '@crewaid/shared';
 import { Prisma, type Message } from '@prisma/client';
 import { modelMessagesToUIMessages, type ModelMessage } from '@tanstack/ai';
 import { defineMessageStore, type MessagePage, type MessageStore } from '@tanstack/ai-persistence';
@@ -99,14 +105,21 @@ type Store = MessageStore & {
    * A reply's row is inserted when its stream starts and a tool
    * result's when its call does, so a user message admitted mid-run sorts
    * after them, and the next run reads the conversation in the order it
-   * happened. The later save fills the row in.
+   * happened. The later save fills the row in. False when the row was already
+   * there, from an earlier attempt at this run.
    */
   readonly reserve: (
     threadId: string,
     message:
       | { readonly role: 'assistant'; readonly id: string }
       | { readonly role: 'tool'; readonly toolCallId: string },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
+  /**
+   * Fill in this run's reserved opening line. Not a `saveThread`: the opening
+   * is said to the person but is no part of the model's history, where a
+   * trailing assistant message would read as a reply to continue.
+   */
+  readonly saveOpening: (threadId: string, content: string) => Promise<void>;
   /**
    * Put one of this run's replies back to the reservation shape, which
    * no reader shows or sends to a model. For a reply that must not stand as
@@ -227,6 +240,8 @@ export function createPrismaMessageStore(
       // An ordering reservation is not output. In particular, it must not
       // satisfy a pending assistant tool call when an approval resumes.
       if (reservationRole(row, thread.botId) !== undefined) continue;
+      // Said to the person, never part of the model's history (`saveOpening`).
+      if (row.author === 'BOT' && isOpeningMessageId(row.id)) continue;
       const read = fromTranscriptRow(row, thread.botId);
       // A row that cannot be read is not skipped: a save of the shorter list
       // would then look like the thread losing a message.
@@ -521,6 +536,8 @@ export function createPrismaMessageStore(
           conversationId: threadId,
           author: { not: 'SYSTEM' },
           id: { notIn: ids },
+          // Openings are never loaded for the model, so no save holds them.
+          NOT: { author: 'BOT', id: { startsWith: openingMessageId('') } },
           sequence: { gt: loadedFloor },
         },
       });
@@ -541,8 +558,8 @@ export function createPrismaMessageStore(
     for (const [id, fp] of newlySynced) syncedParts.set(id, fp);
   };
 
-  const reserve: Store['reserve'] = async (threadId, message) => {
-    await transaction(async (tx) => {
+  const reserve: Store['reserve'] = (threadId, message) =>
+    transaction(async (tx) => {
       const thread = await lockOwnedThread(tx, threadId, scope);
       const named = assignTranscriptIds(
         [
@@ -587,7 +604,7 @@ export function createPrismaMessageStore(
         }
       }
       // Insert-if-absent: a reservation never clobbers content a save wrote.
-      await tx.message.createMany({
+      const inserted = await tx.message.createMany({
         data: [
           {
             conversationId: threadId,
@@ -599,8 +616,33 @@ export function createPrismaMessageStore(
         ],
         skipDuplicates: true,
       });
+      return inserted.count > 0;
     });
-  };
+
+  const saveOpening: Store['saveOpening'] = (threadId, content) =>
+    transaction(async (tx) => {
+      const thread = await lockOwnedThread(tx, threadId, scope);
+      const row = toTranscriptRow(
+        { id: openingMessageId(scope.runId ?? ''), role: 'assistant', content },
+        { threadBotId: thread.botId, runId: scope.runId },
+      );
+      if (!row.ok) throw contract(row.violation, 'an opening line');
+      const filled = await tx.message.updateMany({
+        where: {
+          id: row.value.id,
+          conversationId: threadId,
+          runId: scope.runId,
+          author: 'BOT',
+          fromBotId: thread.botId,
+        },
+        data: { content: row.value.content, parts: row.value.parts },
+      });
+      if (filled.count !== 1)
+        throw new TranscriptStoreError(
+          'CONTRACT_VIOLATION',
+          'Only this run’s reserved opening can be filled in.',
+        );
+    });
 
   const withdraw: Store['withdraw'] = async (threadId, messageId) => {
     await transaction(async (tx) => {
@@ -663,6 +705,7 @@ export function createPrismaMessageStore(
   return {
     ...defineMessageStore({ loadThread, saveThread }),
     reserve,
+    saveOpening,
     withdraw,
     readCompactionState: () => loadedCompactionState,
     saveCompactionState,

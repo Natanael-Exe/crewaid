@@ -50,6 +50,7 @@ describe('D-156 — readBillingConfig', () => {
       includedPriceRates: null,
       utilityModel: 'openai/gpt-6-luna',
       utilityReasoningEffort: null,
+      decisionModel: null,
       elevenlabsKey: null,
       elevenlabsAgentId: null,
       fishKey: null,
@@ -334,10 +335,16 @@ describe('D-156 — readBillingConfig', () => {
       readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_PRICE_CACHED_PER_M: '-0.01' }),
     ).toThrow(/CREWAID_INCLUDED_PRICE_CACHED_PER_M/);
     expect(() =>
-      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_SUPPORTED_EFFORTS: 'low,turbo' }),
+      readBillingConfig('cloud', {
+        ...validCustom,
+        CREWAID_INCLUDED_SUPPORTED_EFFORTS: 'low,turbo',
+      }),
     ).toThrow(/CREWAID_INCLUDED_SUPPORTED_EFFORTS/);
     expect(() =>
-      readBillingConfig('cloud', { ...validCustom, CREWAID_INCLUDED_SUPPORTED_EFFORTS: 'low,,high' }),
+      readBillingConfig('cloud', {
+        ...validCustom,
+        CREWAID_INCLUDED_SUPPORTED_EFFORTS: 'low,,high',
+      }),
     ).toThrow(/CREWAID_INCLUDED_SUPPORTED_EFFORTS/);
   });
 });
@@ -381,5 +388,34 @@ describe('D-243 — BillingModule registers hosted voice and calls for the activ
       readBillingConfig('cloud', { ...STRIPE, CREWAID_EXA_API_KEY: 'sk_exa_1' })!,
     );
     expect(withExa.exports).toContain(HOSTED_WEB_SEARCH);
+  });
+});
+
+describe('readBillingConfig — CREWAID_DECISION_MODEL', () => {
+  const baseEnv = {
+    STRIPE_SECRET_KEY: 'sk_test_123',
+    STRIPE_WEBHOOK_SECRET: 'whsec_123',
+    STRIPE_PRICE_STARTER: 'price_starter',
+    STRIPE_PRICE_PRO: 'price_pro',
+    BILLING_RETURN_URL: 'https://crewaid.io',
+    CREWAID_OPENROUTER_API_KEY: 'sk-or-cloud',
+  };
+
+  it('defaults decisionModel to null when unset and accepts valid OpenRouter decision slugs', () => {
+    expect(readBillingConfig('cloud', baseEnv)?.decisionModel).toBeNull();
+    expect(
+      readBillingConfig('cloud', { ...baseEnv, CREWAID_DECISION_MODEL: 'typesafe/jev-1.16' })
+        ?.decisionModel,
+    ).toBe('typesafe/jev-1.16');
+    expect(
+      readBillingConfig('cloud', { ...baseEnv, CREWAID_DECISION_MODEL: '~typesafe/jev-latest' })
+        ?.decisionModel,
+    ).toBe('~typesafe/jev-latest');
+  });
+
+  it('rejects malformed CREWAID_DECISION_MODEL values', () => {
+    expect(() =>
+      readBillingConfig('cloud', { ...baseEnv, CREWAID_DECISION_MODEL: 'not a valid slug' }),
+    ).toThrow(/CREWAID_DECISION_MODEL/);
   });
 });

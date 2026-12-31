@@ -40,6 +40,8 @@ import {
   ModelRefSchema,
   ProviderConnectionWithModelsSchema,
   ProviderEndpointSchema,
+  DecisionModeSchema,
+  DecisionModelSlugSchema,
   UpstreamModelIdSchema,
   UserSettingsSchema,
 } from './providers.js';
@@ -1325,6 +1327,7 @@ export const UpdateUserSettingsBodySchema = z
     defaultModelId: CuidSchema.nullable(),
     codingModelId: CuidSchema.nullable(),
     utilityModelId: CuidSchema.nullable(),
+    decisionModel: DecisionModelSlugSchema.nullable(),
     language: LocaleSchema.nullable(),
     timezone: KnownTimezoneSchema.nullable(),
     systemLanguage: LocaleSchema.nullable(),
@@ -1333,6 +1336,16 @@ export const UpdateUserSettingsBodySchema = z
   .partial()
   .refine((body) => Object.keys(body).length > 0, 'at least one field must be provided');
 export type UpdateUserSettingsBody = z.infer<typeof UpdateUserSettingsBodySchema>;
+
+/** `GET /settings/decision` — readiness and configuration status of the decision layer. */
+export const DecisionStatusResponseSchema = z.object({
+  mode: DecisionModeSchema,
+  enabled: z.boolean(),
+  model: DecisionModelSlugSchema.nullable(),
+  hasOwnKey: z.boolean(),
+  hasOpenRouterConnection: z.boolean(),
+});
+export type DecisionStatusResponse = z.infer<typeof DecisionStatusResponseSchema>;
 
 // Routines
 
@@ -2043,6 +2056,9 @@ export const API_ROUTES = {
   settings: {
     get: 'GET /settings',
     update: 'PATCH /settings',
+    decisionStatus: 'GET /settings/decision',
+    setDecisionCredential: 'PUT /settings/decision/credential',
+    clearDecisionCredential: 'DELETE /settings/decision/credential',
   },
   usage: 'GET /usage',
   /**

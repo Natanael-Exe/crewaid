@@ -141,6 +141,7 @@ function merged(settings: UserSettings, body: UpdateUserSettingsBody): UserSetti
     ...settings,
     ...(body.defaultModelId !== undefined && { defaultModelId: body.defaultModelId }),
     ...(body.codingModelId !== undefined && { codingModelId: body.codingModelId }),
+    ...(body.decisionModel !== undefined && { decisionModel: body.decisionModel }),
     ...(body.language !== undefined && { language: body.language }),
     ...(body.timezone !== undefined && { timezone: body.timezone }),
     ...(body.systemLanguage !== undefined && { systemLanguage: body.systemLanguage }),

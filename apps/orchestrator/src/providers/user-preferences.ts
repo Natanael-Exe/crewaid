@@ -90,6 +90,7 @@ export function settingsToWire(
     readonly defaultModelId: string | null;
     readonly codingModelId: string | null;
     readonly utilityModelId: string | null;
+    readonly decisionModel: string | null;
     readonly updatedAt: Date;
   },
 ): WireUserSettings {
@@ -98,6 +99,7 @@ export function settingsToWire(
     defaultModelId: row.defaultModelId,
     codingModelId: row.codingModelId,
     utilityModelId: row.utilityModelId,
+    decisionModel: row.decisionModel,
     language: locale(row.language),
     timezone: zone(row.timezone),
     systemLanguage: locale(row.systemLanguage),

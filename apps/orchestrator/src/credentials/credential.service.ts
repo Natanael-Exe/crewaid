@@ -22,6 +22,9 @@ import { parseKeyring, type Keyring } from './keyring.js';
  * connection id alone is not authorisation: it is a cuid an attacker can
  * guess at, and D-010 closed ten routes that had made exactly that assumption.
  */
+/** Domain-separated AAD binding for `UserSettings.decisionApiKeyCiphertext`. */
+const DECISION_CREDENTIAL_BINDING = 'user-settings:decision-api-key';
+
 @Injectable()
 export class CredentialService {
   private keyringCache: Keyring | undefined;
@@ -202,6 +205,107 @@ export class CredentialService {
       }
     }
 
+    const settings = await this.prisma.userSettings.findFirst({
+      where: { userId, decisionApiKeyCiphertext: { not: null } },
+      select: { decisionApiKeyCiphertext: true, decisionApiKeyVersion: true },
+    });
+    if (
+      settings !== null &&
+      settings.decisionApiKeyCiphertext !== null &&
+      settings.decisionApiKeyVersion !== null
+    ) {
+      let next: { ciphertext: string; keyVersion: number } | null = null;
+      let decryptFailed = false;
+      try {
+        next = rotateCredential(
+          settings.decisionApiKeyCiphertext,
+          settings.decisionApiKeyVersion,
+          { userId, connectionId: DECISION_CREDENTIAL_BINDING },
+          keyring,
+        );
+      } catch (error: unknown) {
+        if (error instanceof CredentialDecryptError) {
+          failed += 1;
+          decryptFailed = true;
+        } else {
+          throw error;
+        }
+      }
+      if (next !== null) {
+        const swapped = await this.prisma.userSettings.updateMany({
+          where: { userId, decisionApiKeyCiphertext: settings.decisionApiKeyCiphertext },
+          data: {
+            decisionApiKeyCiphertext: next.ciphertext,
+            decisionApiKeyVersion: next.keyVersion,
+          },
+        });
+        if (swapped.count === 1) rotated += 1;
+        else skipped += 1;
+      } else if (!decryptFailed) {
+        skipped += 1;
+      }
+    }
+
     return { rotated, skipped, failed };
+  }
+
+  /** Store a dedicated OpenRouter key for this user's decision model. */
+  async setDecisionCredential(userId: string, plaintext: string): Promise<void> {
+    const trimmed = plaintext.trim();
+    if (trimmed === '') return;
+
+    const { ciphertext, keyVersion } = encryptCredential(
+      trimmed,
+      { userId, connectionId: DECISION_CREDENTIAL_BINDING },
+      this.keyring(),
+    );
+    const now = new Date();
+    await this.prisma.userSettings.upsert({
+      where: { userId },
+      create: {
+        userId,
+        decisionApiKeyCiphertext: ciphertext,
+        decisionApiKeyVersion: keyVersion,
+        decisionApiKeySetAt: now,
+      },
+      update: {
+        decisionApiKeyCiphertext: ciphertext,
+        decisionApiKeyVersion: keyVersion,
+        decisionApiKeySetAt: now,
+      },
+    });
+  }
+
+  /** Remove the dedicated decision API key; falls back to an OpenRouter connection if any. */
+  async clearDecisionCredential(userId: string): Promise<void> {
+    await this.prisma.userSettings.updateMany({
+      where: { userId },
+      data: {
+        decisionApiKeyCiphertext: null,
+        decisionApiKeyVersion: null,
+        decisionApiKeySetAt: null,
+      },
+    });
+  }
+
+  /** Decrypt the dedicated decision API key for this user, or null when unset. */
+  async decisionCredentialFor(userId: string): Promise<string | null> {
+    const row = await this.prisma.userSettings.findFirst({
+      where: { userId },
+      select: { decisionApiKeyCiphertext: true, decisionApiKeyVersion: true },
+    });
+    if (
+      row === null ||
+      row.decisionApiKeyCiphertext === null ||
+      row.decisionApiKeyVersion === null
+    ) {
+      return null;
+    }
+    return decryptCredential(
+      row.decisionApiKeyCiphertext,
+      row.decisionApiKeyVersion,
+      { userId, connectionId: DECISION_CREDENTIAL_BINDING },
+      this.keyring(),
+    );
   }
 }

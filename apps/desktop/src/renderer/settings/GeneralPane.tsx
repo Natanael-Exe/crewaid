@@ -390,7 +390,7 @@ export function GeneralPane({
         <ConversationsSection />
         <AppearanceSection />
         <SystemSection />
-        <BotsSection />
+        <BotsSection edition={edition} />
         {authStatus.status === 'signed-in' ? (
           <SettingsSection title={t('settings.account.data')}>
             <SettingsRow

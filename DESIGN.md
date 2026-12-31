@@ -189,6 +189,9 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   Copy or message actions) interleaved with tool rows and an inline "Show all" fetch for truncated
   tool outputs. With "Show thinking and actions" on, receipts start open and live work lists its
   steps in place; with it off, the typing bubble is the sole live row until the run finishes.
+- A run may open with one line before its work ("On it, reading the repo now"). It is an ordinary bot
+  bubble that stays in the thread, above the typing bubble while the run works and above the receipt
+  once it is done.
 - A message's files (`AttachmentGroup`): one keeps its full card, two sit side by side as equal
   tiles, and three or more fold into a stack with `See all N` that opens in place into a grid. The
   stack is the one exception to "never a stack of cards": its back edges are flat, told apart by

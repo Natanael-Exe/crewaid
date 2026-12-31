@@ -93,6 +93,18 @@ export type ExecutionRequest = {
   readonly turnContext?: string;
   /** The bot's reasoning effort override; null/absent uses the standard default. */
   readonly reasoningEffort?: ReasoningEffort | null;
+  /**
+   * Whether `reasoningEffort` came from the user's bot setting (`'user'`) or an
+   * internal router such as the decision layer (`'internal'`).
+   */
+  readonly reasoningOverrideSource?: 'user' | 'internal';
+  /**
+   * When true, streams a fast non-reasoning opening sentence in the bot's voice
+   * before running the main reasoning/tool loop so multi-step work feels immediate.
+   */
+  readonly respondFirst?: boolean;
+  /** Raw user trigger text for fast pre-run opening acknowledgements. */
+  readonly triggerContent?: string;
   /** Connects delegated sub-loop tools (e.g. `code_task`) to the parent run's token accounting. */
   readonly bindDelegatedUsage?: (reporter: (usage: DelegatedUsageReport) => void) => void;
   /** Reads the turn's live `update_plan` checklist for the ephemeral `promptCacheTail`. */
@@ -154,6 +166,8 @@ export type ExecutionPorts = {
   readonly releaseForApproval: () => Promise<void>;
   readonly persistUsage: (usage: ExecutionUsage) => Promise<void>;
   readonly status: (status: BotStatus) => void | Promise<void>;
+  /** The run's opening line is stored: the person can read it before the work ends. */
+  readonly openingSaved?: (messageId: string) => void;
 };
 export type ExecutionBackend = {
   readonly id: string;

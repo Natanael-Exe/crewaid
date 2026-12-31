@@ -413,6 +413,8 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
     readonly botId: string;
     readonly lease: MemoryJobLease;
     readonly deltaExtractor?: DeltaExtractor | undefined;
+    /** Read the window now, however short: the person just asked for something to be remembered. */
+    readonly immediate?: boolean | undefined;
   }): Promise<{
     readonly written: number;
     readonly confirmed: number;
@@ -532,6 +534,7 @@ export class MemoryDistillService implements OnApplicationBootstrap, OnModuleDes
     // last few messages of a conversation are still read, just later.
     if (
       !closed &&
+      input.immediate !== true &&
       speechWindow.length > 0 &&
       speechWindow.length < this.minMessages &&
       now.getTime() - through.createdAt.getTime() < MEMORY_CAPTURE_FLUSH_MS

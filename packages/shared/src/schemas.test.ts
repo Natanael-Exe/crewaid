@@ -1274,6 +1274,19 @@ const pairs: Record<string, Pair> = {
     validEach: [{ models: [], defaultModelId: null }],
     invalid: { models: [modelOptionFixture] },
   },
+  DecisionModelSlugSchema: {
+    schema: shared.DecisionModelSlugSchema,
+    valid: 'typesafe/jev-1.16',
+    validEach: ['~typesafe/jev-latest', 'typesafe/jev-1.14'],
+    invalid: '',
+    invalidEach: ['has space', '~~double-tilde'],
+  },
+  DecisionModeSchema: {
+    schema: shared.DecisionModeSchema,
+    valid: 'selfhosted',
+    validEach: ['hosted'],
+    invalid: 'cloud',
+  },
   UserSettingsSchema: {
     schema: shared.UserSettingsSchema,
     valid: userSettingsFixture,
@@ -1420,6 +1433,33 @@ const pairs: Record<string, Pair> = {
     valid: { settings: userSettingsFixture },
     invalid: { settings: { userId: CUID_2 } },
   },
+  DecisionStatusResponseSchema: {
+    schema: shared.DecisionStatusResponseSchema,
+    valid: {
+      mode: 'selfhosted',
+      enabled: true,
+      model: 'typesafe/jev-1.16',
+      hasOwnKey: false,
+      hasOpenRouterConnection: true,
+    },
+    validEach: [
+      {
+        mode: 'hosted',
+        enabled: true,
+        model: 'typesafe/jev-1.16',
+        hasOwnKey: false,
+        hasOpenRouterConnection: false,
+      },
+      {
+        mode: 'selfhosted',
+        enabled: false,
+        model: null,
+        hasOwnKey: false,
+        hasOpenRouterConnection: false,
+      },
+    ],
+    invalid: { mode: 'selfhosted', enabled: 'yes', model: null },
+  },
   UpdateUserSettingsBodySchema: {
     schema: shared.UpdateUserSettingsBodySchema,
     // Null clears the default; an absent field leaves it alone. One optional
@@ -1431,6 +1471,9 @@ const pairs: Record<string, Pair> = {
       { codingModelId: null },
       { utilityModelId: CUID_3 },
       { utilityModelId: null },
+      { decisionModel: 'typesafe/jev-1.16' },
+      { decisionModel: '~typesafe/jev-latest' },
+      { decisionModel: null },
       { language: 'fr', timezone: 'Europe/Paris' },
       { language: null, timezone: null },
       { systemLanguage: 'zh-Hant', systemTimezone: 'UTC' },
@@ -1441,6 +1484,8 @@ const pairs: Record<string, Pair> = {
       { codingModelId: 42 },
       { codingModelId: '' },
       { utilityModelId: 42 },
+      { decisionModel: '' },
+      { decisionModel: 'bad model' },
       { language: 'fr-FR' },
       // Shaped like a zone, but not one the runtime can schedule in.
       { timezone: 'Mars/Olympus_Mons' },

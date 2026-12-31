@@ -30,7 +30,15 @@ import type {
 /** Server-only composition. No in-memory production fallback, caller history or client authority. */
 export type TanStackExecutionPersistence = {
   readonly persistence: ChatWithInterruptsPersistence;
-  readonly reserve: ReturnType<typeof createPrismaMessageStore>['reserve'];
+  readonly reserve: (
+    ...args: Parameters<ReturnType<typeof createPrismaMessageStore>['reserve']>
+  ) => Promise<unknown>;
+  /** The row of this run's opening line (`ExecutionRequest.respondFirst`). */
+  readonly opening?: {
+    /** Takes its place ahead of the run's steps; false when the run already opened. */
+    readonly reserve: () => Promise<boolean>;
+    readonly save: (content: string) => Promise<void>;
+  };
   readonly withdraw: ReturnType<typeof createPrismaMessageStore>['withdraw'];
   /** Owned run/trigger/thread/bot admission and current execution fence. */
   readonly assertLive: () => Promise<void>;

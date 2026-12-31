@@ -201,3 +201,23 @@ export function reasoningChatOptions(
     }
   }
 }
+
+const QUICK_EFFORTS: ReadonlySet<ReasoningEffort> = new Set(['off', 'minimal', 'low']);
+
+/**
+ * The `chat()` options for a short reply that must start within seconds, or
+ * undefined when this model cannot answer without long thinking: an operator
+ * pinned a higher effort, or the model supports nothing lower. OpenAI is asked
+ * for its lowest level because `off` there sends nothing, which leaves the
+ * model at its own default.
+ */
+export function quickReplyReasoningOptions(
+  model: Parameters<typeof reasoningChatOptions>[0],
+): ReasoningChatOptions | undefined {
+  if (!model.capabilities.reasoning) return {};
+  const requested: ReasoningEffort = model.kind === 'openai' ? 'minimal' : 'off';
+  const pinned = model.included === true ? model.forcedReasoningEffort : undefined;
+  const effective = resolveEffectiveEffort(pinned ?? requested, model.reasoningConstraints);
+  if (!QUICK_EFFORTS.has(effective)) return undefined;
+  return reasoningChatOptions(model, 'utility', requested, { overrideSource: 'internal' });
+}

@@ -588,6 +588,37 @@ describe.skipIf(!hasDb)('Wave C4/C5 memory worker, leases, and context-aware del
     expect(mark.throughSequence).toBe(recent.sequence);
   });
 
+  it('C5: an immediate capture runs beside a waiting one and reads a short window at once', async () => {
+    const distill = new MemoryDistillService(prisma, {} as never);
+    const fresh = await freshBot('Juno');
+    const enqueued: string[] = [];
+    const jobs = new MemoryJobService(prisma, distill, {
+      enqueue: async (id) => {
+        enqueued.push(id);
+      },
+    });
+    const said = await prisma.message.create({
+      data: { conversationId: fresh.conversationId, author: 'USER', content: 'I like tea.' },
+    });
+    await jobs.scheduleDebouncedCapture(userId, fresh.botId);
+    const id = await jobs.scheduleDebouncedCapture(userId, fresh.botId, 0, { immediate: true });
+    expect(new Set(enqueued).size).toBe(2);
+    expect(enqueued[1]).toBe(id);
+
+    const process = vi.spyOn(distill, 'processCaptureJob').mockImplementationOnce((input) =>
+      MemoryDistillService.prototype.processCaptureJob.call(distill, {
+        ...input,
+        deltaExtractor: async (): Promise<DeltaOperation[]> => [{ op: 'SKIP' }],
+      }),
+    );
+    expect(await jobs.processJob(id ?? '')).toBe('completed');
+    expect(process).toHaveBeenCalledTimes(1);
+    const mark = await prisma.memoryDistillation.findUniqueOrThrow({
+      where: { botId: fresh.botId },
+    });
+    expect(mark.throughSequence).toBe(said.sequence);
+  });
+
   it('C5: sharing beyond the bot needs a user-authored source', async () => {
     const distill = new MemoryDistillService(prisma, {} as never);
     const fresh = await freshBot('Iris');

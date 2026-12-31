@@ -7,7 +7,9 @@ import { ToolPolicyModule } from '../agent/policy/policy.module.js';
 import { ModelsModule } from '../models/models.module.js';
 import { AttachmentsModule } from '../attachments/attachments.module.js';
 import { MemoryModule } from '../memory/memory.module.js';
+import { CredentialsModule } from '../credentials/credentials.module.js';
 import { LoggingModule } from '../logging/logging.module.js';
+import { TurnDecisionService } from '../agent/turn-decision.service.js';
 import { VoiceModule } from '../voice/voice.module.js';
 import { WebSearchModule } from '../web-search/web-search.module.js';
 import { ProactiveModule } from '../proactive/proactive.module.js';
@@ -29,6 +31,7 @@ import { RunSettlementService } from './run-settlement.service.js';
 @Module({
   imports: [
     PrismaModule,
+    CredentialsModule,
     LoggingModule,
     BotsModule,
     SandboxModule,
@@ -44,6 +47,7 @@ import { RunSettlementService } from './run-settlement.service.js';
   controllers: [ChatDeliveryController],
   providers: [
     ChatDeliveryService,
+    TurnDecisionService,
     RunProducerService,
     RunSettlementService,
     RunRecoveryService,
