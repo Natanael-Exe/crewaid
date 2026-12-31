@@ -242,7 +242,7 @@ describe('a question left open', () => {
       threadId: CONV,
       runId: RUN,
       messageIds: [MSG_1],
-      outcome: 'finished',
+      outcome: 'completed',
       reply: null,
       openQuestion,
     });

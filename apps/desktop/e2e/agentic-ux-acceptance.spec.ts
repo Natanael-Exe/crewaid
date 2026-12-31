@@ -617,14 +617,14 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     // 3. One question: an option is sent on click, and the draft stays unsent
     const composer = page.getByRole('textbox');
     await composer.fill('Note: also verify EU pricing before publishing.');
-    await handoff.locator('[data-decision-option="d4-scope:0"]').click();
+    await handoff.locator('[data-question-option="0:0"]').click();
     await expect.poll(() => sentMessages.length).toBe(1);
     expect(sentMessages[0]).toBe(
       'Approve Option B: ship paid search ads with "It Pauses, Not Bills" and track split-test measurement separately.',
     );
     await expect(composer).toHaveValue('Note: also verify EU pricing before publishing.');
-    await expect(handoff.locator('[data-handoff-decisions-resolved]')).toBeVisible();
-    await expect(handoff.locator('[data-decision-option]')).toHaveCount(0);
+    await expect(handoff.locator('[data-questions-answered]')).toBeVisible();
+    await expect(handoff.locator('[data-question-option]')).toHaveCount(0);
 
     // Screenshot 2: Sent decision, answered card and untouched draft
     await page.screenshot({ path: path.join(screenshotDir, 'agentic-ux-decision-sent.png') });

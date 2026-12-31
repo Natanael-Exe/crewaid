@@ -73,6 +73,21 @@ export function QuestionCard({
   const send = () => {
     if (!locked && answers !== null) actions.onAnswer(answerText(questions, answers));
   };
+  // Options that send on click leave nothing for a footer but Skip, which then
+  // sits beside Other instead of taking a row of its own.
+  const hasFooter = !direct || drafts[0]?.otherOpen === true;
+  const skip = (
+    <Button
+      size="sm"
+      variant="ghost"
+      data-question-skip
+      isDisabled={locked}
+      onPress={() => actions?.onAnswer(SKIP_REPLY)}
+      className="ms-auto h-7 rounded-full px-3 text-caption text-muted hover:text-foreground"
+    >
+      {t('visuals.question.skip')}
+    </Button>
+  );
 
   return (
     <div
@@ -165,6 +180,7 @@ export function QuestionCard({
                   className="min-w-40 flex-1 text-footnote"
                 />
               ) : null}
+              {hasFooter ? null : skip}
             </div>
           </div>
         );
@@ -174,18 +190,9 @@ export function QuestionCard({
           {t('visuals.question.settleApproval')}
         </p>
       ) : null}
-      <div className="flex items-center justify-end gap-2">
-        <Button
-          size="sm"
-          variant="ghost"
-          data-question-skip
-          isDisabled={locked}
-          onPress={() => actions?.onAnswer(SKIP_REPLY)}
-          className="h-7 rounded-full px-3 text-caption text-muted hover:text-foreground"
-        >
-          {t('visuals.question.skip')}
-        </Button>
-        {direct && drafts[0]?.otherOpen !== true ? null : (
+      {hasFooter ? (
+        <div className="flex items-center gap-2">
+          {skip}
           <Button
             size="sm"
             variant="primary"
@@ -196,8 +203,8 @@ export function QuestionCard({
           >
             {t('visuals.question.send')}
           </Button>
-        )}
-      </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -254,13 +261,8 @@ function OptionButtons({
   readonly onChoose: (option: number) => void;
 }): ReactNode {
   const t = useT();
-  const described = question.options.some((option) => option.description !== undefined);
   return (
-    <div
-      role="group"
-      aria-labelledby={labelId}
-      className={described ? 'flex flex-col items-start gap-1.5' : 'flex flex-wrap gap-1.5'}
-    >
+    <div role="group" aria-labelledby={labelId} className="flex flex-wrap gap-1.5">
       {question.options.map((option, at) => {
         const detailId = `${labelId}-${at}`;
         const sent = sentText(option);
@@ -283,7 +285,12 @@ function OptionButtons({
           </Button>
         );
         return (
-          <div key={at} className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
+          <div
+            key={at}
+            // A described option has its line to itself, so its description
+            // cannot read as belonging to the button after it.
+            className={`flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 ${option.description === undefined ? '' : 'basis-full'}`}
+          >
             {sent === undefined ? (
               button
             ) : (
