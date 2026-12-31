@@ -3709,8 +3709,8 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'userId',
   },
   {
-    file: 'apps/orchestrator/src/interbot/bot-result-relay.service.ts',
-    scope: 'BotResultRelayService.owedRequests',
+    file: 'apps/orchestrator/src/interbot/owed-requests.ts',
+    scope: 'owedRequests',
     receiver: 'prisma',
     model: 'message',
     operation: 'findMany',
@@ -3718,8 +3718,8 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'userId',
   },
   {
-    file: 'apps/orchestrator/src/interbot/bot-result-relay.service.ts',
-    scope: 'BotResultRelayService.owedRequests',
+    file: 'apps/orchestrator/src/interbot/owed-requests.ts',
+    scope: 'owedRequests',
     receiver: 'prisma',
     model: 'agentTurn',
     operation: 'findMany',
@@ -3727,8 +3727,8 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'userId',
   },
   {
-    file: 'apps/orchestrator/src/interbot/bot-result-relay.service.ts',
-    scope: 'BotResultRelayService.owedRequests',
+    file: 'apps/orchestrator/src/interbot/owed-requests.ts',
+    scope: 'owedRequests',
     receiver: 'prisma',
     model: 'message',
     operation: 'findMany',

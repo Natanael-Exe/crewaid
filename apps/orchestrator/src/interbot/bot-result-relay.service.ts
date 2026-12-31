@@ -7,19 +7,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { BOT_MESSAGE_QUEUE, type BotMessageQueue } from './bot-message.queue.js';
 import { ChainBudgetService } from './chain-budget.service.js';
 import { CHAIN_LIMITS, type ChainLimits } from './chain.config.js';
-import { isWithinTokenBudget, notStartedKey } from './chain.js';
+import { isWithinTokenBudget, notStartedKey, resultKey } from './chain.js';
+import { owedRequests, type OwedRequest } from './owed-requests.js';
 
 type SettledEvent = Extract<InternalBotEvent, { type: 'run.settled' }>;
-
-type OwedRequest = {
-  readonly id: string;
-  readonly sequence: number;
-  readonly hopCount: number;
-  readonly fromBotId: string;
-  readonly taskId: string | null;
-  readonly routineId: string | null;
-  readonly goalId: string | null;
-};
 
 type OpenRequest = {
   readonly id: string;
@@ -121,7 +112,7 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
     for (const chainId of chainIds) {
       const queued = sentNow.get(chainId);
       if (queued !== undefined && (await this.stillQueued(userId, chainId, queued))) continue;
-      const owed = await this.owedRequests(userId, chainId, botId, inThisRun);
+      const owed = await owedRequests(this.prisma, { userId, chainId, botId }, inThisRun);
       if (owed.length === 0) continue;
       const open = await this.openRequests(userId, chainId);
       const ready = owed.filter((request) => !isHeld(request, botId, open));
@@ -201,68 +192,6 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
     });
     const endedKeys = new Set(ended.map((row) => row.deliveryKey));
     return requests.filter((request) => !request.endedBy.some((key) => endedKeys.has(key)));
-  }
-
-  /**
-   * Requests to this bot in this chain that it has worked on and not yet
-   * answered: the ones this run settled, and the ones an earlier run started
-   * from and held.
-   */
-  private async owedRequests(
-    userId: string,
-    chainId: string,
-    botId: string,
-    inThisRun: ReadonlySet<string>,
-  ): Promise<OwedRequest[]> {
-    const rows = await this.prisma.message.findMany({
-      where: {
-        chainId,
-        author: 'BOT',
-        expectReply: true,
-        fromBotId: { not: null },
-        NOT: { fromBotId: botId },
-        OR: [
-          { deliveryKey: { startsWith: 'request:' } },
-          { deliveryKey: { startsWith: 'wrapup:' } },
-        ],
-        conversation: { botId, bot: { userId } },
-      },
-      select: {
-        id: true,
-        sequence: true,
-        hopCount: true,
-        fromBotId: true,
-        taskId: true,
-        routineId: true,
-        goalId: true,
-      },
-    });
-    const requests = rows.flatMap((row) =>
-      row.fromBotId === null ? [] : [{ ...row, fromBotId: row.fromBotId }],
-    );
-    if (requests.length === 0) return [];
-
-    const earlier = requests.filter((row) => !inThisRun.has(row.id)).map((row) => row.id);
-    const started =
-      earlier.length === 0
-        ? []
-        : await this.prisma.agentTurn.findMany({
-            where: { botId, bot: { userId }, triggerMessageId: { in: earlier } },
-            select: { triggerMessageId: true },
-          });
-    const startedIds = new Set(started.map((row) => row.triggerMessageId));
-    const seen = requests.filter((row) => inThisRun.has(row.id) || startedIds.has(row.id));
-    if (seen.length === 0) return [];
-
-    const sent = await this.prisma.message.findMany({
-      where: {
-        deliveryKey: { in: seen.map((row) => resultKey(row.id, row.fromBotId)) },
-        conversation: { bot: { userId } },
-      },
-      select: { deliveryKey: true },
-    });
-    const sentKeys = new Set(sent.map((row) => row.deliveryKey));
-    return seen.filter((row) => !sentKeys.has(resultKey(row.id, row.fromBotId)));
   }
 
   private async send(
@@ -385,10 +314,6 @@ export class BotResultRelayService implements OnModuleInit, OnModuleDestroy {
     });
     return root?.conversation.botId ?? null;
   }
-}
-
-function resultKey(requestId: string, recipientBotId: string): string {
-  return `result:${requestId}:${recipientBotId}`;
 }
 
 /**

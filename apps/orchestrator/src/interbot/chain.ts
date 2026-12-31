@@ -255,6 +255,11 @@ export function turnNotStartedNotice(receiverName: string): string {
   );
 }
 
+/** The delivery key of the one result a finished request sends back to its asker. */
+export function resultKey(requestId: string, recipientBotId: string): string {
+  return `result:${requestId}:${recipientBotId}`;
+}
+
 /**
  * The delivery key of the notice saying that a request arrived but its turn
  * could not be started. It sits in the asking bot's conversation, next to where
