@@ -10849,7 +10849,17 @@ A bot that needed a choice wrote the options as prose, and the person typed one 
 
 Telegram shows buttons for a message with one question. The selection of a multiple choice travels in the buttons, so nothing is stored between taps. Several questions in one message are answered by typing. MCP elicitation, free-form forms and answering a card by voice are not covered.
 
-## D-266 — The message box draws Markdown and keeps the text as typed (2026-12-31)
+## D-266 — An answer stays in chat unless the person asks for a file (2026-12-31)
+
+**Status:** accepted · **Amends:** D-260
+
+D-260 told bots to default to no file, then made an exception for a "standalone artifact" and listed reports, briefs and drafts as examples. Models read any research request as a report, so asking a question produced a Markdown file and a chat message that repeated it. The `attach_file` description carried the same exception. The closing line of a started Work task told the bot to attach finished files, and background preparation was told to stage drafts.
+
+A bot now makes a file for the person in three cases: they ask for one, the brief, task or routine they set up calls for one, or the result cannot be read in chat (an image, a recording, a large dataset). Research, plans, summaries and drafts are replies. When there is much more worth reading, the bot offers the full version as a file in one sentence. Files a bot needs for its own work are still allowed and stay private.
+
+The rule is repeated in the instructions, the `fs_write`, `attach_file` and `task_update` descriptions, the delegation and preparation notes, and the Work start message, because a model follows whichever one it reads last. Publishing itself is unchanged. Two behaviour-eval cases score it on a live model: one asks for research, the other asks for the same research as a file.
+
+## D-267 — The message box draws Markdown and keeps the text as typed (2026-12-31)
 
 **Status:** accepted · **Builds on:** D-193
 
@@ -10861,6 +10871,6 @@ Sent messages showed as Markdown, but the box they were written in was a plain t
 
 **The editor owns the text.** It reports changes, and the composer edits only through `ComposerEditorHandle`. A value passed back down through React can arrive after the next keystroke and undo it. Typing is flushed to React at once, so an Enter right after a letter acts on the current draft.
 
-**Same dialect as the transcript**, with one difference in drawing: a line under text that is only `-` or `=` makes that text a title in Markdown, and the box does not draw it, because it is nearly always a list being started.
+**Same dialect as the transcript**, with two differences in drawing. A line under text that is only `-` or `=` makes that text a title in Markdown, and the box does not draw it, because it is nearly always a list being started. The transcript also strikes out text between single tildes, `~like this~`, and the box draws only `~~like this~~`.
 
 Not covered: a toolbar, a preview, syntax colors while typing, and the app's other text fields.

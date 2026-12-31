@@ -165,8 +165,9 @@ export function skillTools(deps: {
       build: (context: ToolContext) =>
         tool({
           description:
-            'Publish a finished user-facing deliverable from the computer to chat as a preview card and file it in Deliverables. ' +
-            'Use only when the user requested a file or the work produced a standalone artifact (prefer .md for readable reports/summaries; use .csv only for structured tabular datasets meant for spreadsheets, not activity logs or short lists). ' +
+            'Publish a file from the computer to chat as a preview card and file it in Deliverables. ' +
+            'Use only when the user or the work they set up asks for a file, or the result cannot be read in chat (an image, a recording, a large dataset). ' +
+            'Research, summaries, plans and drafts belong in the reply. Use .md for documents and .csv only for structured tabular datasets meant for spreadsheets. ' +
             'Refer to the native card or use its deliverableId in a handoff. Workspace paths and sandbox links are not user-facing.',
           inputSchema: NativeToolInputs.attach_file,
           execute: async (

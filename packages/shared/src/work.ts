@@ -623,8 +623,9 @@ export const START_BRIEF_CLOSING_PREFIX = 'Task id: ';
 
 export function startBriefClosing(taskId: string): string {
   return (
-    `${START_BRIEF_CLOSING_PREFIX}${taskId}. Attach finished files with attach_file ` +
-    '(or task_update files) so they appear in Deliverables and chat. When you finish, ' +
+    `${START_BRIEF_CLOSING_PREFIX}${taskId}. Give the result in your reply. Make a file only ` +
+    'if the task asks for one or the result cannot be read in chat, and attach it with ' +
+    'attach_file (or task_update files). When you finish, ' +
     'use task_update to move it to Review if the user should check it, or to Done if ' +
     'nothing needs review, with a one-line note. If you cannot finish, move it to ' +
     'Blocked and say what you need.'

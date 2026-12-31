@@ -132,9 +132,9 @@ export interface ComposerEditorHandle {
 
 ### Task 5: Prove it in the real app, and document it
 
-**Files:** Create `e2e/composer-markdown.spec.ts`; modify the specs that read the box with `toHaveValue` or `textarea` (`question-card`, `voice-capture`, `i18n-layout`, `agentic-ux-acceptance`, `d232-welcome-conversation`, `chat-clear-delete`); `DESIGN.md`; `docs/DECISIONS.md` (D-266).
+**Files:** Create `e2e/composer-markdown.spec.ts`; modify the specs that read the box with `toHaveValue` or `textarea` (`question-card`, `voice-capture`, `i18n-layout`, `agentic-ux-acceptance`, `d232-welcome-conversation`, `chat-clear-delete`); `DESIGN.md`; `docs/DECISIONS.md` (D-267).
 
 - [ ] **Step 1:** Write the new spec with real key presses: type `**budget**` and check the computed font weight; type a two-item list with Shift+Enter; press Tab; bold with Ctrl+B; check the box is 36px on one line, unchanged after formatting, and at most 160px; type a long line and check it stacks and unstacks without flicker; send and compare the posted text byte for byte. Save screenshots in Day and Night.
 - [ ] **Step 2:** `pnpm --filter @crewaid/desktop build`, then run the new spec and every existing desktop spec. Expected: PASS. Look at the screenshots.
-- [ ] **Step 3:** Update `DESIGN.md` and add D-266. Commit.
+- [ ] **Step 3:** Update `DESIGN.md` and add D-267. Commit.
 - [ ] **Step 4:** Run the repository gate: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `node scripts/check-pins.mjs`, `node tools/guard-probes/run-probes.mjs`.
