@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventType } from '@tanstack/ai';
 import { withBodyStatus } from '../src/models/tanstack/cache-aware-openrouter.js';
-import { JsonSchema, type Json } from '@crewaid/shared';
+import { ASK_USER_ACK, JsonSchema, type Json } from '@crewaid/shared';
 import { z } from 'zod';
 import { AiTelemetryEventSchema, type AiTelemetryEvent } from '../src/telemetry/ai-telemetry.js';
+import { askUserTools } from '../src/agent/ask-user-tool.js';
 import { tool } from '../src/agent/tool-contract.js';
 import {
   OBSERVING_BUILTIN,
@@ -43,7 +44,7 @@ function fixture(mode: 'AUTO' | 'FULL' = 'FULL', write = false) {
     build: () => definition,
   };
   const calls = [{ id: 'call-1', name: entry.name, args: {} as Json }];
-  const f = toolFixture([entry], calls, { mode });
+  const f = toolFixture([entry, ...askUserTools()], calls, { mode });
   const adapter = new ToolScriptAdapter(calls, f.resolved.toolSet, false);
   const request: ExecutionRequest = {
     model: { userId: 'owner', modelRef: 'fixture-model' },
@@ -620,6 +621,77 @@ describe('D-176 canonical TanStack execution backend (real library, controlled m
       expect(await h.f.persistence.stores.interrupts.listPending(h.f.threadId)).toHaveLength(0);
     },
   );
+  describe('a question to the person', () => {
+    const question = {
+      questions: [{ question: 'Which draft?', options: [{ label: 'A' }, { label: 'B' }] }],
+    };
+    /** Each model call makes the next step's calls, and the last step repeats. */
+    function scripted(
+      h: ReturnType<typeof fixture>,
+      steps: ReadonlyArray<ReadonlyArray<{ id?: string; name: string; args: Json }>>,
+    ) {
+      const calls = vi.fn();
+      h.adapter.chatStream = (options) => {
+        calls();
+        const at = calls.mock.calls.length;
+        const step = steps[Math.min(at, steps.length) - 1] ?? [];
+        return new ToolScriptAdapter(
+          step.map((call, index) => ({ id: `call-${at}-${index}`, ...call })),
+          h.request.tools,
+          false,
+        ).chatStream({ ...options, messages: [{ role: 'user', content: 'go' }] });
+      };
+      return calls;
+    }
+    const ask = { name: 'ask_user', args: question };
+
+    it.each([20, 1])('ends the run on the step that asked (maxSteps %i)', async (maxSteps) => {
+      const h = fixture();
+      const modelCalls = scripted(h, [[ask]]);
+      const result = await h.start({ maxSteps });
+      expect(result.status).toBe('completed');
+      // A limit stop here would make settlement carry the work on past the question.
+      expect(result.stoppedBy).toBeUndefined();
+      expect(modelCalls).toHaveBeenCalledTimes(1);
+      expect(
+        JSON.stringify(await h.f.persistence.stores.messages.loadThread(h.f.threadId)),
+      ).toContain(ASK_USER_ACK);
+    });
+
+    it('lets the model correct a question that was refused', async () => {
+      const h = fixture();
+      const modelCalls = scripted(h, [[{ name: 'ask_user', args: { questions: [] } }], [ask]]);
+      const result = await h.start({ maxSteps: 20 });
+      expect(result.status).toBe('completed');
+      expect(modelCalls).toHaveBeenCalledTimes(2);
+    });
+
+    it('settles an approval from the same step first, then ends', async () => {
+      const h = fixture('AUTO', true);
+      const modelCalls = scripted(h, [[{ id: 'call-1', name: 'fixture_action', args: {} }, ask]]);
+      expect((await h.start({ maxSteps: 20 })).status).toBe('interrupted');
+      const pending = await h.f.persistence.stores.interrupts.listPending(h.f.threadId);
+      expect(pending).toHaveLength(1);
+      const resumed = await h.backend.execute(
+        {
+          ...h.request,
+          maxSteps: 20,
+          runId: 'run-1',
+          parentRunId: 'run-0',
+          resume: pending.map((record) => ({
+            interruptId: record.interruptId,
+            status: 'resolved',
+            payload: { approved: true },
+          })),
+        },
+        h.ports,
+      );
+      expect(resumed.status).toBe('completed');
+      expect(h.effect).toHaveBeenCalledTimes(1);
+      expect(modelCalls).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('honors a step ceiling and retains the provider finish reason', async () => {
     const h = fixture();
     const result = await h.start({ maxSteps: 1 });

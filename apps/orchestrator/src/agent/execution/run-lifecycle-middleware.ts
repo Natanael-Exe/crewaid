@@ -17,6 +17,7 @@ import {
   type AiTelemetryEvent,
   type AiTelemetrySink,
 } from '../../telemetry/ai-telemetry.js';
+import { endedOnQuestion } from '../ask-user-tool.js';
 import { wrapUpCopy, wrapUpDue, type TurnLimitAccount } from '../turn-limits.js';
 import { leakedToolMarkup } from './tool-markup.js';
 import {
@@ -343,6 +344,10 @@ export function buildLifecycleMiddleware(input: {
       // A call that reported no usage is still a call: recorded as unknown, never zero.
       callRecorder.record(ctx.iteration, 'success', null);
       await checkpointer.checkpointStep(ctx, loopState.finishReason);
+      // The person has the next word. This comes before the ceilings: a question
+      // on the last allowed step would otherwise be recorded as a limit stop, and
+      // settlement carries limit stops on without waiting for the answer.
+      if (endedOnQuestion(ctx.messages)) return false;
       // A natural closing answer has no next step to refuse, so ceilings only gate
       // tool-calling steps (and resumed steps, whose finishReason is null).
       if (loopState.finishReason != null && loopState.finishReason !== 'tool_calls') return true;
