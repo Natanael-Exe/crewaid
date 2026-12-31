@@ -322,9 +322,7 @@ machines.
 1. Create an API key on a Runtime account **with credit**. Without it the
    orchestrator refuses to create computers, because Runtime would delete a
    paused one after seven days; credit also lifts the 2 vCPU / 4 GiB cap.
-   Store a `read:packages` GHCR token in Runtime once, so it can pull the
-   release images (`runtime images registry set ghcr.io --username <user>`).
-   **From then on each release puts its sandbox image on Runtime itself:** the
+   **Each release puts its sandbox image on Runtime itself:** the
    release workflow imports the image it pushed to GHCR, tags it with the
    release, and moves `crewaid-sandbox:latest` to the newest one. That job
    needs the `RUNTIME_API_KEY` Actions secret on the repository. Before the
