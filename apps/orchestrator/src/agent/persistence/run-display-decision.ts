@@ -11,7 +11,7 @@ import {
   type RunToolCall,
 } from '@crewaid/shared';
 import type { PrismaService } from '../../prisma/prisma.service.js';
-import { fromTranscriptRow } from './transcript.js';
+import { fromTranscriptRow, toolResultMessageId } from './transcript.js';
 
 export type RunDisplayScope = {
   readonly userId: string;
@@ -64,17 +64,9 @@ export async function recordRunDisplay(
       conversation: { bot: { id: scope.botId, userId: scope.userId } },
     },
     orderBy: { sequence: 'asc' },
-    select: {
-      id: true,
-      author: true,
-      fromBotId: true,
-      runId: true,
-      parts: true,
-      content: true,
-      createdAt: true,
-      _count: { select: { attachments: true } },
-    },
+    select: STORED_ROW,
   });
+  const carriedOn = await questionResultsCarriedOn(tx, scope, new Map([[scope.runId, rows]]));
   const interrupts = await tx.runInterrupt.findMany({
     where: { runId: scope.runId, userId: scope.userId },
     select: { payload: true, status: true, response: true },
@@ -95,7 +87,10 @@ export async function recordRunDisplay(
       denied.add(proposal.data.toolCallId);
     }
   }
-  const display = decideRunDisplay(stepsOf(rows, asked, denied, scope.botId), ruleStatus(status));
+  const display = decideRunDisplay(
+    stepsOf([...rows, ...(carriedOn.get(scope.runId) ?? [])], asked, denied, scope.botId),
+    ruleStatus(status),
+  );
   await tx.agentTurn.updateMany({
     where: {
       id: scope.runId,
@@ -107,6 +102,7 @@ export async function recordRunDisplay(
     data: {
       replyMessageId: display.replyMessageId,
       askMessageIds: [...display.askMessageIds],
+      askedMessageId: display.askedMessageId,
       outputMessageIds: [...display.outputMessageIds],
       failedSteps: display.failedSteps,
       displayRule: RUN_DISPLAY_RULE,
@@ -150,16 +146,7 @@ export async function decideStaleRuns(
         conversation: { bot: { id: scope.botId, userId: scope.userId } },
       },
       orderBy: { sequence: 'asc' },
-      select: {
-        id: true,
-        author: true,
-        fromBotId: true,
-        runId: true,
-        parts: true,
-        content: true,
-        createdAt: true,
-        _count: { select: { attachments: true } },
-      },
+      select: STORED_ROW,
     }),
     prisma.runInterrupt.findMany({
       where: { runId: { in: staleIds }, userId: scope.userId },
@@ -177,6 +164,7 @@ export async function decideStaleRuns(
     }
     bucket.push(row);
   }
+  const carriedOn = await questionResultsCarriedOn(prisma, scope, rowsByRun);
   const interruptsByRun = new Map<
     string,
     Array<{ payload: unknown; status: string; response: unknown }>
@@ -208,7 +196,12 @@ export async function decideStaleRuns(
       }
     }
     const display = decideRunDisplay(
-      stepsOf(rowsByRun.get(run.id) ?? [], asked, denied, scope.botId),
+      stepsOf(
+        [...(rowsByRun.get(run.id) ?? []), ...(carriedOn.get(run.id) ?? [])],
+        asked,
+        denied,
+        scope.botId,
+      ),
       ruleStatus(run.status),
     );
     return { run, display };
@@ -232,6 +225,7 @@ export async function decideStaleRuns(
           data: {
             replyMessageId: display.replyMessageId,
             askMessageIds: [...display.askMessageIds],
+            askedMessageId: display.askedMessageId,
             outputMessageIds: [...display.outputMessageIds],
             failedSteps: display.failedSteps,
             displayRule: RUN_DISPLAY_RULE,
@@ -246,10 +240,62 @@ export async function decideStaleRuns(
   return decided;
 }
 
+const STORED_ROW = {
+  id: true,
+  author: true,
+  fromBotId: true,
+  runId: true,
+  parts: true,
+  content: true,
+  createdAt: true,
+  _count: { select: { attachments: true } },
+} satisfies Prisma.MessageSelect;
+
 type StoredRow = Parameters<typeof fromTranscriptRow>[0] & {
   readonly content: string;
   readonly _count: { readonly attachments: number };
 };
+
+/**
+ * The results of `ask_user` calls whose run paused before running them, by the
+ * run that made the call. An approval in the same step pauses the run, and the
+ * run that carries it on then shows the question and stores the result as its
+ * own row. Without that row the question would look like it was never shown.
+ */
+async function questionResultsCarriedOn(
+  prisma: Pick<Prisma.TransactionClient, 'message'>,
+  scope: Omit<RunDisplayScope, 'runId'>,
+  rowsByRun: ReadonlyMap<string, readonly StoredRow[]>,
+): Promise<ReadonlyMap<string, readonly StoredRow[]>> {
+  const askedIn = new Map<string, string>();
+  for (const [runId, rows] of rowsByRun) {
+    const stored = new Set(rows.map((row) => row.id));
+    for (const row of rows) {
+      const read = row.author === 'BOT' ? fromTranscriptRow(row, scope.botId) : null;
+      if (read?.ok !== true || read.value === null) continue;
+      for (const call of read.value.toolCalls ?? []) {
+        const id = toolResultMessageId(scope.threadId, runId, call.id);
+        if (call.function.name === 'ask_user' && !stored.has(id)) askedIn.set(id, runId);
+      }
+    }
+  }
+  const byRun = new Map<string, StoredRow[]>();
+  if (askedIn.size === 0) return byRun;
+  const results = await prisma.message.findMany({
+    where: {
+      id: { in: [...askedIn.keys()] },
+      author: 'TOOL',
+      conversationId: scope.threadId,
+      conversation: { bot: { id: scope.botId, userId: scope.userId } },
+    },
+    select: STORED_ROW,
+  });
+  for (const row of results) {
+    const runId = askedIn.get(row.id);
+    if (runId !== undefined) byRun.set(runId, [...(byRun.get(runId) ?? []), row]);
+  }
+  return byRun;
+}
 
 /** One own-bot assistant row is one step; TOOL rows answer its calls. */
 function stepsOf(

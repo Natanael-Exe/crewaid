@@ -21,6 +21,7 @@ import {
 } from '@crewaid/shared';
 import { AttachmentsService } from '../attachments/attachments.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { openQuestionBots } from '../agent/persistence/open-questions.js';
 import { openStoredMessageText } from '../prisma/message-sealing.js';
 import { SANDBOX_PROVIDER, type SandboxProvider } from '../sandbox/sandbox.provider.js';
 import { SeatService } from '../sandbox/seat.service.js';
@@ -42,8 +43,8 @@ import { recordBotDeparture } from '../work/bot-departure.js';
 /**
  * D-259: a BOT row `m` the bot said to the person, given its thread `c` and
  * its run `r` (`LEFT JOIN "AgentTurn" r ON r.id = m."runId"`). A row no run
- * wrote, a teammate's message, a run's stored reply and the text beside an
- * approval or a handoff are; step text is not. A closed run with no stored
+ * wrote, a teammate's message, a run's stored reply, a question and the text
+ * beside an approval or a handoff are; step text is not. A closed run with no stored
  * decision yet counts every row, as before D-259. A running run counts none
  * until it closes, because all of a live run's text is step text.
  *
@@ -55,7 +56,11 @@ const SAID_TO_PERSON = Prisma.sql`(
   OR (
     r."displayRule" = ${RUN_DISPLAY_RULE}
     AND r."displayStatus" = r.status
-    AND (m.id = r."replyMessageId" OR m.id = ANY(r."askMessageIds"))
+    AND (
+      m.id = r."replyMessageId"
+      OR m.id = ANY(r."askMessageIds")
+      OR m.id = r."askedMessageId"
+    )
   )
   OR (
     (r."displayRule" IS DISTINCT FROM ${RUN_DISPLAY_RULE}
@@ -121,7 +126,7 @@ export class BotsService {
 
   /** `GET /bots` — list with sandbox state, unread counts and previews, sidebar order. */
   async list(userId: string) {
-    const [bots, unread, previews] = await Promise.all([
+    const [bots, unread, previews, asking] = await Promise.all([
       this.prisma.bot.findMany({
         where: { userId },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
@@ -135,12 +140,19 @@ export class BotsService {
       }),
       this.unreadCounts(userId),
       this.previews(userId),
+      openQuestionBots(this.prisma, userId),
     ]);
     return bots.map(({ conversation, voices, ...bot }) => ({
       ...bot,
       voiceId: voices[0]?.voiceId ?? null,
       thread:
-        conversation === null ? null : { ...conversation, preview: previews.get(bot.id) ?? null },
+        conversation === null
+          ? null
+          : {
+              ...conversation,
+              preview: previews.get(bot.id) ?? null,
+              openQuestion: asking.has(bot.id),
+            },
       unreadCount: unread.get(bot.id) ?? 0,
     }));
   }

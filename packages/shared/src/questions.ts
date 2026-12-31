@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { VisualHandoffBlock } from './visuals.js';
+import type { VisualDecisionOption } from './visuals.js';
 
 /**
  * Questions a bot puts to the person, and the message their choice sends.
@@ -91,13 +91,26 @@ export function askUserQuestions(input: unknown): readonly Question[] | null {
   }));
 }
 
-export function handoffQuestions(block: VisualHandoffBlock): readonly Question[] {
-  return block.waitingOnYou.map((decision) => ({
+/** A handoff's decisions, from the stored arguments (null or absent) or from the drawn card. */
+export interface HandoffDecisions {
+  readonly waitingOnYou?:
+    | readonly {
+        readonly question: string;
+        readonly recommendation?: string | null | undefined;
+        readonly consequence?: string | null | undefined;
+        readonly options: readonly VisualDecisionOption[];
+      }[]
+    | null
+    | undefined;
+}
+
+export function handoffQuestions(block: HandoffDecisions): readonly Question[] {
+  return (block.waitingOnYou ?? []).map((decision) => ({
     question: decision.question,
     multiple: false,
     options: decision.options.map(({ label, replyText }) => ({ label, replyText })),
-    ...(decision.recommendation === undefined ? {} : { recommendation: decision.recommendation }),
-    ...(decision.consequence === undefined ? {} : { consequence: decision.consequence }),
+    ...(decision.recommendation == null ? {} : { recommendation: decision.recommendation }),
+    ...(decision.consequence == null ? {} : { consequence: decision.consequence }),
   }));
 }
 
@@ -118,7 +131,9 @@ export function answerText(
     return [...chosen, ...(other === '' ? [] : [other])].join(', ');
   });
   if (questions.length === 1) return lines[0] ?? '';
-  return questions.map((question, index) => `${question.question} ${lines[index] ?? ''}`).join('\n');
+  return questions
+    .map((question, index) => `${question.question} ${lines[index] ?? ''}`)
+    .join('\n');
 }
 
 /** Questions and options as text, for a reader with no card: Telegram and a spoken reply. */

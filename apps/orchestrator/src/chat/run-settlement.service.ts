@@ -5,6 +5,7 @@ import { steeringTargets } from '../agent/persistence/steering-targets.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { openQuestionBots } from '../agent/persistence/open-questions.js';
 import { findRequestReply } from '../agent/persistence/request-reply.js';
 import { SpokenReplyService } from '../voice/spoken-reply.service.js';
 import type { TurnBot } from '../agent/turn-assembly.js';
@@ -604,6 +605,7 @@ export class RunSettlementService {
       );
       const projectedReply =
         reply?.content === undefined ? null : projectPublicSpeech(reply.content) || null;
+      const asking = await openQuestionBots(this.prisma, userId, botId);
       // Not awaited: listeners (the result relay) must never hold a settlement open.
       this.events.emitRunSettled({
         botId,
@@ -612,6 +614,7 @@ export class RunSettlementService {
         messageIds: settledMessageIds,
         outcome,
         reply: projectedReply,
+        openQuestion: asking.has(botId),
         userId,
       });
       return settledMessageIds;

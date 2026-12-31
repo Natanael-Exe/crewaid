@@ -315,6 +315,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     // D-259: which of the run's rows the chat shows, decided when it closes.
     'replyMessageId',
     'askMessageIds',
+    'askedMessageId',
     'outputMessageIds',
     'failedSteps',
     'displayRule',
@@ -1391,6 +1392,7 @@ describe('M0-03 — Prisma schema matches PRD §3 verbatim', () => {
       const turn = blockOf('model', 'AgentTurn');
       expect(turn).toMatch(/replyMessageId\s+String\?/);
       expect(turn).toMatch(/askMessageIds\s+String\[\]\s+@default\(\[\]\)/);
+      expect(turn).toMatch(/askedMessageId\s+String\?/);
       expect(turn).toMatch(/outputMessageIds\s+String\[\]\s+@default\(\[\]\)/);
       expect(turn).toMatch(/failedSteps\s+Int\s+@default\(0\)/);
       expect(turn).toMatch(/displayRule\s+Int\?/);

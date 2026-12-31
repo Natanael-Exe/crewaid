@@ -196,6 +196,11 @@ export const BotThreadSchema = z.object({
    * Null when it has never been read, and from an orchestrator before this field.
    */
   lastReadAt: z.coerce.date().nullable().default(null),
+  /**
+   * The bot asked a question the person has not answered yet. Defaulted for an
+   * orchestrator from before questions.
+   */
+  openQuestion: z.boolean().default(false),
 });
 export type BotThread = z.infer<typeof BotThreadSchema>;
 

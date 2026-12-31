@@ -3,10 +3,17 @@ import { SANDBOX_PROVIDER } from '../src/sandbox/sandbox.provider.js';
 import { FakeProvider } from './sandbox-fakes.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DEFAULT_AUTO_REVIEW_RULES, RUN_DISPLAY_RULE } from '@crewaid/shared';
+import {
+  ASK_USER_ACK,
+  DEFAULT_AUTO_REVIEW_RULES,
+  formatQuestions,
+  RUN_DISPLAY_RULE,
+} from '@crewaid/shared';
 import type { INestApplication } from '@nestjs/common';
 import { BotsService } from '../src/bots/bots.service.js';
+import { isQuestionOpen, openQuestionBots } from '../src/agent/persistence/open-questions.js';
 import { findRequestReply } from '../src/agent/persistence/request-reply.js';
+import { toTranscriptRow } from '../src/agent/persistence/transcript.js';
 import { MessagesService } from '../src/messages/messages.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 
@@ -397,6 +404,202 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
         // Deleting the ask row drops unreadCount back to 0.
         await prisma.message.delete({ where: { id: asked.replyId! } });
         expect((await listed(t.botId)).unreadCount).toBe(0);
+      });
+
+      describe('a run that ended on a question', () => {
+        const questions = [
+          {
+            question: 'Which file?',
+            multiple: false,
+            options: [{ label: 'Old' }, { label: 'New' }],
+          },
+        ];
+
+        /** The last run of `trigger`: `text` beside an `ask_user` call that was shown. */
+        async function asks(
+          t: { botId: string; threadId: string },
+          trigger: string,
+          text: string,
+          over: { status?: 'completed' | 'running'; delegatedByRunId?: string } = {},
+        ) {
+          const turn = await prisma.agentTurn.create({
+            data: {
+              botId: t.botId,
+              conversationId: t.threadId,
+              triggerMessageId: trigger,
+              status: 'completed',
+              displayRule: RUN_DISPLAY_RULE,
+              displayStatus: 'completed',
+              ...over,
+            },
+          });
+          const id = `ask_${turn.id}`;
+          for (const message of [
+            {
+              id,
+              role: 'assistant' as const,
+              content: text,
+              toolCalls: [
+                {
+                  id: 'c1',
+                  type: 'function' as const,
+                  function: { name: 'ask_user', arguments: JSON.stringify({ questions }) },
+                },
+              ],
+            },
+            {
+              id: `ack_${turn.id}`,
+              role: 'tool' as const,
+              toolCallId: 'c1',
+              content: ASK_USER_ACK,
+            },
+          ]) {
+            const row = toTranscriptRow(message, { threadBotId: t.botId, runId: turn.id });
+            if (!row.ok) throw new Error('fixture');
+            await prisma.message.create({
+              data: { conversationId: t.threadId, createdAt: at(), ...row.value },
+            });
+          }
+          await prisma.agentTurn.update({
+            where: { id: turn.id },
+            data: { askedMessageId: id, askMessageIds: text === '' ? [] : [id] },
+          });
+          const { sequence } = await prisma.message.findUniqueOrThrow({ where: { id } });
+          return { runId: turn.id, id, sequence };
+        }
+        const open = async (botId: string) => (await listed(botId)).thread?.openQuestion;
+
+        it('is open until the person replies', async () => {
+          const t = await chat();
+          const trigger = await say(t, 'Clean up');
+          expect(await open(t.botId)).toBe(false);
+          const asked = await asks(t, trigger, 'Two match.');
+          const scope = {
+            userId: USER_ID,
+            conversationId: t.threadId,
+            sequence: asked.sequence,
+          };
+          expect(await open(t.botId)).toBe(true);
+          expect(await isQuestionOpen(prisma, scope)).toBe(true);
+          await say(t, 'Old');
+          expect(await open(t.botId)).toBe(false);
+          expect(await isQuestionOpen(prisma, scope)).toBe(false);
+        });
+
+        it('stays open when a routine writes to the chat, and closes on a new topic', async () => {
+          const t = await chat();
+          const asked = await asks(t, await say(t, 'Clean up'), 'Two match.');
+          const routine = await prisma.routine.create({
+            data: { botId: t.botId, name: 'Daily', cron: '0 9 * * *', prompt: 'Report' },
+          });
+          await prisma.message.create({
+            data: {
+              conversationId: t.threadId,
+              author: 'USER',
+              content: 'Report',
+              routineId: routine.id,
+            },
+          });
+          const scope = {
+            userId: USER_ID,
+            conversationId: t.threadId,
+            sequence: asked.sequence,
+          };
+          expect(await open(t.botId)).toBe(true);
+          expect(await isQuestionOpen(prisma, scope)).toBe(true);
+          await messages.startTopic(USER_ID, t.botId);
+          expect(await open(t.botId)).toBe(false);
+          expect(await isQuestionOpen(prisma, scope)).toBe(false);
+        });
+
+        it('stays open when the bot is woken by an event the person never sees', async () => {
+          const t = await chat();
+          const asked = await asks(t, await say(t, 'Clean up'), 'Two match.');
+          const scope = {
+            userId: USER_ID,
+            conversationId: t.threadId,
+            sequence: asked.sequence,
+          };
+          await messages.createSystemEventMessage({ botId: t.botId, content: 'The build ended.' });
+          expect(await open(t.botId)).toBe(true);
+          expect(await isQuestionOpen(prisma, scope)).toBe(true);
+          await say(t, 'Old');
+          expect(await open(t.botId)).toBe(false);
+          expect(await isQuestionOpen(prisma, scope)).toBe(false);
+        });
+
+        it('is not reported for a run still working, a delegated run, or a deleted question', async () => {
+          const t = await chat();
+          const trigger = await say(t, 'Clean up');
+          await asks(t, trigger, 'Still working.', { status: 'running' });
+          await asks(t, trigger, 'For my coordinator.', { delegatedByRunId: 'run_other' });
+          expect(await open(t.botId)).toBe(false);
+          const asked = await asks(t, trigger, 'Two match.');
+          expect(await open(t.botId)).toBe(true);
+          await prisma.message.delete({ where: { id: asked.id } });
+          expect(await open(t.botId)).toBe(false);
+        });
+
+        it('is never reported to another user', async () => {
+          const t = await chat();
+          const asked = await asks(t, await say(t, 'Clean up'), 'Two match.');
+          expect(await openQuestionBots(prisma, USER_ID, t.botId)).toEqual(new Set([t.botId]));
+          expect(await openQuestionBots(prisma, INTRUDER_ID, t.botId)).toEqual(new Set());
+          expect(await openQuestionBots(prisma, INTRUDER_ID)).toEqual(new Set());
+          expect(
+            await isQuestionOpen(prisma, {
+              userId: INTRUDER_ID,
+              conversationId: t.threadId,
+              sequence: asked.sequence,
+            }),
+          ).toBe(false);
+        });
+
+        it('counts as one unread message, also without text beside it', async () => {
+          const t = await chat();
+          const trigger = await say(t, 'Clean up');
+          await asks(t, trigger, '');
+          expect((await listed(t.botId)).unreadCount).toBe(1);
+          await asks(t, trigger, 'Two match.');
+          expect((await listed(t.botId)).unreadCount).toBe(2);
+        });
+
+        it('answers the request with its text and its options', async () => {
+          const t = await chat();
+          const scope = { userId: USER_ID, botId: t.botId, threadId: t.threadId };
+          const withText = await say(t, 'Clean up');
+          const first = await asks(t, withText, 'Two match.');
+          expect(await findRequestReply(prisma, scope, withText)).toEqual({
+            id: first.id,
+            content: `Two match.\n\n${formatQuestions(questions)}`,
+          });
+
+          const bare = await say(t, 'And the folder');
+          const second = await asks(t, bare, '');
+          expect(await findRequestReply(prisma, scope, bare)).toEqual({
+            id: second.id,
+            content: formatQuestions(questions),
+          });
+        });
+
+        it('gives way to a reply stored on the same run, not to one from an earlier run', async () => {
+          const t = await chat();
+          const scope = { userId: USER_ID, botId: t.botId, threadId: t.threadId };
+          const trigger = await say(t, 'Clean up');
+          await run(t, trigger, [], 'Looked at the folder.');
+          const asked = await asks(t, trigger, 'Two match.');
+          expect((await findRequestReply(prisma, scope, trigger))?.id).toBe(asked.id);
+
+          const replyId = await say(t, 'Your call above.', asked.runId);
+          await prisma.agentTurn.update({
+            where: { id: asked.runId },
+            data: { replyMessageId: replyId },
+          });
+          expect(await findRequestReply(prisma, scope, trigger)).toEqual({
+            id: replyId,
+            content: 'Your call above.',
+          });
+        });
       });
     });
   },

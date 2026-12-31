@@ -1,5 +1,6 @@
 import { currentLocale } from '../i18n/i18n';
 import {
+  callAsksPerson,
   decideRunDisplay,
   isOpeningMessageId,
   isHiddenOperatorMessage,
@@ -8,7 +9,6 @@ import {
   messageDisplay,
   projectPublicSpeech,
   toolResultFailed,
-  visualAsksPerson,
   type MessageDisplay,
   type RequestReceipt,
   type RunDisplayStatus,
@@ -411,7 +411,7 @@ function callFacts(
         : {}),
       approvalRequested,
       output: isOutputToolCall(name, failed, input),
-      asks: approvalRequested || (name === 'present_visual' && !failed && visualAsksPerson(input)),
+      asks: approvalRequested || (!failed && callAsksPerson(name, input)),
     };
   });
 }

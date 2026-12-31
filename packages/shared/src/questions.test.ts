@@ -90,7 +90,10 @@ describe('what a bot may ask', () => {
     ],
     ['a blank question', input({ question: '  ' })],
     ['a question over 300 characters', input({ question: 'q'.repeat(301) })],
-    ['a label over 100 characters', input({ options: [{ label: 'l'.repeat(101) }, { label: 'B' }] })],
+    [
+      'a label over 100 characters',
+      input({ options: [{ label: 'l'.repeat(101) }, { label: 'B' }] }),
+    ],
     [
       'a description over 200 characters',
       input({ options: [{ label: 'A', description: 'd'.repeat(201) }, { label: 'B' }] }),
@@ -109,7 +112,8 @@ describe('what a bot may ask', () => {
       })),
     };
     expect(
-      AskUserInputSchema.safeParse({ questions: Array.from({ length: 4 }, () => question) }).success,
+      AskUserInputSchema.safeParse({ questions: Array.from({ length: 4 }, () => question) })
+        .success,
     ).toBe(true);
   });
 
@@ -142,6 +146,21 @@ describe('a handoff asks the same way', () => {
         options: [{ label: 'Route B', replyText: 'Go with Route B.' }],
       },
     ]);
+  });
+
+  it('reads a handoff as the model wrote it, with null for what it left out', () => {
+    const decision = {
+      id: 'route',
+      question: 'Confirm route',
+      recommendation: null,
+      consequence: null,
+      options: [{ label: 'Route B', replyText: 'Go with Route B.' }],
+    };
+    expect(handoffQuestions({ waitingOnYou: [decision] })).toEqual([
+      { question: 'Confirm route', multiple: false, options: decision.options },
+    ]);
+    expect(handoffQuestions({ waitingOnYou: null })).toEqual([]);
+    expect(handoffQuestions({})).toEqual([]);
   });
 });
 

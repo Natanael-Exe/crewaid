@@ -595,6 +595,7 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
       messageIds: ['m1'],
       outcome: 'completed',
       reply: 'Done',
+      openQuestion: false,
     });
     bus.emitApprovalRequested('bot_b', {
       turnId: 'run_1',
