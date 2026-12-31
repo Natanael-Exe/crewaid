@@ -16,6 +16,8 @@ import {
   type StreamChunk,
 } from '@tanstack/ai';
 import { z } from 'zod';
+import { providerCompaction } from '../src/agent/execution/context-compaction.js';
+import { ToolCallIds } from '../src/agent/execution/tool-call-ids.js';
 import {
   promptCacheOption,
   promptCacheTail,
@@ -23,10 +25,7 @@ import {
   sendsCacheBreakpoints,
 } from '../src/agent/execution/prompt-cache.js';
 import { normalizeRunError } from '../src/models/normalize-error.js';
-import {
-  reasoningChatOptions,
-  type ReasoningConstraints,
-} from '../src/models/reasoning-policy.js';
+import { reasoningChatOptions, type ReasoningConstraints } from '../src/models/reasoning-policy.js';
 import { buildTextAdapter, type TextAdapterDeps } from '../src/models/tanstack/text-adapter.js';
 import { normalizeUsage, type NormalizedUsage } from '../src/models/tanstack/usage.js';
 import type { ProviderBinding } from '../src/models/provider-factory.js';
@@ -458,6 +457,68 @@ describe('MOD-AI-01 a dynamic model id is checked at runtime', () => {
     expect(() => build(openrouter, { kind: 'exa' })).toThrow(
       /web search key, not a model provider/,
     );
+  });
+});
+
+describe.each(CASES.filter((c) => c.wire === chatCompletions))('$kind tool history', (c) => {
+  it('sends one contiguous batch of real results even when summarization times out', async () => {
+    const messages: ModelMessage[] = [
+      { role: 'user', content: 'Start' },
+      {
+        id: 'step',
+        role: 'assistant',
+        content: 'Checking',
+        toolCalls: [
+          { type: 'function', id: 'interrupted', function: { name: 'shell', arguments: '{}' } },
+        ],
+      },
+      {
+        id: 'step-segment-1',
+        role: 'assistant',
+        content: null,
+        toolCalls: ['first', 'second'].map((id) => ({
+          type: 'function',
+          id,
+          function: { name: 'shell', arguments: '{}' },
+        })),
+      },
+      { role: 'tool', toolCallId: 'first', content: 'A'.repeat(20_000) },
+      { role: 'user', content: 'A teammate sent an update' },
+      { role: 'tool', toolCallId: 'second', content: 'Actual result' },
+      { role: 'tool', toolCallId: 'unknown', content: 'Unmatched result' },
+      { role: 'user', content: 'Status?' },
+    ];
+    const summarize = vi.fn().mockRejectedValue(new Error('summary call timed out'));
+    stub.answer({ kind: 'sse', frames: c.wire.text(['Done'], USAGE) });
+    for await (const chunk of chat({
+      adapter: new ToolCallIds().wrap(build(c).adapter),
+      messages,
+      threadId: 'thread',
+      middleware: [
+        providerCompaction({ maxTokens: 1_000, summarize }),
+        promptCacheTail({
+          target: { kind: c.kind, upstreamModelId: c.model },
+          readTail: () => ['Turn notice'],
+        }),
+      ],
+    })) {
+      expect(chunk.type).not.toBe('RUN_ERROR');
+    }
+    expect(summarize).toHaveBeenCalledOnce();
+    expect(stub.requests).toHaveLength(1);
+    expect(stub.requests[0]?.body).toMatchObject({
+      messages: [
+        { role: 'user', content: 'Start' },
+        { role: 'assistant', tool_calls: [{ id: 'interrupted' }] },
+        { role: 'tool', tool_call_id: 'interrupted', content: 'No result provided' },
+        { role: 'assistant', tool_calls: [{ id: 'first' }, { id: 'second' }] },
+        { role: 'tool', tool_call_id: 'first', content: expect.stringContaining('shortened') },
+        { role: 'tool', tool_call_id: 'second', content: 'Actual result' },
+        { role: 'user', content: 'A teammate sent an update' },
+        { role: 'user', content: 'Status?' },
+        { role: 'user', content: 'Turn notice' },
+      ],
+    });
   });
 });
 

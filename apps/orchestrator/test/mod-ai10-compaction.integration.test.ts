@@ -148,6 +148,71 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-10 compaction on a real thread (real app,
     }
   }, 120_000);
 
+  it('recovers a split tool batch on the next send without editing the stored thread', async () => {
+    const { bot, threadId } = await thread();
+    const boundary = await prisma.message.create({
+      data: {
+        conversationId: threadId,
+        author: 'USER',
+        content: 'Start',
+        parts: { role: 'user', content: 'Start' },
+      },
+    });
+    const checkpoint = {
+      version: 1,
+      topicStartSequence: 0,
+      throughSequence: boundary.sequence,
+      throughMessageId: boundary.id,
+      compacted: [
+        { role: 'user', content: 'Start' },
+        {
+          role: 'assistant',
+          content: null,
+          toolCalls: [
+            { type: 'function', id: 'read', function: { name: 'shell', arguments: '{}' } },
+          ],
+        },
+        { role: 'user', content: 'An update arrived' },
+      ],
+    };
+    await prisma.conversation.update({
+      where: { id: threadId },
+      data: { compactionState: checkpoint },
+    });
+    for (const [toolCallId, content] of [
+      ['read', 'Saved output'],
+      ['lost', 'Orphan'],
+    ] as const) {
+      await prisma.message.create({
+        data: {
+          conversationId: threadId,
+          author: 'TOOL',
+          fromBotId: bot.id,
+          content,
+          parts: { role: 'tool', toolCallId, content },
+        },
+      });
+    }
+
+    const response = await send(bot.id, body(threadId, { id: randomUUID(), content: 'Status?' }));
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain('RUN_ERROR');
+    const sent = adapter.calls.at(-1)?.messages ?? [];
+    expect(sent.slice(0, 5)).toMatchObject([
+      { role: 'user', content: 'Start' },
+      { role: 'assistant', toolCalls: [{ id: 'read' }] },
+      { role: 'tool', toolCallId: 'read', content: 'Saved output' },
+      { role: 'user', content: 'An update arrived' },
+      { role: 'user', content: 'Status?' },
+    ]);
+    expect(sent.filter((m) => m.role === 'tool')).toHaveLength(1);
+    const stored = await prisma.conversation.findUniqueOrThrow({ where: { id: threadId } });
+    expect(stored.compactionState).toEqual(checkpoint);
+    expect(
+      await prisma.message.count({ where: { conversationId: threadId, author: 'TOOL' } }),
+    ).toBe(2);
+  });
+
   it('recalls a detail omitted from the saved handoff without rerunning the original tool', async () => {
     const { bot, threadId } = await thread();
     const ask = async (content: string) => {
