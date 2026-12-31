@@ -29,15 +29,15 @@
 
 ## Files
 
-| File | Responsibility |
-| --- | --- |
+| File                                                                     | Responsibility                                                            |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
 | `apps/desktop/src/renderer/components/composer/editor/markdown.ts` (new) | Dialect, classes for formatted text, per-line direction and block classes |
-| `.../composer/editor/format.ts` (new) | Bold, italic, code, and the Shift+Enter command |
-| `.../composer/editor/listIndent.ts` (new) | Tab and Shift+Tab in a list, with renumbering |
-| `.../composer/editor/ComposerEditor.tsx` (new) | React wrapper and handle |
-| `.../composer/Composer.tsx`, `composerLayout.ts` | Use the handle; measure the editor instead of a textarea |
-| `.../composer/QueuedMessageRow.tsx` | Multi-line edit field |
-| `apps/desktop/src/renderer/styles/app.css` | `crewaid-md-*` and editor geometry |
+| `.../composer/editor/format.ts` (new)                                    | Bold, italic, code, and the Shift+Enter command                           |
+| `.../composer/editor/listIndent.ts` (new)                                | Tab and Shift+Tab in a list, with renumbering                             |
+| `.../composer/editor/ComposerEditor.tsx` (new)                           | React wrapper and handle                                                  |
+| `.../composer/Composer.tsx`, `composerLayout.ts`                         | Use the handle; measure the editor instead of a textarea                  |
+| `.../composer/QueuedMessageRow.tsx`                                      | Multi-line edit field                                                     |
+| `apps/desktop/src/renderer/styles/app.css`                               | `crewaid-md-*` and editor geometry                                        |
 
 ---
 
@@ -65,21 +65,21 @@
 
 - [ ] **Step 1: Failing tests**, written as text with `|` for the caret and `[` `]` for a selection:
 
-| Command | Before | After |
-| --- | --- | --- |
-| bold | `a [b] c` | `a **[b]** c`, and again → `a [b] c` |
-| bold | `a [b ]c` | `a **[b]** c` |
-| bold | `a \|` | `a **\|**`, and again → `a \|` |
-| bold | two whole bullets selected, `- a` / `- b` | `- **a**` / `- **b**` |
-| code | `[a\`b]` | ``` ``a`b`` ``` |
-| any | inside a fence | unchanged |
-| newLine | `- a\|` / `1. a\|` / `- [x] a\|` | next line `- ` / `2. ` / `- [ ] ` |
-| newLine | `- a` / `- \|` | `- a` / empty line |
-| newLine | `plain\|`, `**b**\|` | an ordinary line break |
-| indent | `- a` / `- b\|` | `- a` / `  - b\|` |
-| indent | `1. a` / `2. b\|` / `3. c` | `1. a` / `   1. b\|` / `2. c` |
-| outdent | the previous row | back to `1.`, `2.`, `3.` |
-| indent | first item, or plain text | returns `false` |
+| Command | Before                                    | After                                |
+| ------- | ----------------------------------------- | ------------------------------------ |
+| bold    | `a [b] c`                                 | `a **[b]** c`, and again → `a [b] c` |
+| bold    | `a [b ]c`                                 | `a **[b]** c`                        |
+| bold    | `a \|`                                    | `a **\|**`, and again → `a \|`       |
+| bold    | two whole bullets selected, `- a` / `- b` | `- **a**` / `- **b**`                |
+| code    | `[a\`b]`                                  | ``` ``a`b`` ```                      |
+| any     | inside a fence                            | unchanged                            |
+| newLine | `- a\|` / `1. a\|` / `- [x] a\|`          | next line `- ` / `2. ` / `- [ ] `    |
+| newLine | `- a` / `- \|`                            | `- a` / empty line                   |
+| newLine | `plain\|`, `**b**\|`                      | an ordinary line break               |
+| indent  | `- a` / `- b\|`                           | `- a` / `  - b\|`                    |
+| indent  | `1. a` / `2. b\|` / `3. c`                | `1. a` / `   1. b\|` / `2. c`        |
+| outdent | the previous row                          | back to `1.`, `2.`, `3.`             |
+| indent  | first item, or plain text                 | returns `false`                      |
 
 - [ ] **Step 2:** Run it. Expected: FAIL, module not found.
 - [ ] **Step 3: Implement.** Toggles work line by line: clip the selection to each line, skip list, quote and heading markers and outer spaces, then remove the enclosing node's marks if every piece has one, otherwise wrap. `newLine` is `insertNewlineContinueMarkupCommand({ nonTightLists: false })`, then `insertNewlineKeepIndent`. Indent moves the selected siblings by the previous sibling's content offset, because two spaces do not nest under `1.`. After either move, renumber the block's ordered lists line by line: the outermost list keeps its first number, and a nested list starts at 1, because no other number can start a list inside an item.

@@ -28,10 +28,10 @@ A sent message already shows as formatted Markdown. The box it is written in is 
 
 ## Approaches
 
-| | Trade-off |
-| --- | --- |
-| **A. Markers stay, dimmed (chosen)** | The draft is a plain string, so what is sent is exactly what was typed. It looks busier. |
-| B. Markers disappear | Looks cleaner. The box has to turn formatted text back into Markdown on send, which can alter text such as `*.ts` or `__init__`. |
+|                                      | Trade-off                                                                                                                        |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Markers stay, dimmed (chosen)** | The draft is a plain string, so what is sent is exactly what was typed. It looks busier.                                         |
+| B. Markers disappear                 | Looks cleaner. The box has to turn formatted text back into Markdown on send, which can alter text such as `*.ts` or `__init__`. |
 
 ## How it gets made
 
