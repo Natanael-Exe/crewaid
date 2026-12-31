@@ -193,6 +193,13 @@ function QueuedRow({
             aria-label={t('composer.queue.editLabel')}
             value={editing}
             onChange={(event) => setEditing(event.target.value)}
+            // A browser starts a textarea's caret before its text. The field
+            // is focused once, as it opens, so this never moves a caret that
+            // someone has placed.
+            onFocus={({ currentTarget }) => {
+              const end = currentTarget.value.length;
+              currentTarget.setSelectionRange(end, end);
+            }}
             onBlur={commit}
             onKeyDown={(event) => {
               if (shouldSubmitOnEnter(event.nativeEvent)) {

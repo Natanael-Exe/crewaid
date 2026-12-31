@@ -261,6 +261,31 @@ test('the message box draws Markdown as it is typed, and sends what was typed', 
       await page.waitForTimeout(300);
       await page.screenshot({ path: path.join(screenshotDir, 'sent.png') });
     });
+
+    await test.step('a queued message is edited from its end, on as many lines as it has', async () => {
+      // A reply that never comes keeps the bot busy, so the next message waits.
+      await page.route('**/api/v1/bots/*/chat*', async (route) => {
+        if (route.request().method() !== 'POST') await route.fallback();
+      });
+      await box.fill('Start');
+      await box.press('Enter');
+      await expect(page.getByRole('button', { name: 'Stop generating' })).toBeVisible();
+      await box.fill('Then:\n- check **pricing**');
+      await box.press('Enter');
+      await page.getByRole('button', { name: /^Edit "/ }).click();
+      const field = page.getByRole('textbox', { name: 'Edit queued message' });
+      await expect(field).toBeFocused();
+      await page.keyboard.type(' again');
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type('- send');
+      await expect(field).toHaveValue('Then:\n- check **pricing** again\n- send');
+      await page.keyboard.press('Enter');
+      await expect(field).toHaveCount(0);
+      await expect(page.locator('[data-queued-message] span[title]')).toHaveAttribute(
+        'title',
+        'Then:\n- check **pricing** again\n- send',
+      );
+    });
   } finally {
     await app?.close();
     await auth.close();
