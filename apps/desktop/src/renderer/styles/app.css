@@ -227,8 +227,7 @@ body:has(
    the app's language — an Arabic reply in an English app, or the reverse —
    one paragraph at a time. Code reads left to right everywhere. */
 [data-markdown-renderer] :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th),
-.crewaid-user-prose,
-textarea[data-composer-slot='text'] {
+.crewaid-user-prose {
   unicode-bidi: plaintext;
   text-align: start;
 }
@@ -238,6 +237,147 @@ textarea[data-composer-slot='text'] {
   direction: ltr;
   unicode-bidi: isolate;
   text-align: left;
+}
+
+/* The message box draws Markdown while it is typed (composer/editor). Its
+   markers are in the text and not shown; `mark` styles the ones that are, such
+   as the fence the caret is on. Every line keeps the height of a plain one, so
+   formatting a word never moves the box. */
+.crewaid-md-strong,
+.crewaid-md-heading {
+  font-weight: 600;
+}
+
+.crewaid-md-untitled .crewaid-md-heading {
+  font-weight: inherit;
+}
+
+.crewaid-md-h1 {
+  font-size: 18px;
+}
+
+.crewaid-md-h2 {
+  font-size: 16px;
+}
+
+.crewaid-md-em {
+  font-style: italic;
+}
+
+.crewaid-md-strike {
+  text-decoration: line-through;
+}
+
+.crewaid-md-link,
+.crewaid-md-url {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--accent) 40%, transparent);
+  text-underline-offset: 2px;
+}
+
+.crewaid-md-quote {
+  color: var(--crewaid-muted-foreground);
+  font-style: italic;
+}
+
+.crewaid-md-code {
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--text-footnote);
+  /* A shorter line box than the row, so another font cannot make it taller. */
+  line-height: 1;
+}
+
+.crewaid-md-mark {
+  color: var(--foreground-faint);
+  font-weight: 400;
+  text-decoration: none;
+}
+
+/* The parser has a name for these and the sent message does not. */
+.crewaid-md-plain * {
+  color: inherit;
+  font-style: inherit;
+  text-decoration: none;
+}
+
+/* A bullet, number or checkbox hangs in the space its line leaves before the
+   words, which is why wrapped lines start under the words. */
+.crewaid-md-marker {
+  display: inline-flex;
+  width: 20px;
+  margin-inline-start: -20px;
+  padding-inline-end: 6px;
+  justify-content: flex-end;
+  color: var(--field-foreground);
+  font-style: normal;
+  font-weight: 400;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.crewaid-md-marker input {
+  width: 13px;
+  height: 13px;
+  position: relative;
+  /* Centred on the words, which the line's own baseline does not do. */
+  top: 2px;
+  align-self: center;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.crewaid-md-quote-line {
+  position: relative;
+}
+
+.crewaid-md-quote-line::before {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(4px + var(--bar, 0px));
+  width: 3px;
+  background: color-mix(in oklab, var(--crewaid-muted-foreground) 30%, transparent);
+  content: '';
+}
+
+/* A code block is one surface, not a chip on each line, so only the lines at
+   its ends are rounded. */
+.crewaid-md-code-line {
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--text-footnote);
+}
+
+/* The editor sets its own padding on every line. */
+.crewaid-composer-editor .cm-line.crewaid-md-code-line {
+  padding-inline: 10px;
+}
+
+.crewaid-md-code-line .crewaid-md-code {
+  padding: 0;
+  background: none;
+}
+
+/* The fences are the block's edges: the language above, and the caret can go
+   there to change it. */
+.crewaid-md-fence {
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.crewaid-md-code-line:first-child,
+:not(.crewaid-md-code-line) + .crewaid-md-code-line {
+  border-start-start-radius: 8px;
+  border-start-end-radius: 8px;
+}
+
+.crewaid-md-code-line:last-child,
+.crewaid-md-code-line:has(+ :not(.crewaid-md-code-line)) {
+  border-end-start-radius: 8px;
+  border-end-end-radius: 8px;
 }
 
 /* Shared resizable pane sash: keyboard-operable separator alongside pointer
@@ -283,7 +423,7 @@ textarea[data-composer-slot='text'] {
 }
 
 /* Single-row composer pill morphing into stacked two-row layout without
-   unmounting the textarea (which would lose focus/caret mid-sentence). */
+   unmounting the message box (which would lose focus/caret mid-sentence). */
 .crewaid-composer-pill {
   display: grid;
   align-items: end;

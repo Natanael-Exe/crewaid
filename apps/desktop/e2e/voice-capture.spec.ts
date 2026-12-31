@@ -192,7 +192,7 @@ test('discard resets capture, ignores a late permission failure, and dictation s
     );
     await dictate.click();
     await page.locator('button[aria-label="Stop dictating"]').click();
-    await expect(page.getByRole('textbox', { name: 'Message Nathan', exact: true })).toHaveValue(
+    await expect(page.getByRole('textbox', { name: 'Message Nathan', exact: true })).toHaveText(
       'Dictated words.',
     );
   });

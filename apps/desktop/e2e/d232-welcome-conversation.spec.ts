@@ -172,7 +172,7 @@ async function verifyWelcomeCompletion(finish: 'reply' | 'message') {
       .getByRole('group', { name: 'Starting points' })
       .getByRole('button', { name: 'Turn my rough notes into a client update' })
       .click();
-    await expect(composer).toHaveValue('Turn my rough notes into a client update');
+    await expect(composer).toHaveText('Turn my rough notes into a client update');
 
     expect(updates).toEqual([{ reply: 'TOUR' }, { reply: 'TASK' }]);
     expect(sent).toHaveLength(0);

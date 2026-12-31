@@ -107,8 +107,8 @@ const expression = `(() => {
     rootChildren: root ? root.children.length : 0,
     sidebars: document.querySelectorAll('aside').length,
     bubbles: document.querySelectorAll('section [class*="rounded-"]').length,
-    composerPlaceholder: document.querySelector('input[aria-label^="Message"], textarea[aria-label^="Message"]')
-      ?.placeholder ?? null,
+    composerPlaceholder: document.querySelector('[role="textbox"][aria-label^="Message"]')
+      ?.getAttribute('aria-placeholder') ?? null,
     // Composer right button is mode-dependent:
     //   active → stop (enabled), idle+draft → send (enabled),
     //   idle+empty → voice mic (disabled when voice is unavailable).

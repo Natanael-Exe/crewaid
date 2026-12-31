@@ -43,13 +43,13 @@ describe('the composer while the bot is working', () => {
   it('invites the operator to keep typing instead of offering to send', () => {
     const busy = composer({ streaming: true, onQueue: () => {} });
     expect(busy).toContain('Keep typing');
-    expect(busy).not.toContain('placeholder="Message Nathan Bot"');
+    expect(busy).not.toContain('Message Nathan Bot');
     // The turn's own control stays: queueing is not a substitute for stopping.
     expect(busy).toContain('aria-label="Stop generating"');
   });
 
   it('says the ordinary thing when the bot is idle', () => {
-    expect(composer()).toContain('placeholder="Message Nathan Bot"');
+    expect(composer()).toContain('Message Nathan Bot');
   });
 
   it('keeps queueing while anything is still waiting, even between turns', () => {

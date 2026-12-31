@@ -118,7 +118,7 @@ async function composerState() {
       mic: (() => { const b = document.querySelector('button[aria-label^="Voice"]'); return b ? { disabled: b.disabled } : null; })(),
       send: !!document.querySelector('button[aria-label="Send message"]'),
       stop: !!document.querySelector('button[aria-label="Stop generating"]'),
-      value: document.querySelector('textarea[aria-label^="Message"]')?.value ?? null,
+      value: document.querySelector('[role="textbox"][aria-label^="Message"]')?.textContent ?? null,
     }))()`,
     returnByValue: true,
   });
@@ -306,10 +306,8 @@ record('2. after stop: disabled mic, no send/stop', s.mic?.disabled === true && 
 // 3. type a draft → send arrow appears
 await call('Runtime.evaluate', {
   expression: `(() => {
-    const ta = document.querySelector('textarea[aria-label^="Message"]');
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-    setter.call(ta, 'probe draft text');
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('[role="textbox"][aria-label^="Message"]').focus();
+    document.execCommand('insertText', false, 'probe draft text');
   })()`,
 });
 await new Promise((r) => setTimeout(r, 150));

@@ -11,10 +11,9 @@ import {
 } from '../attachments/attachmentState';
 import { PendingAttachmentRow } from '../attachments/PendingAttachmentChip';
 import { clipboardFiles, IconButtonTooltip } from '../ui';
-import { shouldSubmitOnEnter, useAutoGrow } from './autoGrow';
+import { shouldSubmitOnEnter } from './autoGrow';
 import { useComposerLayout } from './composerLayout';
 import {
-  applyComposerSeed,
   botSwitched,
   type ComposerSeed,
   type ComposerState,
@@ -46,6 +45,7 @@ import {
   withoutSlashToken,
   type ComposerCommand,
 } from './composerCommands';
+import { ComposerEditor, type ComposerEditorHandle } from './editor/ComposerEditor';
 import { BotPalette, BOT_PALETTE_LIST_ID, botPaletteOptionId } from './BotPalette';
 import {
   activeBotQuery,
@@ -61,7 +61,7 @@ import { useT } from '../../i18n/i18n';
 /**
  * Composer.
  *
- * Pill per ref-01: `+` attach at left inside, auto-growing textarea, black
+ * Pill per ref-01: `+` attach at left inside, auto-growing message box, black
  * circular send/stop at right inside. In the idle+empty state that circle
  * records a voice message instead, in the same place and size, so the
  * layout never shifts; dictation sits beside the send/stop control.
@@ -75,14 +75,17 @@ import { useT } from '../../i18n/i18n';
  * draft and left of send/stop.
  *
  * Row layout: one row while the draft fits beside the controls, two rows once
- * it would wrap — the textarea takes a full-width row and `+` / picker / send
+ * it would wrap — the message box takes a full-width row and `+` / picker / send
  * drop beneath it. The switch is measured (composerLayout.ts) and driven by
  * CSS grid areas, so it re-flows on sidebar/rail resizes and never re-mounts
- * the textarea.
+ * the message box.
+ *
+ * The draft is Markdown, drawn as it is typed (editor/ComposerEditor.tsx). The
+ * editor owns the text and `state.draft` follows it, so every change here goes
+ * through `editorRef`.
  *
  * All buttons are HeroUI Button — no hand-rolled
- * <button> remains. Auto-grow stays hand-rolled: HeroUI TextArea has no
- * auto-grow.
+ * <button> remains.
  */
 export function Composer({
   botId,
@@ -209,7 +212,7 @@ export function Composer({
     onDraftChange?.(state.draft);
   }, [state.draft, onDraftChange]);
 
-  const [taRef] = useAutoGrow(state.draft);
+  const editorRef = useRef<ComposerEditorHandle>(null);
 
   // The ref outlives React's development double-run of mount effects, which
   // would otherwise apply a seed twice.
@@ -218,34 +221,30 @@ export function Composer({
     const next = seedToApply(seed, botId, appliedSeed.current);
     if (next === null) return;
     appliedSeed.current = next.nonce;
-    setState((current) => applyComposerSeed(current, next));
-    taRef.current?.focus();
+    if (next.text !== '') editorRef.current?.reset(next.text);
+    editorRef.current?.focus();
     onSeedApplied?.(next.nonce);
     // Keyed on the nonce: the same example chosen twice is two requests.
   }, [seed?.nonce, botId]);
 
   // Dictated words land at the caret, like typing them would.
-  const insertDictation = useCallback(
-    (text: string) => {
-      const textarea = taRef.current;
-      setState((current) => {
-        const caret = textarea?.selectionEnd ?? current.draft.length;
-        const before = current.draft.slice(0, caret);
-        const after = current.draft.slice(caret);
-        const lead = before === '' || /\s$/.test(before) ? '' : ' ';
-        const trail = after === '' || /^\s/.test(after) ? '' : ' ';
-        pendingCaret.current = caret + lead.length + text.length;
-        return draftChanged(current, `${before}${lead}${text}${trail}${after}`);
-      });
-      textarea?.focus();
-    },
-    [taRef],
-  );
+  const insertDictation = useCallback((text: string) => {
+    const editor = editorRef.current;
+    if (editor === null) return;
+    const caret = editor.selection.to;
+    const before = editor.text.slice(0, caret);
+    const after = editor.text.slice(caret);
+    const lead = before === '' || /\s$/.test(before) ? '' : ' ';
+    const trail = after === '' || /^\s/.test(after) ? '' : ' ';
+    editor.edit({
+      draft: `${before}${lead}${text}${trail}${after}`,
+      caret: caret + lead.length + text.length,
+    });
+    editor.focus();
+  }, []);
   const capture = useVoiceCapture(voice, insertDictation);
   const recordingMessage = capture.purpose === 'message';
-  // Runs after useAutoGrow so the width probe restores the height auto-grow
-  // just applied (see composerLayout.ts).
-  const { pillRef, attachRef, controlsRef, stacked } = useComposerLayout(state.draft, taRef);
+  const { pillRef, attachRef, controlsRef, stacked } = useComposerLayout(state.draft, editorRef);
 
   // The `/` tool and `@` bot palettes
   //
@@ -268,7 +267,6 @@ export function Composer({
     palette?.kind !== 'tool' || tools === undefined ? [] : filterTools(tools, palette.query);
   const matchingBots =
     palette?.kind !== 'bot' || bots === undefined ? [] : filterBots(bots, palette.query);
-  const pendingCaret = useRef<number | null>(null);
   // A picked mention ends at its trailing space. Without remembering that
   // boundary, the next keystroke reparses `@John hello` as one ever-growing
   // bot query and reopens the palette with no matches.
@@ -309,18 +307,6 @@ export function Composer({
     [bots, commands, tools],
   );
 
-  // The pick lands after the state update: the caret is placed once React has
-  // committed the new draft, so the operator keeps typing mid-sentence.
-  useEffect(() => {
-    if (pendingCaret.current === null) return;
-    const textarea = taRef.current;
-    if (textarea !== null) {
-      textarea.selectionStart = pendingCaret.current;
-      textarea.selectionEnd = pendingCaret.current;
-    }
-    pendingCaret.current = null;
-  }, [state.draft, taRef]);
-
   // A press anywhere except the palette itself dismisses it — Escape and
   // Enter are the keyboard ways out, this is the pointer one. Presses inside
   // the pill are left to the caret logic above: clicking back into the
@@ -340,46 +326,36 @@ export function Composer({
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [paletteOpen, pillRef]);
 
-  const pickTool = useCallback(
-    (tool: ToolInfo) => {
-      const textarea = taRef.current;
-      const caret = textarea?.selectionStart ?? state.draft.length;
-      // The ALIAS goes into the message — what the palette showed is what the
-      // operator reads back; the orchestrator resolves it to the tool.
-      const applied = applyToolMention(state.draft, caret, tool.alias);
-      setState((current) => draftChanged(current, applied.draft));
-      pendingCaret.current = applied.caret;
-      setPalette(null);
-    },
-    [state.draft, taRef],
-  );
+  const pickTool = useCallback((tool: ToolInfo) => {
+    const editor = editorRef.current;
+    if (editor === null) return;
+    // The ALIAS goes into the message — what the palette showed is what the
+    // operator reads back; the orchestrator resolves it to the tool.
+    editor.edit(applyToolMention(editor.text, editor.selection.from, tool.alias));
+    setPalette(null);
+  }, []);
 
   /** A command acts; the `/token` that named it is removed, not completed. */
   const runCommand = useCallback(
     (command: ComposerCommand) => {
-      const textarea = taRef.current;
-      const caret = textarea?.selectionStart ?? state.draft.length;
-      const applied = withoutSlashToken(state.draft, caret);
-      setState((current) => draftChanged(current, applied.draft));
-      pendingCaret.current = applied.caret;
+      const editor = editorRef.current;
+      if (editor === null) return;
+      editor.edit(withoutSlashToken(editor.text, editor.selection.from));
       setPalette(null);
       if (command.name === NEW_TOPIC_COMMAND.name) onNewTopic?.();
     },
-    [onNewTopic, state.draft, taRef],
+    [onNewTopic],
   );
 
-  const pickBot = useCallback(
-    (bot: MentionBot) => {
-      const textarea = taRef.current;
-      const caret = textarea?.selectionStart ?? state.draft.length;
-      const applied = applyBotMention(state.draft, caret, bot.name);
-      completedMention.current = completedBotMention(bot.name, applied.caret);
-      setState((current) => draftChanged(current, applied.draft));
-      pendingCaret.current = applied.caret;
-      setPalette(null);
-    },
-    [state.draft, taRef],
-  );
+  const pickBot = useCallback((bot: MentionBot) => {
+    const editor = editorRef.current;
+    if (editor === null) return;
+    const applied = applyBotMention(editor.text, editor.selection.from, bot.name);
+    // Before the edit, which already asks whether a palette belongs here.
+    completedMention.current = completedBotMention(bot.name, applied.caret);
+    editor.edit(applied);
+    setPalette(null);
+  }, []);
 
   // The picker has already written `Bot.modelId` by the time this
   // fires, so the only thing left to do is let the shell re-read the row.
@@ -441,24 +417,25 @@ export function Composer({
 
   const submit = () => {
     if (uploadsPending) return;
-    const text = state.draft.trim();
+    const text = (editorRef.current?.message ?? state.draft).trim();
     // Before the queue: `/new` typed during a turn is an instruction to the
     // app, not a message to hold until the bot is free.
     const command = readyIds.length === 0 ? commandOfDraft(commands, text) : null;
     if (command !== null) {
-      setState((current) => draftChanged(current, ''));
+      editorRef.current?.reset('');
       if (command.name === NEW_TOPIC_COMMAND.name) onNewTopic?.();
       return;
     }
+    if (text === '' && readyIds.length === 0) return;
     if (queueing) {
-      if (text === '' && readyIds.length === 0) return;
       onQueue(text, readyIds);
-      setState((current) => draftChanged(current, ''));
+      editorRef.current?.reset('');
       return;
     }
     const next = send(state, readyIds.length > 0);
     if (!next) return;
     setState(next);
+    editorRef.current?.reset('');
     const pill = pillRef.current;
     if (
       pill !== null &&
@@ -484,6 +461,69 @@ export function Composer({
     setState(stop(state));
     onStop();
   };
+
+  const handleKeyDown = (event: KeyboardEvent): boolean => {
+    // The palette owns navigation keys while it is open — the same
+    // keys the pill would otherwise read as "submit" or "nothing".
+    if (palette !== null) {
+      const count =
+        palette.kind === 'tool'
+          ? matchingCommands.length + matchingTools.length
+          : matchingBots.length;
+      if (event.key === 'ArrowDown' && count > 0) {
+        setPalette({ ...palette, selected: (palette.selected + 1) % count });
+        return true;
+      }
+      if (event.key === 'ArrowUp' && count > 0) {
+        setPalette({ ...palette, selected: (palette.selected - 1 + count) % count });
+        return true;
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && count > 0) {
+        if (palette.kind === 'tool') {
+          const command = matchingCommands[palette.selected];
+          const picked = matchingTools[palette.selected - matchingCommands.length];
+          if (command !== undefined) runCommand(command);
+          else if (picked !== undefined) pickTool(picked);
+        } else {
+          const picked = matchingBots[palette.selected];
+          if (picked !== undefined) pickBot(picked);
+        }
+        return true;
+      }
+      if (event.key === 'Escape') {
+        setPalette(null);
+        return true;
+      }
+    }
+    if (!shouldSubmitOnEnter(event)) return false;
+    // Enter during a turn queues instead of doing nothing,
+    // which is what it did before — the keystroke was swallowed
+    // and the draft just sat there.
+    if (state.mode === 'idle' || queueing) submit();
+    return true;
+  };
+
+  const handlePaste = (event: ClipboardEvent): boolean => {
+    const pasted = clipboardFiles(event);
+    if (pasted.length === 0) {
+      const textFile = pastedTextAttachment(event.clipboardData?.getData('text/plain') ?? '');
+      if (textFile !== null) pasted.push(textFile);
+    }
+    if (pasted.length === 0) return false;
+    onFiles(pasted);
+    return true;
+  };
+
+  const activeOption =
+    palette === null
+      ? undefined
+      : palette.kind === 'tool'
+        ? matchingCommands.length + matchingTools.length > 0
+          ? toolPaletteOptionId(palette.selected)
+          : undefined
+        : matchingBots.length > 0
+          ? botPaletteOptionId(palette.selected)
+          : undefined;
 
   return (
     <div className="mx-auto w-full max-w-(--chat-column)">
@@ -542,109 +582,34 @@ export function Composer({
                 draft grows upward, and at 36px a single line's text sits on
                 the row's centre line with the icons beside it. */}
           <VoiceMessageStrip capture={capture} />
-          <textarea
-            dir="auto"
-            data-composer-slot={recordingMessage ? undefined : 'text'}
+          <ComposerEditor
+            ref={editorRef}
+            initialText={state.draft}
             hidden={recordingMessage}
-            ref={taRef}
-            aria-label={t('composer.message', { bot: botName })}
-            aria-controls={
-              palette === null
-                ? undefined
-                : palette.kind === 'tool'
-                  ? TOOL_PALETTE_LIST_ID
-                  : BOT_PALETTE_LIST_ID
-            }
-            aria-activedescendant={
-              palette === null
-                ? undefined
-                : palette.kind === 'tool'
-                  ? matchingCommands.length + matchingTools.length > 0
-                    ? toolPaletteOptionId(palette.selected)
-                    : undefined
-                  : matchingBots.length > 0
-                    ? botPaletteOptionId(palette.selected)
-                    : undefined
-            }
+            label={t('composer.message', { bot: botName })}
             placeholder={
               // Behind a message that was not sent, no turn ending sends this.
               queueing && queued?.[0]?.unsent !== true
                 ? t('composer.queueing')
                 : (placeholder ?? t('composer.message', { bot: botName }))
             }
-            rows={1}
-            value={state.draft}
-            onPaste={(event) => {
-              const pasted = clipboardFiles(event);
-              if (pasted.length === 0) {
-                const textFile = pastedTextAttachment(event.clipboardData.getData('text/plain'));
-                if (textFile !== null) pasted.push(textFile);
-              }
-              if (pasted.length === 0) return;
-              event.preventDefault();
-              onFiles(pasted);
-            }}
-            onChange={(e) => {
-              const next = e.target.value;
-              const caret = e.target.selectionStart ?? next.length;
-              setState((s) => draftChanged(s, next));
+            controls={
+              palette === null
+                ? undefined
+                : palette.kind === 'tool'
+                  ? TOOL_PALETTE_LIST_ID
+                  : BOT_PALETTE_LIST_ID
+            }
+            activeDescendant={activeOption}
+            onChange={(next, caret) => {
+              setState((current) => draftChanged(current, next));
               refreshPalette(next, caret);
             }}
-            onSelect={(e) => {
-              // Moving the caret with arrows (palette closed) re-evaluates the
-              // query, so landing back inside a `/token` reopens the palette.
-              const caret = e.currentTarget.selectionStart ?? state.draft.length;
-              refreshPalette(state.draft, caret);
-            }}
-            onKeyDown={(e) => {
-              // The palette owns navigation keys while it is open — the same
-              // keys the pill would otherwise read as "submit" or "nothing".
-              if (palette !== null) {
-                const count =
-                  palette.kind === 'tool'
-                    ? matchingCommands.length + matchingTools.length
-                    : matchingBots.length;
-                if (e.key === 'ArrowDown' && count > 0) {
-                  e.preventDefault();
-                  setPalette({ ...palette, selected: (palette.selected + 1) % count });
-                  return;
-                }
-                if (e.key === 'ArrowUp' && count > 0) {
-                  e.preventDefault();
-                  setPalette({
-                    ...palette,
-                    selected: (palette.selected - 1 + count) % count,
-                  });
-                  return;
-                }
-                if ((e.key === 'Enter' || e.key === 'Tab') && count > 0) {
-                  e.preventDefault();
-                  if (palette.kind === 'tool') {
-                    const command = matchingCommands[palette.selected];
-                    const picked = matchingTools[palette.selected - matchingCommands.length];
-                    if (command !== undefined) runCommand(command);
-                    else if (picked !== undefined) pickTool(picked);
-                  } else {
-                    const picked = matchingBots[palette.selected];
-                    if (picked !== undefined) pickBot(picked);
-                  }
-                  return;
-                }
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setPalette(null);
-                  return;
-                }
-              }
-              if (shouldSubmitOnEnter(e.nativeEvent)) {
-                e.preventDefault();
-                // Enter during a turn queues instead of doing nothing,
-                // which is what it did before — the keystroke was swallowed
-                // and the draft just sat there.
-                if (state.mode === 'idle' || queueing) submit();
-              }
-            }}
-            className="max-h-[160px] min-h-[24px] min-w-0 resize-none overflow-hidden bg-transparent px-1 py-[7px] text-callout leading-[22px] text-field-foreground outline-none placeholder:text-field-placeholder"
+            // Moving the caret with arrows (palette closed) re-evaluates the
+            // query, so landing back inside a `/token` reopens the palette.
+            onCaret={(caret) => refreshPalette(editorRef.current?.text ?? '', caret)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
           />
           <div
             ref={controlsRef}

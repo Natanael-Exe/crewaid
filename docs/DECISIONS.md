@@ -10858,3 +10858,23 @@ D-260 told bots to default to no file, then made an exception for a "standalone 
 A bot now makes a file for the person in three cases: they ask for one, the brief, task or routine they set up calls for one, or the result cannot be read in chat (an image, a recording, a large dataset). Research, plans, summaries and drafts are replies. When there is much more worth reading, the bot offers the full version as a file in one sentence. Files a bot needs for its own work are still allowed and stay private.
 
 The rule is repeated in the instructions, the `fs_write`, `attach_file` and `task_update` descriptions, the delegation and preparation notes, and the Work start message, because a model follows whichever one it reads last. Publishing itself is unchanged. Two behaviour-eval cases score it on a live model: one asks for research, the other asks for the same research as a file.
+
+## D-267 — The message box draws Markdown without its markers (2026-12-31)
+
+**Status:** accepted · **Builds on:** D-193
+
+Sent messages showed as Markdown, but the box they were written in was a plain textarea. It now draws bold, italic, strikethrough, code, links, quotes, lists and headings while they are typed, and leaves out the markers.
+
+**The markers are hidden, not gone.** A rich text editor has to turn its document back into Markdown when it sends, and that step can change text such as `*.ts` or `__init__`. Here the draft is the Markdown that will be sent and the drawing skips the markers in it (`editor/drawing.ts`). A marker is skipped once it means something, so `**` alone is two stars.
+
+**Keys go by what is shown.** Moving and deleting pass over a hidden marker to the next visible character. Deleting half of a phrase keeps the marker of the other half (`editor/typing.ts`). Markdown cannot write everything a person can do: `**big **` is not bold, nor is `**Note:**x`. The box then moves the space or the punctuation out of the phrase, and where that is not enough it drops the formatting rather than show stars nobody typed. Formatting switched on with a key is kept beside the draft until a word follows (`editor/pending.ts`).
+
+**An item without words is not sent.** Under a line of text, a `-` alone makes that line a title in Markdown, while the box shows a bullet being started.
+
+**CodeMirror 6 replaces the textarea.** A textarea cannot style part of its text. Drawing styled text behind a transparent one fails once bold makes a word wider than the invisible one under the caret. CodeMirror keeps the document as a string and handles input methods, undo and a direction per line. We left out its default keymap, tag closing and file drop, because each types or deletes something the person did not ask for.
+
+**The editor owns the text.** It reports changes, and the composer edits only through `ComposerEditorHandle`. A value passed back down through React can arrive after the next keystroke and undo it. Typing is flushed to React at once, so an Enter right after a letter acts on the current draft.
+
+**Same dialect as the transcript**, with two differences in drawing. A line under text that is only `-` or `=` makes that text a title in Markdown, and the box does not draw one, because it is nearly always a list being started. The transcript also strikes out text between single tildes, `~like this~`, and the box draws only `~~like this~~`.
+
+Not covered: a toolbar, a preview, syntax colors while typing, and the app's other text fields.

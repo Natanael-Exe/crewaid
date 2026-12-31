@@ -1,10 +1,11 @@
-import { Button, Input } from '@heroui/react';
+import { Button, TextArea } from '@heroui/react';
 import { IconGripVertical, IconPencil, IconSend2, IconTrash } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import type { QueuedMessage } from '../../state/messageQueue';
 import { hasDraggedFiles } from '../attachments/AttachmentDropZone';
 import { IconButtonTooltip } from '../ui';
 import { useT } from '../../i18n/i18n';
+import { shouldSubmitOnEnter, useAutoGrow } from './autoGrow';
 
 /**
  * The messages waiting above the composer.
@@ -113,6 +114,7 @@ function QueuedRow({
   const [over, setOver] = useState(false);
   // No editor on a row being sent: an edit it could not take would be lost.
   const open = editing !== null && !sending;
+  const [fieldRef] = useAutoGrow(editing ?? '', { minHeight: 28, maxHeight: 160 });
   const reportRef = useRef(onEditingChange);
   useEffect(() => {
     reportRef.current = onEditingChange;
@@ -188,21 +190,32 @@ function QueuedRow({
             {description}
           </span>
         ) : (
-          <Input
+          // Several lines, as it was written: one line would flatten a list or
+          // a code block.
+          <TextArea
+            ref={fieldRef}
             autoFocus
+            rows={1}
             variant="secondary"
             aria-label={t('composer.queue.editLabel')}
             value={editing}
             onChange={(event) => setEditing(event.target.value)}
+            // A browser starts a textarea's caret before its text. The field
+            // is focused once, as it opens, so this never moves a caret that
+            // someone has placed.
+            onFocus={({ currentTarget }) => {
+              const end = currentTarget.value.length;
+              currentTarget.setSelectionRange(end, end);
+            }}
             onBlur={commit}
             onKeyDown={(event) => {
-              if (event.key === 'Enter') {
+              if (shouldSubmitOnEnter(event.nativeEvent)) {
                 event.preventDefault();
                 commit();
               }
               if (event.key === 'Escape') setEditing(null);
             }}
-            className="h-7 min-w-0 flex-1 rounded-lg px-2 text-footnote"
+            className="min-h-7 min-w-0 flex-1 resize-none rounded-lg px-2 py-1 text-footnote leading-5"
           />
         )}
         <div className="flex shrink-0 items-center gap-1">
