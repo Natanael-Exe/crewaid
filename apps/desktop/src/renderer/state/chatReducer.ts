@@ -6,6 +6,7 @@ import type {
   BotStatus,
   BotWithSandbox,
   Json,
+  MessageWithAttachments,
   ProviderExplanation,
   RecordingState,
   RecordingStatusResponse,
@@ -1099,19 +1100,48 @@ function applySettledStatus(
  * What a deletion leaves this reducer to do.
  *
  * The transcript itself is the chat client's, which takes the same
- * frame. What is left here is the badge: a cleared conversation has nothing
- * unread in it, and the server's own count arrives with the next `GET /bots`.
+ * frame. What is left here is the badges: a cleared conversation has nothing
+ * unread and no question in it, and the server's own answer arrives with the
+ * next `GET /bots`.
  */
 function withMessagesCleared(state: ChatState, botId: string): ChatState {
-  if (state.unreadByBot[botId] === 0) return state;
-  return { ...state, unreadByBot: { ...state.unreadByBot, [botId]: 0 } };
+  const next = withOpenQuestion(state, botId, false);
+  if (next.unreadByBot[botId] === 0) return next;
+  return { ...next, unreadByBot: { ...next.unreadByBot, [botId]: 0 } };
+}
+
+/**
+ * Whether the bot's thread waits on a choice, folded onto the roster row the
+ * server's own answer arrives on. The same array when nothing changes, because
+ * the sidebar is memoized on it and every run settles through here.
+ */
+function withOpenQuestion(state: ChatState, botId: string, openQuestion: boolean): ChatState {
+  const thread = state.bots.find((bot) => bot.id === botId)?.thread;
+  if (thread === null || thread === undefined || thread.openQuestion === openQuestion) return state;
+  return {
+    ...state,
+    bots: state.bots.map((bot) =>
+      bot.id === botId ? { ...bot, thread: { ...thread, openQuestion } } : bot,
+    ),
+  };
+}
+
+/**
+ * The server's rule for what closes a question: a new topic, or anything the
+ * person said. A routine's prompt and a Work brief are stored as theirs too,
+ * but nobody typed those.
+ */
+function closesQuestion(row: MessageWithAttachments): boolean {
+  return (
+    row.startsTopic || (row.author === 'USER' && row.taskId === null && row.routineId === null)
+  );
 }
 
 function applyFrame(state: ChatState, frame: ServerFrame): ChatState {
   switch (frame.type) {
     /**
      * The transcript is the chat client's, so these frames leave the
-     * reducer with one thing each, or nothing at all.
+     * reducer with a fact or two each, or nothing at all.
      *
      * Every one of them is a fact about the run, and a run reaches the window
      * through its own delivery log: the client reads the same news
@@ -1123,7 +1153,8 @@ function applyFrame(state: ChatState, frame: ServerFrame): ChatState {
     case 'message.created': {
       const botId = frame.botId ?? frame.payload.fromBotId;
       if (botId === null || botId === undefined) return state;
-      // The one thing left. A BOT draft means a turn is under way, and
+      if (closesQuestion(frame.payload)) return withOpenQuestion(state, botId, false);
+      // The other thing left. A BOT draft means a turn is under way, and
       // a turn this client did not start — a routine, a teammate's
       // delegation — is still a turn the operator should see working. A
       // foreign BOT row is a delivered message, complete on arrival, so it
@@ -1141,7 +1172,7 @@ function applyFrame(state: ChatState, frame: ServerFrame): ChatState {
     case 'message.deleted': {
       const { botId, cleared } = frame.payload;
       // Only a cleared conversation changes anything here, and only
-      // the badge. Deleting some of a conversation's messages leaves the
+      // the badges. Deleting some of a conversation's messages leaves the
       // count to the server's own answer on the next `GET /bots`.
       return cleared === true ? withMessagesCleared(state, botId) : state;
     }
@@ -1312,10 +1343,11 @@ function applyFrame(state: ChatState, frame: ServerFrame): ChatState {
       if ((state.errorByBot[botId] ?? null) === null) return state;
       return { ...state, errorByBot: { ...state.errorByBot, [botId]: null } };
     }
-    // A call listens for it on the bot's frames. A transcript has the
-    // run's own stream, and this reducer holds no run state.
+    // A call listens for it on the bot's frames, and a transcript has the
+    // run's own stream. What is left here is whether the bot now waits on the
+    // person, which the sidebar says for a chat that is not open.
     case 'run.settled':
-      return state;
+      return withOpenQuestion(state, frame.payload.botId, frame.payload.openQuestion);
     case 'usage.notice':
       return { ...state, usageNotice: frame.payload };
     case 'task.changed':

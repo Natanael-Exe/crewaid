@@ -14,10 +14,15 @@ import type { BotRowView } from '../src/renderer/state/viewTypes';
  * only while it has a bot, and "Unassigned" appears only once some group
  * does, to set the ungrouped bots apart from it.
  */
-function row(id: string, groupId: string | null, status: BotStatus = 'IDLE'): BotRowView {
+function row(
+  id: string,
+  groupId: string | null,
+  status: BotStatus = 'IDLE',
+  openQuestion = false,
+): BotRowView {
   return {
     id,
-    bot: { id, name: id, role: 'Tester', groupId, status },
+    bot: { id, name: id, role: 'Tester', groupId, status, thread: { id: 't', openQuestion } },
     preview: '',
     timeLabel: '',
   } as unknown as BotRowView;
@@ -74,14 +79,34 @@ describe('sidebarSections', () => {
     ]);
   });
 
-  it('adds up unread messages and notices a bot waiting for approval', () => {
+  it('adds up unread messages', () => {
     const sections = sidebarSections(
-      [row('a', SALES.id), row('b', SALES.id, 'AWAITING_APPROVAL'), row('c', null)],
+      [row('a', SALES.id), row('b', SALES.id), row('c', null)],
       [SALES],
       { a: 2, b: 1, c: 5 },
     );
-    expect(sections?.[0]).toMatchObject({ unread: 3, needsApproval: true });
-    expect(sections?.[1]).toMatchObject({ unread: 5, needsApproval: false });
+    expect(sections?.map((section) => section.unread)).toEqual([3, 5]);
+  });
+
+  it('lists the bots that wait on the person, with the reason each one waits', () => {
+    const sections = sidebarSections(
+      [
+        row('a', SALES.id),
+        row('b', SALES.id, 'IDLE', true),
+        row('c', SALES.id, 'AWAITING_APPROVAL'),
+        // The approval comes first: nothing else can be answered before it.
+        row('d', SALES.id, 'AWAITING_APPROVAL', true),
+        row('e', null),
+      ],
+      [SALES],
+      {},
+    );
+    expect(sections?.[0]?.waiting.map(({ row: bot, reason }) => [bot.id, reason])).toEqual([
+      ['b', 'question'],
+      ['c', 'approval'],
+      ['d', 'approval'],
+    ]);
+    expect(sections?.[1]?.waiting).toEqual([]);
   });
 
   it('never gives a section the key of a bot', () => {

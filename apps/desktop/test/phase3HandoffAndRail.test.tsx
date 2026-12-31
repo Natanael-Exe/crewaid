@@ -314,7 +314,7 @@ describe('Phase 3 — Handoff card, snapshots & right rail', () => {
     expect(html).toMatch(/data-deliverable-source[^>]*>launch-packet\.md</);
   });
 
-  it('populates approvalBots separately from unread counts in sidebarSections', () => {
+  it('lists waiting bots separately from unread counts in sidebarSections', () => {
     const group: BotGroup = {
       id: 'grp_marketing',
       name: 'Marketing & Launches',
@@ -340,8 +340,7 @@ describe('Phase 3 — Handoff card, snapshots & right rail', () => {
 
     expect(sections).not.toBeNull();
     expect(sections![0]!.unread).toBe(7);
-    expect(sections![0]!.needsApproval).toBe(true);
-    expect(sections![0]!.approvalBots.map((r) => r.bot.name)).toEqual(['Diana', 'Kira']);
+    expect(sections![0]!.waiting.map(({ row: r }) => r.bot.name)).toEqual(['Diana', 'Kira']);
   });
 
   it('renders a standalone checks visual block as a compact bubble-like checklist card', () => {

@@ -1,10 +1,15 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '@heroui/react';
 import type { BotGroup } from '@crewaid/shared';
-import { BotSidebar, type GroupActions } from '../src/renderer/components/BotSidebar';
+import { BotSidebar, NeedsYou, type GroupActions } from '../src/renderer/components/BotSidebar';
 import { sidebarSections, type SidebarSection } from '../src/renderer/state/sidebarSections';
 import type { BotRowView } from '../src/renderer/state/viewTypes';
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 /**
  * The sidebar's empty state is reachable on every cold start — bots arrive
@@ -164,6 +169,50 @@ describe('BotSidebar', () => {
     for (const [, contents] of html.matchAll(/<template[^>]*>([\s\S]*?)<\/template>/g)) {
       expect((contents ?? '').replace(/<[^>]*>/g, '').trim()).toBe('');
     }
+  });
+
+  it('says why each bot in Needs you waits', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onSelectBot = vi.fn();
+    const waiting = [
+      { row: groupedRow('bot_q', 'grp_sales', 'Quill'), reason: 'question' as const },
+      { row: groupedRow('bot_s', 'grp_sales', 'Scout'), reason: 'approval' as const },
+    ];
+    const show = (bots: typeof waiting) =>
+      act(async () => {
+        root.render(
+          <I18nProvider>
+            <NeedsYou waiting={bots} onSelectBot={onSelectBot} />
+          </I18nProvider>,
+        );
+      });
+
+    await show(waiting);
+    const badge = container.querySelector<HTMLElement>('[data-needs-you]')!;
+    expect(badge.getAttribute('aria-label')).toBe('Open chats waiting on you (2)');
+    await act(async () => {
+      badge.click();
+    });
+    const line = (id: string) =>
+      document.querySelector(`[data-needs-you-bot="${id}"]`)?.textContent ?? '';
+    expect(line('bot_q')).toContain('Asked you a question');
+    expect(line('bot_s')).toContain('Waiting for approval');
+
+    // One waiting bot needs no list: the badge opens its chat.
+    await show(waiting.slice(0, 1));
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-needs-you]')!.click();
+    });
+    expect(onSelectBot).toHaveBeenCalledExactlyOnceWith('bot_q');
+
+    await show([]);
+    expect(container.querySelector('[data-needs-you]')).toBeNull();
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
   });
 
   it('merges bot status and unread state into a single indicator dot per row', () => {

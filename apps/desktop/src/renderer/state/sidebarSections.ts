@@ -16,10 +16,15 @@ export interface SidebarSection {
   readonly rows: readonly BotRowView[];
   /** Unread messages across the section's bots, for the header's chip. */
   readonly unread: number;
-  /** Whether any of its bots is waiting on the operator to approve something. */
-  readonly needsApproval: boolean;
-  /** The bots in this section currently waiting on an approval, in sidebar order. */
-  readonly approvalBots: readonly BotRowView[];
+  /** Its bots that cannot go on without the person, in sidebar order. */
+  readonly waiting: readonly WaitingBot[];
+}
+
+/** A bot that waits on the person, and what for. */
+export interface WaitingBot {
+  readonly row: BotRowView;
+  /** `approval` when it waits on both: a question cannot be answered before it. */
+  readonly reason: 'approval' | 'question';
 }
 
 export const UNASSIGNED_SECTION_ID = 'section:unassigned';
@@ -57,17 +62,20 @@ export function sidebarSections(
   }
   if (byGroup.size === 0) return null;
 
-  const section = (id: string, group: BotGroup | null, members: readonly BotRowView[]) => {
-    const approvalBots = members.filter((row) => row.bot.status === 'AWAITING_APPROVAL');
-    return {
-      id,
-      group,
-      rows: members,
-      unread: members.reduce((sum, row) => sum + (unreadByBot[row.bot.id] ?? 0), 0),
-      needsApproval: approvalBots.length > 0,
-      approvalBots,
-    };
-  };
+  const section = (
+    id: string,
+    group: BotGroup | null,
+    members: readonly BotRowView[],
+  ): SidebarSection => ({
+    id,
+    group,
+    rows: members,
+    unread: members.reduce((sum, row) => sum + (unreadByBot[row.bot.id] ?? 0), 0),
+    waiting: members.flatMap((row): readonly WaitingBot[] => {
+      if (row.bot.status === 'AWAITING_APPROVAL') return [{ row, reason: 'approval' }];
+      return row.bot.thread?.openQuestion === true ? [{ row, reason: 'question' }] : [];
+    }),
+  });
 
   const sections: SidebarSection[] = [];
   for (const group of groups) {
