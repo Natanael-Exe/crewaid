@@ -1218,17 +1218,10 @@
   background: var(--background);
   font-family: var(--font-sans);
 }
-/* Startup: one flat colour, deep enough in both themes for white words. The
-   tokens are remapped here so ordinary components read correctly on it. */
+/* Startup: one flat colour from the room's wallpaper. The usual muted ink is
+   too faint on it by day, so it is mixed from the room's own ink instead. */
 .crewaid-launch-room {
-  --foreground: #ffffff;
-  --muted: color-mix(in oklab, #ffffff 92%, var(--launch-background));
-  --accent: #ffffff;
-  --accent-hover: color-mix(in oklab, #ffffff 90%, var(--launch-background));
-  --accent-foreground: var(--launch-ink);
-  --accent-control: var(--accent);
-  --accent-control-foreground: var(--accent-foreground);
-  --focus: #ffffff;
+  --muted: color-mix(in oklab, var(--room-foreground) 80%, var(--launch-background));
   position: relative;
   height: 100%;
   overflow-y: auto;
@@ -1237,7 +1230,7 @@
   align-items: center;
   padding: max(72px, calc(42vh - 84px)) 24px 40px;
   text-align: center;
-  color: var(--foreground);
+  color: var(--room-foreground);
   background: var(--launch-background);
   font-family: var(--font-sans);
 }

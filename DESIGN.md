@@ -181,7 +181,8 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   `EmptyState`, `Kanban`, `KPI`, `Timeline`, `Stepper` and the charts already carry the look.
 - Restyle HeroUI through tokens or its BEM classes inside `@layer components` (as `glass.css`
   does), never with one-off overrides on a single instance.
-- **Starting up is one screen.** `LaunchScreen` is one flat blue (`--launch-background`) with the
+- **Starting up is one screen.** `LaunchScreen` is one flat blue (`--launch-background`: by day
+  between the wallpaper's sky and its hills, by night its deep blue) with the
   app icon's character standing on it: no wallpaper, no card, and never the boxed icon. It covers
   every check from opening the app to the first readable conversation. A startup step never draws
   its own loading state: it calls `useLaunchHold` while it works and renders `LaunchBackdrop`. The
