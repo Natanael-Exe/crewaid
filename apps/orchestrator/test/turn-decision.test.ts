@@ -59,7 +59,7 @@ describe('interpretDecisionAnswers', () => {
     expect(decision.latencyMs).toBe(118);
   });
 
-  it('keeps bot default reasoning (null) when reasoning confidence is too low', () => {
+  it('keeps bot default reasoning without suppressing a confident opening reply', () => {
     const decision = interpretDecisionAnswers(
       {
         reasoning_effort: choiceAnswer('high', DECISION_THRESHOLDS.reasoningConfidence - 0.05),
@@ -72,12 +72,11 @@ describe('interpretDecisionAnswers', () => {
     );
 
     expect(decision.reasoningEffort).toBeNull();
-    // respondFirst requires medium/high reasoning effort to be active.
-    expect(decision.respondFirst).toBe(false);
+    expect(decision.respondFirst).toBe(true);
     expect(decision.needsMemorySearch).toBe(true);
   });
 
-  it('enables respondFirst only on medium/high reasoning with high probability', () => {
+  it('can open before slow tool work even when the work needs little reasoning', () => {
     const heavy = interpretDecisionAnswers(
       {
         reasoning_effort: choiceAnswer('high', 0.88),
@@ -100,12 +99,26 @@ describe('interpretDecisionAnswers', () => {
         respond_first: boolAnswer(0.92),
         needs_memory_search: boolAnswer(0.6),
         memory_action: choiceAnswer('none', 0.9),
-        tool_focus: choiceAnswer('none', 0.8),
+        tool_focus: choiceAnswer('browser', 0.8),
       },
       { teammates: [], hasSandbox: false, latencyMs: 95 },
     );
     expect(light.reasoningEffort).toBe('low');
-    expect(light.respondFirst).toBe(false);
+    expect(light.respondFirst).toBe(true);
+  });
+
+  it('requires a confident respond_first answer even for high reasoning effort', () => {
+    const reasoning = { reasoning_effort: choiceAnswer('high', 0.9) };
+    const context = { teammates: [], hasSandbox: false, latencyMs: 1 };
+    expect(interpretDecisionAnswers(reasoning, context).respondFirst).toBe(false);
+    expect(
+      interpretDecisionAnswers({ ...reasoning, respond_first: boolAnswer(0.69) }, context)
+        .respondFirst,
+    ).toBe(false);
+    expect(
+      interpretDecisionAnswers({ ...reasoning, respond_first: boolAnswer(0.7) }, context)
+        .respondFirst,
+    ).toBe(true);
   });
 
   it('triggers immediate capture on high-confidence remember, tail hint on medium remember/update, and ALWAYS tail hint on forget', () => {

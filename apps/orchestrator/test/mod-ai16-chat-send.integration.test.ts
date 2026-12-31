@@ -208,20 +208,29 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
     ]);
   });
 
-  it('answers heavy work with an opening bubble that a reload still shows', async () => {
+  it('opens before research even when reasoning is split, and keeps the bubble on reload', async () => {
     const f = await thread();
-    const decide = vi.spyOn(app.get(TurnDecisionService), 'evaluate').mockResolvedValue({
-      reasoningEffort: 'high',
-      respondFirst: true,
-      needsMemorySearch: true,
-      triggerImmediateCapture: false,
-      prewarmComputer: false,
-      tailHints: [],
-      latencyMs: 1,
+    const decisions = app.get(TurnDecisionService);
+    const config = vi.spyOn(decisions, 'resolveConfig').mockResolvedValueOnce({
+      model: 'typesafe/jev-1.16',
+      apiKey: 'fixture',
     });
+    decisions.setEvaluatorForTests(async () => ({
+      reasoning_effort: {
+        type: 'choice',
+        value: 'high',
+        probability: 0.53,
+        confidence: 0.37,
+        probabilities: { off: 0, low: 0, medium: 0.47, high: 0.53 },
+      },
+      respond_first: { type: 'boolean', value: true, probability: 0.99 },
+    }));
     const opened = vi.spyOn(app.get(TurnEventBus), 'noteRunOpened');
     try {
-      const payload = body(f.threadId, { id: `u-${randomUUID()}`, content: 'audit the repo' });
+      const payload = body(f.threadId, {
+        id: `u-${randomUUID()}`,
+        content: 'Could you check Crewaid’s competitors and see how we differ?',
+      });
       const before = adapter.calls.length;
       const received = frames(await (await send(f.bot.id, payload)).text());
       const opening = openingMessageId(payload.runId);
@@ -249,7 +258,6 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
       expect(shown[1]?.id).toBe(opening);
 
       // The next turn's model history holds the reply, not the opening line.
-      decide.mockResolvedValue(null);
       const next = adapter.calls.length;
       await (
         await send(f.bot.id, body(f.threadId, { id: `u-${randomUUID()}`, content: 'thanks' }))
@@ -257,7 +265,8 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
       const history = adapter.calls[next]!.messages;
       expect(history.filter((message) => message.role === 'assistant')).toHaveLength(1);
     } finally {
-      decide.mockRestore();
+      decisions.setEvaluatorForTests(undefined);
+      config.mockRestore();
       opened.mockRestore();
     }
   });
