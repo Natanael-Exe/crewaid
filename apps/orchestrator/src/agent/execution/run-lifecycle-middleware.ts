@@ -17,8 +17,8 @@ import {
   type AiTelemetryEvent,
   type AiTelemetrySink,
 } from '../../telemetry/ai-telemetry.js';
-import { endedOnQuestion } from '../ask-user-tool.js';
 import { wrapUpCopy, wrapUpDue, type TurnLimitAccount } from '../turn-limits.js';
+import { endedOnQuestion } from './question-stop.js';
 import { leakedToolMarkup } from './tool-markup.js';
 import {
   scanForStall,
