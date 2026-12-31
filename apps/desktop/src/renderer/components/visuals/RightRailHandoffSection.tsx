@@ -2,7 +2,12 @@ import { Button } from '@heroui/react';
 import { IconArrowUpRight, IconFileText, IconMessageQuestion, IconX } from '@tabler/icons-react';
 import { useT } from '../../i18n/i18n';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
-import { isOpenableItem, type HandoffActions, type LatestHandoffSummary } from './HandoffBlock';
+import {
+  decisionReply,
+  isOpenableItem,
+  type HandoffActions,
+  type LatestHandoffSummary,
+} from './HandoffBlock';
 
 /**
  * Compact right-rail summary of the active conversation's latest handoff and
@@ -25,6 +30,7 @@ export function RightRailHandoffSection({
   const clean = (value: string) => formatPreviewInternalPaths(value, pathLabel);
   const { block } = handoff;
   const openableFiles = block.readyToReview.filter(isOpenableItem);
+  const reply = decisionReply(block, actions);
 
   return (
     <section
@@ -121,7 +127,7 @@ export function RightRailHandoffSection({
                     size="sm"
                     variant="secondary"
                     data-rail-decision-option={`${decision.id}:${idx}`}
-                    onPress={() => actions.onReviewDecision?.(option.replyText)}
+                    onPress={() => reply?.(option.replyText)}
                     className="h-6 min-h-0 rounded-full px-2.5 text-micro font-medium"
                   >
                     {clean(option.label)}

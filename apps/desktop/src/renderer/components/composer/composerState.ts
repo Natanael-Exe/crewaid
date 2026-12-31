@@ -108,8 +108,8 @@ export function consumeComposerSeed(
 }
 
 /**
- * Apply seeded composer text (e.g., a welcome starter or a `Review then send`
- * handoff decision option). `mode: 'append'` preserves any unsent draft text
+ * Apply seeded composer text (e.g., a welcome starter or an option from a
+ * handoff that asks several questions). `mode: 'append'` preserves any unsent draft text
  * separated by a blank line and never sends automatically.
  */
 export function applyComposerSeed(

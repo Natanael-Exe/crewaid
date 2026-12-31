@@ -11,6 +11,7 @@ import type {
 } from '@crewaid/shared';
 import {
   HandoffBlock,
+  decisionReply,
   extractLatestHandoff,
   isActionableRightRailHandoff,
 } from '../src/renderer/components/visuals/HandoffBlock';
@@ -133,8 +134,31 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
     expect(html).toContain('Workspace only');
     // Internal sandbox path is masked
     expect(html).not.toContain('/home/bot/groups/cmww0x');
-    expect(html).toContain('Select an option to draft — review before sending');
+    expect(html).toContain('Select an option to send it');
     expect(html).toContain('Approve Option B');
+  });
+
+  it('sends the reply to a card that asks one question, and drafts when it asks several', () => {
+    const onSendDecision = vi.fn();
+    const onReviewDecision = vi.fn();
+    const actions = { onSendDecision, onReviewDecision };
+    const [question] = sampleHandoff().waitingOnYou;
+    const several = sampleHandoff({
+      waitingOnYou: [question!, { ...question!, id: 'd5-budget', question: 'Which budget?' }],
+    });
+
+    decisionReply(sampleHandoff(), actions)?.('Use draft 3');
+    expect(onSendDecision).toHaveBeenCalledExactlyOnceWith('Use draft 3');
+    expect(onReviewDecision).not.toHaveBeenCalled();
+
+    // Any reply settles every question on the card, so one click must not
+    // answer for the others.
+    decisionReply(several, actions)?.('Use draft 3');
+    expect(onReviewDecision).toHaveBeenCalledExactlyOnceWith('Use draft 3');
+    expect(onSendDecision).toHaveBeenCalledTimes(1);
+    expect(renderToStaticMarkup(<HandoffBlock block={several} />)).toContain(
+      'Select an option to draft — review before sending',
+    );
   });
 
   it('extracts the latest handoff revision from transcript messages while preserving revision count', () => {

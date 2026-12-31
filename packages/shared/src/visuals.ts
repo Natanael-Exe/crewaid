@@ -557,7 +557,7 @@ export type VisualHandoffOpenItem = z.infer<typeof VisualHandoffOpenItemSchema>;
 export const VisualDecisionOptionSchema = z
   .object({
     label: z.string().min(1).max(100),
-    /** Text placed into the composer for review/editing — never auto-sent. */
+    /** The person's reply: sent on click, or drafted when the card asks several questions. */
     replyText: z.string().min(1).max(1000),
   })
   .strict();

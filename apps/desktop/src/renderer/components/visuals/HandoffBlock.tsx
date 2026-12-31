@@ -31,7 +31,22 @@ export interface HandoffArtifactTarget {
 
 export interface HandoffActions {
   readonly onOpenDeliverable?: ((target: HandoffArtifactTarget) => void) | undefined;
+  /** Sends the reply as the person's message. */
+  readonly onSendDecision?: ((replyText: string) => void) | undefined;
+  /** Adds the reply to the composer draft, for the person to send. */
   readonly onReviewDecision?: ((replyText: string) => void) | undefined;
+}
+
+/**
+ * What choosing an option does. Any reply settles every question on the card
+ * (`handoffDecisionsResolvedAfter`), so one click sends only when the card
+ * asks one question; with several, the answers collect in the composer.
+ */
+export function decisionReply(
+  block: VisualHandoffBlock,
+  actions: HandoffActions | undefined,
+): ((replyText: string) => void) | undefined {
+  return block.waitingOnYou.length === 1 ? actions?.onSendDecision : actions?.onReviewDecision;
 }
 
 export interface LatestHandoffSummary {
@@ -193,6 +208,7 @@ export function HandoffBlock({
     (item) => item.status === 'published' && isOpenableItem(item),
   ).length;
   const totalCount = block.readyToReview.length;
+  const reply = decisionReply(block, actions);
 
   return (
     <div
@@ -347,7 +363,7 @@ export function HandoffBlock({
         </section>
       ) : null}
 
-      {/* 4. Waiting on you — Review-then-send decisions (visually distinct from tool approvals) */}
+      {/* 4. Waiting on you — the person's decisions (visually distinct from tool approvals) */}
       {block.waitingOnYou.length > 0 && decisionsResolved ? (
         <section
           data-handoff-decisions-resolved
@@ -373,7 +389,11 @@ export function HandoffBlock({
               <IconMessageQuestion aria-hidden className="size-3.5" stroke={1.9} />
               <span>{t('visuals.handoff.waitingOnYou')}</span>
             </h4>
-            <span className="text-micro text-muted">{t('visuals.handoff.reviewThenSendHint')}</span>
+            <span className="text-micro text-muted">
+              {block.waitingOnYou.length === 1
+                ? t('visuals.handoff.sendHint')
+                : t('visuals.handoff.reviewThenSendHint')}
+            </span>
           </div>
           <div className="flex flex-col gap-2.5">
             {block.waitingOnYou.map((decision) => (
@@ -415,7 +435,7 @@ export function HandoffBlock({
                       size="sm"
                       variant="secondary"
                       data-decision-option={`${decision.id}:${idx}`}
-                      onPress={() => actions?.onReviewDecision?.(option.replyText)}
+                      onPress={() => reply?.(option.replyText)}
                       className="h-7 rounded-full border border-border bg-surface px-3 text-caption font-medium text-foreground hover:border-accent/50"
                     >
                       {clean(option.label)}

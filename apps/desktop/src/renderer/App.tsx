@@ -461,20 +461,56 @@ function AppShell({ session }: { session: LaunchSession }) {
     [nav.selectedId],
   );
 
-  const handoffActions = useMemo<HandoffActions>(
-    () => ({
-      onOpenDeliverable: handleOpenHandoffArtifact,
-      onReviewDecision: handleReviewDecision,
-    }),
-    [handleOpenHandoffArtifact, handleReviewDecision],
-  );
-
   useEffect(() => {
     setDismissedHandoffId(null);
   }, [nav.selectedId, latestHandoff?.messageId]);
 
   const shellError = nav.selectedId === null ? null : (chat.errorByBot[nav.selectedId] ?? null);
   const queue = useMessageQueue({ client, selectedId: nav.selectedId });
+
+  // One reply per question: a second click can land before the first one's
+  // message reaches the transcript and closes the options.
+  const sendingDecision = useRef(false);
+  const awaitingApproval = selected?.status === 'AWAITING_APPROVAL';
+  const handleSendDecision = useCallback(
+    (replyText: string) => {
+      if (nav.selectedId === null || sendingDecision.current) return;
+      // A message sent while a tool waits for approval declines that tool,
+      // which a click on another card must not do by itself.
+      if (awaitingApproval) {
+        handleReviewDecision(replyText);
+        return;
+      }
+      const queued = queue.queuedFor(nav.selectedId);
+      if (queued.some((row) => row.text === replyText)) return;
+      if (queue.threadGenerating || queued.length > 0) {
+        queue.queueMessage(nav.selectedId, replyText, []);
+        return;
+      }
+      sendingDecision.current = true;
+      void queue.postMessage(replyText, []).finally(() => {
+        sendingDecision.current = false;
+      });
+    },
+    [
+      nav.selectedId,
+      awaitingApproval,
+      handleReviewDecision,
+      queue.queuedFor,
+      queue.threadGenerating,
+      queue.queueMessage,
+      queue.postMessage,
+    ],
+  );
+
+  const handoffActions = useMemo<HandoffActions>(
+    () => ({
+      onOpenDeliverable: handleOpenHandoffArtifact,
+      onSendDecision: handleSendDecision,
+      onReviewDecision: handleReviewDecision,
+    }),
+    [handleOpenHandoffArtifact, handleSendDecision, handleReviewDecision],
+  );
 
   // Stash a starter message until the target bot's thread mounts and hands back `send`.
   const pendingStarter = useRef<{ botId: string; text: string } | null>(null);

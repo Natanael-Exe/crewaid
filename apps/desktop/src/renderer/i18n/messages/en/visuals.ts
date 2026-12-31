@@ -36,6 +36,7 @@ export const visuals = {
   'visuals.handoff.notAttached': 'Workspace only',
   'visuals.handoff.stillOpen': 'Still open',
   'visuals.handoff.waitingOnYou': 'Waiting on you',
+  'visuals.handoff.sendHint': 'Select an option to send it',
   'visuals.handoff.reviewThenSendHint': 'Select an option to draft — review before sending',
   'visuals.handoff.recommendation': 'Recommendation',
   'visuals.handoff.consequence': 'Impact',
