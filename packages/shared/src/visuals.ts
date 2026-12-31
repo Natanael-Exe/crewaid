@@ -557,7 +557,7 @@ export type VisualHandoffOpenItem = z.infer<typeof VisualHandoffOpenItemSchema>;
 export const VisualDecisionOptionSchema = z
   .object({
     label: z.string().min(1).max(100),
-    /** The person's reply: sent on click, or drafted when the card asks several questions. */
+    /** What the person's message says when they choose this option. */
     replyText: z.string().min(1).max(1000),
   })
   .strict();
@@ -1244,6 +1244,7 @@ export function formatVisualSummary(payload: VisualPayload): string {
             if (decision.consequence !== undefined) {
               lines.push(`  Impact: ${decision.consequence}`);
             }
+            for (const option of decision.options) lines.push(`  - ${option.label}`);
           }
         }
         sections.push(lines.join('\n'));

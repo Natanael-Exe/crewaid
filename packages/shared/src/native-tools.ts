@@ -3,6 +3,7 @@ import { TaskStatusSchema } from './work.js';
 import { MEMORY_FACT_MAX_CHARS, TemplateInstallBodySchema } from './templates.js';
 import { JsonSchema, JsonSchemaObjectSchema } from './primitives.js';
 import { PresentVisualInputSchema } from './visuals.js';
+import { AskUserInputSchema } from './questions.js';
 
 const id = z.string();
 
@@ -772,6 +773,7 @@ export const NativeToolInputs = {
       .optional()
       .describe('0-based tab index from action="list" (required for switch and close).'),
   }),
+  ask_user: AskUserInputSchema,
   update_plan: z.object({
     steps: z
       .array(

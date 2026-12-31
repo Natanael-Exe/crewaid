@@ -3916,6 +3916,22 @@ const pairs: Record<string, Pair> = {
     },
     invalid: { kind: 'chart', chartType: 'bar' },
   },
+  AskUserInputSchema: {
+    schema: shared.AskUserInputSchema,
+    valid: {
+      questions: [
+        {
+          question: 'Where should I post it?',
+          multiple: true,
+          options: [
+            { label: 'LinkedIn', recommended: true },
+            { label: 'X', description: 'Shorter version' },
+          ],
+        },
+      ],
+    },
+    invalid: { questions: [{ question: 'Only one option', options: [{ label: 'Yes' }] }] },
+  },
   PresentVisualInputSchema: {
     schema: shared.PresentVisualInputSchema,
     valid: {
