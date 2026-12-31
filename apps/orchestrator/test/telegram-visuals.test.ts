@@ -510,24 +510,40 @@ describe('Telegram visual summary delivery', () => {
         toolRows: [shown('tc-ask', 'INVALID_ARGUMENTS: questions')],
       });
       await refusedCall.service.deliver('user-1', 'conn-1');
+      const stopped = harness({
+        botMessages: [asking([ask], 'Two files match.')],
+        toolRows: [shown('tc-ask', 'RUN_CANCELLED: the run was stopped.')],
+      });
+      await stopped.service.deliver('user-1', 'conn-1');
       const cut = harness({ botMessages: [asking([ask], 'Two files match.')] });
       await cut.service.deliver('user-1', 'conn-1');
-      expect([...refusedCall.sent, ...cut.sent]).toEqual([
+      expect([...refusedCall.sent, ...stopped.sent, ...cut.sent]).toEqual([
+        '[Analyst]\n\nTwo files match.',
         '[Analyst]\n\nTwo files match.',
         '[Analyst]\n\nTwo files match.',
       ]);
-      expect([...refusedCall.buttons, ...cut.buttons]).toEqual([undefined, undefined]);
+      expect([...refusedCall.buttons, ...stopped.buttons, ...cut.buttons]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
     });
 
-    // An approval in the same step pauses the run before the question's result
-    // is stored, and the run that carries it on stores it as its own row.
+    // An approval in the same step pauses the run before the question is asked.
     it('shows a question that waits beside an approval, before and after the decision', async () => {
-      const waiting = { status: 'interrupted', displayStatus: 'interrupted' };
-      const decided = { askedMessageId: 'asked' };
-      for (const run of [waiting, decided]) {
-        const { service, sent, buttons } = harness({
-          botMessages: [asking([ask], 'May I, and which one?', run)],
-        });
+      const paused = harness({
+        botMessages: [
+          asking([ask], 'May I, and which one?', {
+            status: 'interrupted',
+            displayStatus: 'interrupted',
+          }),
+        ],
+      });
+      const decided = harness({
+        botMessages: [asking([ask], 'May I, and which one?')],
+        toolRows: [shown('tc-ask', ASK_USER_ACK)],
+      });
+      for (const { service, sent, buttons } of [paused, decided]) {
         await service.deliver('user-1', 'conn-1');
         expect(sent).toEqual(['[Analyst]\n\nMay I, and which one?\n\nWhich file?\n• Old\n• New']);
         expect(buttons).toEqual([[['Old'], ['New'], ['Skip']]]);

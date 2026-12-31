@@ -476,7 +476,7 @@ function AppShell({ session }: { session: LaunchSession }) {
         case 'ignore':
           return;
         case 'queue':
-          queue.queueMessage(botId, text, []);
+          queue.queueAnswer(botId, text);
           return;
         case 'send':
           sendingDecision.current = true;
@@ -490,7 +490,7 @@ function AppShell({ session }: { session: LaunchSession }) {
       awaitingApproval,
       queue.queuedFor,
       queue.threadGenerating,
-      queue.queueMessage,
+      queue.queueAnswer,
       queue.postMessage,
     ],
   );
@@ -880,6 +880,7 @@ function AppShell({ session }: { session: LaunchSession }) {
               onSendReady={(send) => deliverStarter(selected.id, send)}
               onGeneratingChange={queue.noteGenerating}
               onActiveRunChange={queue.noteActiveRun}
+              onAwaitingApprovalChange={queue.noteAwaitingApproval}
               onStale={remountThread}
               onRetryClaimedAttachments={queue.claimPending}
             >

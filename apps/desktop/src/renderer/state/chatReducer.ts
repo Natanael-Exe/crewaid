@@ -1128,12 +1128,13 @@ function withOpenQuestion(state: ChatState, botId: string, openQuestion: boolean
 
 /**
  * The server's rule for what closes a question: a new topic, or anything the
- * person said. A routine's prompt and a Work brief are stored as theirs too,
- * but nobody typed those.
+ * person said. A row the app wrote as the person (a routine's prompt, a Work
+ * brief, a follow-up) was typed by nobody.
  */
 function closesQuestion(row: MessageWithAttachments): boolean {
   return (
-    row.startsTopic || (row.author === 'USER' && row.taskId === null && row.routineId === null)
+    row.startsTopic ||
+    (row.author === 'USER' && !row.automated && row.taskId === null && row.routineId === null)
   );
 }
 

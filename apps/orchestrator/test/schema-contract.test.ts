@@ -239,6 +239,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     // D-250: the goal propagated across inter-bot delegations for deliverable filing.
     'goalId',
     'initiativeId',
+    // D-265: written by the app as the person, so it answers no open question.
+    'automated',
     // D-147: a `/new` boundary; the history seed starts after the newest one.
     'startsTopic',
     // D-248: live soft-steering inbox target run and consumption timestamp.

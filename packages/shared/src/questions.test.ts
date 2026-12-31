@@ -120,6 +120,15 @@ describe('what a bot may ask', () => {
   it('acknowledges a shown question with text no reader takes for a failure', () => {
     expect(toolResultFailed('ask_user', ASK_USER_ACK)).toBe(false);
   });
+
+  it.each([
+    'RUN_CANCELLED: the run was stopped and this call was not repeated.',
+    'RUN_FAILED: the resumed run ended before this call completed.',
+    'RUN_LIMIT_REACHED: this call did not run because the turn reached its step or time limit.',
+    '',
+  ])('takes any other result for a question nobody saw: %s', (result) => {
+    expect(toolResultFailed('ask_user', result)).toBe(true);
+  });
 });
 
 describe('a handoff asks the same way', () => {

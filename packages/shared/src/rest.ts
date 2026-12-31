@@ -577,6 +577,8 @@ export const CrewaidMessageMetadataSchema = z.object({
   taskId: CuidSchema.nullable(),
   routineId: CuidSchema.nullable(),
   initiativeId: CuidSchema.nullable().default(null),
+  /** Stored as the person's, but written by the app. Absent from older servers. */
+  automated: z.boolean().optional(),
   chainId: z.string().min(1).max(128).nullable(),
   hopCount: z.number().int().nonnegative(),
   startsTopic: z.boolean(),

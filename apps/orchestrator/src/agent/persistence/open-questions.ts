@@ -2,11 +2,9 @@ import { Prisma } from '@prisma/client';
 import {
   askUserQuestions,
   handoffQuestions,
-  isHiddenOperatorMessage,
   PresentVisualInputSchema,
   type Question,
 } from '@crewaid/shared';
-import { openStoredMessageText } from '../../prisma/message-sealing.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import { TranscriptBodySchema } from './transcript.js';
 
@@ -15,8 +13,10 @@ import { TranscriptBodySchema } from './transcript.js';
  *
  * A run stores the id of the message that asked (`askedMessageId`), and any
  * later message from the person, or a new topic, closes it: the card in the
- * chat goes by the same rule. A routine's prompt and a Work brief are stored as
- * the person's too, but nobody typed them, so they leave the question open.
+ * chat goes by the same rule. A row the app wrote as the person (a routine's
+ * prompt, a follow-up, a wake-up) was typed by nobody, so it leaves the
+ * question open. Rows stored before `automated` existed are told by their task
+ * or routine.
  */
 
 /** One stored call that asked, with everything it asked. */
@@ -51,36 +51,13 @@ function askedBy(name: string, args: string): readonly Question[] {
   );
 }
 
-/**
- * The rows after a question that may close it, oldest first. A wake-up event is
- * stored like something the person typed and only its sealed text says it is
- * not, so the rows are returned and `closes` reads them. The limit keeps a
- * question answered long ago from reading the whole thread after it: one typed
- * message is enough, and wake-ups do not come in runs this long.
- */
-const LATER_ROWS = Prisma.sql`
-  SELECT m.author, m."startsTopic", m.content AS "text", m.sequence
-  FROM "Message" m
+/** No later row closed the question `asked` (its thread and its place in it). */
+const STILL_OPEN = Prisma.sql`NOT EXISTS (
+  SELECT 1 FROM "Message" m
   WHERE m."conversationId" = asked."conversationId" AND m.sequence > asked.sequence
     AND (m."startsTopic"
-      OR (m.author = 'USER'::"MessageAuthor" AND m."taskId" IS NULL AND m."routineId" IS NULL))
-  ORDER BY m.sequence ASC
-  LIMIT 20`;
-
-interface LaterRow {
-  readonly author: string | null;
-  readonly startsTopic: boolean | null;
-  readonly text: string | null;
-}
-
-function closes(row: LaterRow): boolean {
-  if (row.startsTopic === true) return true;
-  return (
-    row.author !== null &&
-    row.text !== null &&
-    !isHiddenOperatorMessage(row.author, openStoredMessageText(row.text))
-  );
-}
+      OR (m.author = 'USER'::"MessageAuthor" AND NOT m.automated
+        AND m."taskId" IS NULL AND m."routineId" IS NULL)))`;
 
 /**
  * The user's bots whose thread waits on a choice; `botId` asks about one.
@@ -94,8 +71,8 @@ export async function openQuestionBots(
   userId: string,
   botId?: string,
 ): Promise<ReadonlySet<string>> {
-  const rows = await prisma.$queryRaw<Array<{ botId: string } & LaterRow>>`
-    SELECT asked."botId", later.author, later."startsTopic", later."text"
+  const rows = await prisma.$queryRaw<Array<{ botId: string }>>`
+    SELECT asked."botId"
     FROM (
       SELECT DISTINCT ON (r."botId") r."botId", q."conversationId", q.sequence
       FROM "AgentTurn" r
@@ -107,10 +84,8 @@ export async function openQuestionBots(
         AND r."delegatedByRunId" IS NULL
       ORDER BY r."botId", q.sequence DESC
     ) asked
-    LEFT JOIN LATERAL (${LATER_ROWS}) later ON true`;
-  const open = new Set(rows.map((row) => row.botId));
-  for (const row of rows) if (closes(row)) open.delete(row.botId);
-  return open;
+    WHERE ${STILL_OPEN}`;
+  return new Set(rows.map((row) => row.botId));
 }
 
 /** Whether the question asked by the message at `sequence` still waits, for a late tap on it. */
@@ -118,16 +93,13 @@ export async function isQuestionOpen(
   prisma: PrismaService,
   scope: { readonly userId: string; readonly conversationId: string; readonly sequence: number },
 ): Promise<boolean> {
-  const rows = await prisma.$queryRaw<LaterRow[]>`
-    SELECT later.author, later."startsTopic", later."text"
-    FROM (
-      SELECT q."conversationId", q.sequence
-      FROM "Message" q
-      JOIN "Conversation" c ON c.id = q."conversationId"
-      JOIN "Bot" b ON b.id = c."botId"
-      WHERE q."conversationId" = ${scope.conversationId} AND q.sequence = ${scope.sequence}
-        AND b."userId" = ${scope.userId}
-    ) asked
-    LEFT JOIN LATERAL (${LATER_ROWS}) later ON true`;
-  return rows.length > 0 && !rows.some(closes);
+  const rows = await prisma.$queryRaw<Array<{ sequence: number }>>`
+    SELECT asked.sequence
+    FROM "Message" asked
+    JOIN "Conversation" c ON c.id = asked."conversationId"
+    JOIN "Bot" b ON b.id = c."botId"
+    WHERE asked."conversationId" = ${scope.conversationId} AND asked.sequence = ${scope.sequence}
+      AND b."userId" = ${scope.userId}
+      AND ${STILL_OPEN}`;
+  return rows.length > 0;
 }

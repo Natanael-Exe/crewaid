@@ -110,7 +110,6 @@ export function RightRailHandoffSection({
             // A newer handoff asks its own questions, so choices never carry over.
             key={`${handoff.messageId}:${handoff.revisionCount}`}
             questions={handoffQuestions(block)}
-            answered={false}
             actions={actions.questions}
           />
         </div>

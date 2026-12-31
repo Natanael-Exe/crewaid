@@ -10,7 +10,11 @@ import { useT } from '../../i18n/i18n';
 import { textOfPart } from '../../state/transcriptRows';
 import type { TranscriptMessage } from '../../state/viewTypes';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
-import { QuestionCard, type QuestionActions } from '../questions/QuestionCard';
+import {
+  QuestionCard,
+  type QuestionActions,
+  type QuestionsClosed,
+} from '../questions/QuestionCard';
 import { resultValue } from '../tools/toolPresentation';
 import {
   isFoldedToolPart,
@@ -111,7 +115,7 @@ export function extractLatestHandoff(
   }
   return {
     ...latest,
-    decisionsResolved: handoffDecisionsResolvedAfter(messages, handoffIndex),
+    decisionsResolved: messages.slice(handoffIndex + 1).some(isHumanReply),
     hasLaterBotTurn,
   };
 }
@@ -120,37 +124,34 @@ function isTopicStart(message: TranscriptMessage): boolean {
   return message.author === 'SYSTEM' && message.startsTopic === true;
 }
 
+/** Something the person said, and not a row the app stored as theirs. */
 function isHumanReply(message: TranscriptMessage): boolean {
   return (
-    message.author === 'USER' && message.taskId === undefined && message.routineId === undefined
+    message.author === 'USER' &&
+    message.automated !== true &&
+    message.taskId === undefined &&
+    message.routineId === undefined
   );
 }
 
-export function handoffDecisionsResolvedAfter(
+/**
+ * The messages whose questions no longer wait, with what closed them: the
+ * first reply or new topic after each. The server's rule, in
+ * `open-questions.ts`, closes the same ones.
+ */
+export function closedQuestions(
   messages: readonly TranscriptMessage[],
-  messageIndex: number,
-): boolean {
-  for (const message of messages.slice(messageIndex + 1)) {
-    if (isTopicStart(message)) return false;
-    if (isHumanReply(message)) return true;
-  }
-  return false;
-}
-
-/** Index the historical handoffs' reply state once for the transcript. */
-export function answeredHandoffMessageIds(
-  messages: readonly TranscriptMessage[],
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  let replied = false;
+): ReadonlyMap<string, QuestionsClosed> {
+  const closed = new Map<string, QuestionsClosed>();
+  let by: QuestionsClosed | undefined;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message === undefined) continue;
-    if (isTopicStart(message)) replied = false;
-    else if (isHumanReply(message)) replied = true;
-    else if (message.author === 'BOT' && replied) ids.add(message.id);
+    if (isTopicStart(message)) by = 'topic';
+    else if (isHumanReply(message)) by = 'answered';
+    else if (message.author === 'BOT' && by !== undefined) closed.set(message.id, by);
   }
-  return ids;
+  return closed;
 }
 
 export function isActionableRightRailHandoff(summary: LatestHandoffSummary): boolean {
@@ -175,11 +176,12 @@ export function isOpenableItem(item: VisualHandoffItem): boolean {
 export function HandoffBlock({
   block,
   actions,
-  decisionsResolved = false,
+  closed,
 }: {
   readonly block: VisualHandoffBlock;
   readonly actions?: HandoffActions | undefined;
-  readonly decisionsResolved?: boolean | undefined;
+  /** Why its decisions no longer wait. */
+  readonly closed?: QuestionsClosed | undefined;
 }) {
   const t = useT();
   const pathLabel = t('tools.path');
@@ -339,13 +341,13 @@ export function HandoffBlock({
       {/* 4. Waiting on you — the person's decisions (visually distinct from tool approvals) */}
       {block.waitingOnYou.length > 0 ? (
         <section
-          data-handoff-section={decisionsResolved ? undefined : 'waiting-on-you'}
-          data-handoff-decisions-resolved={decisionsResolved ? true : undefined}
+          data-handoff-section={closed === undefined ? 'waiting-on-you' : undefined}
+          data-handoff-decisions-resolved={closed === undefined ? undefined : true}
           className="border-t border-separator/70 pt-3"
         >
           <QuestionCard
             questions={handoffQuestions(block)}
-            answered={decisionsResolved}
+            closed={closed}
             actions={actions?.questions}
           />
         </section>

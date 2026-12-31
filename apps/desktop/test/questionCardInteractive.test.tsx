@@ -41,13 +41,7 @@ afterEach(async () => {
 async function show(questions: readonly Question[], awaitingApproval = false) {
   const onAnswer = vi.fn();
   await act(async () => {
-    root.render(
-      <QuestionCard
-        questions={questions}
-        answered={false}
-        actions={{ onAnswer, awaitingApproval }}
-      />,
-    );
+    root.render(<QuestionCard questions={questions} actions={{ onAnswer, awaitingApproval }} />);
   });
   return onAnswer;
 }

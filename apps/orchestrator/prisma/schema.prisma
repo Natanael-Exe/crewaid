@@ -600,6 +600,9 @@ model Message {
   // Chief of Staff: links proactive trigger/reply rows to their Initiative ledger row.
   initiativeId   String?
   initiative     Initiative?   @relation(fields: [initiativeId], references: [id], onDelete: SetNull)
+  // Stored as the person's, but written by the app (a routine, a follow-up, a
+  // webhook, a wake-up). Nobody typed it, so it answers no open question.
+  automated      Boolean       @default(false)
   // D-147: a `/new` boundary. The turn's history seed reads only what comes
   // after the newest one, so an old subject stops riding along in every prompt
   // while the transcript keeps it. Deleting the row restores the context.

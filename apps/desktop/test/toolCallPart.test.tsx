@@ -268,13 +268,19 @@ describe('a question the bot asked', () => {
     const shown = folded(asked('Question shown. The answer arrives as the next message.'));
     expect(draw(shown)).toContain('data-question-option="0:1"');
     expect(draw(shown)).not.toContain('data-tool-line');
-    const answered = draw(shown, { handoffDecisionsResolved: true });
+    const answered = draw(shown, { questionsClosed: 'answered' });
     expect(answered).toContain('Answered');
     expect(answered).not.toContain('data-question-option');
+    const left = draw(shown, { questionsClosed: 'topic' });
+    expect(left).toContain('Closed');
+    expect(left).not.toContain('data-question-option');
   });
 
-  it('renders a refused question as an ordinary line', () => {
-    const html = draw(folded(asked('INVALID_ARGUMENTS: questions.0.options: too small')));
+  it.each([
+    'INVALID_ARGUMENTS: questions.0.options: too small',
+    'RUN_CANCELLED: the run was stopped and this call was not repeated.',
+  ])('renders a question nobody saw as an ordinary line: %s', (result) => {
+    const html = draw(folded(asked(result)));
     expect(html).toContain('data-tool-line');
     expect(html).toContain('Asked you a question');
     expect(html).not.toContain('data-question-option');

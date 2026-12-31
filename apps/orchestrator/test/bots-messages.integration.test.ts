@@ -512,6 +512,27 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
           expect(await isQuestionOpen(prisma, scope)).toBe(false);
         });
 
+        // A follow-up the bot set itself, a webhook and an accepted proposal all
+        // store their text this way.
+        it('stays open when the app writes a message as the person', async () => {
+          const t = await chat();
+          const asked = await asks(t, await say(t, 'Clean up'), 'Two match.');
+          const scope = {
+            userId: USER_ID,
+            conversationId: t.threadId,
+            sequence: asked.sequence,
+          };
+          const written = await messages.createUserMessage(USER_ID, t.botId, {
+            content: 'Scheduled follow-up you set for yourself: check the build',
+          });
+          expect(written.automated).toBe(true);
+          expect(await open(t.botId)).toBe(true);
+          expect(await isQuestionOpen(prisma, scope)).toBe(true);
+          await say(t, 'Old');
+          expect(await open(t.botId)).toBe(false);
+          expect(await isQuestionOpen(prisma, scope)).toBe(false);
+        });
+
         it('stays open when the bot is woken by an event the person never sees', async () => {
           const t = await chat();
           const asked = await asks(t, await say(t, 'Clean up'), 'Two match.');

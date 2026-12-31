@@ -226,6 +226,7 @@ function row(
     ...(crewaid.taskId !== null ? { taskId: crewaid.taskId } : {}),
     ...(crewaid.routineId !== null ? { routineId: crewaid.routineId } : {}),
     ...(crewaid.initiativeId !== null ? { initiativeId: crewaid.initiativeId } : {}),
+    ...(crewaid.automated === true ? { automated: true as const } : {}),
     ...(related.length > 0 ? { foldedMessageIds: related.map((item) => item.id) } : {}),
     ...(crewaid.chainId !== null ? { chainId: crewaid.chainId } : {}),
     ...(crewaid.startsTopic ? { startsTopic: true as const } : {}),

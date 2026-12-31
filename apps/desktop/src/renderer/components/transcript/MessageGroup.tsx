@@ -14,6 +14,7 @@ import { AttachmentGroup } from '../attachments/AttachmentGroup';
 import { VoiceNoteBubble } from '../attachments/VoiceNoteBubble';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
 import { partField, renderPart, type PartRenderContext } from '../PartRenderer';
+import type { QuestionsClosed } from '../questions/QuestionCard';
 // Part renderers self-register at import time; load them beside the sole caller.
 import '../ReasoningPart';
 import '../tools/ToolCallPart';
@@ -159,7 +160,7 @@ export function MessageGroup({
   showWork = true,
   autoplayVoice = false,
   focused = false,
-  handoffDecisionsResolved = false,
+  questionsClosed,
   onOpenPeerExchange,
   proactive,
 }: {
@@ -175,7 +176,7 @@ export function MessageGroup({
   autoplayVoice?: boolean;
   /** True when the operator explicitly jumped to this message. */
   focused?: boolean;
-  handoffDecisionsResolved?: boolean;
+  questionsClosed?: QuestionsClosed | undefined;
   /** Opens the originating peer's thread at this exact exchange. */
   onOpenPeerExchange?: ((peerBotId: string, msg: TranscriptMessage) => void) | undefined;
   proactive?: TranscriptProactiveProps | undefined;
@@ -235,7 +236,7 @@ export function MessageGroup({
     msg.dateLabel === undefined ? msg.timeLabel : `${msg.dateLabel} ${msg.timeLabel}`;
   const partContext: PartRenderContext = {
     ...renderContext,
-    handoffDecisionsResolved,
+    questionsClosed,
     streaming: !settled,
     showWork,
     onViewComputer: peer === undefined ? renderContext?.onViewComputer : undefined,
@@ -420,7 +421,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   showWork,
   autoplayVoice,
   focused = false,
-  handoffDecisionsResolved = false,
+  questionsClosed,
   onOpenPeerExchange,
   proactive,
 }: {
@@ -435,7 +436,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   showWork: boolean;
   autoplayVoice: boolean;
   focused?: boolean;
-  handoffDecisionsResolved?: boolean;
+  questionsClosed?: QuestionsClosed | undefined;
   onOpenPeerExchange?: ((peerBotId: string, msg: TranscriptMessage) => void) | undefined;
   proactive?: TranscriptProactiveProps | undefined;
 }) {
@@ -458,7 +459,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           showWork={showWork}
           autoplayVoice={autoplayVoice}
           focused={focused}
-          handoffDecisionsResolved={handoffDecisionsResolved}
+          questionsClosed={questionsClosed}
           onOpenPeerExchange={onOpenPeerExchange}
           proactive={proactive}
         />

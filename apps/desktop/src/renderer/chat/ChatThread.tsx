@@ -146,6 +146,8 @@ export type ChatThreadProps = {
   readonly onGeneratingChange?: (generating: boolean) => void;
   /** Told whenever the thread's active run id changes, for target-run-scoped interrupts. */
   readonly onActiveRunChange?: (runId: string | null) => void;
+  /** The run paused on a tool. Reported in the commit that ends `generating`. */
+  readonly onAwaitingApprovalChange?: (awaiting: boolean) => void;
   /**
    * This window's client can no longer follow the thread, and must be
    * mounted again to read it from the server. The shell re-keys it.
@@ -203,6 +205,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     sendQueuedRef,
     onGeneratingChange,
     onActiveRunChange,
+    onAwaitingApprovalChange,
     onStale,
   } = props;
   const onRetryClaimedAttachments = props.onRetryClaimedAttachments;
@@ -323,6 +326,7 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
             taskId: row.taskId,
             routineId: row.routineId,
             initiativeId: row.initiativeId,
+            automated: row.automated,
             chainId: row.chainId,
             hopCount: row.hopCount,
             startsTopic: row.startsTopic,
@@ -678,6 +682,12 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
     // "it is working" for a client that no longer exists.
     return () => onGeneratingChange?.(false);
   }, [hydrated, generating, onGeneratingChange]);
+  const awaitingApproval = chat.interrupts.length > 0;
+  useEffect(() => {
+    if (!hydrated) return;
+    onAwaitingApprovalChange?.(awaitingApproval);
+    return () => onAwaitingApprovalChange?.(false);
+  }, [hydrated, awaitingApproval, onAwaitingApprovalChange]);
   useEffect(() => {
     onActiveRunChange?.(chat.activeRunId);
     return () => onActiveRunChange?.(null);

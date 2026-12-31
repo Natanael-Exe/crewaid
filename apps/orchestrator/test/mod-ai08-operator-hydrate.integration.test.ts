@@ -213,6 +213,7 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-08 operator hydrate (real app, real db)',
           fromBotId: null,
           content: 'Draft a follow-up.',
           parts: { role: 'user', content: 'Draft a follow-up.' },
+          automated: true,
         },
         {
           id: `tm_${randomUUID().replaceAll('-', '')}`,
@@ -255,6 +256,14 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-08 operator hydrate (real app, real db)',
     // transcript draws it from this flag.
     expect(crewaidOf(messages[2]).startsTopic).toBe(true);
     expect(crewaidOf(messages[1]).startsTopic).toBe(false);
+
+    // A follow-up the app wrote as the person: the chat must not take it for a reply.
+    expect(messages.map((message) => crewaidOf(message).automated)).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
 
     // A teammate's message is stored so the model reads it as a `user` turn.
     // Only the sender's id tells it apart from the bot's own reply, so losing

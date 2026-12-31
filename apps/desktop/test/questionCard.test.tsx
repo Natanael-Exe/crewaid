@@ -110,9 +110,7 @@ describe('what the person has chosen so far', () => {
 describe('the question card', () => {
   const actions: QuestionActions = { onAnswer: () => {}, awaitingApproval: false };
   const card = (questions: readonly Question[], over: Partial<QuestionActions> = {}) =>
-    renderToStaticMarkup(
-      <QuestionCard questions={questions} answered={false} actions={{ ...actions, ...over }} />,
-    );
+    renderToStaticMarkup(<QuestionCard questions={questions} actions={{ ...actions, ...over }} />);
   const tag = (html: string, marker: string) =>
     html.match(new RegExp(`<[a-z]+[^>]*${marker}[^>]*>`))?.[0] ?? '';
 
@@ -177,7 +175,7 @@ describe('the question card', () => {
 
   it('only lists the questions once the person has replied', () => {
     const html = renderToStaticMarkup(
-      <QuestionCard questions={[draft, places]} answered actions={actions} />,
+      <QuestionCard questions={[draft, places]} closed="answered" actions={actions} />,
     );
     expect(html).toContain('Answered');
     expect(html).toContain('Which draft goes first?');

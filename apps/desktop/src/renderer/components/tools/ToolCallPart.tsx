@@ -446,7 +446,7 @@ export function ToolCallPart({
         row={row}
         status={status}
         handoffActions={context?.handoffActions}
-        handoffDecisionsResolved={context?.handoffDecisionsResolved}
+        questionsClosed={context?.questionsClosed}
       />
     );
   }
@@ -459,14 +459,14 @@ export function ToolCallPart({
     // Nowhere to answer means the card is elsewhere: this row is a work log's.
     const questions = shown && actions !== undefined ? askUserQuestions(row.input) : null;
     if (questions === null) return <ToolCallLine row={row} context={context} count={count} />;
-    const answered = context?.handoffDecisionsResolved === true;
+    const closed = context?.questionsClosed;
     return (
       <div
         data-tool-call={row.toolName}
         data-tool-status={status}
-        className={`my-2 max-w-[640px] rounded-xl bg-surface shadow-[var(--surface-shadow)] ${answered ? 'px-3.5 py-3' : ''}`}
+        className={`my-2 max-w-[640px] rounded-xl bg-surface shadow-[var(--surface-shadow)] ${closed === undefined ? '' : 'px-3.5 py-3'}`}
       >
-        <QuestionCard questions={questions} answered={answered} actions={actions} />
+        <QuestionCard questions={questions} closed={closed} actions={actions} />
       </div>
     );
   }

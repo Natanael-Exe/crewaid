@@ -2,6 +2,7 @@ import { IconChartBar } from '@tabler/icons-react';
 import { resolveVisualForRender, type VisualBlock } from '@crewaid/shared';
 import { useT } from '../../i18n/i18n';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
+import type { QuestionsClosed } from '../questions/QuestionCard';
 import { resultValue, type DisplayStatus } from '../tools/toolPresentation';
 import type { FoldedToolPart } from '../tools/toolParts';
 import { TextShimmer } from '../ui';
@@ -24,11 +25,11 @@ function partialTitle(input: unknown): string | undefined {
 function VisualBlockView({
   block,
   handoffActions,
-  handoffDecisionsResolved,
+  questionsClosed,
 }: {
   readonly block: VisualBlock;
   readonly handoffActions?: HandoffActions | undefined;
-  readonly handoffDecisionsResolved?: boolean | undefined;
+  readonly questionsClosed?: QuestionsClosed | undefined;
 }) {
   switch (block.kind) {
     case 'metrics':
@@ -44,13 +45,7 @@ function VisualBlockView({
     case 'callout':
       return <CalloutBlock block={block} />;
     case 'handoff':
-      return (
-        <HandoffBlock
-          block={block}
-          actions={handoffActions}
-          decisionsResolved={handoffDecisionsResolved}
-        />
-      );
+      return <HandoffBlock block={block} actions={handoffActions} closed={questionsClosed} />;
     case 'checks':
       return <ChecksBlock block={block} />;
     case 'diff':
@@ -67,12 +62,12 @@ export function VisualCard({
   row,
   status,
   handoffActions,
-  handoffDecisionsResolved,
+  questionsClosed,
 }: {
   readonly row: FoldedToolPart;
   readonly status: DisplayStatus;
   readonly handoffActions?: HandoffActions | undefined;
-  readonly handoffDecisionsResolved?: boolean | undefined;
+  readonly questionsClosed?: QuestionsClosed | undefined;
 }) {
   const t = useT();
 
@@ -167,7 +162,7 @@ export function VisualCard({
             key={`${block.kind}-${idx}`}
             block={block}
             handoffActions={handoffActions}
-            handoffDecisionsResolved={handoffDecisionsResolved}
+            questionsClosed={questionsClosed}
           />
         ))}
       </div>

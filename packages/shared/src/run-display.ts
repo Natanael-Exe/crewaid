@@ -1,5 +1,5 @@
 import { PluginBridgeCallSchema, USE_PLUGIN_TOOL } from './agent.js';
-import { askUserQuestions } from './questions.js';
+import { ASK_USER_ACK, askUserQuestions } from './questions.js';
 import { PresentVisualInputSchema } from './visuals.js';
 
 /**
@@ -144,7 +144,7 @@ function asksPerson(call: RunToolCall): boolean {
 
 function showedQuestion(call: RunToolCall): boolean {
   if (call.failed || !callAsksPerson(call.name, call.input)) return false;
-  // The result is what says the card was shown. A run cut before it has not asked.
+  // The result is what says the card was shown. A paused run has none yet.
   return call.name !== 'ask_user' || call.resultMessageId !== null;
 }
 
@@ -276,6 +276,9 @@ function isZodIssueArray(value: unknown): boolean {
 export function toolResultFailed(name: string, output: unknown, input?: unknown): boolean {
   const resolved = unwrapToolName(name, input);
   const value = typeof output === 'string' ? parseStoredValue(output) : output;
+  // The card's one success is the fixed acknowledgement. A call cut by Stop or a
+  // limit is stored with a result too, and nobody saw that question.
+  if (resolved === 'ask_user') return value !== ASK_USER_ACK;
   const object = asRecord(value);
   if (object !== undefined) {
     if (object['isError'] === true || (resolved.includes('__') && object['successful'] === false)) {

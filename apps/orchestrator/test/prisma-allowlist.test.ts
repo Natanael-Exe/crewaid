@@ -8389,15 +8389,6 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'scope.userId',
   },
   {
-    file: 'apps/orchestrator/src/agent/persistence/run-display-decision.ts',
-    scope: 'questionResultsCarriedOn',
-    receiver: 'prisma',
-    model: 'message',
-    operation: 'findMany',
-    policy: 'scoped',
-    ownershipToken: 'scope.userId',
-  },
-  {
     file: 'apps/orchestrator/src/agent/persistence/request-reply.ts',
     scope: 'findRequestReply',
     receiver: 'prisma',

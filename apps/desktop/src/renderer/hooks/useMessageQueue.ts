@@ -74,6 +74,8 @@ export interface MessageQueueController {
   readonly sendingIds: ReadonlySet<string>;
   readonly noteGenerating: (generating: boolean) => void;
   readonly noteActiveRun: (runId: string | null) => void;
+  /** The open thread's run paused on a tool, or no longer is. */
+  readonly noteAwaitingApproval: (awaiting: boolean) => void;
   /** A row's editor opened or closed: the queue does not send a row you are editing. */
   readonly noteEditing: (localId: string, open: boolean) => void;
   readonly pending: PendingAttachment[];
@@ -93,6 +95,8 @@ export interface MessageQueueController {
     attachments?: readonly TranscriptAttachment[],
   ) => Promise<boolean>;
   readonly queueMessage: (botId: string, text: string, attachmentIds: readonly string[]) => void;
+  /** Queues what the person chose on a question card. */
+  readonly queueAnswer: (botId: string, text: string) => void;
   readonly queueOrSend: (botId: string, text: string, attachmentIds: readonly string[]) => void;
   readonly editQueuedMessage: (botId: string, localId: string, text: string) => void;
   readonly removeQueuedMessage: (botId: string, localId: string) => void;
@@ -143,6 +147,9 @@ export function useMessageQueue({
   // same commit. The drain reads this copy: the state above is still the last
   // render's, which for a thread mounting mid-run says the bot is idle.
   const generatingRef = useRef(false);
+  // From the thread like the flag above, not from the bot's status: that comes
+  // over another connection, and could still say "working" when the run ends.
+  const awaitingApprovalRef = useRef(false);
   // Local timestamp when the user clicked Send, before server status frames arrive.
   const [threadStartedAt, setThreadStartedAt] = useState<number | null>(null);
   const [interruptingId, setInterruptingId] = useState<string | null>(null);
@@ -158,6 +165,11 @@ export function useMessageQueue({
 
   const noteActiveRun = useCallback((runId: string | null) => {
     activeRunIdRef.current = runId;
+  }, []);
+
+  const noteAwaitingApproval = useCallback((awaiting: boolean) => {
+    awaitingApprovalRef.current = awaiting;
+    wakeDrain();
   }, []);
 
   const noteEditing = useCallback(
@@ -293,7 +305,8 @@ export function useMessageQueue({
   // Drain one queued message at a time once the visible bot stops generating.
   // Only the thread on screen can send, so nothing goes while it is away or
   // still loading; a bot waits while one of its rows is on its way, or while
-  // its first row is refused or being edited.
+  // its first row is refused or being edited, or is an answer that would
+  // decline a tool nobody has decided on yet.
   useEffect(() => {
     const send = threadSendQueued.current;
     if (send === null) return;
@@ -303,7 +316,10 @@ export function useMessageQueue({
       const head = items[0];
       if (
         items.some((item) => sending.has(item.localId)) ||
-        (head !== undefined && (refused.has(head.localId) || editing.has(head.localId)))
+        (head !== undefined &&
+          (refused.has(head.localId) ||
+            editing.has(head.localId) ||
+            (head.answer === true && awaitingApprovalRef.current)))
       ) {
         blocked.add(botId);
       }
@@ -330,22 +346,39 @@ export function useMessageQueue({
     editing,
   ]);
 
-  const queueMessage = useCallback(
-    (botId: string, text: string, attachmentIds: readonly string[]) => {
-      const attachments = claimableAttachments(pendingRef.current, attachmentIds);
+  const addToQueue = useCallback(
+    (
+      botId: string,
+      message: Pick<QueuedMessage, 'text' | 'attachmentIds' | 'attachments' | 'answer'>,
+    ) => {
       setQueues((current) =>
         enqueue(current, botId, {
           localId: nextLocalId(),
           messageId: crypto.randomUUID(),
           targetRunId: botId === selectedId ? activeRunIdRef.current : null,
-          text,
-          attachmentIds,
-          ...(attachments.length > 0 ? { attachments } : {}),
+          ...message,
         }),
       );
-      setPending((list) => claimedRemoved(list, attachmentIds));
     },
     [selectedId],
+  );
+
+  const queueMessage = useCallback(
+    (botId: string, text: string, attachmentIds: readonly string[]) => {
+      const attachments = claimableAttachments(pendingRef.current, attachmentIds);
+      addToQueue(botId, {
+        text,
+        attachmentIds,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      });
+      setPending((list) => claimedRemoved(list, attachmentIds));
+    },
+    [addToQueue],
+  );
+
+  const queueAnswer = useCallback(
+    (botId: string, text: string) => addToQueue(botId, { text, attachmentIds: [], answer: true }),
+    [addToQueue],
   );
 
   const queueOrSend = useCallback(
@@ -505,6 +538,7 @@ export function useMessageQueue({
     sendingIds,
     noteGenerating,
     noteActiveRun,
+    noteAwaitingApproval,
     noteEditing,
     pending: pendingList,
     stageFiles,
@@ -515,6 +549,7 @@ export function useMessageQueue({
     postMessageId,
     postMessage,
     queueMessage,
+    queueAnswer,
     queueOrSend,
     editQueuedMessage,
     removeQueuedMessage,

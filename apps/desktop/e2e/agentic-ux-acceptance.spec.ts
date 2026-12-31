@@ -623,7 +623,7 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
       'Approve Option B: ship paid search ads with "It Pauses, Not Bills" and track split-test measurement separately.',
     );
     await expect(composer).toHaveValue('Note: also verify EU pricing before publishing.');
-    await expect(handoff.locator('[data-questions-answered]')).toBeVisible();
+    await expect(handoff.locator('[data-questions-closed="answered"]')).toBeVisible();
     await expect(handoff.locator('[data-question-option]')).toHaveCount(0);
 
     // Screenshot 2: Sent decision, answered card and untouched draft

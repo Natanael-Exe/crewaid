@@ -118,7 +118,7 @@ A multiple-choice question, or several questions. The person picks, then sends:
 - **Other** opens a text field for that question.
 - **Skip** sends "Use your best judgment." as the person's message.
 - Radios and checkboxes are the HeroUI components, so keyboard and screen-reader behavior comes with them. The accent is `--needs-you`, which `DESIGN.md` reserves for approvals and questions.
-- After any reply, including a typed one, the card closes and shows "Answered", as handoff questions do now.
+- After any reply, including a typed one, the card closes and shows "Answered", as handoff questions do now. A new topic closes it too, and it then shows "Closed".
 
 The handoff card's "Waiting on you" section and its copy in the right rail use the same component. The "Select an option to draft" path is removed.
 
@@ -131,7 +131,7 @@ A plain message, built by one shared function in `packages/shared` so desktop an
 
 Handoff options keep their `replyText`, which is sent as written. When it differs from the label, the option shows it on hover and focus, because the person no longer sees it in the composer first.
 
-If the bot is working, the answer joins the message queue. If a tool is waiting for approval, sending would decline that tool, so the card asks the person to settle the approval first.
+If the bot is working, the answer joins the message queue, where it also waits for any approval the run pauses on. If a tool is waiting for approval, sending would decline that tool, so the card asks the person to settle the approval first.
 
 ### Who can ask, and when
 
@@ -146,7 +146,7 @@ If the bot is working, the answer joins the message queue. If a tool is waiting 
 
 ### Finding unanswered questions
 
-The sidebar's "Needs you" badge counts only `AWAITING_APPROVAL` bots. A bot with an open question is idle, so it needs its own signal: the bot list reports an open question when the newest run asked one and no message from the person follows. The badge then counts both.
+The sidebar's "Needs you" badge counts only `AWAITING_APPROVAL` bots. A bot with an open question is idle, so it needs its own signal: the bot list reports an open question when the newest run asked one and no message from the person follows. Messages the app writes as the person (a follow-up, a webhook, an accepted proposal) do not count. The badge then counts both.
 
 ### Telegram
 

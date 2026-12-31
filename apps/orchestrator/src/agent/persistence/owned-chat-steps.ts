@@ -41,6 +41,7 @@ const OPERATOR_ROW = {
   initiativeId: true,
   chainId: true,
   hopCount: true,
+  automated: true,
   startsTopic: true,
   run: {
     select: {

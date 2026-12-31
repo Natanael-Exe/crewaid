@@ -11,6 +11,7 @@ import type {
 } from '@crewaid/shared';
 import {
   HandoffBlock,
+  closedQuestions,
   extractLatestHandoff,
   isActionableRightRailHandoff,
 } from '../src/renderer/components/visuals/HandoffBlock';
@@ -427,7 +428,7 @@ describe('handoff lifecycle', () => {
     ).toBeNull();
   });
 
-  it.each([{ routineId: 'routine' }, { taskId: 'task' }])(
+  it.each([{ routineId: 'routine' }, { taskId: 'task' }, { automated: true as const }])(
     'keeps human decisions pending after an automated trigger',
     (extra) => {
       const trigger = row('trigger', 'USER', extra);
@@ -442,6 +443,29 @@ describe('handoff lifecycle', () => {
       expect(isActionableRightRailHandoff(noDecision)).toBe(false);
     },
   );
+
+  it('closes each earlier question with whatever came first after it', () => {
+    const rows = [
+      row('answered', 'BOT'),
+      row('reply', 'USER'),
+      row('left', 'BOT'),
+      row('followup', 'USER', { automated: true }),
+      row('topic', 'SYSTEM', { startsTopic: true }),
+      row('fresh', 'BOT'),
+    ];
+    expect([...closedQuestions(rows)].sort()).toEqual([
+      ['answered', 'answered'],
+      ['left', 'topic'],
+    ]);
+    expect([...closedQuestions([...rows, row('later', 'USER')])]).toContainEqual(['left', 'topic']);
+  });
+
+  it('says a question left behind by a new topic is closed, not answered', () => {
+    const inline = renderToStaticMarkup(<HandoffBlock block={compact} closed="topic" />);
+    expect(inline).toContain('Decisions · Closed');
+    expect(inline).not.toContain('Answered');
+    expect(inline).not.toContain('data-question-option');
+  });
 
   it('resolves decisions after a human reply and keeps openable files available', () => {
     const human = row('answer', 'USER');
@@ -461,7 +485,7 @@ describe('handoff lifecycle', () => {
     );
     expect(rail).toContain('data-rail-dismiss-handoff');
     expect(rail).not.toContain('data-rail-pending-decisions');
-    const inline = renderToStaticMarkup(<HandoffBlock block={compact} decisionsResolved />);
+    const inline = renderToStaticMarkup(<HandoffBlock block={compact} closed="answered" />);
     expect(inline).toContain('data-handoff-decisions-resolved');
     expect(inline).toContain('Decisions · Answered');
     expect(inline).not.toContain('data-question-option');

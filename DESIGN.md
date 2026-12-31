@@ -199,8 +199,8 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
 - A question from a bot (`QuestionCard`) sits in a box tinted with `--needs-you`. One question with one
   answer shows its options as buttons, and a click sends the answer. Any other form uses radios or
   checkboxes and one `Send`. `Other…` and `Skip` are always there. Once the person has replied, the
-  card shrinks to a muted "Answered" list. The transcript, the handoff card and the right rail all
-  use this component.
+  card shrinks to a muted "Answered" list, or "Closed" when a new topic left it behind. The
+  transcript, the handoff card and the right rail all use this component.
 - When opening a conversation with unread replies, a subtle `New messages` separator
   (`UnreadDivider`, `bg-accent-soft` / `text-accent-soft-foreground`) sits above the first unread
   reply and opens the viewport there before falling back to the remembered scroll offset or bottom.

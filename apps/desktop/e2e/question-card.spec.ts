@@ -226,7 +226,7 @@ test('a question card sends exactly what was chosen, once, and never over an app
     let transcript = await open(page, 'Single');
     await composer.fill('Also check the pricing page.');
     await transcript.getByRole('button', { name: 'Draft 3' }).click();
-    await expect(transcript.locator('[data-questions-answered]')).toBeVisible();
+    await expect(transcript.locator('[data-questions-closed="answered"]')).toBeVisible();
     await expect(transcript.locator('[data-question-card]')).toHaveCount(0);
     await expect(composer).toHaveValue('Also check the pricing page.');
     expect(sentBy('Single')).toEqual(['Draft 3']);
@@ -235,7 +235,7 @@ test('a question card sends exactly what was chosen, once, and never over an app
     // A double click is still one answer.
     transcript = await open(page, 'Twice');
     await transcript.getByRole('button', { name: 'Draft 2' }).dblclick();
-    await expect(transcript.locator('[data-questions-answered]')).toBeVisible();
+    await expect(transcript.locator('[data-questions-closed="answered"]')).toBeVisible();
     await expect(transcript.getByText('On it.')).toBeVisible();
     expect(sentBy('Twice')).toEqual(['Draft 2']);
 
@@ -249,7 +249,7 @@ test('a question card sends exactly what was chosen, once, and never over an app
     await page.screenshot({ path: path.join(screenshotDir, 'several-chosen-light.png') });
     expect(sentBy('Several')).toEqual([]);
     await send.click();
-    await expect(transcript.locator('[data-questions-answered]')).toBeVisible();
+    await expect(transcript.locator('[data-questions-closed="answered"]')).toBeVisible();
     expect(sentBy('Several')).toEqual(['LinkedIn, X']);
 
     // An answer nobody listed, sent with Enter.
@@ -262,7 +262,7 @@ test('a question card sends exactly what was chosen, once, and never over an app
     await page.screenshot({ path: path.join(screenshotDir, 'other-light.png') });
     expect(sentBy('Typed')).toEqual([]);
     await other.press('Enter');
-    await expect(transcript.locator('[data-questions-answered]')).toBeVisible();
+    await expect(transcript.locator('[data-questions-closed="answered"]')).toBeVisible();
     expect(sentBy('Typed')).toEqual(['Neither, start over']);
 
     // Several questions go out as one message, a line for each.
@@ -271,7 +271,7 @@ test('a question card sends exactly what was chosen, once, and never over an app
     await expect(transcript.locator('[data-question-send]')).toBeDisabled();
     await transcript.getByText('Tomorrow', { exact: true }).click();
     await transcript.locator('[data-question-send]').click();
-    await expect(transcript.locator('[data-questions-answered]')).toBeVisible();
+    await expect(transcript.locator('[data-questions-closed="answered"]')).toBeVisible();
     expect(sentBy('Pair')).toEqual(['Where should I post it? LinkedIn\nWhen? Tomorrow']);
 
     // A message sent now would decline the tool that waits for approval.

@@ -345,7 +345,8 @@ export function triggerRowColumns(
   );
   // Unreachable: a `user` body is any string, and the id is minted above.
   if (!row.ok) throw new Error(`A trigger row could not be built: ${row.violation.kind}`);
-  return { ...row.value };
+  // Without a sender the row is stored as the person's, and nobody typed it.
+  return { ...row.value, automated: senderBotId === undefined };
 }
 
 const TRIGGER_ID_PREFIX = 'tm_';
@@ -492,6 +493,7 @@ export function crewaidMetadataOf(
     | 'routineId'
     | 'chainId'
     | 'hopCount'
+    | 'automated'
     | 'startsTopic'
   > & { readonly initiativeId?: string | null | undefined } & RunTrigger,
   attachments: readonly TranscriptAttachment[],
@@ -508,6 +510,7 @@ export function crewaidMetadataOf(
     initiativeId: row.initiativeId ?? null,
     chainId: row.chainId,
     hopCount: row.hopCount,
+    automated: row.automated,
     startsTopic: row.startsTopic,
     attachments: [...attachments],
   };
@@ -532,6 +535,7 @@ export type OperatorRow = RunTrigger & { readonly initiativeId?: string | null |
     | 'routineId'
     | 'chainId'
     | 'hopCount'
+    | 'automated'
     | 'startsTopic'
   >;
 

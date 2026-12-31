@@ -49,7 +49,7 @@ import {
 } from './transcript/useTranscriptScroll';
 import { WorkflowControls } from './transcript/WorkflowControls';
 import {
-  answeredHandoffMessageIds,
+  closedQuestions,
   extractLatestHandoff,
   type HandoffActions,
   type LatestHandoffSummary,
@@ -288,7 +288,7 @@ export function Transcript({
     onLatestHandoffChange?.(latestHandoff);
   }, [latestHandoff, onLatestHandoffChange]);
 
-  const answeredHandoffs = useMemo(() => answeredHandoffMessageIds(messages), [messages]);
+  const closed = useMemo(() => closedQuestions(messages), [messages]);
   const visibleFocusId =
     focusMessageId == null ? focusMessageId : resolveFocusMessageId(messages, focusMessageId);
   const tail = useMemo(() => {
@@ -516,7 +516,7 @@ export function Transcript({
                     showWork={showBotWork}
                     autoplayVoice={msg.id === spokenReplyId}
                     focused={visibleFocusId === msg.id}
-                    handoffDecisionsResolved={answeredHandoffs.has(msg.id)}
+                    questionsClosed={closed.get(msg.id)}
                     onOpenPeerExchange={onOpenPeerExchange}
                     proactive={proactive}
                   />

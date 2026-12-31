@@ -9,6 +9,7 @@ import {
 import { StreamingMarkdown } from './markdown/StreamingMarkdown';
 import type { MentionBot } from './composer/botMention';
 import type { CodingTaskProgress } from '../chat/codingProgress';
+import type { QuestionsClosed } from './questions/QuestionCard';
 import type { HandoffActions } from './visuals/HandoffBlock';
 
 /**
@@ -130,7 +131,7 @@ export interface PartRenderContext {
   readonly mentionBots?: readonly MentionBot[];
   readonly onBotMention?: (botId: string) => void;
   readonly handoffActions?: HandoffActions | undefined;
-  readonly handoffDecisionsResolved?: boolean | undefined;
+  readonly questionsClosed?: QuestionsClosed | undefined;
   /**
    * The part belongs to the reply still being written. Only then is half-typed
    * Markdown repaired: in settled text an unclosed `[link](` is what was

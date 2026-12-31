@@ -281,8 +281,9 @@ describe('a question left open', () => {
   it('stays open for rows nobody typed', () => {
     const routine = said({ routineId: 'clxrrrrrrrrrrrrrrrrrrrr1' });
     const work = said({ taskId: 'clxtttttttttttttttttttt1' });
+    const followup = said({ automated: true });
     const teammate = frame('message.created', messageRow(MSG_1, { fromBotId: OTHER }));
-    for (const row of [routine, work, teammate])
+    for (const row of [routine, work, followup, teammate])
       expect(open(apply(roster(true), row))).toEqual([true, true, undefined]);
   });
 

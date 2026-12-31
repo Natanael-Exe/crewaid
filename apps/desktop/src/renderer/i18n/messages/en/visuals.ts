@@ -40,6 +40,7 @@ export const visuals = {
   'visuals.handoff.consequence': 'Impact',
   'visuals.handoff.currentHandoff': 'Current handoff',
   'visuals.handoff.decisionsAnswered': 'Answered',
+  'visuals.handoff.decisionsClosed': 'Closed',
   'visuals.handoff.decisionsHistory': 'Decisions',
   'visuals.handoff.dismiss': 'Dismiss handoff',
   'visuals.handoff.jumpToCard': 'View in chat',

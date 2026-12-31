@@ -220,9 +220,7 @@ export class TelegramMessagingService {
         }
       } catch (error) {
         if (!(error instanceof HttpException)) throw error;
-        await answer(
-          'This decision could not be applied. Use /approvals for the current state.',
-        );
+        await answer('This decision could not be applied. Use /approvals for the current state.');
       }
       return;
     }
@@ -855,7 +853,9 @@ export class TelegramMessagingService {
   private async botsForDelivery(
     connection: TelegramConnection,
     onlyBotId?: string,
-  ): Promise<Array<{ id: string; name: string; kind: 'MAIN' | 'STANDARD'; conversation: { id: string } }>> {
+  ): Promise<
+    Array<{ id: string; name: string; kind: 'MAIN' | 'STANDARD'; conversation: { id: string } }>
+  > {
     const rows = await this.prisma.bot.findMany({
       where: {
         userId: connection.userId,
@@ -871,7 +871,7 @@ export class TelegramMessagingService {
             {
               id: row.id,
               name: row.name,
-              kind: ((row as { kind?: 'MAIN' | 'STANDARD' }).kind ?? 'STANDARD'),
+              kind: (row as { kind?: 'MAIN' | 'STANDARD' }).kind ?? 'STANDARD',
               conversation: row.conversation,
             },
           ],
@@ -953,7 +953,6 @@ export class TelegramMessagingService {
                 displayStatus: true,
                 replyMessageId: true,
                 askMessageIds: true,
-                askedMessageId: true,
                 outputMessageIds: true,
               },
             },
@@ -1170,9 +1169,8 @@ export class TelegramMessagingService {
    * id also stops arbitrary tool stdout spoofing one.
    *
    * A question beside an approval is the exception: the run paused before
-   * running it, and the run that carries on stores its result. It is shown
-   * while the run is paused, as in the app, and after that when the run says
-   * this message asked.
+   * running it, so it has no result until the approval is settled. It is shown
+   * while the run is paused, as in the app.
    */
   private async cardsForMessage(
     userId: string,
@@ -1181,7 +1179,7 @@ export class TelegramMessagingService {
       readonly id: string;
       readonly parts: unknown;
       readonly runId: string | null;
-      readonly run: { readonly status: string; readonly askedMessageId?: string | null } | null;
+      readonly run: { readonly status: string } | null;
     },
   ): Promise<MessageCards> {
     const parsedBody = TranscriptBodySchema.safeParse(message.parts);
@@ -1194,12 +1192,11 @@ export class TelegramMessagingService {
       if (fn.name === 'ask_user') {
         const questions = asked.find((entry) => entry.toolCallId === id)?.questions;
         if (questions === undefined) continue;
-        const carriedOn =
-          message.run?.status === 'interrupted' || message.run?.askedMessageId === message.id;
+        const paused = message.run?.status === 'interrupted';
         cards.push({
           id,
           text: (output) => {
-            const shown = output === undefined ? carriedOn : !toolResultFailed(fn.name, output);
+            const shown = output === undefined ? paused : !toolResultFailed(fn.name, output);
             return shown ? formatQuestions(questions) : null;
           },
         });

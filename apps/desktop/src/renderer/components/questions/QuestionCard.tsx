@@ -22,6 +22,9 @@ export interface QuestionActions {
   readonly awaitingApproval: boolean;
 }
 
+/** Why a card takes no more answers: the person replied, or a new topic left it behind. */
+export type QuestionsClosed = 'answered' | 'topic';
+
 /** What an option sends, when its label does not already say so. */
 function sentText(option: QuestionOption): string | undefined {
   return option.replyText === undefined || option.replyText === option.label
@@ -38,12 +41,12 @@ function sentText(option: QuestionOption): string | undefined {
  */
 export function QuestionCard({
   questions,
-  answered,
+  closed,
   actions,
 }: {
   readonly questions: readonly Question[];
-  /** The person has replied since, by any means. */
-  readonly answered: boolean;
+  /** Absent while the questions still wait. */
+  readonly closed?: QuestionsClosed | undefined;
   readonly actions?: QuestionActions | undefined;
 }): ReactNode {
   const t = useT();
@@ -52,11 +55,16 @@ export function QuestionCard({
   const pathLabel = t('tools.path');
   const clean = (value: string) => formatPreviewInternalPaths(value, pathLabel);
 
-  if (answered) {
+  if (closed !== undefined) {
     return (
-      <div data-questions-answered className="flex flex-col gap-1.5 text-muted">
+      <div data-questions-closed={closed} className="flex flex-col gap-1.5 text-muted">
         <h4 className="m-0 text-micro font-semibold uppercase tracking-[0.04em]">
-          {t('visuals.handoff.decisionsHistory')} · {t('visuals.handoff.decisionsAnswered')}
+          {t('visuals.handoff.decisionsHistory')} ·{' '}
+          {t(
+            closed === 'answered'
+              ? 'visuals.handoff.decisionsAnswered'
+              : 'visuals.handoff.decisionsClosed',
+          )}
         </h4>
         <ul className="m-0 flex list-none flex-col gap-1 p-0 text-caption">
           {questions.map((question, index) => (
