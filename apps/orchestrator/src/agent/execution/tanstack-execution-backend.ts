@@ -9,6 +9,7 @@ import {
   createPublicOutputGuard,
   isHiddenOperatorMessage,
   JsonSchema,
+  openingMessageId,
   projectPublicSpeech,
   RUN_TRIGGER_EVENT,
   TEXT_WITHDRAWN_EVENT,
@@ -27,7 +28,7 @@ import {
 } from '../../models/normalize-error.js';
 import type { AiTelemetryCostResolver, AiTelemetrySink } from '../../telemetry/ai-telemetry.js';
 import { compactionBudget, estimateFixedOverhead } from '../../models/context-budget.js';
-import { createTurnLimitAccount } from '../turn-limits.js';
+import { createTurnLimitAccount, type TurnLimitAccount } from '../turn-limits.js';
 import {
   readContextTrimTokens,
   readMaxContinuations,
@@ -49,7 +50,8 @@ import { createSessionSummarizer } from './session-summary.js';
 import { withModelCallRetry } from './model-call-retry.js';
 import { ToolCallIds } from './tool-call-ids.js';
 import { pickPdfReader } from '../../models/pdf-page-model.js';
-import { reasoningChatOptions } from '../../models/reasoning-policy.js';
+import { quickReplyReasoningOptions, reasoningChatOptions } from '../../models/reasoning-policy.js';
+import { normalizeUsage } from '../../models/tanstack/usage.js';
 import { resolveCoveredMessageId, resolveCoveredMessageIds } from './compaction-state.js';
 import { RECALL_TOOL_NAME } from './recall-sources.js';
 import { providerCompaction } from './context-compaction.js';
@@ -410,8 +412,13 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           const ackText = await this.streamOpeningAck({
             request,
             resolved,
+            persistence,
+            ports,
             append,
             controller,
+            state,
+            limits,
+            vault,
             timings,
             elapsedSinceStart,
           });
@@ -637,31 +644,64 @@ export class TanStackExecutionBackend implements ExecutionBackend {
    * Streams a fast, non-reasoning 1-sentence opening acknowledgement in the
    * bot's own voice before the heavier reasoning + tool loop starts.
    *
-   * Intentionally unpersisted in `MessageStore` so `withPersistence` reconciles
-   * the main loop cleanly; live clients render it immediately as a real chat
-   * bubble, and its text is passed once in the main loop's uncached tail.
-   * Strictly fail-open on timeout or provider error.
+   * A chat bubble of its own (`openingMessageId`): its row is reserved before
+   * the text streams, so it sorts ahead of the run's steps, and filled in once
+   * the sentence is whole. The store keeps it out of the model's history, so
+   * its text is passed once in the main loop's uncached tail instead.
+   * Strictly fail-open: an opening cut off by the timeout, a provider error or
+   * the output guard is withdrawn, so no half sentence stays on screen and the
+   * main loop is never told it was sent.
    */
   private async streamOpeningAck(input: {
     readonly request: ExecutionRequest;
     readonly resolved: ResolvedTextModel;
+    readonly persistence: TanStackExecutionPersistence;
+    readonly ports: ExecutionPorts;
     readonly append: (event: StreamChunk) => Promise<void>;
     readonly controller: AbortController;
+    readonly state: RunExecutionState;
+    readonly limits: TurnLimitAccount;
+    readonly vault: PrivacyVault | undefined;
     readonly timings: { firstVisibleTextMs: number | null };
     readonly elapsedSinceStart: () => number;
   }): Promise<string | undefined> {
-    const { request, resolved, append, controller, timings, elapsedSinceStart } = input;
+    const { request, resolved, append, controller, state, limits, vault, timings } = input;
+    const { elapsedSinceStart, persistence, ports } = input;
     const triggerText = request.triggerContent?.trim() ?? '';
     if (triggerText === '') return undefined;
+    // A model that must think at length would only spend the whole timeout.
+    const reasoningOptions = quickReplyReasoningOptions(resolved);
+    if (reasoningOptions === undefined) return undefined;
+
+    const opening = persistence.opening;
+    if (opening === undefined) return undefined;
+    try {
+      // A run recovered after a crash has already opened; a second line would
+      // run on from the first in the same bubble.
+      if (!(await opening.reserve())) return undefined;
+    } catch (error: unknown) {
+      this.deps.logger.warn('turn.opening_ack.failed', {
+        runId: request.runId,
+        botId: request.botId,
+        detail: error instanceof Error ? error.message : 'unknown',
+      });
+      return undefined;
+    }
 
     const ackController = new AbortController();
     const onParentAbort = () => ackController.abort(controller.signal.reason);
     controller.signal.addEventListener('abort', onParentAbort, { once: true });
     const timer = setTimeout(() => ackController.abort('OPENING_ACK_TIMEOUT'), 3_000);
 
-    const messageId = `ack-${request.runId}`;
+    const messageId = openingMessageId(request.runId);
     const guard = createPublicOutputGuard();
+    // The ephemeral namespace leaves the main history's token numbering alone.
+    const redact = (text: string): string => vault?.redactEphemeralText(text) ?? text;
+    const rehydrator = vault?.createStreamRehydrator(
+      process.env['AGENT_PRIVACY_MASK_SECRETS'] === 'true' ? { maskSecrets: true } : undefined,
+    );
     let started = false;
+    let finished = false;
     let emitted = '';
 
     const emitText = async (text: string, timestamp: number): Promise<void> => {
@@ -687,9 +727,28 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       });
     };
 
+    const withdrawText = async (length: number, timestamp: number): Promise<void> => {
+      if (length <= 0 || !started) return;
+      emitted = emitted.slice(0, Math.max(0, emitted.length - length));
+      await append({
+        type: EventType.CUSTOM,
+        name: TEXT_WITHDRAWN_EVENT,
+        value: { messageId, length },
+        timestamp,
+      });
+    };
+
+    /** Sends one guard step; false once the output is corrupt. */
+    const deliver = async (step: PublicOutputGuardStep, timestamp: number): Promise<boolean> => {
+      if (step.corrupt !== null) return false;
+      await withdrawText(step.withdraw, timestamp);
+      await emitText(step.emit, timestamp);
+      return true;
+    };
+
     try {
-      const botName = request.instructions.identity?.name ?? 'Assistant';
-      const botRole = request.instructions.identity?.role ?? 'AI teammate';
+      const botName = redact(request.instructions.identity?.name ?? 'Assistant');
+      const botRole = redact(request.instructions.identity?.role ?? 'AI teammate');
       const langLine =
         request.language !== undefined && request.language !== null
           ? `Reply in language code "${request.language}" (matching the user's message if different).`
@@ -698,7 +757,7 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         adapter: resolved.adapter,
         debug: false,
         threadId: `${request.threadId}:ack:${request.runId}`,
-        messages: [{ role: 'user', content: triggerText }],
+        messages: [{ role: 'user', content: redact(triggerText) }],
         systemPrompts: [
           `You are ${botName} (${botRole}).`,
           'Write ONE brief, natural, conversational opening sentence acknowledging the user request and letting them know you are starting on it right now.',
@@ -707,35 +766,38 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         ],
         promptCache: 'none',
         abortController: ackController,
-        ...reasoningChatOptions(resolved, 'utility', 'off', { overrideSource: 'internal' }),
+        ...reasoningOptions,
+        middleware: [
+          {
+            name: 'crewaid-opening-ack-usage',
+            // This call runs outside the main loop's lifecycle middleware, so
+            // its tokens join the turn's usage and ceilings here.
+            onUsage: (_ctx, reported) => {
+              const usage = normalizeUsage(reported);
+              if (usage === null) return;
+              state.recordDelegatedUsage({
+                ...(state.billingModelId === undefined ? {} : { modelKey: state.billingModelId }),
+                ...usage,
+              });
+              state.syncInputTokens(limits);
+            },
+          },
+        ],
       })) {
+        if (chunk.type === EventType.RUN_ERROR) {
+          throw new Error(chunk.error?.message ?? chunk.message ?? 'opening call failed');
+        }
         if (chunk.type !== EventType.TEXT_MESSAGE_CONTENT || chunk.delta === '') continue;
-        const step = guard.push(chunk.delta);
-        if (step.corrupt !== null) break;
-        if (step.withdraw > 0 && started) {
-          emitted = emitted.slice(0, Math.max(0, emitted.length - step.withdraw));
-          await append({
-            type: EventType.CUSTOM,
-            name: TEXT_WITHDRAWN_EVENT,
-            value: { messageId, length: step.withdraw },
-            timestamp: chunk.timestamp ?? Date.now(),
-          });
+        const text = rehydrator?.push(chunk.delta) ?? chunk.delta;
+        if (!(await deliver(guard.push(text), chunk.timestamp ?? Date.now()))) {
+          throw new Error('opening output was corrupt');
         }
-        await emitText(step.emit, chunk.timestamp ?? Date.now());
       }
-      const flushed = guard.flush();
-      if (flushed.corrupt === null) {
-        if (flushed.withdraw > 0 && started) {
-          emitted = emitted.slice(0, Math.max(0, emitted.length - flushed.withdraw));
-          await append({
-            type: EventType.CUSTOM,
-            name: TEXT_WITHDRAWN_EVENT,
-            value: { messageId, length: flushed.withdraw },
-            timestamp: Date.now(),
-          });
-        }
-        await emitText(flushed.emit, Date.now());
-      }
+      // The library ends an aborted stream quietly instead of throwing.
+      if (ackController.signal.aborted) throw new Error('opening call was cut off');
+      finished =
+        (await deliver(guard.push(rehydrator?.flush() ?? ''), Date.now())) &&
+        (await deliver(guard.flush(), Date.now()));
     } catch (error: unknown) {
       if (!controller.signal.aborted) {
         this.deps.logger.warn('turn.opening_ack.failed', {
@@ -747,6 +809,10 @@ export class TanStackExecutionBackend implements ExecutionBackend {
     } finally {
       clearTimeout(timer);
       controller.signal.removeEventListener('abort', onParentAbort);
+      // After a Stop the text stays as it was when the person stopped it.
+      if (!finished && !controller.signal.aborted) {
+        await withdrawText(emitted.length, Date.now()).catch(() => undefined);
+      }
       if (started) {
         await append({
           type: EventType.TEXT_MESSAGE_END,
@@ -756,7 +822,19 @@ export class TanStackExecutionBackend implements ExecutionBackend {
       }
     }
     const clean = emitted.trim();
-    return clean === '' ? undefined : clean;
+    if (clean === '') return undefined;
+    try {
+      // Also after a Stop, so a reload shows what the person last saw.
+      await opening.save(clean);
+      ports.openingSaved?.(messageId);
+    } catch (error: unknown) {
+      this.deps.logger.warn('turn.opening_ack.unsaved', {
+        runId: request.runId,
+        botId: request.botId,
+        detail: error instanceof Error ? error.message : 'unknown',
+      });
+    }
+    return finished ? clean : undefined;
   }
 
   private async handleExecutionError(

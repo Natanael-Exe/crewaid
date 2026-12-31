@@ -4,9 +4,10 @@
  * Runs closed before the rule existed are decided on their next read.
  */
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModelMessage } from '@tanstack/ai';
-import { RUN_DISPLAY_RULE } from '@crewaid/shared';
+import { openingMessageId, RUN_DISPLAY_RULE } from '@crewaid/shared';
+import type { StructuredLogger } from '../src/logging/structured-logger.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { OwnedRunBoundary } from '../src/agent/persistence/owned-run-boundary.js';
 import { RunLeaseService } from '../src/agent/persistence/run-lease.js';
@@ -70,7 +71,10 @@ describe.skipIf(!DATABASE_URL)('D-259 run display decision (real db)', () => {
     scope: { botId: string; threadId: string },
     steps: (runId: string) => ModelMessage[],
     next: Closing,
-    beforeClose?: (runId: string) => Promise<void>,
+    beforeClose?: (
+      runId: string,
+      store: ReturnType<typeof createPrismaMessageStore>,
+    ) => Promise<void>,
   ) {
     const triggerMessageId = randomUUID();
     const body = toTranscriptRow(
@@ -102,7 +106,7 @@ describe.skipIf(!DATABASE_URL)('D-259 run display decision (real db)', () => {
       },
     );
     const history = await messages.loadThread(scope.threadId);
-    await beforeClose?.(input.runId);
+    await beforeClose?.(input.runId, messages);
     await boundary.close(next, async () => {
       await runs.update(input.runId, { status: next });
       await messages.saveThread(scope.threadId, [...history, ...steps(input.runId)]);
@@ -118,6 +122,95 @@ describe.skipIf(!DATABASE_URL)('D-259 run display decision (real db)', () => {
 
   const botRow = (rows: { id: string; author: string; content: string }[], text: string) =>
     rows.find((row) => row.author === 'BOT' && row.content === text)?.id;
+
+  it('shows a stored opening line above the work, and keeps it from the model', async () => {
+    const scope = await thread();
+    let opening = '';
+    const { runId, rows, turn } = await run(
+      scope,
+      (id) => [
+        {
+          id: `a1_${id}`,
+          role: 'assistant',
+          content: 'Opening the repo…',
+          toolCalls: [call(`c1_${id}`, 'browser_click')],
+        },
+        { role: 'tool', content: 'clicked', toolCallId: `c1_${id}` },
+        { id: `a2_${id}`, role: 'assistant', content: 'Two issues found.' },
+      ],
+      'completed',
+      async (id, store) => {
+        opening = openingMessageId(id);
+        const place = { role: 'assistant' as const, id: opening };
+        await expect(store.reserve(scope.threadId, place)).resolves.toBe(true);
+        await store.saveOpening(scope.threadId, 'On it, auditing now.');
+        // A worker that recovers this run learns that it has already opened.
+        await expect(store.reserve(scope.threadId, place)).resolves.toBe(false);
+        const model = await store.loadThread(scope.threadId);
+        expect(model.map((message) => message.id)).not.toContain(opening);
+      },
+    );
+    expect(rows[0]).toEqual({ id: opening, author: 'BOT', content: 'On it, auditing now.' });
+    expect(turn.askMessageIds).toEqual([opening]);
+    expect(turn.replyMessageId).toBe(botRow(rows, 'Two issues found.'));
+
+    const page = createPrismaMessageStore(prisma, {
+      userId: owner.userId,
+      runId: null,
+      view: 'operator',
+      page: 'slim',
+    });
+    const shown = await page.loadThread(scope.threadId);
+    expect(shown.map((message) => message.id)).toEqual([
+      turn.triggerMessageId,
+      opening,
+      `a2_${runId}`,
+    ]);
+  });
+
+  it('does not report a stored opening as a message a save left out', async () => {
+    const scope = await thread();
+    const warn = vi.fn();
+    const triggerMessageId = randomUUID();
+    const body = toTranscriptRow(
+      { id: triggerMessageId, role: 'user', content: 'Audit it' },
+      { threadBotId: scope.botId, runId: null },
+    );
+    if (!body.ok) throw new Error('fixture');
+    await prisma.message.create({ data: { conversationId: scope.threadId, ...body.value } });
+    const claim = await new RunLeaseService(prisma).claim({
+      userId: owner.userId,
+      ...scope,
+      runId: randomUUID(),
+      triggerMessageId,
+    });
+    if (claim.kind !== 'claimed') throw new Error('fixture');
+    const boundary = new OwnedRunBoundary(prisma, claim.lease);
+    const store = createPrismaMessageStore(
+      prisma,
+      {
+        userId: owner.userId,
+        runId: claim.lease.runId,
+        fence: boundary.fence,
+        transaction: boundary.transaction,
+      },
+      { warn } as unknown as StructuredLogger,
+    );
+    // Nothing reserved yet, so there is no row to fill in.
+    await expect(store.saveOpening(scope.threadId, 'On it.')).rejects.toMatchObject({
+      code: 'CONTRACT_VIOLATION',
+    });
+    await store.reserve(scope.threadId, {
+      role: 'assistant',
+      id: openingMessageId(claim.lease.runId),
+    });
+    await store.saveOpening(scope.threadId, 'On it.');
+    await store.saveThread(scope.threadId, [
+      ...(await store.loadThread(scope.threadId)),
+      { id: randomUUID(), role: 'assistant', content: 'Done.' },
+    ]);
+    expect(warn).not.toHaveBeenCalled();
+  });
 
   it('stores the last text of a run that finished on its own as its reply', async () => {
     const scope = await thread();

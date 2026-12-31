@@ -1,6 +1,7 @@
 import { currentLocale } from '../i18n/i18n';
 import {
   decideRunDisplay,
+  isOpeningMessageId,
   isHiddenOperatorMessage,
   isOutputToolCall,
   mergeWebSources,
@@ -540,12 +541,13 @@ function placeRows(
         : streaming)
     ) {
       at.liveRun = true;
-      // A card is the person's the moment it is shown (D-215), and the text
-      // beside a decision is what the person is asked, so neither waits for
-      // the run to end.
+      // A card is the person's the moment it is shown (D-215), the text beside
+      // a decision is what the person is asked, and an opening line is said
+      // before the work, so none of them waits for the run to end.
       const asks = facts.some((call) => call.asks);
       at.display =
-        asks && projectPublicSpeech(rawTextOf(message)).trim() !== ''
+        (asks || isOpeningMessageId(message.id)) &&
+        projectPublicSpeech(rawTextOf(message)).trim() !== ''
           ? 'ask'
           : asks || facts.some((call) => call.output)
             ? 'output'
@@ -841,12 +843,16 @@ export function toTranscript(
 
 /**
  * Projects wire messages returned by `GET /bots/:id/chat/steps` into ordered
- * step rows for an opened work receipt (D-259). The reply bubble is already in
- * the thread, so it is skipped here; every other step keeps its text and tools.
+ * step rows for an opened work receipt (D-259). The opening and reply bubbles
+ * are already in the thread, so they are skipped here; every other step keeps
+ * its text and tools.
  */
 export function toReceiptSteps(messages: readonly Message[], botId: string): TranscriptMessage[] {
   const fallback = Date.now();
   return groups(messages)
-    .filter((group) => crewaidMetadataIn(group.message).display !== 'reply')
+    .filter(
+      ({ message }) =>
+        crewaidMetadataIn(message).display !== 'reply' && !isOpeningMessageId(message.id),
+    )
     .map((group) => row(group.message, group.related, botId, false, fallback));
 }

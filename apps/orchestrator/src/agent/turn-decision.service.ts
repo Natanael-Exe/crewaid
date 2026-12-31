@@ -11,11 +11,9 @@ import {
   type DecisionQuestion,
   type DecisionState,
 } from '../models/decision-call.js';
-import {
-  HOSTED_DECISION_MODEL,
-  type HostedDecisionModel,
-} from '../models/hosted-decision.port.js';
+import { HOSTED_DECISION_MODEL, type HostedDecisionModel } from '../models/hosted-decision.port.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { PrivacyVault } from './execution/privacy-vault.js';
 
 const DEFAULT_DECISION_TIMEOUT_MS = 2_000;
 const MAX_HISTORY_MESSAGES = 4;
@@ -47,12 +45,7 @@ export const DECISION_THRESHOLDS = {
 
 export type DecisionReasoningChoice = 'off' | 'low' | 'medium' | 'high';
 export type DecisionMemoryAction = 'none' | 'remember' | 'forget' | 'update';
-export type DecisionToolFocus =
-  | 'none'
-  | 'files_code'
-  | 'browser'
-  | 'search_plugins'
-  | 'work_tasks';
+export type DecisionToolFocus = 'none' | 'files_code' | 'browser' | 'search_plugins' | 'work_tasks';
 
 export type ResolvedDecisionConfig = {
   readonly model: string;
@@ -120,7 +113,9 @@ export function readDecisionTimeoutMs(raw: string | undefined): number {
   if (raw === undefined || raw.trim() === '') return DEFAULT_DECISION_TIMEOUT_MS;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 100) {
-    throw new Error(`AGENT_DECISION_TIMEOUT_MS must be a number >= 100, got ${JSON.stringify(raw)}`);
+    throw new Error(
+      `AGENT_DECISION_TIMEOUT_MS must be a number >= 100, got ${JSON.stringify(raw)}`,
+    );
   }
   return Math.round(parsed);
 }
@@ -265,6 +260,22 @@ export function interpretDecisionAnswers(
   };
 }
 
+/**
+ * Whether a run opens with a line before its work. A continuation or retry is
+ * mid-request, and a system wakeup has no person waiting on a reply: neither
+ * gets an "on it".
+ */
+export function opensWithReply(
+  decision: TurnDecision | null,
+  trigger: { readonly triggerContent: string; readonly continuation?: string },
+): boolean {
+  return (
+    decision?.respondFirst === true &&
+    trigger.continuation === undefined &&
+    !isHiddenOperatorMessage('USER', trigger.triggerContent)
+  );
+}
+
 /** Formats turn-tail routing hints as a compact, uncached block for `promptCacheTail`. */
 export function formatDecisionTailHints(hints: readonly string[]): string | undefined {
   if (hints.length === 0) return undefined;
@@ -305,7 +316,9 @@ export class TurnDecisionService {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(CredentialService) private readonly credentials: CredentialService,
-    @Optional() @Inject(HOSTED_DECISION_MODEL) private readonly hostedDecision?: HostedDecisionModel,
+    @Optional()
+    @Inject(HOSTED_DECISION_MODEL)
+    private readonly hostedDecision?: HostedDecisionModel,
   ) {}
 
   /** Test seam: replace the upstream decision transport without network I/O. */
@@ -373,11 +386,13 @@ export class TurnDecisionService {
           where: {
             conversationId: input.threadId,
             conversation: { bot: { userId: input.userId } },
-            author: { in: ['USER', 'BOT'] },
+            // Tool-call rows are empty and would fill the window after any
+            // working turn; the `/new` divider marks where to stop reading.
+            OR: [{ author: { in: ['USER', 'BOT'] }, content: { not: '' } }, { startsTopic: true }],
           },
           orderBy: { sequence: 'desc' },
           take: MAX_HISTORY_MESSAGES + 1,
-          select: { id: true, author: true, content: true },
+          select: { id: true, author: true, content: true, startsTopic: true },
         }),
         this.prisma.bot.findMany({
           where: { userId: input.userId, id: { not: input.bot.id } },
@@ -387,7 +402,22 @@ export class TurnDecisionService {
         }),
       ]);
 
-      const recentHistory = recentRows
+      // Decisions go to a provider too, so they see vault tokens like every
+      // other model call. Redaction runs before truncation: a value cut in half
+      // would no longer be recognised.
+      const vault = process.env['AGENT_PRIVACY_VAULT'] === 'false' ? undefined : new PrivacyVault();
+      const redact = (text: string): string => vault?.redactText(text) ?? text;
+      const botName = redact(input.bot.name);
+      const botRole = redact(input.bot.role);
+      const teammates = teammateRows.map((mate) => ({
+        id: mate.id,
+        name: redact(mate.name),
+        role: redact(mate.role),
+      }));
+
+      const topicStart = recentRows.findIndex((row) => row.startsTopic);
+      const topicRows = topicStart === -1 ? recentRows : recentRows.slice(0, topicStart);
+      const recentHistory = topicRows
         .filter(
           (row) =>
             row.id !== input.triggerMessageId &&
@@ -398,19 +428,19 @@ export class TurnDecisionService {
         .reverse()
         .map((row) => ({
           role: row.author === 'USER' ? 'user' : 'assistant',
-          text: truncate(row.content, MAX_HISTORY_MESSAGE_CHARS),
+          text: truncate(redact(row.content), MAX_HISTORY_MESSAGE_CHARS),
         }));
 
       const hasSandbox = input.bot.sandboxId !== null;
       const state: DecisionState = {
         bot: {
-          name: input.bot.name,
-          role: truncate(input.bot.role, 240),
+          name: botName,
+          role: truncate(botRole, 240),
           hasComputerSandbox: hasSandbox,
         },
-        ...(teammateRows.length > 0
+        ...(teammates.length > 0
           ? {
-              teammates: teammateRows.map((mate) => ({
+              teammates: teammates.map((mate) => ({
                 id: mate.id,
                 name: mate.name,
                 role: truncate(mate.role, 160),
@@ -418,7 +448,7 @@ export class TurnDecisionService {
             }
           : {}),
         ...(recentHistory.length > 0 ? { recentHistory } : {}),
-        userMessage: truncate(trimmedMessage, MAX_USER_MESSAGE_CHARS),
+        userMessage: truncate(redact(trimmedMessage), MAX_USER_MESSAGE_CHARS),
       };
 
       const questions: Record<string, DecisionQuestion> = {
@@ -448,7 +478,8 @@ export class TurnDecisionService {
             'Could past stored memories, preferences, conventions, or prior facts be relevant to answering userMessage?',
           criteria: {
             true: 'References prior work, preferences, people, projects, or asks a substantive task/question.',
-            false: 'Pure phatic reply, greeting, thanks, or simple confirmation ("ok", "yes", "sounds good").',
+            false:
+              'Pure phatic reply, greeting, thanks, or simple confirmation ("ok", "yes", "sounds good").',
           },
         },
         memory_action: {
@@ -457,9 +488,11 @@ export class TurnDecisionService {
             'Does userMessage explicitly state a durable user preference/fact to remember, update an existing fact, or ask to forget/invalidate something previously remembered?',
           options: {
             none: 'No durable preference, fact storage, correction, or forget instruction.',
-            remember: 'Explicitly states a new durable preference, convention, personal fact, or rule to remember.',
+            remember:
+              'Explicitly states a new durable preference, convention, personal fact, or rule to remember.',
             update: 'Corrects or updates a previously established preference, convention, or fact.',
-            forget: 'Asks to forget, stop doing, delete, or invalidate a previously stored memory or preference.',
+            forget:
+              'Asks to forget, stop doing, delete, or invalidate a previously stored memory or preference.',
           },
         },
         tool_focus: {
@@ -468,7 +501,8 @@ export class TurnDecisionService {
           options: {
             none: 'No external tools needed; conversational answer only.',
             files_code: 'Reading/editing files, running shell commands, or coding tasks.',
-            browser: 'Opening web pages, clicking/interacting in a live browser, or reading rendered sites.',
+            browser:
+              'Opening web pages, clicking/interacting in a live browser, or reading rendered sites.',
             search_plugins: 'Web search, memory lookup, or external MCP/integration plugins.',
             work_tasks: 'Managing Work goals, tasks, deliverables, or scheduled routines.',
           },
@@ -488,11 +522,11 @@ export class TurnDecisionService {
         };
       }
 
-      if (teammateRows.length > 0) {
+      if (teammates.length > 0) {
         const delegationOptions: Record<string, string> = {
-          self: `Handle directly as ${input.bot.name} (${truncate(input.bot.role, 120)}).`,
+          self: `Handle directly as ${botName} (${truncate(botRole, 120)}).`,
         };
-        for (const mate of teammateRows) {
+        for (const mate of teammates) {
           delegationOptions[mate.id] = `Delegate to ${mate.name}: ${truncate(mate.role, 140)}`;
         }
         questions['delegation'] = {

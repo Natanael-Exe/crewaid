@@ -166,6 +166,8 @@ export type ExecutionPorts = {
   readonly releaseForApproval: () => Promise<void>;
   readonly persistUsage: (usage: ExecutionUsage) => Promise<void>;
   readonly status: (status: BotStatus) => void | Promise<void>;
+  /** The run's opening line is stored: the person can read it before the work ends. */
+  readonly openingSaved?: (messageId: string) => void;
 };
 export type ExecutionBackend = {
   readonly id: string;

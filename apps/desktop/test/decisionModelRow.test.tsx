@@ -10,6 +10,7 @@ import {
   decisionChoiceFromSlug,
   decisionKeyState,
   isValidDecisionSlug,
+  savedDecisionModel,
 } from '../src/renderer/settings/DecisionModelRow';
 
 describe('DecisionModelRow helpers', () => {
@@ -26,6 +27,20 @@ describe('DecisionModelRow helpers', () => {
     expect(isValidDecisionSlug('~typesafe/jev-latest')).toBe(true);
     expect(isValidDecisionSlug('bad slug')).toBe(false);
     expect(isValidDecisionSlug('')).toBe(false);
+  });
+
+  it('keeps a saved Off over an older status, and uses the status before settings load', () => {
+    const status = {
+      mode: 'selfhosted' as const,
+      enabled: true,
+      model: 'typesafe/jev-1.16',
+      hasOwnKey: true,
+      hasOpenRouterConnection: false,
+    };
+    expect(savedDecisionModel({ decisionModel: null }, status)).toBeNull();
+    expect(savedDecisionModel({ decisionModel: 'acme/decider' }, status)).toBe('acme/decider');
+    expect(savedDecisionModel(null, status)).toBe('typesafe/jev-1.16');
+    expect(savedDecisionModel(null, null)).toBeNull();
   });
 
   it('reports key readiness cleanly', () => {

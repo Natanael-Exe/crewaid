@@ -52,6 +52,17 @@ export function decisionKeyState(status: DecisionStatusResponse | null): Decisio
   return 'missing';
 }
 
+/**
+ * The model in use. Null in loaded settings means Off; the status is older
+ * after a change, so it only stands in until the settings arrive.
+ */
+export function savedDecisionModel(
+  settings: { readonly decisionModel: string | null } | null,
+  status: DecisionStatusResponse | null,
+): string | null {
+  return settings === null ? (status?.model ?? null) : settings.decisionModel;
+}
+
 export type DecisionModelRowProps = {
   /** Overrides `useAppEdition()` in tests. */
   readonly edition?: Edition | null;
@@ -100,7 +111,7 @@ export function DecisionModelRow({ edition: editionProp, initialStatus }: Decisi
     return () => controller.abort();
   }, [edition, initialStatus, reloadStatus]);
 
-  const savedModel = settings?.decisionModel ?? status?.model ?? null;
+  const savedModel = savedDecisionModel(settings, status);
 
   useEffect(() => {
     if (savedModel !== null && !PRESET_SLUGS.includes(savedModel)) {

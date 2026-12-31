@@ -62,6 +62,14 @@ export interface TurnComputer {
    * `status.state` rather than expecting a throw.
    */
   ensure(): Promise<SandboxStatusResponse>;
+  /**
+   * Start the desktop on a guess that a tool will need it.
+   *
+   * Shares the readiness request with `ensure` and is released the same way,
+   * but does not count as a request: `wasRequested` decides whether files the
+   * reply names are captured, and a wrong guess must not turn that on.
+   */
+  prewarm(): Promise<SandboxStatusResponse>;
   /** Whether anything in this turn actually asked for a desktop. */
   wasRequested(): boolean;
   /**
@@ -110,42 +118,48 @@ export function createTurnComputer(deps: {
   let requested = false;
   let disposed = false;
 
+  const start = async (): Promise<SandboxStatusResponse> => {
+    if (disposed) {
+      // A tool that outlived its own turn must not wake a desktop nobody
+      // is going to release.
+      throw new Error('The turn that owns this computer has already finished.');
+    }
+    if (inFlight !== undefined) return inFlight;
+
+    const attempt = (async (): Promise<SandboxStatusResponse> => {
+      const ready = await deps.readiness.ensureReady(deps.userId, deps.botId, 'agent-tool');
+      if (disposed) {
+        // Cancelled while the wake was in flight: nothing will call
+        // dispose again, so this lease is released here or never.
+        await ready.lease.release();
+        throw new Error('The turn that owns this computer was cancelled.');
+      }
+      lease = ready.lease;
+      deps.logger?.info('turn.computer.ready', { state: ready.status.state });
+      return ready.status;
+    })();
+
+    inFlight = attempt;
+    try {
+      return await attempt;
+    } catch (error) {
+      // Only success is memoized — see the header. A capacity refusal is
+      // the host being momentarily full, not this turn being unable to
+      // ever hold a desktop.
+      if (inFlight === attempt) inFlight = undefined;
+      throw error;
+    }
+  };
+
   return {
     wasRequested: () => requested,
 
     async ensure(): Promise<SandboxStatusResponse> {
       requested = true;
-      if (disposed) {
-        // A tool that outlived its own turn must not wake a desktop nobody
-        // is going to release.
-        throw new Error('The turn that owns this computer has already finished.');
-      }
-      if (inFlight !== undefined) return inFlight;
-
-      const attempt = (async (): Promise<SandboxStatusResponse> => {
-        const ready = await deps.readiness.ensureReady(deps.userId, deps.botId, 'agent-tool');
-        if (disposed) {
-          // Cancelled while the wake was in flight: nothing will call
-          // dispose again, so this lease is released here or never.
-          await ready.lease.release();
-          throw new Error('The turn that owns this computer was cancelled.');
-        }
-        lease = ready.lease;
-        deps.logger?.info('turn.computer.ready', { state: ready.status.state });
-        return ready.status;
-      })();
-
-      inFlight = attempt;
-      try {
-        return await attempt;
-      } catch (error) {
-        // Only success is memoized — see the header. A capacity refusal is
-        // the host being momentarily full, not this turn being unable to
-        // ever hold a desktop.
-        if (inFlight === attempt) inFlight = undefined;
-        throw error;
-      }
+      return start();
     },
+
+    prewarm: start,
 
     async release(): Promise<void> {
       if (disposed) return;

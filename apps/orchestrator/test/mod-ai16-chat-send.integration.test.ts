@@ -14,6 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
 import { EventType } from '@tanstack/ai';
+import { openingMessageId } from '@crewaid/shared';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { ModelResolutionService } from '../src/models/model-resolution.service.js';
 import { SANDBOX_PROVIDER } from '../src/sandbox/sandbox.provider.js';
@@ -22,6 +23,7 @@ import { signIn, signOutAndDelete, type SignedInUser } from './auth-fixture.js';
 import { ScriptedAdapter } from './mod-02-tanstack-harness.js';
 import { MessagesService } from '../src/messages/messages.service.js';
 import { ChatSendService } from '../src/chat/chat-send.service.js';
+import { TurnDecisionService } from '../src/agent/turn-decision.service.js';
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import { RunLeaseService, RUN_HEARTBEAT_MS } from '../src/agent/persistence/run-lease.js';
 import { admitOwnedToolResumeBatch } from '../src/agent/persistence/owned-resume-admission.js';
@@ -204,6 +206,60 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
     expect(recorded.filter((event) => event.runId === payload.runId)).toEqual([
       expect.objectContaining({ event: 'ai.model-call', botId: f.bot.id, outcome: 'success' }),
     ]);
+  });
+
+  it('answers heavy work with an opening bubble that a reload still shows', async () => {
+    const f = await thread();
+    const decide = vi.spyOn(app.get(TurnDecisionService), 'evaluate').mockResolvedValue({
+      reasoningEffort: 'high',
+      respondFirst: true,
+      needsMemorySearch: true,
+      triggerImmediateCapture: false,
+      prewarmComputer: false,
+      tailHints: [],
+      latencyMs: 1,
+    });
+    const opened = vi.spyOn(app.get(TurnEventBus), 'noteRunOpened');
+    try {
+      const payload = body(f.threadId, { id: `u-${randomUUID()}`, content: 'audit the repo' });
+      const before = adapter.calls.length;
+      const received = frames(await (await send(f.bot.id, payload)).text());
+      const opening = openingMessageId(payload.runId);
+      const texts = received.filter((r) => r.event['type'] === EventType.TEXT_MESSAGE_CONTENT);
+      expect(texts[0]?.event['messageId']).toBe(opening);
+      expect(texts.at(-1)?.event['messageId']).not.toBe(opening);
+      expect(received.at(-1)?.event['type']).toBe(EventType.RUN_FINISHED);
+      expect(opened).toHaveBeenCalledExactlyOnceWith(f.bot.id, opening);
+
+      // The work call hears of the opening in its tail, never as an assistant turn.
+      const work = adapter.calls[before + 1]!.messages;
+      expect(JSON.stringify(work)).toContain('You already sent this brief opening');
+      expect(work.some((message) => message.role === 'assistant')).toBe(false);
+
+      const hydrate = async () => {
+        const response = await fetch(
+          `${base}/bots/${f.bot.id}/chat?threadId=${encodeURIComponent(f.threadId)}&view=slim`,
+          { headers: owner.headers },
+        );
+        return ((await response.json()) as { messages: Array<{ id: string; role: string }> })
+          .messages;
+      };
+      const shown = await hydrate();
+      expect(shown.map((message) => message.role)).toEqual(['user', 'assistant', 'assistant']);
+      expect(shown[1]?.id).toBe(opening);
+
+      // The next turn's model history holds the reply, not the opening line.
+      decide.mockResolvedValue(null);
+      const next = adapter.calls.length;
+      await (
+        await send(f.bot.id, body(f.threadId, { id: `u-${randomUUID()}`, content: 'thanks' }))
+      ).text();
+      const history = adapter.calls[next]!.messages;
+      expect(history.filter((message) => message.role === 'assistant')).toHaveLength(1);
+    } finally {
+      decide.mockRestore();
+      opened.mockRestore();
+    }
   });
 
   it('replays the same run to a reader that joins after it finished', async () => {

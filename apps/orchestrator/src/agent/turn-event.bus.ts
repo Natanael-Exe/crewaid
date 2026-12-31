@@ -135,6 +135,12 @@ export type InternalBotEvent =
       readonly type: 'message.attachments';
       readonly botId: string;
       readonly messageId: string;
+    }
+  | {
+      /** A run said its opening line and works on. */
+      readonly type: 'run.opened';
+      readonly botId: string;
+      readonly messageId: string;
     };
 
 export type InternalBotEventListener = (event: InternalBotEvent) => void;
@@ -281,6 +287,11 @@ export class TurnEventBus {
       ...(toolCallId === undefined ? {} : { toolCallId }),
     });
     this.notifyBotListeners({ type: 'message.attachments', botId, messageId });
+  }
+
+  /** In-process only: a window reads the opening line from the run's own stream. */
+  noteRunOpened(botId: string, messageId: string): void {
+    this.notifyBotListeners({ type: 'run.opened', botId, messageId });
   }
 
   /** Rows removed from a bot's conversation, after the delete committed. */

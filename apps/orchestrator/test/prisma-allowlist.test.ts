@@ -557,6 +557,16 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     file: 'apps/orchestrator/src/account/account.service.ts',
     scope: 'AccountService.eraseModels',
     receiver: 'tx',
+    model: 'userSettings',
+    operation: 'updateMany',
+    occurrence: 4,
+    policy: 'scoped',
+    ownershipToken: 'where: { userId',
+  },
+  {
+    file: 'apps/orchestrator/src/account/account.service.ts',
+    scope: 'AccountService.eraseModels',
+    receiver: 'tx',
     model: 'providerConnection',
     operation: 'deleteMany',
     policy: 'scoped',
@@ -9416,6 +9426,16 @@ const EXEMPT_ALLOWLIST: ExemptAllowlistEntry[] = [
     policy: 'exempt',
     reason:
       'D-166: updates a row the lookup above proved belongs to the locked, authorized thread.',
+  },
+  {
+    file: 'apps/orchestrator/src/agent/persistence/prisma-message-store.ts',
+    scope: 'saveOpening',
+    receiver: 'tx',
+    model: 'message',
+    operation: 'updateMany',
+    policy: 'exempt',
+    reason:
+      'Fills one reserved BOT row of this run, in a thread lockOwnedThread authorized for scope.userId, under its FOR UPDATE lock and lease fence, in the same transaction.',
   },
   {
     file: 'apps/orchestrator/src/agent/persistence/prisma-message-store.ts',

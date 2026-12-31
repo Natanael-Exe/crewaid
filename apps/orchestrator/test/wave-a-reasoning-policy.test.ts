@@ -3,6 +3,7 @@ import { BaseTextAdapter } from '@tanstack/ai/adapters';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_REASONING_EFFORT,
+  quickReplyReasoningOptions,
   reasoningChatOptions,
   resolveEffectiveEffort,
 } from '../src/models/reasoning-policy.js';
@@ -17,6 +18,24 @@ describe('Wave A Task 2 — reasoning policy & askModelText', () => {
       coding: 'high',
       utility: 'off',
     });
+  });
+
+  it('offers a quick reply only on a model that can answer without long thinking', () => {
+    expect(quickReplyReasoningOptions({ kind: 'openrouter', capabilities: thinking })).toEqual({
+      modelOptions: { reasoning: { effort: 'none' } },
+    });
+    // `off` sends OpenAI nothing, which would leave its own default effort on.
+    expect(quickReplyReasoningOptions({ kind: 'openai', capabilities: thinking })).toEqual({
+      modelOptions: { reasoning: { effort: 'low' } },
+    });
+    expect(
+      quickReplyReasoningOptions({
+        kind: 'openrouter',
+        capabilities: thinking,
+        included: true,
+        forcedReasoningEffort: 'max',
+      }),
+    ).toBeUndefined();
   });
 
   it('clamps requested efforts with resolveEffectiveEffort and model constraints', () => {

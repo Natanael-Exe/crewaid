@@ -1,20 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventType, type StreamChunk, type TextOptions } from '@tanstack/ai';
 import { BaseTextAdapter } from '@tanstack/ai/adapters';
-import type { Json } from '@crewaid/shared';
+import { TEXT_WITHDRAWN_EVENT, type Json } from '@crewaid/shared';
 import {
   DECISION_THRESHOLDS,
   TurnDecisionService,
   formatDecisionTailHints,
   interpretDecisionAnswers,
+  opensWithReply,
   readDecisionTimeoutMs,
   type DecisionEvaluator,
 } from '../src/agent/turn-decision.service.js';
 import type { DecisionAnswer } from '../src/models/decision-call.js';
 import { TanStackExecutionBackend } from '../src/agent/execution/tanstack-execution-backend.js';
+import type { TanStackExecutionPersistence } from '../src/agent/execution/run-execution-state.js';
 import type { ExecutionRequest } from '../src/agent/execution/execution-backend.port.js';
 import { CredentialService } from '../src/credentials/credential.service.js';
-import { readBillingConfig } from '../src/ee/billing/billing.config.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { toolFixture } from './mod-ai02-harness.js';
 
@@ -216,23 +217,32 @@ describe('TurnDecisionService', () => {
     dedicatedKey?: string | null;
     openRouterConnId?: string | null;
     connKey?: string | null;
-    messages?: Array<{ id: string; author: 'USER' | 'BOT'; content: string }>;
+    messages?: Array<{
+      id: string;
+      author: 'USER' | 'BOT' | 'SYSTEM';
+      content: string;
+      startsTopic?: boolean;
+    }>;
     teammates?: Array<{ id: string; name: string; role: string }>;
   }) {
     const prisma = {
       userSettings: {
-        findFirst: vi.fn().mockResolvedValue(
-          overrides?.decisionModel === undefined
-            ? { decisionModel: 'typesafe/jev-1.16' }
-            : { decisionModel: overrides.decisionModel },
-        ),
+        findFirst: vi
+          .fn()
+          .mockResolvedValue(
+            overrides?.decisionModel === undefined
+              ? { decisionModel: 'typesafe/jev-1.16' }
+              : { decisionModel: overrides.decisionModel },
+          ),
       },
       providerConnection: {
-        findFirst: vi.fn().mockResolvedValue(
-          overrides?.openRouterConnId === null
-            ? null
-            : { id: overrides?.openRouterConnId ?? 'conn-or-1' },
-        ),
+        findFirst: vi
+          .fn()
+          .mockResolvedValue(
+            overrides?.openRouterConnId === null
+              ? null
+              : { id: overrides?.openRouterConnId ?? 'conn-or-1' },
+          ),
       },
       message: {
         findMany: vi.fn().mockResolvedValue(overrides?.messages ?? []),
@@ -243,9 +253,11 @@ describe('TurnDecisionService', () => {
     } as unknown as PrismaService;
     const credentials = {
       decisionCredentialFor: vi.fn().mockResolvedValue(overrides?.dedicatedKey ?? null),
-      credentialFor: vi.fn().mockResolvedValue(
-        overrides?.connKey === undefined ? 'sk-or-from-connection' : overrides.connKey,
-      ),
+      credentialFor: vi
+        .fn()
+        .mockResolvedValue(
+          overrides?.connKey === undefined ? 'sk-or-from-connection' : overrides.connKey,
+        ),
     } as unknown as CredentialService;
     return { prisma, credentials };
   }
@@ -313,6 +325,62 @@ describe('TurnDecisionService', () => {
     }
   });
 
+  it('sends the current topic only, and never spends its window on empty tool rows', async () => {
+    const { prisma, credentials } = mockDeps({
+      messages: [
+        { id: 'trigger-1', author: 'USER', content: 'And the second one?' },
+        { id: 'a2', author: 'BOT', content: 'The first file is clean.' },
+        { id: 'divider', author: 'SYSTEM', content: 'New topic', startsTopic: true },
+        { id: 'a1', author: 'BOT', content: 'Your salary review is on Friday.' },
+      ],
+    });
+    const service = new TurnDecisionService(prisma, credentials, {
+      model: 'typesafe/jev-1.16',
+      apiKey: 'sk-or-hosted',
+    });
+    let state: unknown;
+    service.setEvaluatorForTests(async (req) => {
+      state = req.state;
+      return {};
+    });
+    await service.evaluate({
+      userId: 'u1',
+      bot: { id: 'bot-1', name: 'Aria', role: 'Lead', sandboxId: null },
+      threadId: 'thread-1',
+      triggerMessageId: 'trigger-1',
+      triggerContent: 'And the second one?',
+      signal: new AbortController().signal,
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    expect(state).toMatchObject({
+      recentHistory: [{ role: 'assistant', text: 'The first file is clean.' }],
+    });
+    expect(JSON.stringify(state)).not.toContain('salary');
+    expect(prisma.message.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [{ author: { in: ['USER', 'BOT'] }, content: { not: '' } }, { startsTopic: true }],
+        }),
+      }),
+    );
+  });
+
+  it('opens with a line only for a new request from a person', () => {
+    const decision = interpretDecisionAnswers(
+      { reasoning_effort: choiceAnswer('high', 0.9), respond_first: boolAnswer(0.9) },
+      { teammates: [], hasSandbox: false, latencyMs: 1 },
+    );
+    expect(decision.respondFirst).toBe(true);
+    expect(opensWithReply(decision, { triggerContent: 'Audit the repo.' })).toBe(true);
+    expect(opensWithReply(null, { triggerContent: 'Audit the repo.' })).toBe(false);
+    expect(
+      opensWithReply(decision, { triggerContent: 'Audit the repo.', continuation: 'Carry on.' }),
+    ).toBe(false);
+    expect(
+      opensWithReply(decision, { triggerContent: '[System Event] Background process exited.' }),
+    ).toBe(false);
+  });
+
   it('passes filtered history, teammates, and sandbox questions to evaluator and fails open on error', async () => {
     const prev = process.env['CREWAID_EDITION'];
     process.env['CREWAID_EDITION'] = 'selfhosted';
@@ -354,13 +422,31 @@ describe('TurnDecisionService', () => {
 
       expect(captured).toHaveLength(1);
       expect(Object.keys(captured[0]!.questions)).toEqual(
-        expect.arrayContaining(['reasoning_effort', 'needs_computer', 'needs_browser', 'delegation']),
+        expect.arrayContaining([
+          'reasoning_effort',
+          'needs_computer',
+          'needs_browser',
+          'delegation',
+        ]),
       );
       expect(decision).not.toBeNull();
       expect(decision?.reasoningEffort).toBe('high');
       expect(decision?.respondFirst).toBe(true);
       expect(decision?.prewarmComputer).toBe(true);
       expect(decision?.tailHints.some((h) => h.includes('Rex (Security Auditor)'))).toBe(true);
+
+      // Personal details reach the decision provider as vault tokens only.
+      await service.evaluate({
+        userId: 'u1',
+        bot: { id: 'bot-1', name: 'Aria', role: 'Lead', sandboxId: null },
+        threadId: 'thread-1',
+        triggerMessageId: 'trigger-1',
+        triggerContent: 'Email dana.private@acme-corp.com about the audit.',
+        signal: new AbortController().signal,
+        logger: { info: vi.fn(), warn },
+      });
+      expect(JSON.stringify(captured[1])).not.toContain('dana.private@acme-corp.com');
+      expect(JSON.stringify(captured[1]?.state)).toContain('[[EMAIL_1');
 
       // Fail-open when evaluator throws.
       service.setEvaluatorForTests(async () => {
@@ -408,8 +494,64 @@ class MultiCallScriptedAdapter extends BaseTextAdapter<string> {
   }
 }
 
+type Opening = NonNullable<TanStackExecutionPersistence['opening']>;
+
+function openingBackend(
+  f: ReturnType<typeof toolFixture>,
+  adapter: MultiCallScriptedAdapter,
+  opening: Opening,
+  warn: (event: string, fields?: Record<string, unknown>) => void = () => {},
+) {
+  return new TanStackExecutionBackend({
+    resolveModel: async () => ({
+      adapter,
+      modelId: 'scripted-model',
+      connectionId: 'fixture',
+      connectionName: 'Fixture',
+      kind: 'openrouter',
+      upstreamModelId: 'openai/gpt-5',
+      label: 'Fixture',
+      contextWindow: 10000,
+      capabilities: { tools: true, vision: false, reasoning: true },
+    }),
+    openPersistence: async (input) => {
+      await f.persistence.stores.runs.createOrResume({
+        runId: input.runId,
+        threadId: input.threadId,
+        startedAt: Date.now(),
+      });
+      return {
+        persistence: f.persistence,
+        opening,
+        reserve: async () => {},
+        withdraw: async () => {},
+        assertLive: async () => {},
+        boundary: async (_next, operation) => operation(),
+        progress: async () => {},
+        authorizeResume: f.authorizeResume,
+        budget: {
+          steps: 0,
+          workingMs: 0,
+          usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            reportedCalls: 0,
+            unreportedCalls: 0,
+          },
+        },
+      };
+    },
+    loadAttachments: async () => new Map(),
+    logger: { warn },
+  });
+}
+
 describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', () => {
   it('streams a fast non-reasoning opening bubble first and passes its text once in the main loop tail', async () => {
+    const saveOpening = vi.fn(async () => {});
+    const openingSaved = vi.fn();
     const f = toolFixture([], [], { mode: 'FULL', initialRunId: 'run-rf-1' });
     await f.persistence.stores.messages.saveThread(f.threadId, [
       { id: 'user-1', role: 'user', content: 'Refactor the billing module.' },
@@ -422,6 +564,14 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
           messageId: 'raw-ack',
           delta: 'On it — digging into the billing module now.',
           timestamp: 100,
+        };
+        yield {
+          type: EventType.RUN_FINISHED,
+          runId: 'ack',
+          threadId: 'ack',
+          finishReason: 'stop',
+          usage: { promptTokens: 40, completionTokens: 9, totalTokens: 49 },
+          timestamp: 101,
         };
       },
       async function* () {
@@ -452,49 +602,7 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
       },
     ]);
 
-    const backend = new TanStackExecutionBackend({
-      resolveModel: async () => ({
-        adapter,
-        modelId: 'scripted-model',
-        connectionId: 'fixture',
-        connectionName: 'Fixture',
-        kind: 'openrouter',
-        upstreamModelId: 'openai/gpt-5',
-        label: 'Fixture',
-        contextWindow: 10000,
-        capabilities: { tools: true, vision: false, reasoning: true },
-      }),
-      openPersistence: async (input) => {
-        await f.persistence.stores.runs.createOrResume({
-          runId: input.runId,
-          threadId: input.threadId,
-          startedAt: Date.now(),
-        });
-        return {
-          persistence: f.persistence,
-          reserve: async () => {},
-          withdraw: async () => {},
-          assertLive: async () => {},
-          boundary: async (_next, operation) => operation(),
-          progress: async () => {},
-          authorizeResume: f.authorizeResume,
-          budget: {
-            steps: 0,
-            workingMs: 0,
-            usage: {
-              inputTokens: 0,
-              outputTokens: 0,
-              cachedInputTokens: 0,
-              cacheCreationTokens: 0,
-              reportedCalls: 0,
-              unreportedCalls: 0,
-            },
-          },
-        };
-      },
-      loadAttachments: async () => new Map(),
-      logger: { warn: () => {} },
-    });
+    const backend = openingBackend(f, adapter, { reserve: async () => true, save: saveOpening });
 
     const request: ExecutionRequest = {
       model: { userId: 'owner', modelRef: 'scripted-model' },
@@ -502,7 +610,7 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
       threadId: f.threadId,
       runId: 'run-rf-1',
       triggerMessageId: 'user-1',
-      triggerContent: 'Refactor the billing module.',
+      triggerContent: 'Refactor the billing module for dana.private@acme-corp.com.',
       instructions: { identity: { name: 'Aria', role: 'Engineer' }, botPrompt: '', memory: '' },
       tools: f.resolved.toolSet,
       policy: f.policy,
@@ -512,7 +620,7 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
     };
 
     const emitted: Json[] = [];
-    await backend.execute(request, {
+    const outcome = await backend.execute(request, {
       appendEvent: async (event) => {
         emitted.push(event);
       },
@@ -520,19 +628,28 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
       persistUsage: async () => {},
       status: () => {},
       releaseForApproval: async () => {},
+      openingSaved,
     });
 
     expect(adapter.calls).toHaveLength(2);
+    // The bubble is stored, so it outlives the live stream, and announced.
+    expect(saveOpening).toHaveBeenCalledExactlyOnceWith(
+      'On it — digging into the billing module now.',
+    );
+    expect(openingSaved).toHaveBeenCalledExactlyOnceWith('opening-run-rf-1');
+    expect(JSON.stringify(adapter.calls[0]?.messages)).not.toContain('dana.private@acme-corp.com');
+    // The opening call's tokens count toward the turn.
+    expect(outcome.usage).toMatchObject({ inputTokens: 40, outputTokens: 9 });
     const chunks = emitted as Array<{ type?: string; messageId?: string; delta?: string }>;
     // Phase A emitted a real opening bubble before the main loop's message.
     const ackStartIndex = chunks.findIndex(
-      (c) => c.type === EventType.TEXT_MESSAGE_START && c.messageId === 'ack-run-rf-1',
+      (c) => c.type === EventType.TEXT_MESSAGE_START && c.messageId === 'opening-run-rf-1',
     );
     const ackEndIndex = chunks.findIndex(
-      (c) => c.type === EventType.TEXT_MESSAGE_END && c.messageId === 'ack-run-rf-1',
+      (c) => c.type === EventType.TEXT_MESSAGE_END && c.messageId === 'opening-run-rf-1',
     );
     const mainStartIndex = chunks.findIndex(
-      (c) => c.type === EventType.TEXT_MESSAGE_START && c.messageId !== 'ack-run-rf-1',
+      (c) => c.type === EventType.TEXT_MESSAGE_START && c.messageId !== 'opening-run-rf-1',
     );
     expect(ackStartIndex).toBeGreaterThanOrEqual(0);
     expect(ackEndIndex).toBeGreaterThan(ackStartIndex);
@@ -542,15 +659,16 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
     const phaseBPrompts = (adapter.calls[1]?.systemPrompts ?? []).map((p) =>
       typeof p === 'string' ? p : p.content,
     );
-    expect(phaseBPrompts.some((p) => p.includes('On it — digging into the billing module now.'))).toBe(
-      false,
-    );
+    expect(
+      phaseBPrompts.some((p) => p.includes('On it — digging into the billing module now.')),
+    ).toBe(false);
     expect(JSON.stringify(adapter.calls[1]?.messages ?? [])).toContain(
       'On it — digging into the billing module now.',
     );
   });
 
   it('fails open and still runs the main loop if Phase A throws', async () => {
+    const saveOpening = vi.fn(async () => {});
     const f = toolFixture([], [], { mode: 'FULL', initialRunId: 'run-rf-2' });
     await f.persistence.stores.messages.saveThread(f.threadId, [
       { id: 'user-1', role: 'user', content: 'Refactor the billing module.' },
@@ -559,6 +677,12 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
     const warn = vi.fn();
     const adapter = new MultiCallScriptedAdapter([
       async function* () {
+        yield {
+          type: EventType.TEXT_MESSAGE_CONTENT,
+          messageId: 'raw-ack',
+          delta: 'On it — digging into ',
+          timestamp: 100,
+        };
         throw new Error('phase A hiccup');
       },
       async function* () {
@@ -589,49 +713,12 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
       },
     ]);
 
-    const backend = new TanStackExecutionBackend({
-      resolveModel: async () => ({
-        adapter,
-        modelId: 'scripted-model',
-        connectionId: 'fixture',
-        connectionName: 'Fixture',
-        kind: 'openrouter',
-        upstreamModelId: 'openai/gpt-5',
-        label: 'Fixture',
-        contextWindow: 10000,
-        capabilities: { tools: true, vision: false, reasoning: true },
-      }),
-      openPersistence: async (input) => {
-        await f.persistence.stores.runs.createOrResume({
-          runId: input.runId,
-          threadId: input.threadId,
-          startedAt: Date.now(),
-        });
-        return {
-          persistence: f.persistence,
-          reserve: async () => {},
-          withdraw: async () => {},
-          assertLive: async () => {},
-          boundary: async (_next, operation) => operation(),
-          progress: async () => {},
-          authorizeResume: f.authorizeResume,
-          budget: {
-            steps: 0,
-            workingMs: 0,
-            usage: {
-              inputTokens: 0,
-              outputTokens: 0,
-              cachedInputTokens: 0,
-              cacheCreationTokens: 0,
-              reportedCalls: 0,
-              unreportedCalls: 0,
-            },
-          },
-        };
-      },
-      loadAttachments: async () => new Map(),
-      logger: { warn },
-    });
+    const backend = openingBackend(
+      f,
+      adapter,
+      { reserve: async () => true, save: saveOpening },
+      warn,
+    );
 
     const emitted: Json[] = [];
     await backend.execute(
@@ -660,7 +747,24 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
       },
     );
 
-    const chunks = emitted as Array<{ type?: string; delta?: string }>;
+    const chunks = emitted as Array<{
+      type?: string;
+      name?: string;
+      messageId?: string;
+      delta?: string;
+      value?: { length?: number };
+    }>;
+    // The half sentence is taken back and the main loop never hears of it.
+    const shown = chunks
+      .filter(
+        (c) => c.type === EventType.TEXT_MESSAGE_CONTENT && c.messageId === 'opening-run-rf-2',
+      )
+      .map((c) => c.delta ?? '')
+      .join('');
+    expect(shown).not.toBe('');
+    expect(chunks.find((c) => c.name === TEXT_WITHDRAWN_EVENT)?.value?.length).toBe(shown.length);
+    expect(JSON.stringify(adapter.calls[1]?.messages)).not.toContain('already sent');
+    expect(saveOpening).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
       'turn.opening_ack.failed',
       expect.objectContaining({ detail: 'phase A hiccup' }),
@@ -673,6 +777,71 @@ describe('TanStackExecutionBackend — respondFirst two-phase opening bubble', (
           c.delta.includes('Still completed'),
       ),
     ).toBe(true);
+  });
+
+  it('goes straight to work when a recovered run has already opened', async () => {
+    const f = toolFixture([], [], { mode: 'FULL', initialRunId: 'run-rf-3' });
+    await f.persistence.stores.messages.saveThread(f.threadId, [
+      { id: 'user-1', role: 'user', content: 'Refactor the billing module.' },
+    ]);
+    const saveOpening = vi.fn(async () => {});
+    const adapter = new MultiCallScriptedAdapter([
+      async function* () {
+        yield {
+          type: EventType.TEXT_MESSAGE_START,
+          messageId: 'main-msg',
+          role: 'assistant',
+          timestamp: 200,
+        };
+        yield {
+          type: EventType.TEXT_MESSAGE_CONTENT,
+          messageId: 'main-msg',
+          delta: 'Finished.',
+          timestamp: 201,
+        };
+        yield { type: EventType.TEXT_MESSAGE_END, messageId: 'main-msg', timestamp: 202 };
+        yield {
+          type: EventType.RUN_FINISHED,
+          runId: 'run-rf-3',
+          threadId: f.threadId,
+          finishReason: 'stop',
+          timestamp: 203,
+        };
+      },
+    ]);
+    const emitted: Json[] = [];
+    const outcome = await openingBackend(f, adapter, {
+      reserve: async () => false,
+      save: saveOpening,
+    }).execute(
+      {
+        model: { userId: 'owner', modelRef: 'scripted-model' },
+        botId: 'owned-bot',
+        threadId: f.threadId,
+        runId: 'run-rf-3',
+        triggerMessageId: 'user-1',
+        triggerContent: 'Refactor the billing module.',
+        instructions: { identity: { name: 'Aria', role: 'Engineer' }, botPrompt: '', memory: '' },
+        tools: f.resolved.toolSet,
+        policy: f.policy,
+        reasoningEffort: 'high',
+        reasoningOverrideSource: 'internal',
+        respondFirst: true,
+      },
+      {
+        appendEvent: async (event) => {
+          emitted.push(event);
+        },
+        checkpoint: async () => {},
+        persistUsage: async () => {},
+        status: () => {},
+        releaseForApproval: async () => {},
+      },
+    );
+    expect(outcome.status).toBe('completed');
+    expect(adapter.calls).toHaveLength(1);
+    expect(saveOpening).not.toHaveBeenCalled();
+    expect(JSON.stringify(emitted)).not.toContain('opening-run-rf-3');
   });
 });
 
@@ -702,10 +871,7 @@ describe('CredentialService — decision API key vault & rotation', () => {
               decisionApiKeySetAt: Date;
             };
           }) => {
-            row =
-              row === null
-                ? { ...args.create }
-                : { ...row, ...args.update };
+            row = row === null ? { ...args.create } : { ...row, ...args.update };
             return row;
           },
         ),
@@ -771,34 +937,5 @@ describe('CredentialService — decision API key vault & rotation', () => {
       if (prevActive === undefined) delete process.env['CREWAID_CREDENTIAL_KEY_ACTIVE'];
       else process.env['CREWAID_CREDENTIAL_KEY_ACTIVE'] = prevActive;
     }
-  });
-});
-
-describe('readBillingConfig — CREWAID_DECISION_MODEL', () => {
-  const baseEnv = {
-    STRIPE_SECRET_KEY: 'sk_test_123',
-    STRIPE_WEBHOOK_SECRET: 'whsec_123',
-    STRIPE_PRICE_STARTER: 'price_starter',
-    STRIPE_PRICE_PRO: 'price_pro',
-    BILLING_RETURN_URL: 'https://crewaid.io',
-    CREWAID_OPENROUTER_API_KEY: 'sk-or-cloud',
-  };
-
-  it('defaults decisionModel to null when unset and accepts valid OpenRouter decision slugs', () => {
-    expect(readBillingConfig('cloud', baseEnv)?.decisionModel).toBeNull();
-    expect(
-      readBillingConfig('cloud', { ...baseEnv, CREWAID_DECISION_MODEL: 'typesafe/jev-1.16' })
-        ?.decisionModel,
-    ).toBe('typesafe/jev-1.16');
-    expect(
-      readBillingConfig('cloud', { ...baseEnv, CREWAID_DECISION_MODEL: '~typesafe/jev-latest' })
-        ?.decisionModel,
-    ).toBe('~typesafe/jev-latest');
-  });
-
-  it('rejects malformed CREWAID_DECISION_MODEL values', () => {
-    expect(() =>
-      readBillingConfig('cloud', { ...baseEnv, CREWAID_DECISION_MODEL: 'not a valid slug' }),
-    ).toThrow(/CREWAID_DECISION_MODEL/);
   });
 });

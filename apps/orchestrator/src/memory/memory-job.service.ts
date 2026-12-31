@@ -15,6 +15,15 @@ export const MEMORY_JOB_MAX_ATTEMPTS = 4;
 /** First retry delay after a failure; doubles per attempt (5, 10, 20 minutes). */
 export const MEMORY_JOB_RETRY_BASE_MS = 5 * 60 * 1_000;
 
+function isImmediateCapture(payload: Prisma.JsonValue): boolean {
+  return (
+    typeof payload === 'object' &&
+    payload !== null &&
+    !Array.isArray(payload) &&
+    payload['immediate'] === true
+  );
+}
+
 export type MemoryJobHandler = (job: MemoryJob, lease: MemoryJobLease) => Promise<void>;
 
 /**
@@ -46,6 +55,7 @@ export class MemoryJobService {
         userId: job.userId,
         botId: job.botId,
         lease,
+        immediate: isImmediateCapture(job.payload),
       });
     });
   }
@@ -58,11 +68,16 @@ export class MemoryJobService {
   /**
    * Schedules a debounced delta capture after durable turn settlement.
    * Honors `AGENT_MEMORY_DISTILL_INTERVAL_MS=0` as a hard off switch.
+   *
+   * `immediate` reads the window now however short it is. It has a key of its
+   * own because a debounced job for the same watermark is usually still
+   * waiting, and the queue ignores a second add of that job.
    */
   async scheduleDebouncedCapture(
     userId: string,
     botId: string,
     delayMs = MEMORY_CAPTURE_DEBOUNCE_MS,
+    options?: { readonly immediate?: boolean },
   ): Promise<string | null> {
     if (readMemoryDistillIntervalMs(process.env['AGENT_MEMORY_DISTILL_INTERVAL_MS']) <= 0) {
       return null;
@@ -72,13 +87,14 @@ export class MemoryJobService {
       select: { throughSequence: true },
     });
     const seq = watermark?.throughSequence ?? 0;
-    const dedupeKey = `capture:${userId}:${botId}:seq:${String(seq)}`;
+    const immediate = options?.immediate === true;
+    const dedupeKey = `capture:${userId}:${botId}:seq:${String(seq)}${immediate ? ':now' : ''}`;
     return this.scheduleJob({
       userId,
       kind: 'CAPTURE',
       dedupeKey,
       botId,
-      payload: { afterSequence: seq },
+      payload: { afterSequence: seq, ...(immediate ? { immediate: true } : {}) },
       delayMs,
       reopen: 'settled',
     });

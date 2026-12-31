@@ -48,9 +48,27 @@ export interface RunStep {
   readonly hasAttachment?: boolean;
 }
 
+const OPENING_PREFIX = 'opening-';
+
+/**
+ * The row of the one line a run may send before its work starts ("On it,
+ * reading the repo now"). It is said to the person, so it is a bubble although
+ * the run goes on after it. Named after its run because nothing in its
+ * structure tells it from step text, and so that a run has at most one.
+ */
+export function openingMessageId(runId: string): string {
+  return `${OPENING_PREFIX}${runId}`;
+}
+
+/** Only meaningful for the thread's own bot rows: other ids are not Crewaid's to name. */
+export function isOpeningMessageId(messageId: string): boolean {
+  return messageId.startsWith(OPENING_PREFIX);
+}
+
 /**
  * - `reply`: what the bot ended the request with, a bubble.
- * - `ask`: text the person is asked to decide on, a bubble.
+ * - `ask`: text the person is asked to decide on, or a run's opening line; a
+ *   bubble though the run does not end on it.
  * - `output`: a row kept only for its cards (D-215); its text is step text.
  * - `step`: work, folded behind the request's receipt.
  */
@@ -64,9 +82,13 @@ export interface RunDisplay {
   readonly failedSteps: number;
 }
 
-export function decideRunDisplay(steps: readonly RunStep[], status: RunDisplayStatus): RunDisplay {
+export function decideRunDisplay(rows: readonly RunStep[], status: RunDisplayStatus): RunDisplay {
+  // An opening comes before the work, so it is never what the run ended on.
+  const steps = rows.filter((row) => !isOpeningMessageId(row.id));
   const replyMessageId = replyOf(steps, status);
-  const askMessageIds: string[] = [];
+  const askMessageIds = rows
+    .filter((row) => isOpeningMessageId(row.id) && row.hasText)
+    .map((row) => row.id);
   const outputMessageIds: string[] = [];
   let failedSteps = 0;
   for (const step of steps) {

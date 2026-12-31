@@ -3,6 +3,7 @@ import {
   decideRunDisplay,
   isOutputToolCall,
   messageDisplay,
+  openingMessageId,
   toolResultFailed,
   visualAsksPerson,
   type RunStep,
@@ -56,6 +57,30 @@ describe('D-259 — which bot text is the reply', () => {
       expect(decideRunDisplay([step('a', true)], status).replyMessageId).toBeNull();
     },
   );
+
+  it.each(['completed', 'interrupted', 'failed', 'aborted'] as const)(
+    'the opening line of a %s run stays a bubble',
+    (status) => {
+      const opening = openingMessageId('run-1');
+      const d = decideRunDisplay(
+        [step(opening, true), step('a', true, call('browser_click')), step('b', true)],
+        status,
+      );
+      expect(d.askMessageIds).toEqual([opening]);
+      expect(d.replyMessageId).toBe(status === 'completed' ? 'b' : null);
+    },
+  );
+
+  it('an opening line is never the reply, and a withdrawn one is not shown', () => {
+    const opening = openingMessageId('run-1');
+    expect(
+      decideRunDisplay([step(opening, true), step('b', false)], 'completed').replyMessageId,
+    ).toBeNull();
+    expect(decideRunDisplay([step(opening, true)], 'completed').replyMessageId).toBeNull();
+    const withdrawn = decideRunDisplay([step(opening, false), step('b', true)], 'completed');
+    expect(withdrawn.askMessageIds).toEqual([]);
+    expect(withdrawn.replyMessageId).toBe('b');
+  });
 
   it('text beside an approval request is an ask, whatever the status', () => {
     const d = decideRunDisplay(

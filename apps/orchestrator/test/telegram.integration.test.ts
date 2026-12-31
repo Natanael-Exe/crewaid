@@ -5,6 +5,8 @@ import type { INestApplication } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import request from 'supertest';
 import { z } from 'zod';
+import { openingMessageId } from '@crewaid/shared';
+import { toTranscriptRow } from '../src/agent/persistence/transcript.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { TelegramAccountsService } from '../src/telegram/telegram-accounts.service.js';
 import { TelegramBotsService } from '../src/telegram/telegram-bots.service.js';
@@ -631,6 +633,46 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       const count = api.text.mock.calls.length;
       await messaging.deliver(owner.userId, connection.id);
       expect(api.text).toHaveBeenCalledTimes(count);
+    });
+    it('sends an opening line while the run works, and never once the run has ended', async () => {
+      const connection = await connect();
+      const crew = await crewMember();
+      await handle(callback(`b:${crew.id}`));
+      const conversationId = crew.conversation!.id;
+      const open = async (content: string) => {
+        const run = await prisma.agentTurn.create({
+          data: {
+            botId: crew.id,
+            conversationId,
+            triggerMessageId: randomUUID(),
+            status: 'running',
+          },
+        });
+        const row = toTranscriptRow(
+          { id: openingMessageId(run.id), role: 'assistant', content },
+          { threadBotId: crew.id, runId: run.id },
+        );
+        if (!row.ok) throw new Error('fixture');
+        await prisma.message.create({ data: { conversationId, ...row.value } });
+        return run.id;
+      };
+      const settle = (id: string) =>
+        prisma.agentTurn.update({ where: { id }, data: { status: 'completed' } });
+      const sent = (text: string) =>
+        api.text.mock.calls.filter(([, body]) => body.includes(text)).length;
+      api.text.mockClear();
+
+      const first = await open('On it, reading the repo.');
+      await messaging.deliver(owner.userId, connection.id);
+      expect(sent('On it, reading the repo.')).toBe(1);
+      await settle(first);
+      await messaging.deliver(owner.userId, connection.id);
+      expect(sent('On it, reading the repo.')).toBe(1);
+
+      const second = await open('On it, checking the logs.');
+      await settle(second);
+      await messaging.deliver(owner.userId, connection.id);
+      expect(sent('On it, checking the logs.')).toBe(0);
     });
     it('explains when a message is queued while the crew member is working', async () => {
       await connect();

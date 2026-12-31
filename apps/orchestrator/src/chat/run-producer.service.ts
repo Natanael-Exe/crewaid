@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import { openingMessageId } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { StructuredLogger } from '../logging/structured-logger.js';
 import { ModelResolutionService } from '../models/model-resolution.service.js';
@@ -9,6 +10,7 @@ import { MemoryService } from '../memory/memory.service.js';
 import { MemoryJobService } from '../memory/memory-job.service.js';
 import {
   formatDecisionTailHints,
+  opensWithReply,
   TurnDecisionService,
   type TurnDecision,
 } from '../agent/turn-decision.service.js';
@@ -60,6 +62,7 @@ import type { ProducedTrigger, StatusWriter, SystemMessagePoster } from './chat-
 export type ProducerHooks = {
   readonly writeStatus: StatusWriter;
   readonly postSystemMessage: SystemMessagePoster;
+  readonly runOpened?: (botId: string, messageId: string) => void;
 };
 
 // Delivery renders already prepared results. New integrations must never become
@@ -227,7 +230,7 @@ export class RunProducerService {
     ]);
     if (decision?.prewarmComputer === true && bot.sandboxId !== null) {
       // High-confidence computer/browser task: wake the sandbox in the background while the model starts.
-      void assembled.computer.ensure().catch(() => undefined);
+      void assembled.computer.prewarm().catch(() => undefined);
     }
     const assemblyMs = Math.max(0, Math.round(performance.now() - assemblyStart));
     await this.notePluginsUnavailable(
@@ -277,7 +280,7 @@ export class RunProducerService {
       ...(decision?.reasoningEffort != null
         ? { reasoningOverrideSource: 'internal' as const }
         : {}),
-      ...(decision?.respondFirst === true
+      ...(opensWithReply(decision, trigger)
         ? { respondFirst: true, triggerContent: trigger.triggerContent }
         : {}),
       ...(trigger.resume === undefined ? {} : { resume: trigger.resume }),
@@ -314,6 +317,7 @@ export class RunProducerService {
       },
       persistUsage: () => Promise.resolve(),
       status: (status) => hooks.writeStatus(bot.id, status),
+      openingSaved: (messageId) => hooks.runOpened?.(bot.id, messageId),
     };
     const withheld = assembled.withheld;
     if (withheld.length > 0) {
@@ -370,7 +374,7 @@ export class RunProducerService {
       }
       if (outcome.status === 'completed' && decision?.triggerImmediateCapture === true) {
         void this.memoryJobs
-          ?.scheduleDebouncedCapture(lease.userId, bot.id, 0)
+          ?.scheduleDebouncedCapture(lease.userId, bot.id, 0, { immediate: true })
           .catch(() => undefined);
       }
       logger.info('turn.complete', { stopReason: outcome.finishReason ?? outcome.status });
@@ -495,6 +499,7 @@ export class RunProducerService {
         runId,
         author: 'BOT',
         content: { not: '' },
+        NOT: { id: openingMessageId(runId) },
       },
       orderBy: { sequence: 'desc' },
       select: { id: true, content: true },
