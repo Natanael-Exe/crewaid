@@ -293,7 +293,7 @@ test('/new draws a divider without sending a message, and Undo removes it', asyn
 
     const divider = page.locator('[data-topic-boundary]');
     await expect(divider).toBeVisible();
-    await expect(composer).toHaveValue('');
+    await expect(composer).toHaveText('');
     expect(sent).toBe(0);
 
     await divider.hover();

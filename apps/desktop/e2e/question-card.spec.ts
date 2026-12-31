@@ -228,7 +228,7 @@ test('a question card sends exactly what was chosen, once, and never over an app
     await transcript.getByRole('button', { name: 'Draft 3' }).click();
     await expect(transcript.locator('[data-questions-closed="answered"]')).toBeVisible();
     await expect(transcript.locator('[data-question-card]')).toHaveCount(0);
-    await expect(composer).toHaveValue('Also check the pricing page.');
+    await expect(composer).toHaveText('Also check the pricing page.');
     expect(sentBy('Single')).toEqual(['Draft 3']);
     await page.screenshot({ path: path.join(screenshotDir, 'answered-light.png') });
 
@@ -284,7 +284,7 @@ test('a question card sends exactly what was chosen, once, and never over an app
 
     // The draft is still there, and nothing was sent beyond the five answers.
     await open(page, 'Single');
-    await expect(composer).toHaveValue('Also check the pricing page.');
+    await expect(composer).toHaveText('Also check the pricing page.');
     expect(sent).toHaveLength(5);
 
     // The sidebar still counts every bot until the server says who was answered.

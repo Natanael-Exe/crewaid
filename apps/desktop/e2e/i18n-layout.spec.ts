@@ -133,11 +133,12 @@ test('Arabic mirrors menus while drafts, inline code and terminal output keep th
       'direction',
       'ltr',
     );
-    const draft = transcript.locator('textarea[data-composer-slot="text"]');
+    const draft = transcript.locator('[data-composer-slot="text"] [role="textbox"]');
+    const written = draft.locator('.cm-line');
     await draft.fill('English first, even in an Arabic app.');
-    await expect(draft).toHaveCSS('direction', 'ltr');
+    await expect(written).toHaveCSS('direction', 'ltr');
     await draft.fill('رسالة بالعربية');
-    await expect(draft).toHaveCSS('direction', 'rtl');
+    await expect(written).toHaveCSS('direction', 'rtl');
 
     // Disclosures open with a downward chevron, which reads the same in
     // either direction, so what matters in Arabic is that each one opens.
