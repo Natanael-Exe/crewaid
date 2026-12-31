@@ -65,6 +65,84 @@ function outputsFor(messages: readonly ModelMessage[], toolCallId: string): Mode
 }
 
 describe('duplicate tool outputs', () => {
+  it('reunites parallel results across interruptions without moving the intervening conversation', () => {
+    const batch = assistant('a1', 'one', 'two');
+    const followUp = user('An update while the tools were running');
+    const next = assistant('a2', 'three');
+    const history = [
+      user('start'),
+      batch,
+      result('two', 'pending'),
+      followUp,
+      next,
+      result('three', 'third'),
+      result('one', 'first'),
+      result('two', 'second'),
+    ];
+    const stored = structuredClone(history);
+    const repaired = dedupeToolHistory(history);
+    expect(repaired.messages).toEqual([
+      user('start'),
+      batch,
+      result('two', 'second'),
+      result('one', 'first'),
+      followUp,
+      next,
+      result('three', 'third'),
+    ]);
+    expect(repaired.droppedResults).toBe(1);
+    expect(history).toEqual(stored);
+    expect(dedupeToolHistory(repaired.messages).messages).toEqual(repaired.messages);
+  });
+
+  it('never binds a stray result to a future call or loses its real answer', () => {
+    const valid = [assistant('a', 'one'), result('one', 'real')];
+    const repaired = dedupeToolHistory([
+      result('one', 'too early'),
+      user('start'),
+      ...valid,
+      result('unknown', 'wrong id'),
+      { role: 'tool', content: 'missing id' },
+      result('', 'empty id'),
+    ]);
+    expect(repaired.messages).toEqual([user('start'), ...valid]);
+    expect(repaired.droppedResults).toBe(4);
+  });
+
+  it('matches a delayed result to the right reuse of an id', () => {
+    const history = [
+      user('first run'),
+      assistant('a1', 'call_0'),
+      result('call_0', 'first observation'),
+      user('second run'),
+      assistant('a2', 'call_0'),
+      user('follow-up'),
+      result('call_0', 'second observation'),
+    ];
+    expect(dedupeToolHistory(history).messages).toEqual([
+      ...history.slice(0, 4),
+      assistant('a2', 'call_0_r1'),
+      result('call_0_r1', 'second observation'),
+      user('follow-up'),
+    ]);
+  });
+
+  it('preserves interrupted and provider-executed calls when removing stray results', () => {
+    const search = { ...call('search'), metadata: { providerExecuted: true } };
+    const history: ModelMessage[] = [
+      { ...assistant('a', 'missing'), content: 'Checking' },
+      { ...assistant('a-segment-1'), toolCalls: [search, call('done'), call('lost')] },
+      result('done', 'saved'),
+      user('status?'),
+    ];
+    const { messages, droppedCalls } = dedupeToolHistory([
+      result('missing', 'unrelated earlier result'),
+      ...history,
+    ]);
+    expect(droppedCalls).toBe(0);
+    expect(messages).toEqual(history);
+  });
+
   it('folds a second result for one call into the first, keeping its place and the latest content', () => {
     const { messages, droppedResults, droppedCalls } = dedupeToolHistory([
       { id: 'u1', role: 'user', content: 'go' },

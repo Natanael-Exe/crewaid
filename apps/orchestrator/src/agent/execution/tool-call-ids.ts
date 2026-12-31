@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { EventType, type AnyTextAdapter, type ChatMiddleware } from '@tanstack/ai';
 import { withChatStream, type AdapterChunk, type ChatStreamOptions } from './model-call-retry.js';
+import { dedupeToolHistory } from './tool-history-dedupe.js';
 
 /**
  * Gives a model's new tool call an id of its own when the provider sends one
@@ -38,7 +39,11 @@ export class ToolCallIds {
     const claim = (id: string) => this.claim(id);
     async function* chatStream(options: ChatStreamOptions): AsyncIterable<AdapterChunk> {
       const renamed = new Map<string, string>();
-      for await (const chunk of adapter.chatStream(options)) {
+      // All tool-using runs pass here after compaction and TanStack replay.
+      // Replay can add a missing-result marker after a later assistant segment,
+      // or before a delayed real result. Check the actual outgoing batch.
+      const { messages } = dedupeToolHistory(options.messages);
+      for await (const chunk of adapter.chatStream({ ...options, messages })) {
         if (!('toolCallId' in chunk) || typeof chunk.toolCallId !== 'string') {
           yield chunk;
           continue;

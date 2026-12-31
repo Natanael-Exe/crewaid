@@ -2,9 +2,9 @@ import type { ModelMessage } from '@tanstack/ai';
 
 export type ToolHistoryDedupe = {
   readonly messages: ModelMessage[];
-  /** Tool calls dropped because an earlier assistant message already made them. */
+  /** Duplicate calls and unanswered reuses of an already answered id. */
   readonly droppedCalls: number;
-  /** Tool results folded into an earlier result for the same call. */
+  /** Duplicate results and results without a preceding call. */
   readonly droppedResults: number;
 };
 
@@ -151,8 +151,31 @@ export function disambiguateReusedCallIds(messages: readonly ModelMessage[]): Mo
 }
 
 /**
- * Make every tool call id appear at most once as a call and once as a result
- * in what a provider is sent.
+ * Most requests already have one contiguous batch of results after each
+ * assistant call. Check that cheaply, including when rechecking a compacted
+ * history. Leave unanswered calls to TanStack's normal replay handling.
+ */
+function canReplay(messages: readonly ModelMessage[]): boolean {
+  const seen = new Set<string>();
+  const pending = new Set<string>();
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      if (!message.toolCallId || !pending.delete(message.toolCallId)) return false;
+      continue;
+    }
+    pending.clear();
+    if (message.role !== 'assistant') continue;
+    for (const call of message.toolCalls ?? []) {
+      if (!call.id.trim() || seen.has(call.id)) return false;
+      seen.add(call.id);
+      pending.add(call.id);
+    }
+  }
+  return true;
+}
+
+/**
+ * Keep each tool result exactly once, directly after its assistant's calls.
  *
  * Providers refuse a request that answers one call twice (OpenAI's Responses
  * API rejects a second `function_call_output` for a `call_id`; Anthropic a
@@ -168,6 +191,7 @@ export function disambiguateReusedCallIds(messages: readonly ModelMessage[]): Mo
  * The stored rows are left as they are.
  */
 export function dedupeToolHistory(messages: readonly ModelMessage[]): ToolHistoryDedupe {
+  if (canReplay(messages)) return { messages: [...messages], droppedCalls: 0, droppedResults: 0 };
   const disambiguated = disambiguateReusedCallIds(messages);
   const lastResult = new Map<string, ModelMessage>();
   const answeredRawIds = new Set<string>();
@@ -178,53 +202,59 @@ export function dedupeToolHistory(messages: readonly ModelMessage[]): ToolHistor
     const message = disambiguated[index];
     if (!message) continue;
     if (message.role === 'tool' && message.toolCallId !== undefined) {
-      const rawId = messages[index]?.toolCallId;
-      if (rawId !== undefined) answeredRawIds.add(rawId);
       if (!lastResult.has(message.toolCallId)) lastResult.set(message.toolCallId, message);
     } else if (message.role === 'assistant') {
-      for (const call of message.toolCalls ?? []) {
-        if (lastResult.has(call.id) && !paired.has(call.id)) paired.set(call.id, call);
+      for (const [slot, call] of (message.toolCalls ?? []).entries()) {
+        if (lastResult.has(call.id) && !paired.has(call.id)) {
+          paired.set(call.id, call);
+          answeredRawIds.add(messages[index]?.toolCalls?.[slot]?.id ?? call.id);
+        }
       }
     }
   }
 
-  const seenCalls = new Set<string>();
-  const seenResults = new Set<string>();
-  const out: ModelMessage[] = [];
+  // An intervening message makes TanStack close a batch with a placeholder.
+  // Reserve the batch's position as we encounter its calls, then fill it in
+  // result order. A result can never answer a call we haven't seen yet.
+  const batches = new Map<string, ModelMessage[]>();
+  const out: (ModelMessage | ModelMessage[])[] = [];
   let droppedCalls = 0;
   let droppedResults = 0;
   for (const [index, message] of disambiguated.entries()) {
-    if (message.role === 'tool' && message.toolCallId !== undefined) {
-      if (seenResults.has(message.toolCallId)) {
+    if (message.role === 'tool') {
+      const id = message.toolCallId ?? '';
+      const batch = batches.get(id);
+      const result = lastResult.get(id);
+      if (batch === undefined || result === undefined) {
         droppedResults += 1;
         continue;
       }
-      seenResults.add(message.toolCallId);
-      const latest = lastResult.get(message.toolCallId) ?? message;
-      out.push(latest === message ? message : { ...latest });
+      batch.push(result);
+      lastResult.delete(id);
       continue;
     }
     if (message.role === 'assistant' && message.toolCalls !== undefined) {
+      const batch: ModelMessage[] = [];
       const fresh = message.toolCalls.flatMap((call, slot) => {
-        if (seenCalls.has(call.id)) return [];
+        if (!call.id.trim() || batches.has(call.id)) return [];
         // Renaming must not resurrect an unanswered repeat. A provider needs
         // a result for each call, and only the other occurrence has one.
         const rawId = messages[index]?.toolCalls?.[slot]?.id ?? call.id;
         if (!paired.has(call.id) && answeredRawIds.has(rawId)) return [];
-        seenCalls.add(call.id);
+        batches.set(call.id, batch);
         return [paired.get(call.id) ?? call];
       });
       if (
         fresh.length === message.toolCalls.length &&
         fresh.every((call, i) => call === message.toolCalls?.[i])
       ) {
-        out.push(message);
+        out.push(message, batch);
         continue;
       }
       droppedCalls += message.toolCalls.length - fresh.length;
       const { toolCalls: _dropped, ...rest } = message;
       if (fresh.length > 0) {
-        out.push({ ...rest, toolCalls: fresh });
+        out.push({ ...rest, toolCalls: fresh }, batch);
       } else if (hasContent(message.content)) {
         out.push(rest);
       }
@@ -232,7 +262,7 @@ export function dedupeToolHistory(messages: readonly ModelMessage[]): ToolHistor
     }
     out.push(message);
   }
-  return { messages: out, droppedCalls, droppedResults };
+  return { messages: out.flat(), droppedCalls, droppedResults };
 }
 
 function hasContent(content: ModelMessage['content']): boolean {
