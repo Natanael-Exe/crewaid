@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { SKIP_REPLY, type Question } from '@crewaid/shared';
-import { parseQuestionTap, questionButtons, tapText } from '../src/telegram/telegram-questions.js';
+import {
+  parseQuestionTap,
+  questionButtons,
+  tapText,
+  toggledButtons,
+} from '../src/telegram/telegram-questions.js';
 
 const one: Question = {
   question: 'Which draft goes first?',
@@ -90,8 +95,18 @@ describe('what a tap sends', () => {
 
   it('is nothing for a choice the question does not have', () => {
     expect(tapText({ kind: 'answer', sequence: 41, option: 2 }, [one])).toBeNull();
+    expect(tapText({ kind: 'answer', sequence: 41, option: 0 }, [many])).toBeNull();
+    expect(tapText({ kind: 'send', sequence: 41, mask: 0b01 }, [one])).toBeNull();
     expect(tapText({ kind: 'send', sequence: 41, mask: 0b1001 }, [many])).toBeNull();
     expect(tapText({ kind: 'skip', sequence: 41 }, [])).toBeNull();
     expect(tapText({ kind: 'answer', sequence: 41, option: 0 }, [one, many])).toBeNull();
+  });
+
+  it('validates toggle masks against multiple-choice options', () => {
+    expect(toggledButtons(41, [many], 0b101)).toBeDefined();
+    expect(toggledButtons(41, [many], 0b1000)).toBeUndefined();
+    expect(toggledButtons(41, [many], -1)).toBeUndefined();
+    expect(toggledButtons(41, [one], 0b01)).toBeUndefined();
+    expect(toggledButtons(41, [many, one], 0b01)).toBeUndefined();
   });
 });

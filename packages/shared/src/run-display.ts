@@ -143,9 +143,9 @@ function asksPerson(call: RunToolCall): boolean {
 }
 
 function showedQuestion(call: RunToolCall): boolean {
-  if (call.failed || !callAsksPerson(call.name, call.input)) return false;
-  // The result is what says the card was shown. A paused run has none yet.
-  return call.name !== 'ask_user' || call.resultMessageId !== null;
+  // The result is what says the card was shown. An aborted or paused call has none yet.
+  if (call.failed || call.resultMessageId === null) return false;
+  return callAsksPerson(call.name, call.input);
 }
 
 /** Whether a call puts a question to the person: `ask_user`, or a handoff with open decisions. */

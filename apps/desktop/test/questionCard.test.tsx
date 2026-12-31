@@ -48,8 +48,11 @@ describe('where an answer goes', () => {
   it('routes an answer', () => {
     expect(answerRoute(idle)).toBe('send');
     expect(answerRoute({ ...idle, generating: true })).toBe('queue');
-    expect(answerRoute({ ...idle, queued: ['earlier note'] })).toBe('queue');
-    expect(answerRoute({ ...idle, queued: ['Draft 3'] })).toBe('ignore');
+    expect(answerRoute({ ...idle, queued: [{ text: 'earlier note' }] })).toBe('queue');
+    expect(answerRoute({ ...idle, queued: [{ text: 'Draft 3' }] })).toBe('ignore');
+    expect(
+      answerRoute({ ...idle, generating: true, queued: [{ text: 'Draft 1', answer: true }] }),
+    ).toBe('ignore');
     expect(answerRoute({ ...idle, sending: true })).toBe('ignore');
     expect(answerRoute({ ...idle, awaitingApproval: true, generating: true })).toBe('blocked');
   });

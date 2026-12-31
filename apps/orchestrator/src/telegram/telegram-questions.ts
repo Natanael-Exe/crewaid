@@ -50,6 +50,25 @@ export function questionButtons(
   return [...options, question.multiple && mask !== 0 ? [send, skip] : [skip]];
 }
 
+/** Redrawn buttons for a multiple-choice toggle, or undefined when the mask does not fit. */
+export function toggledButtons(
+  sequence: number,
+  questions: readonly Question[],
+  mask: number,
+): TelegramButton[][] | undefined {
+  const [question] = questions;
+  if (
+    question === undefined ||
+    questions.length > 1 ||
+    !question.multiple ||
+    mask < 0 ||
+    mask >= 1 << question.options.length
+  ) {
+    return undefined;
+  }
+  return questionButtons(sequence, questions, mask);
+}
+
 /** Null for anything these buttons do not carry. */
 export function parseQuestionTap(data: string): QuestionTap | null {
   const match = /^q([otsk]):(\d{1,10})(?::(\d{1,2}))?$/.exec(data);
@@ -75,6 +94,8 @@ export function tapText(
   const [question] = questions;
   if (question === undefined || questions.length > 1) return null;
   if (tap.kind === 'skip') return SKIP_REPLY;
+  if (tap.kind === 'answer' && question.multiple) return null;
+  if (tap.kind === 'send' && !question.multiple) return null;
   const count = question.options.length;
   if (tap.kind === 'answer' ? tap.option >= count : tap.mask >= 1 << count) return null;
   const selected =

@@ -38,6 +38,7 @@ import {
   parseQuestionTap,
   questionButtons,
   tapText,
+  toggledButtons,
   type QuestionTap,
 } from './telegram-questions.js';
 import {
@@ -402,13 +403,15 @@ export class TelegramMessagingService {
     const asked = await this.prisma.message.findFirst({
       where: { sequence: tap.sequence, author: 'BOT', conversation: { bot: { userId } } },
       select: {
+        id: true,
         parts: true,
+        runId: true,
+        run: { select: { status: true } },
         conversation: { select: { id: true, bot: { select: { id: true, name: true } } } },
       },
     });
     if (asked === null) return QUESTION_CLOSED;
     const { id: conversationId, bot } = asked.conversation;
-    const questions = questionsIn(asked.parts).flatMap((call) => call.questions);
     const switchButtons = switchTo(connection, bot) ?? [];
     // Looked for before the question's state, because the stored answer is what
     // closed it: a retried tap was accepted, not late.
@@ -420,12 +423,19 @@ export class TelegramMessagingService {
       await redraw(switchButtons);
       return 'Sent';
     }
-    if (!(await isQuestionOpen(this.prisma, { userId, conversationId, sequence: tap.sequence }))) {
+    // Check the same shown-question rule used when delivering buttons, so a
+    // declined approval or failed/aborted question cannot still be answered.
+    const { questions } = await this.cardsForMessage(userId, conversationId, asked);
+    if (
+      questions.length === 0 ||
+      !(await isQuestionOpen(this.prisma, { userId, conversationId, sequence: tap.sequence }))
+    ) {
       await redraw(switchButtons);
       return QUESTION_CLOSED;
     }
     if (tap.kind === 'toggle') {
-      const buttons = questionButtons(tap.sequence, questions, tap.mask) ?? [];
+      const buttons = toggledButtons(tap.sequence, questions, tap.mask);
+      if (buttons === undefined) return QUESTION_CLOSED;
       await redraw([...buttons, ...switchButtons]);
       return '';
     }

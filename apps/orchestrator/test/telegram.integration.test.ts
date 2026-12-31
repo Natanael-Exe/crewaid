@@ -904,6 +904,28 @@ describe.skipIf(!process.env['DATABASE_URL'])(
         expect(api.editMessageReplyMarkup.mock.calls.at(-1)?.[2]).toEqual([switchRow]);
       });
 
+      it('closes buttons when a paused question never ran after the approval was declined', async () => {
+        const { crew } = await chosen();
+        const { id: runId } = await run(crew, { status: 'completed' });
+        const asked = await store(crew, runId, {
+          id: `ask_declined_${runId}`,
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: 'c1',
+              type: 'function',
+              function: { name: 'ask_user', arguments: JSON.stringify({ questions: [which] }) },
+            },
+          ],
+        });
+        api.editMessageReplyMarkup.mockClear();
+        await handle(callback(`qo:${asked.sequence}:0`));
+        expect(lastAnswer()).toBe(CLOSED);
+        expect(api.editMessageReplyMarkup.mock.calls.at(-1)?.[2]).toEqual([]);
+        expect(await answers(crew)).toEqual([]);
+      });
+
       it('never answers in another account', async () => {
         await chosen();
         const foreign = await crewMember(stranger);

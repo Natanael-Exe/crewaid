@@ -193,11 +193,13 @@ describe('an answer queued beside the open thread', () => {
 
   const finished = { type: 'RUN_FINISHED', runId: 'run', threadId: 'thread' };
 
-  it('stays when the run pauses on a tool', async () => {
+  it('stays when the run pauses on a tool, and exposes the approval lock immediately', async () => {
+    expect(queue.threadAwaitingApproval).toBe(false);
     const interrupts = [{ id: 'approve', reason: 'approval' }];
     await act(async () => push({ ...finished, outcome: { type: 'interrupt', interrupts } }));
     await settle();
     expect(queue.threadGenerating).toBe(false);
+    expect(queue.threadAwaitingApproval).toBe(true);
     expect(sent).toEqual([]);
     expect(queue.queuedFor(BOT).map((row) => row.text)).toEqual(['Draft 2']);
   });
@@ -205,6 +207,7 @@ describe('an answer queued beside the open thread', () => {
   it('goes out when the run simply ends', async () => {
     await act(async () => push(finished));
     await settle();
+    expect(queue.threadAwaitingApproval).toBe(false);
     expect(sent).toEqual(['Draft 2']);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MessageGroup } from '../src/renderer/components/transcript/MessageGroup';
 import { ToolActivityPart, ToolCallPart } from '../src/renderer/components/tools/ToolCallPart';
 import { describeToolAsk } from '../src/renderer/components/tools/toolPhrase';
 import { liveWorkPhase } from '../src/renderer/components/WorkingIndicator';
@@ -296,6 +297,56 @@ describe('a question the bot asked', () => {
     expect(html).toContain('data-question-option="0:0"');
     expect(html).toContain('Approve or decline the pending action first');
     expect(draw(waiting)).not.toContain('data-question-option');
+  });
+
+  it('does not revive an earlier incomplete question when a different message awaits approval', () => {
+    const context: PartRenderContext = {
+      pendingToolCalls: new Set(['tc-later-approval']),
+      handoffActions: { questions: { onAnswer: () => {}, awaitingApproval: true } },
+    };
+    const sameStepHtml = renderToStaticMarkup(
+      <MessageGroup
+        msg={{
+          id: 'm-same',
+          author: 'BOT',
+          createdAt: 0,
+          timeLabel: '',
+          parts: groupToolActivity(
+            foldToolParts([
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-later-approval',
+                toolName: 'shell',
+                input: { command: 'rm -rf tmp' },
+              },
+              {
+                type: 'tool-approval-request',
+                approvalId: 'a1',
+                toolCall: { toolCallId: 'tc-later-approval' },
+              },
+              asked('')[0]!,
+            ]),
+          ),
+        }}
+        renderContext={context}
+      />,
+    );
+    expect(sameStepHtml).toContain('data-question-option="0:0"');
+
+    const olderAbortedHtml = renderToStaticMarkup(
+      <MessageGroup
+        msg={{
+          id: 'm-old',
+          author: 'BOT',
+          createdAt: 0,
+          timeLabel: '',
+          parts: groupToolActivity(foldToolParts(asked('').slice(0, 1))),
+        }}
+        renderContext={context}
+      />,
+    );
+    expect(olderAbortedHtml).not.toContain('data-question-option');
+    expect(olderAbortedHtml).toContain('Asked you a question');
   });
 });
 

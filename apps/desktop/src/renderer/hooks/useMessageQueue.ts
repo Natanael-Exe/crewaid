@@ -68,6 +68,8 @@ export interface MessageQueueController {
   readonly threadSend: RefObject<ChatThreadView['send'] | null>;
   readonly threadSendQueued: RefObject<ChatThreadView['sendQueued'] | null>;
   readonly threadGenerating: boolean;
+  /** True while the open thread reports an unanswered approval interrupt. */
+  readonly threadAwaitingApproval: boolean;
   readonly threadStartedAt: number | null;
   readonly interruptingId: string | null;
   /** Queued rows whose message is on its way: locked until the server answers. */
@@ -143,6 +145,7 @@ export function useMessageQueue({
   const threadSendQueued = useRef<ChatThreadView['sendQueued'] | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
   const [threadGenerating, setThreadGenerating] = useState(false);
+  const [threadAwaitingApproval, setThreadAwaitingApproval] = useState(false);
   // The thread reports from its effects, which run before this hook's in the
   // same commit. The drain reads this copy: the state above is still the last
   // render's, which for a thread mounting mid-run says the bot is idle.
@@ -169,6 +172,7 @@ export function useMessageQueue({
 
   const noteAwaitingApproval = useCallback((awaiting: boolean) => {
     awaitingApprovalRef.current = awaiting;
+    setThreadAwaitingApproval(awaiting);
     wakeDrain();
   }, []);
 
@@ -533,6 +537,7 @@ export function useMessageQueue({
     threadSend,
     threadSendQueued,
     threadGenerating,
+    threadAwaitingApproval,
     threadStartedAt,
     interruptingId,
     sendingIds,

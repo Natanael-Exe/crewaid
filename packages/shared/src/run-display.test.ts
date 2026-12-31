@@ -374,6 +374,11 @@ describe('which step asked the person a question', () => {
   it('does not count a question that was never shown', () => {
     const cut = decideRunDisplay([step('s1', true, ask({ resultMessageId: null }))], 'aborted');
     expect(cut).toMatchObject({ askedMessageId: null, askMessageIds: [] });
+    const cutHandoff = decideRunDisplay(
+      [step('s1', true, call('present_visual', { input: handoff, resultMessageId: null }))],
+      'aborted',
+    );
+    expect(cutHandoff).toMatchObject({ askedMessageId: null, askMessageIds: [] });
   });
 
   it('callAsksPerson reads both cards that ask', () => {
