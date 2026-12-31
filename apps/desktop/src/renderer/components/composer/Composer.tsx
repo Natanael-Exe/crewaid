@@ -426,8 +426,8 @@ export function Composer({
       if (command.name === NEW_TOPIC_COMMAND.name) onNewTopic?.();
       return;
     }
+    if (text === '' && readyIds.length === 0) return;
     if (queueing) {
-      if (text === '' && readyIds.length === 0) return;
       onQueue(text, readyIds);
       editorRef.current?.reset('');
       return;

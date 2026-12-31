@@ -23,15 +23,20 @@ function move(step: Step, left: boolean, extend: boolean): Command {
       crossed = shownText(view.state, main.head, range.head);
     } while (step === byWord ? /^[ \t]*$/.test(crossed) : crossed === '');
     if (crossed === '') return false;
-    view.dispatch({
-      selection: extend
-        ? EditorSelection.range(
+    // Reversing a selection back onto hidden markers must collapse it, or a
+    // visually empty selection would still hold the markers and swallow keys.
+    const selection = extend
+      ? shownText(view.state, main.anchor, range.head) === ''
+        ? EditorSelection.cursor(main.anchor)
+        : EditorSelection.range(
             main.anchor,
             range.head,
             range.goalColumn,
             range.bidiLevel ?? undefined,
           )
-        : range,
+      : range;
+    view.dispatch({
+      selection,
       scrollIntoView: true,
       userEvent: 'select',
     });

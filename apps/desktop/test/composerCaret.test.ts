@@ -319,6 +319,19 @@ describe('Backspace at the start of a line', () => {
     expect(pressed('```\n|', 'Backspace')).toBe('|');
   });
 
+  it('joins lines in an indented code block instead of deleting the first line', () => {
+    expect(pressed('    first\n|    second', 'Backspace')).toBe('    first|    second');
+  });
+
+  it('deletes across a multi-line link without crashing', () => {
+    expect(pressed('> [hello](\n> https://a.example)|', 'Backspace')).toBe(
+      '> [hell|](\n> https://a.example)',
+    );
+    expect(pressed('> [hello|](\n> https://a.example)x', 'Delete')).toBe(
+      '> [hello|](\n> https://a.example)',
+    );
+  });
+
   it('goes back into a code block without breaking its last fence', () => {
     expect(pressed('```\na\n```\n|b', 'Backspace')).toBe('```\na|\n```\nb');
     expect(pressed('```\na\n```\n|', 'Backspace')).toBe('```\na\n```|');
@@ -355,6 +368,12 @@ describe('moving over hidden markers', () => {
     );
   });
 
+  it('collapses a selection when reversed back across hidden markers', () => {
+    expect(pressed('a **b**|', 'Shift-ArrowLeft', 'Shift-ArrowRight')).toBe('a **b**|');
+    expect(pressed('a **b**|', 'Shift-ArrowLeft', 'Shift-ArrowRight', 'Backspace')).toBe('a |');
+    expect(pressed('a |**b**', 'Shift-ArrowRight', 'Shift-ArrowLeft')).toBe('a |**b**');
+  });
+
   it('never rests before a bullet, but selects it with the whole draft', () => {
     open('- a|');
     view.dispatch({ selection: { anchor: 0 } });
@@ -363,5 +382,33 @@ describe('moving over hidden markers', () => {
     expect(draft()).toBe('- ‹a›');
     view.dispatch({ selection: { anchor: 0, head: 3 } });
     expect(draft()).toBe('‹- a›');
+  });
+});
+
+describe('input method composition with a shortcut on', () => {
+  async function compose(text: string): Promise<void> {
+    view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type.compose' });
+    view.contentDOM.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  it('continues a bold phrase across a space and ignores whitespace-only commits', async () => {
+    open('|');
+    press('Ctrl-b');
+    type('big ');
+    await compose('日本');
+    expect(draft()).toBe('**big 日本|**');
+
+    open('|');
+    press('Ctrl-b');
+    await compose('   ');
+    expect(draft()).toBe('   |');
+  });
+
+  it('never leaks raw markers when composed punctuation cannot be formatted', async () => {
+    open('a|');
+    press('Ctrl-b');
+    await compose('（日本）');
+    expect(draft()).toBe('a（日本）|');
   });
 });

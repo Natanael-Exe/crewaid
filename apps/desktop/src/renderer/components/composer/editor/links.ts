@@ -1,5 +1,5 @@
 import { EditorView } from '@codemirror/view';
-import { pairsAround } from './drawing';
+import { pairsOf, shownText } from './drawing';
 import { nodeAround } from './tree';
 
 const ADDRESS = /^(?:https?:\/\/|mailto:)\S+$/;
@@ -14,8 +14,11 @@ export const pasteAddress = EditorView.domEventHandlers({
     const { state } = view;
     const { from, to, empty } = state.selection.main;
     const address = event.clipboardData?.getData('text/plain').trim() ?? '';
-    if (empty || !ADDRESS.test(address)) return false;
-    const link = pairsAround(state, from).find(({ name, end }) => name === 'Link' && to <= end);
+    if (empty || !ADDRESS.test(address) || shownText(state, from, to) === '') return false;
+    // Keyboard selection over hidden markers can include `[` or `](url)`.
+    const link = pairsOf(state).find(
+      (pair) => pair.name === 'Link' && from >= pair.from && to <= pair.to,
+    );
     if (link === undefined) return false;
     const url = nodeAround(state, link.start, link.start, -1, ({ name }) => name === 'Link');
     const old = url?.getChild('URL') ?? null;

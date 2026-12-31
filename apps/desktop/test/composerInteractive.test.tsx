@@ -128,6 +128,12 @@ describe('sending from the message box', () => {
     expect(onSend.mock.calls).toEqual([['- milk', []]]);
   });
 
+  it('does not send an empty message when only a blank line and empty list item exist', async () => {
+    const { onSend } = await mount({ initialDraft: '\n- ' });
+    await press('Enter');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it('does not make a title of the line above such an item', async () => {
     const { onSend } = await mount({ initialDraft: 'Groceries\n- ' });
     await press('Enter');

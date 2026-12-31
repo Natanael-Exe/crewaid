@@ -73,6 +73,11 @@ describe('bold, italic and code', () => {
     expect(after('‹b›', toggleBold, toggleItalic, toggleBold)).toBe('*‹b›*');
   });
 
+  it('toggles multi-line emphasis without duplicating or nesting markers', () => {
+    expect(after('**‹hello\nworld›**', toggleBold)).toBe('‹hello\nworld›');
+    expect(after('‹a **b\nc** d›', toggleBold)).toBe('**‹a b**\n**c d›**');
+  });
+
   it('merges with formatting already inside the selection', () => {
     expect(after('‹a **b** c›', toggleBold)).toBe('**‹a b c›**');
     expect(after('**a ‹b** c›', toggleBold)).toBe('**a ‹b c›**');

@@ -91,7 +91,9 @@ class Checkbox extends WidgetType {
     box.addEventListener('mousedown', (event) => {
       event.preventDefault();
       const line = view.state.doc.lineAt(view.posAtDOM(marker));
-      const at = line.from + line.text.search(/\[[ xX]\]/) + 1;
+      const offset = line.text.search(/\[[ xX]\]/);
+      if (offset < 0) return;
+      const at = line.from + offset + 1;
       view.dispatch({
         changes: { from: at, to: at + 1, insert: this.checked ? ' ' : 'x' },
         userEvent: 'input.format',
@@ -318,6 +320,7 @@ function read(state: EditorState): Drawing {
         // `**bold*` on the way to `**bold**`: not italic after a star.
         const halfTyped =
           name === 'Emphasis' &&
+          node.from > 0 &&
           node.to === main.head &&
           state.sliceDoc(node.from - 1, node.from) === state.sliceDoc(node.from, node.from + 1);
         if (halfTyped || (pair === null && (name === 'Link' || name === 'Image')))
@@ -342,17 +345,28 @@ function read(state: EditorState): Drawing {
     const line = doc.line(number);
     const row = rowOf(number);
     const { prefix, marker } = readPrefix(state, number, row, number === caretLine);
-    if (prefix !== null)
+    // A multi-line link's hidden destination can cover a later line's quote or
+    // list prefix; skip the overlapping prefix so replace ranges stay disjoint.
+    const visiblePrefix =
+      prefix !== null && !hidden.some(({ from, to }) => from < prefix.to && to > line.from)
+        ? prefix
+        : null;
+    if (visiblePrefix !== null)
       hidden.push(
         (marker === null ? HIDE : Decoration.replace({ widget: marker })).range(
           line.from,
-          prefix.to,
+          visiblePrefix.to,
         ),
       );
-    const words = line.text.slice((prefix?.to ?? line.from) - line.from);
+    const words = line.text.slice((visiblePrefix?.to ?? line.from) - line.from);
     const decoration = lineDecoration(row, words.trim() !== '');
     if (decoration !== null) drawn.push(decoration.range(line.from));
-    rows.set(number, { depth: row.depth, quotes: row.quotes, code: row.code, prefix });
+    rows.set(number, {
+      depth: row.depth,
+      quotes: row.quotes,
+      code: row.code,
+      prefix: visiblePrefix,
+    });
   }
   return {
     decorations: Decoration.set([...drawn, ...hidden], true),

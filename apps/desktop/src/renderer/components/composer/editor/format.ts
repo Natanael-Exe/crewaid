@@ -107,17 +107,29 @@ function selectedPieces(state: EditorState, from: number, to: number, format: Fo
   return pieces;
 }
 
-function wrap(state: EditorState, { from, to }: Piece, format: Format): ChangeSpec[] {
+function wrap(
+  state: EditorState,
+  { from, to }: Piece,
+  format: Format,
+  unwrapped: Set<number>,
+): ChangeSpec[] {
   const changes: ChangeSpec[] = [];
+  const line = state.doc.lineAt(from);
   // Formatting of the same kind that starts or ends in the piece joins it.
+  // A multi-line node is unwrapped once without pulling the piece across lines.
   syntaxTree(state).iterate({
     from,
     to,
     enter: ({ name, node }) => {
       if (name !== format.node || node.to <= from || node.from >= to) return;
-      from = Math.min(from, node.from);
-      to = Math.max(to, node.to);
-      changes.push(...unwrap(node));
+      if (node.from >= line.from && node.to <= line.to) {
+        from = Math.min(from, node.from);
+        to = Math.max(to, node.to);
+      }
+      if (!unwrapped.has(node.from)) {
+        unwrapped.add(node.from);
+        changes.push(...unwrap(node));
+      }
     },
   });
   let open = format.marker;
@@ -139,12 +151,17 @@ function toggleSelection(state: EditorState, format: Format): TransactionSpec {
   const formatted = pieces.map((piece) =>
     nodeAround(state, piece.from, piece.to, 1, (node) => node.name === format.node),
   );
+  const unwrapped = new Set<number>();
   const changes = state.changes(
     formatted.every((node) => node !== null)
-      ? // Two lines cannot share a node, but one node can hold the whole selection.
-        formatted.flatMap((node) => (node === null ? [] : unwrap(node)))
+      ? // Deduplicate nodes that span soft line breaks across multiple pieces.
+        formatted.flatMap((node) => {
+          if (node === null || unwrapped.has(node.from)) return [];
+          unwrapped.add(node.from);
+          return unwrap(node);
+        })
       : pieces.flatMap((piece, index) =>
-          formatted[index] === null ? wrap(state, piece, format) : [],
+          formatted[index] === null ? wrap(state, piece, format, unwrapped) : [],
         ),
   );
   const start = changes.mapPos(from, 1);

@@ -6,7 +6,7 @@ import {
   type Extension,
   type TransactionSpec,
 } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { EditorView, ViewPlugin } from '@codemirror/view';
 import { pairsAround, pairsOf, rowAt, shownText, type Pair } from './drawing';
 import {
   CODE,
@@ -347,25 +347,69 @@ const typeInPlace = EditorView.inputHandler.of((view, from, to, text) => {
 });
 
 /** Characters chosen through an input method are formatted once they are chosen. */
-const formatComposed = EditorView.domEventHandlers({
-  compositionend: (_event, view) => {
-    // The editor reads the chosen characters after this event.
-    setTimeout(() => {
-      const { state } = view;
-      const held = state.field(pending, false) ?? null;
-      const { main } = state.selection;
-      if (held === null || view.compositionStarted || !main.empty || main.head <= held.from) return;
-      const words = wrapped(state.sliceDoc(held.from, main.head), held.formats);
-      view.dispatch({
-        changes: { from: held.from, to: main.head, insert: words.text },
-        selection: { anchor: held.from + words.wordsEnd },
-        userEvent: 'input.type',
-        annotations: arranged.of(true),
-      });
-    }, 0);
-    return false;
+const formatComposed = ViewPlugin.fromClass(
+  class {
+    private timer: ReturnType<typeof setTimeout> | null = null;
+    private readonly onEnd = () => {
+      if (this.timer !== null) clearTimeout(this.timer);
+      // The editor reads the chosen characters after this event.
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        const { state } = this.view;
+        const held = state.field(pending, false) ?? null;
+        const { main } = state.selection;
+        if (held === null || this.view.compositionStarted || !main.empty || main.head <= held.from)
+          return;
+        const text = state.sliceDoc(held.from, main.head);
+        if (text.trim() === '') return;
+        const lead = text.length - text.trimStart().length;
+        const trail = text.length - text.trimEnd().length;
+        const innerFrom = held.from + lead;
+        const innerTo = main.head - trail;
+        const inner = text.slice(lead, text.length - trail);
+        const before = lead === 0 ? continued(state, held.from) : null;
+        const words = wrapped(inner, held.formats);
+        const wordEnd =
+          before === null
+            ? innerFrom + words.wordsEnd
+            : before.end + before.space.length + inner.length;
+        const closeLen =
+          before === null
+            ? words.text.length - words.wordsEnd
+            : held.from - before.space.length - before.end;
+        const spec: TransactionSpec = {
+          changes:
+            before === null
+              ? { from: innerFrom, to: innerTo, insert: words.text }
+              : {
+                  from: before.end,
+                  to: innerTo,
+                  insert:
+                    before.space +
+                    inner +
+                    state.sliceDoc(before.end, held.from - before.space.length),
+                },
+          selection: { anchor: trail > 0 ? wordEnd + closeLen + trail : wordEnd },
+          effects: trail > 0 ? setPending.of(held.formats) : [],
+          userEvent: 'input.type',
+          annotations: arranged.of(true),
+        };
+        const after = state.update(spec).state;
+        const on = formatsOf(pairsAround(after, wordEnd));
+        const shown = (draft: EditorState) => shownText(draft, 0, draft.doc.length);
+        if (held.formats.every((format) => on.includes(format)) && shown(after) === shown(state))
+          this.view.dispatch(spec);
+      }, 0);
+    };
+    constructor(private readonly view: EditorView) {
+      view.contentDOM.addEventListener('compositionend', this.onEnd);
+    }
+    destroy() {
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.view.contentDOM.removeEventListener('compositionend', this.onEnd);
+    }
   },
-});
+);
 
 export const typing: Extension = [
   pending,

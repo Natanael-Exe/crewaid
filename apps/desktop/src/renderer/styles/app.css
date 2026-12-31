@@ -268,7 +268,8 @@ body:has(
   text-decoration: line-through;
 }
 
-.crewaid-md-link {
+.crewaid-md-link,
+.crewaid-md-url {
   color: var(--accent);
   text-decoration: underline;
   text-decoration-color: color-mix(in oklab, var(--accent) 40%, transparent);
@@ -290,8 +291,7 @@ body:has(
   line-height: 1;
 }
 
-.crewaid-md-mark,
-.crewaid-md-url {
+.crewaid-md-mark {
   color: var(--foreground-faint);
   font-weight: 400;
   text-decoration: none;

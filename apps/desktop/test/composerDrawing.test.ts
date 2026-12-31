@@ -2,6 +2,7 @@
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it } from 'vitest';
+import { hiddenIn } from '../src/renderer/components/composer/editor/drawing';
 import { composerMarkdown } from '../src/renderer/components/composer/editor/markdown';
 
 /**
@@ -150,6 +151,14 @@ describe('blocks in the message box', () => {
       ['code-line', 'fence'],
       [],
     ]);
+  });
+
+  it('keeps hidden ranges disjoint for a multi-line link inside a quote', () => {
+    const editor = open('> [hello](\n> https://a.example)');
+    const ranges = hiddenIn(editor.state, 0, editor.state.doc.length);
+    for (let i = 1; i < ranges.length; i += 1) {
+      expect(ranges[i]!.from).toBeGreaterThanOrEqual(ranges[i - 1]!.to);
+    }
   });
 
   it('keeps the indentation of code in a list, without the list’s own', () => {

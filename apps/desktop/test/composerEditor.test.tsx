@@ -147,14 +147,16 @@ describe('the message box', () => {
 
   it('types what was typed: nothing is closed or completed', async () => {
     const { handle, view } = await mount();
-    for (const character of 'a <b> (x) "y" `z') {
-      const { from, to } = view.state.selection.main;
-      const insert = () => view.state.replaceSelection(character);
-      const taken = view.state
-        .facet(EditorView.inputHandler)
-        .some((handler) => handler(view, from, to, character, insert as never));
-      if (!taken) view.dispatch(insert());
-    }
+    await act(async () => {
+      for (const character of 'a <b> (x) "y" `z') {
+        const { from, to } = view.state.selection.main;
+        const insert = () => view.state.replaceSelection(character);
+        const taken = view.state
+          .facet(EditorView.inputHandler)
+          .some((handler) => handler(view, from, to, character, insert as never));
+        if (!taken) view.dispatch(insert());
+      }
+    });
     expect(handle.text).toBe('a <b> (x) "y" `z');
   });
 });
@@ -174,10 +176,12 @@ describe('keys in the message box', () => {
   it('does not offer a key that is choosing a character', async () => {
     const onKeyDown = vi.fn(() => true);
     const { box } = await mount({ onKeyDown });
-    box.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-    key(box, 'Enter', { isComposing: true });
-    expect(onKeyDown).not.toHaveBeenCalled();
-    box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    await act(async () => {
+      box.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      key(box, 'Enter', { isComposing: true });
+      expect(onKeyDown).not.toHaveBeenCalled();
+      box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    });
   });
 
   it('formats with the shortcuts and nests with Tab', async () => {
@@ -217,6 +221,24 @@ describe('pasting and dropping into the message box', () => {
       box.dispatchEvent(transfer('paste', { 'text/plain': 'https://new.example' }));
     });
     expect(view.state.doc.toString()).toBe('see [docs](https://new.example) now');
+  });
+
+  it('updates a link address when its words were selected with Shift+Arrow keys', async () => {
+    const { view, box } = await mount({ initialText: 'see [docs](https://old.example)' });
+    // Selection from the end of the link includes the hidden `](url)`.
+    await act(async () => {
+      for (let i = 0; i < 4; i += 1) key(box, 'ArrowLeft', { shiftKey: true });
+      box.dispatchEvent(transfer('paste', { 'text/plain': 'https://new.example' }));
+    });
+    expect(view.state.doc.toString()).toBe('see [docs](https://new.example)');
+
+    // Selection from before the link includes the hidden `[`.
+    await act(async () => {
+      view.dispatch({ selection: { anchor: 4 } });
+      for (let i = 0; i < 4; i += 1) key(box, 'ArrowRight', { shiftKey: true });
+      box.dispatchEvent(transfer('paste', { 'text/plain': 'https://third.example' }));
+    });
+    expect(view.state.doc.toString()).toBe('see [docs](https://third.example)');
   });
 
   it('gives the composer the paste first', async () => {

@@ -11,7 +11,7 @@ import {
 import { hiddenIn, pairsAround, rowAt, shownIn, shownText, type Prefix } from './drawing';
 import { outdentItem } from './listIndent';
 import { continued, pendingFormats, setPending } from './pending';
-import { inCodeBlock, isCodeBlock, nodeAround } from './tree';
+import { inCodeBlock, nodeAround } from './tree';
 import { arranged } from './typing';
 
 /**
@@ -152,10 +152,13 @@ function backspaceAtStart(state: EditorState, line: Line): TransactionSpec | nul
     selection: { anchor: from.to },
   });
   if (prefix === null) {
-    const block = above === null ? null : nodeAround(state, above.to, above.to, -1, isCodeBlock);
+    const block =
+      above === null
+        ? null
+        : nodeAround(state, above.to, above.to, -1, ({ name }) => name === 'FencedCode');
     if (above === null || block === null) return above === null ? {} : join(above);
     const closed = block.getChildren('CodeMark').length > 1;
-    // The first line of a code block: the fences go and the code stays.
+    // The first line of a fenced code block: the fences go and the code stays.
     if (block.from >= above.from) {
       const last = state.doc.lineAt(block.to);
       return {
@@ -190,11 +193,13 @@ function backspaceAtStart(state: EditorState, line: Line): TransactionSpec | nul
   return withoutMarker(state, line, prefix);
 }
 
-/** Steps over hidden markers that touch `position`, staying on its line. */
+/** Steps over hidden markers that touch `position`. */
 function overHidden(state: EditorState, position: number, back: boolean): number {
   let at = position;
   for (;;) {
-    const gap = hiddenIn(state, at, at).find(({ from, to }) => (back ? to === at : from === at));
+    const gap = hiddenIn(state, at, at).find(
+      ({ from, to }) => from < to && (back ? to === at : from === at),
+    );
     if (gap === undefined) return at;
     at = back ? gap.from : gap.to;
   }
@@ -203,8 +208,8 @@ function overHidden(state: EditorState, position: number, back: boolean): number
 export const backspace: StateCommand = ({ state, dispatch }) => {
   const { main } = state.selection;
   if (!main.empty) return false;
-  const line = state.doc.lineAt(main.head);
   const at = overHidden(state, main.head, true);
+  const line = state.doc.lineAt(at);
   if (at === line.from) {
     const spec = backspaceAtStart(state, line);
     if (spec === null) return false;
@@ -250,8 +255,8 @@ export const backspace: StateCommand = ({ state, dispatch }) => {
 export const deleteForward: StateCommand = ({ state, dispatch }) => {
   const { main } = state.selection;
   if (!main.empty) return false;
-  const line = state.doc.lineAt(main.head);
   const at = overHidden(state, main.head, false);
+  const line = state.doc.lineAt(at);
   let to = line.from + findClusterBreak(line.text, at - line.from, true);
   if (at === line.to) {
     if (line.number === state.doc.lines) return true;
