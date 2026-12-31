@@ -187,6 +187,24 @@ it('closes HTTP before it forces work that outlives the deadline', async () => {
   expect(close).not.toHaveBeenCalled();
 });
 
+it('does not close HTTP a second time when forced work settles after the deadline', async () => {
+  const drain = new WorkerDrainService();
+  void drain.track(
+    'abortable',
+    new Promise<void>((resolve) => drain.signal.addEventListener('abort', () => resolve())),
+  );
+  const closeHttp = vi.fn();
+  const code = await drain.shutdown({
+    timeoutMs: 30,
+    closeHttp,
+    close: vi.fn(),
+    force: vi.fn(async () => {}),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(code).toBe(1);
+  expect(closeHttp).toHaveBeenCalledOnce();
+});
+
 describe.skipIf(!process.env.REDIS_URL || !process.env.DATABASE_URL)(
   'compiled signal handling',
   () => {

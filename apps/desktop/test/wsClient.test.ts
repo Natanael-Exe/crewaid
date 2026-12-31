@@ -497,6 +497,50 @@ describe('a link that dies without closing', () => {
     expect(sockets[0]?.closeCalls).toBe(1);
     expect(client.state).toMatchObject({ status: 'reconnecting', attempt: 1 });
   });
+
+  it('swallows an older server refusal for an earlier check after another check starts', async () => {
+    const { client, timers, sockets, frames, errors, lastPing } = connect();
+    client.start();
+    await settle();
+    sockets[0]?.open();
+    timers.takeNext()?.run();
+    const firstId = lastPing().id;
+    client.check(3_000);
+    sockets[0]?.receive(
+      JSON.stringify({
+        id: firstId,
+        type: 'error',
+        ts: 1,
+        wireVersion: WIRE_VERSION,
+        payload: { code: 'VALIDATION_ERROR', message: 'Unknown event type: connection.ping' },
+      }),
+    );
+    expect(client.state.status).toBe('connected');
+    expect([frames, errors]).toEqual([[], []]);
+  });
+
+  it('does not open a duplicate socket when restarted while credentials are loading', async () => {
+    const sockets: FakeSocket[] = [];
+    const pending: Array<(creds: { orchestratorToken: string; orchestratorBaseUrl: string }) => void> = [];
+    const client = new WsClient({
+      tokenProvider: () => new Promise((resolve) => pending.push(resolve)),
+      webSocketFactory: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    client.start();
+    client.stop();
+    client.start();
+    expect(pending).toHaveLength(2);
+    const creds = { orchestratorToken: 'token', orchestratorBaseUrl: 'https://orchestrator.test' };
+    pending[0]?.(creds);
+    pending[1]?.(creds);
+    await settle();
+    expect(sockets).toHaveLength(1);
+    client.stop();
+  });
 });
 
 describe('WsClient binary frames', () => {

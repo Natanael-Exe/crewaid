@@ -44,19 +44,29 @@ export function useConnectionHealth(
     return () => timers.forEach(clearTimeout);
   }, [live]);
 
-  // Asked again at every attempt: a network can come back to a server that is
-  // away, and the other way round.
+  // Asked again at every attempt and when the computer drops off the network:
+  // a network can come back to a server that is away, and the other way round.
   useEffect(() => {
     if (live) {
       setOffline(false);
       return undefined;
     }
-    let current = true;
-    void ask().then((status) => {
-      if (current) setOffline(status.status === 'error' && status.code === 'OFFLINE');
-    });
+    let version = 0;
+    const check = () => {
+      const current = ++version;
+      void ask()
+        .then((status) => {
+          if (version === current) {
+            setOffline(status.status === 'error' && status.code === 'OFFLINE');
+          }
+        })
+        .catch(() => undefined);
+    };
+    check();
+    window.addEventListener('offline', check);
     return () => {
-      current = false;
+      version += 1;
+      window.removeEventListener('offline', check);
     };
   }, [live, connection.status, connection.attempt, ask]);
 

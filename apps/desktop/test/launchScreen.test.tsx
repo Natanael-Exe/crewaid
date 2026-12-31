@@ -124,6 +124,21 @@ describe('a connection that fails', () => {
     expect(container.textContent).toContain('THE APP');
   });
 
+  it('follows up with a fresh check when online arrives during an in-flight retry', async () => {
+    const { node, status } = gate({ status: 'error', code: 'OFFLINE' });
+    await render(node);
+    let finishStale!: (value: AuthStatus) => void;
+    status
+      .mockImplementationOnce(() => new Promise((resolve) => (finishStale = resolve)))
+      .mockImplementationOnce(async () => ({ status: 'signed-in', user }));
+    await wait(1_000);
+    expect(status).toHaveBeenCalledTimes(2);
+    await act(async () => void window.dispatchEvent(new Event('online')));
+    await act(async () => finishStale({ status: 'error', code: 'OFFLINE' }));
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('THE APP');
+  });
+
   it('answers Try again with a busy button, and asks once however often it is pressed', async () => {
     const { node, status } = gate({ status: 'error', code: 'SERVER' });
     await render(node);

@@ -95,6 +95,19 @@ describe('the connection notice', () => {
     await connection('reconnecting', 1);
     expect(said()).toBe('');
   });
+
+  it('re-checks at once if the computer goes offline mid-reconnect', async () => {
+    verdict = AWAY;
+    await connection('connected');
+    await connection('reconnecting', 1);
+    await later(3_000);
+    expect(said()).toBe('Reconnecting to Crewaid…');
+    verdict = OFFLINE;
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'));
+    });
+    expect(said()).toContain('You’re offline');
+  });
 });
 
 describe('the computer’s own word on its network', () => {

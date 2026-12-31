@@ -127,7 +127,8 @@ export class WsClient {
   private retryTimer: unknown = null;
   /** The one thing this socket is waiting on: to open, to go quiet, or to answer. */
   private watchTimer: unknown = null;
-  private pingId: string | null = null;
+  private readonly pingIds = new Set<string>();
+  private openGeneration = 0;
   private stopped = true;
   private opening = false;
   private attempt = 0;
@@ -161,6 +162,7 @@ export class WsClient {
   }
 
   stop(): void {
+    this.openGeneration += 1;
     this.stopped = true;
     this.opening = false;
     if (this.retryTimer !== null) {
@@ -170,6 +172,7 @@ export class WsClient {
     this.unwatch();
     const socket = this.socket;
     this.socket = null;
+    this.pingIds.clear();
     this.seatEpochs.clear();
     if (socket !== null) socket.close(1000, 'Client stopped');
     this.attempt = 0;
@@ -210,7 +213,7 @@ export class WsClient {
   check(replyTimeoutMs: number = REPLY_TIMEOUT_MS): void {
     if (this.socket === null || this.socket.readyState !== WS_OPEN) return;
     const id = crypto.randomUUID();
-    this.pingId = id;
+    this.pingIds.add(id);
     this.send({ id, type: 'connection.ping', ts: Date.now(), payload: {} });
     this.watch(replyTimeoutMs, () => this.abandon());
   }
@@ -238,7 +241,7 @@ export class WsClient {
     const socket = this.socket;
     if (socket === null) return;
     this.socket = null;
-    this.pingId = null;
+    this.pingIds.clear();
     this.seatEpochs.clear();
     socket.close();
     this.scheduleReconnect();
@@ -286,6 +289,7 @@ export class WsClient {
 
   private async open(): Promise<void> {
     if (this.stopped || this.opening) return;
+    const generation = this.openGeneration;
     this.opening = true;
     this.publish({
       status: this.attempt === 0 ? 'connecting' : 'reconnecting',
@@ -295,7 +299,7 @@ export class WsClient {
 
     try {
       const credentials = await this.tokenProvider();
-      if (this.stopped) return;
+      if (this.stopped || this.openGeneration !== generation) return;
       const token = credentials.orchestratorToken;
       const baseUrl = credentials.orchestratorBaseUrl;
       if (
@@ -356,11 +360,12 @@ export class WsClient {
         if (this.socket !== socket) return;
         this.unwatch();
         this.socket = null;
+        this.pingIds.clear();
         this.seatEpochs.clear();
         if (!this.stopped) this.scheduleReconnect();
       };
     } catch {
-      if (!this.stopped) {
+      if (!this.stopped && this.openGeneration === generation) {
         this.reportError({
           code: 'NETWORK_ERROR',
           message: t('connection.wsClient.theLiveConnectionFailed'),
@@ -368,7 +373,7 @@ export class WsClient {
         this.scheduleReconnect();
       }
     } finally {
-      this.opening = false;
+      if (this.openGeneration === generation) this.opening = false;
     }
   }
 
@@ -420,8 +425,8 @@ export class WsClient {
     }
     // The answer to a check is this client's own business. A server from before
     // the check refuses the ping by its id, which answers the question as well.
-    if (frame.frame.type === 'connection.pong' || frame.frame.id === this.pingId) {
-      this.pingId = null;
+    if (frame.frame.type === 'connection.pong' || this.pingIds.has(frame.frame.id)) {
+      this.pingIds.delete(frame.frame.id);
       return;
     }
     if (frame.frame.type === 'screen.control.state') {

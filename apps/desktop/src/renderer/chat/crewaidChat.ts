@@ -507,7 +507,8 @@ export class CrewaidChat {
         this.changed(true);
       }
     } catch {
-      failed = true;
+      // A fresh resync aborted this read on purpose, so retry immediately instead of backing off.
+      failed = !this.behind;
       this.behind = true;
     } finally {
       clearTimeout(timeout);

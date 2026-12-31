@@ -341,6 +341,34 @@ describe('V1-11 — the sign-in controller', () => {
     },
   );
 
+  it('classifies a dual-stack AggregateError of no-route failures as OFFLINE on cloud', async () => {
+    const noRoute = new TypeError('fetch failed', {
+      cause: new AggregateError([
+        Object.assign(new Error('v6'), { code: 'ENETUNREACH' }),
+        Object.assign(new Error('v4'), { code: 'ENETUNREACH' }),
+      ]),
+    });
+    const mixed = new TypeError('fetch failed', {
+      cause: new AggregateError([
+        Object.assign(new Error('v6'), { code: 'ENETUNREACH' }),
+        Object.assign(new Error('v4'), { code: 'ECONNREFUSED' }),
+      ]),
+    });
+    for (const [failure, expected] of [
+      [noRoute, 'OFFLINE'],
+      [mixed, 'NETWORK'],
+    ] as const) {
+      const controller = createSignInController({
+        edition: 'cloud',
+        store: storeWith({ baseUrl: 'https://server.example', token: 'tok' }).store,
+        exchange: exchangeThat(),
+        fetch: vi.fn(() => Promise.reject(failure)) as unknown as typeof fetch,
+        isOnline: () => true,
+      });
+      await expect(controller.status()).resolves.toEqual({ status: 'error', code: expected });
+    }
+  });
+
   it.each([502, 404])(
     'reports a %i as the server’s, since something answered on its behalf',
     async (status) => {

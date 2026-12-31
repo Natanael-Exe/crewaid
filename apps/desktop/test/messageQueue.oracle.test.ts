@@ -1460,6 +1460,10 @@ oracleProperty({
   owns: ['src/renderer/hooks/useMessageQueue.ts#useMessageQueue'],
   histories: histories([STATE.cameBackMidRun, STATE.changeWhileSending, STATE.openedOnQueue], 40, [
     refusedFixed,
+    {
+      name: 'reopening the bot while a typed message is on its way waits for it before draining',
+      history: { running: false, steps: [type(), type(), view('open', false), reply('accept')] },
+    },
   ]),
   model: () => ({}),
   driver: drive,

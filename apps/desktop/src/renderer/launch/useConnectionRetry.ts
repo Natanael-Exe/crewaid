@@ -31,19 +31,34 @@ export function useConnectionRetry(attempt: () => Promise<void>): {
   useEffect(() => {
     let live = true;
     let tries = 0;
+    let waiting = false;
+    let retryNow = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const tryAndSchedule = () => {
-      clearTimeout(timer);
-      void run().then(() => live && schedule());
-    };
     const schedule = () => {
       clearTimeout(timer);
       timer = setTimeout(tryAndSchedule, reconnectDelayMs(tries));
       tries += 1;
     };
+    const tryAndSchedule = () => {
+      clearTimeout(timer);
+      if (waiting) return;
+      waiting = true;
+      void run().then(() => {
+        waiting = false;
+        if (!live) return;
+        if (retryNow) {
+          retryNow = false;
+          tries = 0;
+          tryAndSchedule();
+        } else {
+          schedule();
+        }
+      });
+    };
     const onOnline = () => {
       tries = 0;
-      tryAndSchedule();
+      if (inFlight.current !== null) retryNow = true;
+      if (!waiting) tryAndSchedule();
     };
     schedule();
     window.addEventListener('online', onOnline);

@@ -134,10 +134,13 @@ export function useMessageQueue({
   // from them in the same commit that changes them, and a second run of it
   // (StrictMode, or a render before the state lands) must not send twice.
   //   sending: on its way; locked, so what arrives is what the row shows.
+  //   posting: direct sends in flight per bot; anything queued behind them
+  //     must wait until they settle, even if the thread remounts meanwhile.
   //   refused: the server refused it; not sent again on its own until it
   //     changes, which is what stops a retry storm. Only that row waits.
   //   editing: its editor is open; the queue waits for the edit.
   const sending = useRef(new Set<string>()).current;
+  const posting = useRef(new Map<string, Set<string>>()).current;
   const refused = useRef(new Set<string>()).current;
   const editing = useRef(new Set<string>()).current;
   const [sendingIds, setSendingIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -281,6 +284,21 @@ export function useMessageQueue({
       // answer was lost, and must know it when it comes again.
       const localId = nextLocalId();
       const messageId = crypto.randomUUID();
+      if (kept !== undefined) {
+        let active = posting.get(kept.botId);
+        if (active === undefined) {
+          active = new Set();
+          posting.set(kept.botId, active);
+        }
+        active.add(localId);
+      }
+      const finishPosting = () => {
+        if (kept === undefined) return;
+        const active = posting.get(kept.botId);
+        if (active === undefined) return;
+        active.delete(localId);
+        if (active.size === 0) posting.delete(kept.botId);
+      };
       const { claimed } = extractClaimedPending(currentPending, attachmentIds);
       // Move claimed chips out of the composer immediately so they transition
       // directly into the optimistic user message instead of lingering during POST.
@@ -294,32 +312,43 @@ export function useMessageQueue({
         kept === undefined
           ? undefined
           : { messageId, retry: () => retryQueued(kept.botId, localId) },
-      ).then((id) => {
-        if (id !== null) return id;
-        if (kept !== undefined) {
-          // Nobody was there to see it fail if its thread went away, so it is
-          // no refusal: it goes out when the person is back, like any row.
-          const seen = threadSend.current === send;
-          if (seen) refused.add(localId);
-          setQueues((current) =>
-            putBack(current, kept.botId, {
-              localId,
-              messageId,
-              text,
-              attachmentIds,
-              ...(attachments.length > 0 ? { attachments } : {}),
-              ...(kept.answer === undefined ? {} : { answer: kept.answer }),
-              ...(seen ? { unsent: true as const } : {}),
-            }),
-          );
-        } else if (claimed.length > 0) {
-          // Restore already-uploaded chips if admission failed so nothing disappears.
-          setPending((list) => restorePending(list, claimed));
-        }
-        return null;
-      });
+      ).then(
+        (id) => {
+          finishPosting();
+          if (id !== null) {
+            if (kept !== undefined) wakeDrain();
+            return id;
+          }
+          if (kept !== undefined) {
+            // Nobody was there to see it fail if its thread went away, so it is
+            // no refusal: it goes out when the person is back, like any row.
+            const seen = threadSend.current === send;
+            if (seen) refused.add(localId);
+            setQueues((current) =>
+              putBack(current, kept.botId, {
+                localId,
+                messageId,
+                text,
+                attachmentIds,
+                ...(attachments.length > 0 ? { attachments } : {}),
+                ...(kept.answer === undefined ? {} : { answer: kept.answer }),
+                ...(seen ? { unsent: true as const } : {}),
+              }),
+            );
+          } else if (claimed.length > 0) {
+            // Restore already-uploaded chips if admission failed so nothing disappears.
+            setPending((list) => restorePending(list, claimed));
+          }
+          return null;
+        },
+        (error) => {
+          finishPosting();
+          if (kept !== undefined) wakeDrain();
+          throw error;
+        },
+      );
     },
-    [refused, retryQueued],
+    [posting, refused, retryQueued],
   );
 
   const postMessageId = useCallback(
@@ -343,9 +372,9 @@ export function useMessageQueue({
 
   // Drain one queued message at a time once the visible bot stops generating.
   // Only the thread on screen can send, so nothing goes while it is away or
-  // still loading; a bot waits while one of its rows is on its way, or while
-  // its first row is refused or being edited, or is an answer that would
-  // decline a tool nobody has decided on yet.
+  // still loading; a bot waits while a direct send or one of its rows is on
+  // its way, or while its first row is refused or being edited, or is an
+  // answer that would decline a tool nobody has decided on yet.
   useEffect(() => {
     const send = threadSendQueued.current;
     if (send === null) return;
@@ -354,6 +383,7 @@ export function useMessageQueue({
       const items = queueOf(queues, botId);
       const head = items[0];
       if (
+        (posting.get(botId)?.size ?? 0) > 0 ||
         items.some((item) => sending.has(item.localId)) ||
         (head !== undefined &&
           (refused.has(head.localId) ||
@@ -381,6 +411,7 @@ export function useMessageQueue({
     sendingIds,
     sendRow,
     sending,
+    posting,
     refused,
     editing,
   ]);

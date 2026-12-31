@@ -242,9 +242,21 @@ const NO_ROUTE_CODES = new Set([
   'EHOSTUNREACH',
 ]);
 
-function causeCode(error: unknown): unknown {
+function hasNoRouteCause(error: unknown): boolean {
   const cause = error instanceof Error ? error.cause : undefined;
-  return typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
+  if (typeof cause !== 'object' || cause === null) return false;
+  if ('code' in cause && NO_ROUTE_CODES.has(String(cause.code))) return true;
+  return (
+    cause instanceof AggregateError &&
+    cause.errors.length > 0 &&
+    cause.errors.every(
+      (inner: unknown) =>
+        typeof inner === 'object' &&
+        inner !== null &&
+        'code' in inner &&
+        NO_ROUTE_CODES.has(String(inner.code)),
+    )
+  );
 }
 
 function isThisComputer(baseUrl: string): boolean {
@@ -276,7 +288,7 @@ export function createSignInController(options: SignInControllerOptions): SignIn
     const offline =
       !isThisComputer(baseUrl) &&
       (options.isOnline?.() === false ||
-        (options.edition === 'cloud' && NO_ROUTE_CODES.has(String(causeCode(error)))));
+        (options.edition === 'cloud' && hasNoRouteCause(error)));
     return { status: 'error', code: offline ? 'OFFLINE' : 'NETWORK' };
   }
 

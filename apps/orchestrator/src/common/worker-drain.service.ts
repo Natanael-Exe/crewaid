@@ -130,12 +130,14 @@ export class WorkerDrainService {
    * second between closing the listener and exiting is an outage. Closing it
    * first made the outage as long as the slowest turn.
    */
-  private async quiesce(options: Shutdown): Promise<boolean> {
+  private async quiesce(options: Shutdown, isForced: () => boolean): Promise<boolean> {
     await Promise.all([
       ...[...this.workers].map((worker) => worker.pause(true)),
       options.stopAdmission?.(),
     ]);
     await this.idle();
+    // Forced shutdown may already have taken over after the deadline fired.
+    if (isForced()) return false;
     if (!options.closeHttp) return true;
     options.closeHttp(HTTP_CLOSE_GRACE_MS);
     // The last requests can still have started a turn. It gets the same short
@@ -143,6 +145,7 @@ export class WorkerDrainService {
     let late: NodeJS.Timeout | undefined;
     const expired = new Promise<false>((resolve) => {
       late = setTimeout(() => resolve(false), HTTP_CLOSE_GRACE_MS + 1_000);
+      late.unref();
     });
     const settled = this.answered()
       .then(() => this.idle())
@@ -156,13 +159,14 @@ export class WorkerDrainService {
 
   private async drain(options: Shutdown): Promise<number> {
     this.draining = true;
+    let forced = false;
     const watchdog = setTimeout(() => process.exit(1), options.timeoutMs + 5000);
     let deadline: NodeJS.Timeout | undefined;
     const expired = new Promise<false>((resolve) => {
       deadline = setTimeout(() => resolve(false), options.timeoutMs);
     });
     try {
-      if (await Promise.race([this.quiesce(options), expired])) {
+      if (await Promise.race([this.quiesce(options, () => forced), expired])) {
         clearTimeout(deadline);
         // BullMQ caches the first close promise, even if a subsequent call
         // requests force. Never start a graceful close with work outstanding.
@@ -175,6 +179,7 @@ export class WorkerDrainService {
     } catch {
       this.logger.error('Graceful consumer shutdown failed');
     }
+    forced = true;
     clearTimeout(deadline);
     this.logger.error(
       `Forcing consumer shutdown. Active jobs: ${[...this.active.values()].join(', ')}`,
