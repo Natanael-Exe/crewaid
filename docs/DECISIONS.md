@@ -10848,3 +10848,19 @@ A bot that needed a choice wrote the options as prose, and the person typed one 
 **An open question is found by message id.** Message parts are sealed at rest, so SQL cannot look for a question in them. A run stores the id of the message that asked (`askedMessageId`) when it closes. A run stopped before the card was shown has not asked. The question is open until the person writes or a new topic starts. The app also writes messages as the person: a routine's prompt, a Work brief, a follow-up the bot set, a webhook, an accepted proposal, a wake-up. `Message.automated` marks them when they are stored, and they close nothing. The "Needs you" badge, Telegram and the spoken reply all read this one answer.
 
 Telegram shows buttons for a message with one question. The selection of a multiple choice travels in the buttons, so nothing is stored between taps. Several questions in one message are answered by typing. MCP elicitation, free-form forms and answering a card by voice are not covered.
+
+## D-266 — The message box draws Markdown and keeps the text as typed (2026-12-31)
+
+**Status:** accepted · **Builds on:** D-193
+
+Sent messages showed as Markdown, but the box they were written in was a plain textarea. It now draws bold, italic, strikethrough, code, links, quotes, lists and headings while they are typed. The markers stay in the text, dimmed.
+
+**Markers stay.** A box that hides them has to turn formatted text back into Markdown when it sends, and that step can change text such as `*.ts` or `__init__`. Here the draft is a string and what is sent is what was typed. Only the list keys add anything: Shift+Enter writes the next marker, and Tab and Shift+Tab change indentation and numbers.
+
+**CodeMirror 6 replaces the textarea.** A textarea cannot style part of its text. Drawing styled text behind a transparent one fails once bold makes a word wider than the invisible one under the caret. CodeMirror keeps the document as a string and handles input methods, undo and a direction per line. We left out its default keymap, tag closing and file drop, because each types or deletes something the person did not ask for.
+
+**The editor owns the text.** It reports changes, and the composer edits only through `ComposerEditorHandle`. A value passed back down through React can arrive after the next keystroke and undo it. Typing is flushed to React at once, so an Enter right after a letter acts on the current draft.
+
+**Same dialect as the transcript**, with one difference in drawing: a line under text that is only `-` or `=` makes that text a title in Markdown, and the box does not draw it, because it is nearly always a list being started.
+
+Not covered: a toolbar, a preview, syntax colors while typing, and the app's other text fields.

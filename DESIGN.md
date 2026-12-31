@@ -208,6 +208,20 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   (`end-4 bottom-4`, logical RTL-safe) so it never covers centered message text, expanding into a
   compact pill (`{count} new`) when replies arrive while scrolled up.
 
+## Message box
+
+- The message box draws Markdown while it is typed (`components/composer/editor`). The text stays
+  exactly as typed: markers keep their place in `--foreground-faint`, words take their weight,
+  slant or link color.
+- Nothing in it changes size. Headings are bold at the body size, inline code never makes its line
+  taller, one line is 36px, and past 160px the box scrolls.
+- Its classes are `crewaid-md-*` in `app.css`. A code block is one tinted surface with an 8px
+  radius, in the same monospace face as the transcript, without syntax colors.
+- Enter sends everywhere. Shift+Enter starts the next list item, Tab and Shift+Tab nest and unnest
+  it, and Tab outside a list leaves the box.
+- Shortcuts are Cmd/Ctrl+B, I and E. Cmd/Ctrl+K stays search; pasting an address over selected words
+  makes the link.
+
 ## Code
 
 - Code reads left to right in a monospace face, in both Markdown fences (Streamdown) and tool
