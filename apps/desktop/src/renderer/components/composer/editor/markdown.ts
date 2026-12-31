@@ -39,7 +39,7 @@ const htmlAsText = new LanguageSupport(
   }),
 );
 
-type MarkdownNode = ReturnType<typeof syntaxTree>['topNode'];
+export type MarkdownNode = ReturnType<typeof syntaxTree>['topNode'];
 
 /** Fixed class names, so colors stay in the stylesheet with the theme tokens. */
 export const markdownClasses = tagHighlighter([
