@@ -240,6 +240,59 @@ textarea[data-composer-slot='text'] {
   text-align: left;
 }
 
+/* The message box draws Markdown while it is typed. The markers stay in the
+   text and step back in colour; nothing changes size, so formatting a word
+   never moves the box. */
+.crewaid-md-strong,
+.crewaid-md-heading {
+  font-weight: 600;
+}
+
+.crewaid-md-untitled .crewaid-md-heading {
+  font-weight: inherit;
+}
+
+.crewaid-md-em {
+  font-style: italic;
+}
+
+.crewaid-md-strike {
+  text-decoration: line-through;
+}
+
+.crewaid-md-link {
+  color: var(--link);
+}
+
+.crewaid-md-quote {
+  color: var(--crewaid-muted-foreground);
+}
+
+.crewaid-md-code {
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--text-footnote);
+  /* A shorter line box than the row, so another font cannot make it taller. */
+  line-height: 1;
+}
+
+.crewaid-md-mark,
+.crewaid-md-url {
+  color: var(--foreground-faint);
+  font-weight: 400;
+  text-decoration: none;
+}
+
+/* A code block is one surface, not a chip on each line. */
+.crewaid-md-code-line {
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+}
+
+.crewaid-md-code-line .crewaid-md-code {
+  background: none;
+}
+
 /* Shared resizable pane sash: keyboard-operable separator alongside pointer
    dragging. Lives between panes, outside every .window-drag strip, so it stays
    pointer-draggable under the hidden-inset title bar. */
