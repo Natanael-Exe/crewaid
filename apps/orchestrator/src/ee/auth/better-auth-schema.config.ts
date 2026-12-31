@@ -35,6 +35,7 @@ const SCHEMA_ONLY_BILLING: BillingConfig = {
   includedPriceRates: null,
   utilityModel: DEFAULT_UTILITY_UPSTREAM_MODEL,
   utilityReasoningEffort: null,
+  decisionModel: null,
   elevenlabsKey: null,
   elevenlabsAgentId: null,
   fishKey: null,

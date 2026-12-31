@@ -50,6 +50,7 @@ describe('D-156 — readBillingConfig', () => {
       includedPriceRates: null,
       utilityModel: 'openai/gpt-6-luna',
       utilityReasoningEffort: null,
+      decisionModel: null,
       elevenlabsKey: null,
       elevenlabsAgentId: null,
       fishKey: null,

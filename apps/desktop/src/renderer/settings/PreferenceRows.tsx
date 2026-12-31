@@ -1,7 +1,7 @@
 import { ListBox, ListBoxItem, Select } from '@heroui/react';
 import { IconCheck } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { LocaleSchema, type ModelOption, type UpdateUserSettingsBody } from '@crewaid/shared';
+import { LocaleSchema, type Edition, type ModelOption, type UpdateUserSettingsBody } from '@crewaid/shared';
 import { fetchModelCatalog, useApiClient } from '../api';
 import { AVAILABLE_LOCALES, useLocale, useT } from '../i18n/i18n';
 import { setLanguageChoice, useLanguageChoice } from '../i18n/localePreference';
@@ -14,6 +14,7 @@ import {
 } from '../voice/microphonePreference';
 import { saveAccountSettings, useAccountSettings, useAccountSettingsBusy } from './accountSettings';
 import { codingModelItems, INHERIT_CODING_MODEL } from './codingModelChoices';
+import { DecisionModelRow } from './DecisionModelRow';
 import { AUTO_DETECT, FOLLOW_SYSTEM, languageItems, timezoneItems } from './preferenceChoices';
 import { SearchSelect } from './SearchSelect';
 import { SettingsRow, SettingsSection } from './SettingsLayout';
@@ -182,12 +183,13 @@ function MicrophoneRow() {
   );
 }
 
-export function BotsSection() {
+export function BotsSection({ edition }: { readonly edition?: Edition | null } = {}) {
   const t = useT();
   return (
     <SettingsSection title={t('settings.bots.title')}>
       <TimezoneRow />
       <CodingModelRow />
+      <DecisionModelRow {...(edition !== undefined ? { edition } : {})} />
     </SettingsSection>
   );
 }

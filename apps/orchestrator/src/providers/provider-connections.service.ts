@@ -11,6 +11,7 @@ import {
   ReasoningEffortSchema,
   type CreateProviderConnectionBody,
   type CreateProviderModelBody,
+  type DecisionStatusResponse,
   type ProviderConnection as WireConnection,
   type ProviderConnectionWithModels,
   type ProviderKind,
@@ -29,7 +30,12 @@ import type {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CredentialService } from '../credentials/credential.service.js';
 import { admitEndpoint, EndpointRefusedError, type AddressResolver } from './endpoint-guard.js';
+import {
+  HOSTED_DECISION_MODEL,
+  type HostedDecisionModel,
+} from '../models/hosted-decision.port.js';
 import { INCLUDED_MODELS, type IncludedModels } from '../models/included-models.port.js';
+import { readEdition } from '../common/edition.config.js';
 import { settingsToWire } from './user-preferences.js';
 
 /**
@@ -51,6 +57,7 @@ export class ProviderConnectionsService {
     @Inject(CredentialService) private readonly credentials: CredentialService,
     // Present only on a cloud server that bills.
     @Optional() @Inject(INCLUDED_MODELS) private readonly included?: IncludedModels,
+    @Optional() @Inject(HOSTED_DECISION_MODEL) private readonly hostedDecision?: HostedDecisionModel,
   ) {}
 
   /** Test seam: the resolver `admitEndpoint` uses. */
@@ -295,6 +302,7 @@ export class ProviderConnectionsService {
           defaultModelId: null,
           codingModelId: null,
           utilityModelId: null,
+          decisionModel: null,
           language: null,
           timezone: null,
           systemLanguage: null,
@@ -327,6 +335,7 @@ export class ProviderConnectionsService {
       defaultModelId,
       codingModelId,
       utilityModelId,
+      decisionModel,
       language,
       timezone,
       systemLanguage,
@@ -336,6 +345,7 @@ export class ProviderConnectionsService {
       ...(defaultModelId !== undefined && { defaultModelId }),
       ...(codingModelId !== undefined && { codingModelId }),
       ...(utilityModelId !== undefined && { utilityModelId }),
+      ...(decisionModel !== undefined && { decisionModel }),
       ...(language !== undefined && { language }),
       ...(timezone !== undefined && { timezone }),
       ...(systemLanguage !== undefined && { systemLanguage }),
@@ -347,6 +357,55 @@ export class ProviderConnectionsService {
       update: changes,
     });
     return settingsToWire(row);
+  }
+
+  async decisionStatus(userId: string): Promise<DecisionStatusResponse> {
+    if (this.hostedDecision !== undefined) {
+      return {
+        mode: 'hosted',
+        enabled: true,
+        model: this.hostedDecision.model,
+        hasOwnKey: false,
+        hasOpenRouterConnection: false,
+      };
+    }
+    if (readEdition(process.env) === 'cloud') {
+      return {
+        mode: 'hosted',
+        enabled: false,
+        model: null,
+        hasOwnKey: false,
+        hasOpenRouterConnection: false,
+      };
+    }
+    const [settings, openRouterConn] = await Promise.all([
+      this.prisma.userSettings.findFirst({
+        where: { userId },
+        select: { decisionModel: true, decisionApiKeySetAt: true },
+      }),
+      this.prisma.providerConnection.findFirst({
+        where: { userId, kind: 'OPENROUTER', state: 'ACTIVE', credentialSetAt: { not: null } },
+        select: { id: true },
+      }),
+    ]);
+    const model = settings?.decisionModel ?? null;
+    const hasOwnKey = settings?.decisionApiKeySetAt != null;
+    const hasOpenRouterConnection = openRouterConn !== null;
+    return {
+      mode: 'selfhosted',
+      enabled: model !== null && (hasOwnKey || hasOpenRouterConnection),
+      model,
+      hasOwnKey,
+      hasOpenRouterConnection,
+    };
+  }
+
+  async setDecisionCredential(userId: string, apiKey: string): Promise<void> {
+    await this.credentials.setDecisionCredential(userId, apiKey);
+  }
+
+  async clearDecisionCredential(userId: string): Promise<void> {
+    await this.credentials.clearDecisionCredential(userId);
   }
 
   // Internals

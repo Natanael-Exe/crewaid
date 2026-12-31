@@ -57,6 +57,7 @@ describe('cloud worker billing', () => {
       includedPriceRates: null,
       utilityModel: 'vendor/background',
       utilityReasoningEffort: null,
+      decisionModel: null,
       elevenlabsKey: null,
       fishKey: 'fish-key',
       exaKey: 'exa-key',

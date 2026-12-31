@@ -29,6 +29,23 @@ export const settings = {
   'settings.codingModel.empty': 'No tool-capable models available',
   'settings.codingModel.unavailable': 'Unavailable',
   'settings.codingModel.current': 'Current model',
+  'settings.decisionModel.label': 'Decision model',
+  'settings.decisionModel.description':
+    'Optional OpenRouter decision model that routes per-message reasoning effort, fast opening replies, memory, and sandbox pre-warming before each turn.',
+  'settings.decisionModel.off': 'Off',
+  'settings.decisionModel.custom': 'Custom model…',
+  'settings.decisionModel.customLabel': 'OpenRouter decision model slug',
+  'settings.decisionModel.invalidSlug': 'Enter a valid OpenRouter model slug, such as typesafe/jev-1.16.',
+  'settings.decisionModel.keyLabel': 'Decision model API key',
+  'settings.decisionModel.keyDedicated': 'Using a dedicated OpenRouter key for decisions.',
+  'settings.decisionModel.keyFromConnection': 'Using your OpenRouter connection key automatically.',
+  'settings.decisionModel.keyMissing':
+    'Add an OpenRouter API key here or connect OpenRouter under Models to activate.',
+  'settings.decisionModel.saveKey': 'Save key',
+  'settings.decisionModel.replaceKey': 'Replace key',
+  'settings.decisionModel.useDedicatedKey': 'Use dedicated key',
+  'settings.decisionModel.removeKey': 'Remove key',
+  'settings.decisionModel.cancel': 'Cancel',
 
   'settings.saveFailed': 'That setting didn’t save. Try again.',
   'settings.general.orchestrator.title': 'Orchestrator',

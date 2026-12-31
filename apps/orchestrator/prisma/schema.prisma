@@ -1809,6 +1809,16 @@ model UserSettings {
   utilityModelId String?
   utilityModel   ProviderModel? @relation("UserUtilityModel", fields: [utilityModelId], references: [id], onDelete: Restrict)
 
+  /// Optional OpenRouter decision model slug (e.g. `typesafe/jev-1.16`) for
+  /// self-hosted pre-turn routing. Null disables the decision layer.
+  decisionModel            String?
+  /// Optional dedicated OpenRouter API key for the decision layer, AES-256-GCM
+  /// encrypted via `CredentialService`. When null, an active OpenRouter
+  /// connection's key is reused if present.
+  decisionApiKeyCiphertext String?
+  decisionApiKeyVersion    Int?
+  decisionApiKeySetAt      DateTime?
+
   /// D-234: the language and timezone the person chose, null for "Follow
   /// System"/"Auto-detect", beside what a signed-in desktop last reported for
   /// its computer. Two columns each because one cannot tell a choice from a

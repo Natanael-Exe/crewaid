@@ -135,6 +135,20 @@ export const UpstreamModelIdSchema = z
   .max(200)
   .regex(/^[A-Za-z0-9._\-/:]+$/, 'must be a provider model id');
 
+/**
+ * An OpenRouter decision model slug (e.g. `typesafe/jev-1.16` or
+ * `~typesafe/jev-latest`). Leading `~` is permitted for OpenRouter alias slugs.
+ */
+export const DecisionModelSlugSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^~?[A-Za-z0-9._\-/:]+$/, 'must be a decision model id');
+export type DecisionModelSlug = z.infer<typeof DecisionModelSlugSchema>;
+
+export const DecisionModeSchema = z.enum(['hosted', 'selfhosted']);
+export type DecisionMode = z.infer<typeof DecisionModeSchema>;
+
 export const ProviderModelSchema = z.object({
   id: CuidSchema,
   connectionId: CuidSchema,
@@ -290,6 +304,8 @@ export const UserSettingsSchema = z.object({
    * default model.
    */
   utilityModelId: CuidSchema.nullable().default(null),
+  /** Optional OpenRouter decision model slug for pre-turn routing; null disables it. */
+  decisionModel: DecisionModelSlugSchema.nullable().default(null),
   language: LocaleSchema.nullable(),
   timezone: TimezoneSchema.nullable(),
   systemLanguage: LocaleSchema.nullable(),

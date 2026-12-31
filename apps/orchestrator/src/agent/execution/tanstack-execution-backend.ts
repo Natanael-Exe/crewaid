@@ -398,6 +398,29 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         );
         const streamRehydrators = createStreamRehydratorRegistry(vault);
         const toolCallIds = new ToolCallIds(persistence.toolCallRecorded);
+        let openingAckNotice: string | undefined;
+        if (
+          request.respondFirst === true &&
+          resolved.capabilities.tools &&
+          !request.closing &&
+          request.resume === undefined &&
+          (request.triggerContent?.trim() ?? '') !== '' &&
+          !controller.signal.aborted
+        ) {
+          const ackText = await this.streamOpeningAck({
+            request,
+            resolved,
+            append,
+            controller,
+            timings,
+            elapsedSinceStart,
+          });
+          if (ackText !== undefined) {
+            openingAckNotice =
+              `You already sent this brief opening acknowledgement to the user: "${ackText}". ` +
+              'Continue directly with the work and final answer without repeating that opening.';
+          }
+        }
         for await (const chunk of chat({
           adapter: toolCallIds.wrap(
             withModelCallRetry(resolved.adapter, {
@@ -433,7 +456,14 @@ export class TanStackExecutionBackend implements ExecutionBackend {
           systemPrompts,
           tools: runTools,
           ...(hasLazyTools && { lazyToolsConfig: LAZY_TOOLS_CONFIG }),
-          ...reasoningChatOptions(resolved, 'standard', request.reasoningEffort),
+          ...reasoningChatOptions(
+            resolved,
+            'standard',
+            request.reasoningEffort,
+            request.reasoningOverrideSource === undefined
+              ? undefined
+              : { overrideSource: request.reasoningOverrideSource },
+          ),
           interrupts: [toolApproval],
           ...(request.resume === undefined ? {} : { resume: [...request.resume] }),
           ...(request.parentRunId === undefined ? {} : { parentRunId: request.parentRunId }),
@@ -522,9 +552,12 @@ export class TanStackExecutionBackend implements ExecutionBackend {
                 }
                 const carry = continuation;
                 continuation = undefined;
+                const ackCarry = openingAckNotice;
+                openingAckNotice = undefined;
                 const plan = request.readPlan?.();
                 return [
                   ...(carry === undefined ? [] : [carry]),
+                  ...(ackCarry === undefined ? [] : [ackCarry]),
                   ...(request.turnClock === undefined ? [] : [request.turnClock]),
                   ...(request.turnContext === undefined ? [] : [request.turnContext]),
                   ...(plan !== undefined && plan.length > 0 ? [formatPlanForTail(plan)] : []),
@@ -598,6 +631,132 @@ export class TanStackExecutionBackend implements ExecutionBackend {
         }),
       );
     }
+  }
+
+  /**
+   * Streams a fast, non-reasoning 1-sentence opening acknowledgement in the
+   * bot's own voice before the heavier reasoning + tool loop starts.
+   *
+   * Intentionally unpersisted in `MessageStore` so `withPersistence` reconciles
+   * the main loop cleanly; live clients render it immediately as a real chat
+   * bubble, and its text is passed once in the main loop's uncached tail.
+   * Strictly fail-open on timeout or provider error.
+   */
+  private async streamOpeningAck(input: {
+    readonly request: ExecutionRequest;
+    readonly resolved: ResolvedTextModel;
+    readonly append: (event: StreamChunk) => Promise<void>;
+    readonly controller: AbortController;
+    readonly timings: { firstVisibleTextMs: number | null };
+    readonly elapsedSinceStart: () => number;
+  }): Promise<string | undefined> {
+    const { request, resolved, append, controller, timings, elapsedSinceStart } = input;
+    const triggerText = request.triggerContent?.trim() ?? '';
+    if (triggerText === '') return undefined;
+
+    const ackController = new AbortController();
+    const onParentAbort = () => ackController.abort(controller.signal.reason);
+    controller.signal.addEventListener('abort', onParentAbort, { once: true });
+    const timer = setTimeout(() => ackController.abort('OPENING_ACK_TIMEOUT'), 3_000);
+
+    const messageId = `ack-${request.runId}`;
+    const guard = createPublicOutputGuard();
+    let started = false;
+    let emitted = '';
+
+    const emitText = async (text: string, timestamp: number): Promise<void> => {
+      if (text === '') return;
+      if (!started) {
+        started = true;
+        await append({
+          type: EventType.TEXT_MESSAGE_START,
+          messageId,
+          role: 'assistant',
+          timestamp,
+        });
+      }
+      if (timings.firstVisibleTextMs === null) {
+        timings.firstVisibleTextMs = elapsedSinceStart();
+      }
+      emitted += text;
+      await append({
+        type: EventType.TEXT_MESSAGE_CONTENT,
+        messageId,
+        delta: text,
+        timestamp,
+      });
+    };
+
+    try {
+      const botName = request.instructions.identity?.name ?? 'Assistant';
+      const botRole = request.instructions.identity?.role ?? 'AI teammate';
+      const langLine =
+        request.language !== undefined && request.language !== null
+          ? `Reply in language code "${request.language}" (matching the user's message if different).`
+          : "Reply in the same language as the user's message.";
+      for await (const chunk of chat({
+        adapter: resolved.adapter,
+        debug: false,
+        threadId: `${request.threadId}:ack:${request.runId}`,
+        messages: [{ role: 'user', content: triggerText }],
+        systemPrompts: [
+          `You are ${botName} (${botRole}).`,
+          'Write ONE brief, natural, conversational opening sentence acknowledging the user request and letting them know you are starting on it right now.',
+          'Keep it concise (under 20 words). Do not answer the full request yet, do not list steps, and do not claim any work is already finished.',
+          langLine,
+        ],
+        promptCache: 'none',
+        abortController: ackController,
+        ...reasoningChatOptions(resolved, 'utility', 'off', { overrideSource: 'internal' }),
+      })) {
+        if (chunk.type !== EventType.TEXT_MESSAGE_CONTENT || chunk.delta === '') continue;
+        const step = guard.push(chunk.delta);
+        if (step.corrupt !== null) break;
+        if (step.withdraw > 0 && started) {
+          emitted = emitted.slice(0, Math.max(0, emitted.length - step.withdraw));
+          await append({
+            type: EventType.CUSTOM,
+            name: TEXT_WITHDRAWN_EVENT,
+            value: { messageId, length: step.withdraw },
+            timestamp: chunk.timestamp ?? Date.now(),
+          });
+        }
+        await emitText(step.emit, chunk.timestamp ?? Date.now());
+      }
+      const flushed = guard.flush();
+      if (flushed.corrupt === null) {
+        if (flushed.withdraw > 0 && started) {
+          emitted = emitted.slice(0, Math.max(0, emitted.length - flushed.withdraw));
+          await append({
+            type: EventType.CUSTOM,
+            name: TEXT_WITHDRAWN_EVENT,
+            value: { messageId, length: flushed.withdraw },
+            timestamp: Date.now(),
+          });
+        }
+        await emitText(flushed.emit, Date.now());
+      }
+    } catch (error: unknown) {
+      if (!controller.signal.aborted) {
+        this.deps.logger.warn('turn.opening_ack.failed', {
+          runId: request.runId,
+          botId: request.botId,
+          detail: error instanceof Error ? error.message : 'unknown',
+        });
+      }
+    } finally {
+      clearTimeout(timer);
+      controller.signal.removeEventListener('abort', onParentAbort);
+      if (started) {
+        await append({
+          type: EventType.TEXT_MESSAGE_END,
+          messageId,
+          timestamp: Date.now(),
+        }).catch(() => undefined);
+      }
+    }
+    const clean = emitted.trim();
+    return clean === '' ? undefined : clean;
   }
 
   private async handleExecutionError(

@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import {
+  DecisionModelSlugSchema,
   REASONING_EFFORT_ORDER,
   ReasoningEffortSchema,
   UpstreamModelIdSchema,
@@ -56,6 +57,12 @@ export type BillingConfig = {
   /** Optional inline `:<effort>` override parsed from `CREWAID_UTILITY_MODEL`. */
   readonly utilityReasoningEffort: ReasoningEffort | null;
   /**
+   * Optional OpenRouter decision model slug (`CREWAID_DECISION_MODEL`, e.g.
+   * `typesafe/jev-1.16`) for unbilled cloud pre-turn routing. Null disables
+   * the decision layer.
+   */
+  readonly decisionModel: string | null;
+  /**
    * Crewaid's own ElevenLabs key, which dictation, voice messages and
    * spoken replies run on when speech is on ElevenLabs, metered like the
    * included models. Optional: without it every account brings its own key.
@@ -96,6 +103,7 @@ export type WorkerBillingConfig = Pick<
   | 'includedPriceRates'
   | 'utilityModel'
   | 'utilityReasoningEffort'
+  | 'decisionModel'
   | 'elevenlabsKey'
   | 'fishKey'
   | 'exaKey'
@@ -236,6 +244,16 @@ function readCustomIncludedConfig(value: (name: string) => string): Pick<
   };
 }
 
+function readOptionalDecisionModel(value: (name: string) => string): string | null {
+  const raw = value('CREWAID_DECISION_MODEL');
+  if (raw === '') return null;
+  const parsed = DecisionModelSlugSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(`CREWAID_DECISION_MODEL is not a valid decision model id: ${JSON.stringify(raw)}`);
+  }
+  return parsed.data;
+}
+
 function meteringConfig(value: (name: string) => string): WorkerBillingConfig {
   const included = readConfiguredModel(
     value,
@@ -254,6 +272,7 @@ function meteringConfig(value: (name: string) => string): WorkerBillingConfig {
     ...readCustomIncludedConfig(value),
     utilityModel: utility.model,
     utilityReasoningEffort: utility.reasoningEffort,
+    decisionModel: readOptionalDecisionModel(value),
     elevenlabsKey: value('CREWAID_ELEVENLABS_API_KEY') || null,
     fishKey: value('CREWAID_FISH_API_KEY') || null,
     exaKey: value('CREWAID_EXA_API_KEY') || null,
