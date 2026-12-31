@@ -2023,7 +2023,6 @@
   "visuals.handoff.notAttached": "Только в рабочей области",
   "visuals.handoff.stillOpen": "Ещё открыто",
   "visuals.handoff.waitingOnYou": "Ждёт вас",
-  "visuals.handoff.reviewThenSendHint": "Выберите вариант для черновика — проверьте перед отправкой",
   "visuals.handoff.recommendation": "Рекомендация",
   "visuals.handoff.consequence": "Последствия",
   "visuals.handoff.currentHandoff": "Текущая передача",
@@ -2031,12 +2030,6 @@
   "visuals.handoff.decisionsHistory": "Решения",
   "visuals.handoff.dismiss": "Закрыть передачу",
   "visuals.handoff.jumpToCard": "Открыть в чате",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} решение ждёт ответа",
-    "few": "{count} решения ждут ответа",
-    "many": "{count} решений ждут ответа",
-    "other": "{count} решения ждут ответа"
-  },
   "visuals.handoff.unavailableArtifact": "Не удалось открыть «{label}» — возможно, он удалён или не был опубликован.",
   "visuals.checks.status.done": "Готово",
   "visuals.checks.status.warning": "Требует внимания",

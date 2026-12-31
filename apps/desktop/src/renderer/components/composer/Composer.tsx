@@ -184,9 +184,8 @@ export function Composer({
   voice?: ComposerVoice | undefined;
   /**
    * Text placed in the box for the person to edit and send, such as a welcome
-   * example or a `Review then send` decision chip. `mode: 'append'` preserves
-   * any existing draft text; it is never sent automatically. Applied only by
-   * the composer of the bot it names.
+   * example. It is never sent automatically, and is applied only by the
+   * composer of the bot it names.
    */
   seed?: ComposerSeed | null | undefined;
   /** The seed with this nonce is in the box; the shell must not hand it to the next mount. */
@@ -213,7 +212,7 @@ export function Composer({
   const [taRef] = useAutoGrow(state.draft);
 
   // The ref outlives React's development double-run of mount effects, which
-  // would otherwise append an `append` seed twice.
+  // would otherwise apply a seed twice.
   const appliedSeed = useRef<number | null>(null);
   useEffect(() => {
     const next = seedToApply(seed, botId, appliedSeed.current);

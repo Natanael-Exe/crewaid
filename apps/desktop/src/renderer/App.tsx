@@ -60,6 +60,7 @@ import {
   shouldShowModelSetupPrompt,
   type TaggedCatalogStatus,
 } from './settings/modelSetupState';
+import { answerRoute } from './state/answerRoute';
 import type { LoadStatus } from './state/chatReducer';
 import { sectionOrder, sidebarSections } from './state/sidebarSections';
 import { textOfPart } from './state/transcriptRows';
@@ -448,19 +449,6 @@ function AppShell({ session }: { session: LaunchSession }) {
     [client, handleOpenDeliverableById, nav, setBotActionFailure, t],
   );
 
-  const handleReviewDecision = useCallback(
-    (replyText: string) => {
-      if (nav.selectedId === null) return;
-      setComposerSeed({
-        botId: nav.selectedId,
-        text: replyText,
-        nonce: Date.now(),
-        mode: 'append',
-      });
-    },
-    [nav.selectedId],
-  );
-
   useEffect(() => {
     setDismissedHandoffId(null);
   }, [nav.selectedId, latestHandoff?.messageId]);
@@ -472,30 +460,34 @@ function AppShell({ session }: { session: LaunchSession }) {
   // message reaches the transcript and closes the options.
   const sendingDecision = useRef(false);
   const awaitingApproval = selected?.status === 'AWAITING_APPROVAL';
-  const handleSendDecision = useCallback(
-    (replyText: string) => {
-      if (nav.selectedId === null || sendingDecision.current) return;
-      // A message sent while a tool waits for approval declines that tool,
-      // which a click on another card must not do by itself.
-      if (awaitingApproval) {
-        handleReviewDecision(replyText);
-        return;
-      }
-      const queued = queue.queuedFor(nav.selectedId);
-      if (queued.some((row) => row.text === replyText)) return;
-      if (queue.threadGenerating || queued.length > 0) {
-        queue.queueMessage(nav.selectedId, replyText, []);
-        return;
-      }
-      sendingDecision.current = true;
-      void queue.postMessage(replyText, []).finally(() => {
-        sendingDecision.current = false;
+  const handleAnswer = useCallback(
+    (text: string) => {
+      const botId = nav.selectedId;
+      if (botId === null) return;
+      const route = answerRoute({
+        awaitingApproval,
+        sending: sendingDecision.current,
+        generating: queue.threadGenerating,
+        queued: queue.queuedFor(botId).map((row) => row.text),
+        text,
       });
+      switch (route) {
+        case 'blocked':
+        case 'ignore':
+          return;
+        case 'queue':
+          queue.queueMessage(botId, text, []);
+          return;
+        case 'send':
+          sendingDecision.current = true;
+          void queue.postMessage(text, []).finally(() => {
+            sendingDecision.current = false;
+          });
+      }
     },
     [
       nav.selectedId,
       awaitingApproval,
-      handleReviewDecision,
       queue.queuedFor,
       queue.threadGenerating,
       queue.queueMessage,
@@ -506,10 +498,9 @@ function AppShell({ session }: { session: LaunchSession }) {
   const handoffActions = useMemo<HandoffActions>(
     () => ({
       onOpenDeliverable: handleOpenHandoffArtifact,
-      onSendDecision: handleSendDecision,
-      onReviewDecision: handleReviewDecision,
+      questions: { onAnswer: handleAnswer, awaitingApproval },
     }),
-    [handleOpenHandoffArtifact, handleSendDecision, handleReviewDecision],
+    [handleOpenHandoffArtifact, handleAnswer, awaitingApproval],
   );
 
   // Stash a starter message until the target bot's thread mounts and hands back `send`.

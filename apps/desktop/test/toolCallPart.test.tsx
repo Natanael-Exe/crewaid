@@ -5,7 +5,7 @@ import { describeToolAsk } from '../src/renderer/components/tools/toolPhrase';
 import { liveWorkPhase } from '../src/renderer/components/WorkingIndicator';
 import { renderPart, resolvePartRenderer } from '../src/renderer/components/PartRenderer';
 import { foldToolParts, groupToolActivity } from '../src/renderer/components/tools/toolParts';
-import type { AnyPart } from '../src/renderer/components/PartRenderer';
+import type { AnyPart, PartRenderContext } from '../src/renderer/components/PartRenderer';
 
 /**
  * M5-FE-01 — the row a tool call renders as, and D-215 — which rows the
@@ -239,6 +239,57 @@ describe('ToolCallPart', () => {
   it('does not break on a part with nothing in it', () => {
     expect(() => render({ type: 'tool-call' })).not.toThrow();
     expect(render({ type: 'tool-call' })).toContain('tool');
+  });
+});
+
+describe('a question the bot asked', () => {
+  const input = {
+    questions: [
+      { question: 'Which draft?', options: [{ label: 'Draft 1' }, { label: 'Draft 2' }] },
+    ],
+  };
+  const asked = (output: string): AnyPart[] => [
+    { type: 'tool-call', toolCallId: 'tc-ask', toolName: 'ask_user', input },
+    { type: 'tool-result', toolCallId: 'tc-ask', toolName: 'ask_user', output },
+  ];
+  const draw = (part: AnyPart, context: Partial<PartRenderContext> = {}) =>
+    renderToStaticMarkup(
+      <ToolCallPart
+        part={part}
+        context={{
+          streaming: false,
+          handoffActions: { questions: { onAnswer: () => {}, awaitingApproval: false } },
+          ...context,
+        }}
+      />,
+    );
+
+  it('renders the card once it was shown, and closes it once answered', () => {
+    const shown = folded(asked('Question shown. The answer arrives as the next message.'));
+    expect(draw(shown)).toContain('data-question-option="0:1"');
+    expect(draw(shown)).not.toContain('data-tool-line');
+    const answered = draw(shown, { handoffDecisionsResolved: true });
+    expect(answered).toContain('Answered');
+    expect(answered).not.toContain('data-question-option');
+  });
+
+  it('renders a refused question as an ordinary line', () => {
+    const html = draw(folded(asked('INVALID_ARGUMENTS: questions.0.options: too small')));
+    expect(html).toContain('data-tool-line');
+    expect(html).toContain('Asked you a question');
+    expect(html).not.toContain('data-question-option');
+  });
+
+  // An approval in the same step runs first, so the question has no result yet.
+  it('renders the card, locked, while an approval beside it is pending', () => {
+    const waiting = folded(asked('').slice(0, 1));
+    const html = draw(waiting, {
+      pendingToolCalls: new Set(['tc-other']),
+      handoffActions: { questions: { onAnswer: () => {}, awaitingApproval: true } },
+    });
+    expect(html).toContain('data-question-option="0:0"');
+    expect(html).toContain('Approve or decline the pending action first');
+    expect(draw(waiting)).not.toContain('data-question-option');
   });
 });
 

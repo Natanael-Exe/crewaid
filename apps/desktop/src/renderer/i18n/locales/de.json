@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Nur im Workspace",
   "visuals.handoff.stillOpen": "Noch offen",
   "visuals.handoff.waitingOnYou": "Wartet auf dich",
-  "visuals.handoff.reviewThenSendHint": "Wähle eine Option für den Entwurf — vor dem Senden prüfen",
   "visuals.handoff.recommendation": "Empfehlung",
   "visuals.handoff.consequence": "Auswirkung",
   "visuals.handoff.currentHandoff": "Aktuelle Übergabe",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Entscheidungen",
   "visuals.handoff.dismiss": "Übergabe ausblenden",
   "visuals.handoff.jumpToCard": "Im Chat ansehen",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} offene Entscheidung",
-    "other": "{count} offene Entscheidungen"
-  },
   "visuals.handoff.unavailableArtifact": "„{label}“ konnte nicht geöffnet werden — möglicherweise wurde es entfernt oder nicht veröffentlicht.",
   "visuals.checks.status.done": "Erledigt",
   "visuals.checks.status.warning": "Braucht Aufmerksamkeit",

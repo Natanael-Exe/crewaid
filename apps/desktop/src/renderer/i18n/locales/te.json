@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "వర్క్స్పేస్లో మాత్రమే",
   "visuals.handoff.stillOpen": "ఇంకా తెరిచి ఉంది",
   "visuals.handoff.waitingOnYou": "మీ కోసం వేచి ఉంది",
-  "visuals.handoff.reviewThenSendHint": "డ్రాఫ్ట్ చేయడానికి ఒక ఎంపికను ఎంచుకోండి — పంపే ముందు సమీక్షించండి",
   "visuals.handoff.recommendation": "సిఫార్సు",
   "visuals.handoff.consequence": "ప్రభావం",
   "visuals.handoff.currentHandoff": "ప్రస్తుత హ్యాండ్ఆఫ్",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "నిర్ణయాలు",
   "visuals.handoff.dismiss": "హ్యాండ్ఆఫ్ను విస్మరించండి",
   "visuals.handoff.jumpToCard": "కార్డ్కు వెళ్లండి",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} పెండింగ్ నిర్ణయం",
-    "other": "{count} పెండింగ్ నిర్ణయాలు"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” తెరవలేకపోయాం — అది తీసివేయబడి ఉండవచ్చు లేదా ప్రచురించబడి ఉండకపోవచ్చు.",
   "visuals.checks.status.done": "పూర్తయింది",
   "visuals.checks.status.warning": "శ్రద్ధ అవసరం",

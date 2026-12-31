@@ -11,13 +11,11 @@ import type {
 } from '@crewaid/shared';
 import {
   HandoffBlock,
-  decisionReply,
   extractLatestHandoff,
   isActionableRightRailHandoff,
 } from '../src/renderer/components/visuals/HandoffBlock';
 import { VisualCard } from '../src/renderer/components/visuals/VisualCard';
 import { RightRailHandoffSection } from '../src/renderer/components/visuals/RightRailHandoffSection';
-import { applyComposerSeed } from '../src/renderer/components/composer/composerState';
 import { ScreenCard } from '../src/renderer/screen/ScreenCard';
 import { sidebarSections } from '../src/renderer/state/sidebarSections';
 import type { BotRowView, TranscriptMessage } from '../src/renderer/state/viewTypes';
@@ -112,8 +110,8 @@ function makeBot(overrides?: Partial<BotWithSandbox>): BotWithSandbox {
   };
 }
 
-describe('Phase 3 — Handoff card, composer draft preservation, snapshots & right rail', () => {
-  it('renders HandoffBlock in strict section order with filed counts, status pills, and Review then send decisions', () => {
+describe('Phase 3 — Handoff card, snapshots & right rail', () => {
+  it('renders HandoffBlock in strict section order with filed counts, status pills, and the questions as a card', () => {
     const html = renderToStaticMarkup(<HandoffBlock block={sampleHandoff()} />);
 
     const outcomeIdx = html.indexOf('data-handoff-section="outcome"');
@@ -134,30 +132,20 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
     expect(html).toContain('Workspace only');
     // Internal sandbox path is masked
     expect(html).not.toContain('/home/bot/groups/cmww0x');
-    expect(html).toContain('Select an option to send it');
+    expect(html).toContain('data-question-option="0:0"');
     expect(html).toContain('Approve Option B');
   });
 
-  it('sends the reply to a card that asks one question, and drafts when it asks several', () => {
-    const onSendDecision = vi.fn();
-    const onReviewDecision = vi.fn();
-    const actions = { onSendDecision, onReviewDecision };
+  it('collects the answers to several questions on the card, behind one Send', () => {
     const [question] = sampleHandoff().waitingOnYou;
     const several = sampleHandoff({
       waitingOnYou: [question!, { ...question!, id: 'd5-budget', question: 'Which budget?' }],
     });
-
-    decisionReply(sampleHandoff(), actions)?.('Use draft 3');
-    expect(onSendDecision).toHaveBeenCalledExactlyOnceWith('Use draft 3');
-    expect(onReviewDecision).not.toHaveBeenCalled();
-
     // Any reply settles every question on the card, so one click must not
     // answer for the others.
-    decisionReply(several, actions)?.('Use draft 3');
-    expect(onReviewDecision).toHaveBeenCalledExactlyOnceWith('Use draft 3');
-    expect(onSendDecision).toHaveBeenCalledTimes(1);
-    expect(renderToStaticMarkup(<HandoffBlock block={several} />)).toContain(
-      'Select an option to draft — review before sending',
+    expect(renderToStaticMarkup(<HandoffBlock block={several} />)).toContain('data-question-send');
+    expect(renderToStaticMarkup(<HandoffBlock block={sampleHandoff()} />)).not.toContain(
+      'data-question-send',
     );
   });
 
@@ -232,35 +220,17 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
       <RightRailHandoffSection
         handoff={latest!}
         onJumpToHandoff={vi.fn()}
-        actions={{ onOpenDeliverable: vi.fn(), onReviewDecision: vi.fn() }}
+        actions={{
+          onOpenDeliverable: vi.fn(),
+          questions: { onAnswer: vi.fn(), awaitingApproval: false },
+        }}
       />,
     );
     expect(railHtml).toContain('data-rail-handoff');
     expect(railHtml).toContain('Current handoff');
     expect(railHtml).toContain('data-rail-pending-decisions');
+    expect(railHtml).toContain('data-question-option="0:0"');
     expect(railHtml).toContain('Approve Option B');
-  });
-
-  it('preserves existing composer draft text when applying append-mode decision seeds', () => {
-    const existing = { mode: 'idle' as const, draft: 'Also ask Diana about pricing.' };
-    const appended = applyComposerSeed(existing, {
-      text: 'Approve Option B: ship ads now.',
-      mode: 'append',
-    });
-    expect(appended.draft).toBe('Also ask Diana about pricing.\n\nApprove Option B: ship ads now.');
-    expect(appended.mode).toBe('idle');
-
-    const replaced = applyComposerSeed(existing, {
-      text: 'Fresh prompt',
-      mode: 'replace',
-    });
-    expect(replaced.draft).toBe('Fresh prompt');
-
-    const onEmpty = applyComposerSeed(
-      { mode: 'idle', draft: '   ' },
-      { text: 'Approve Option B', mode: 'append' },
-    );
-    expect(onEmpty.draft).toBe('Approve Option B');
   });
 
   it('renders compact Sleeping computer card when sandbox is STOPPED', () => {
@@ -495,6 +465,6 @@ describe('handoff lifecycle', () => {
     const inline = renderToStaticMarkup(<HandoffBlock block={compact} decisionsResolved />);
     expect(inline).toContain('data-handoff-decisions-resolved');
     expect(inline).toContain('Decisions · Answered');
-    expect(inline).not.toContain('data-decision-option');
+    expect(inline).not.toContain('data-question-option');
   });
 });

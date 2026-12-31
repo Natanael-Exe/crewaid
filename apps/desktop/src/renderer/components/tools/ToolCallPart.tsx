@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { IconArrowUpRight } from '@tabler/icons-react';
 import { Button, Disclosure } from '@heroui/react';
+import { askUserQuestions } from '@crewaid/shared';
 import { ChatToolGroup } from '../ui';
 import { toolMark, fileMark } from '../attachments/artifactMarks';
 import { systemBrowser } from '../../bridge';
 import { TemplateResultCard } from '../../experience/TemplateResultCard';
+import { QuestionCard } from '../questions/QuestionCard';
 import { VisualCard } from '../visuals/VisualCard';
 import { CodeView } from '../code/CodeView';
 import type { CodeRow } from '../code/codeRows';
@@ -446,6 +448,26 @@ export function ToolCallPart({
         handoffActions={context?.handoffActions}
         handoffDecisionsResolved={context?.handoffDecisionsResolved}
       />
+    );
+  }
+  if (row.toolName === 'ask_user') {
+    const actions = context?.handoffActions?.questions;
+    // An approval in the same step runs first, so a question beside one has no
+    // result until it is settled. The card shows it, locked, in the meantime.
+    const shown =
+      status === 'ok' || (status === 'incomplete' && (context?.pendingToolCalls?.size ?? 0) > 0);
+    // Nowhere to answer means the card is elsewhere: this row is a work log's.
+    const questions = shown && actions !== undefined ? askUserQuestions(row.input) : null;
+    if (questions === null) return <ToolCallLine row={row} context={context} count={count} />;
+    const answered = context?.handoffDecisionsResolved === true;
+    return (
+      <div
+        data-tool-call={row.toolName}
+        data-tool-status={status}
+        className={`my-2 max-w-[640px] rounded-xl bg-surface shadow-[var(--surface-shadow)] ${answered ? 'px-3.5 py-3' : ''}`}
+      >
+        <QuestionCard questions={questions} answered={answered} actions={actions} />
+      </div>
     );
   }
   // Cards are for what the user keeps. Everything else is routine work,

@@ -1,12 +1,7 @@
 import { Button, Chip } from '@heroui/react';
+import { IconAlertCircle, IconArrowUpRight, IconFileText } from '@tabler/icons-react';
 import {
-  IconAlertCircle,
-  IconArrowUpRight,
-  IconCheck,
-  IconFileText,
-  IconMessageQuestion,
-} from '@tabler/icons-react';
-import {
+  handoffQuestions,
   resolveVisualForRender,
   type VisualHandoffBlock,
   type VisualHandoffItem,
@@ -15,6 +10,7 @@ import { useT } from '../../i18n/i18n';
 import { textOfPart } from '../../state/transcriptRows';
 import type { TranscriptMessage } from '../../state/viewTypes';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
+import { QuestionCard, type QuestionActions } from '../questions/QuestionCard';
 import { resultValue } from '../tools/toolPresentation';
 import {
   isFoldedToolPart,
@@ -31,22 +27,7 @@ export interface HandoffArtifactTarget {
 
 export interface HandoffActions {
   readonly onOpenDeliverable?: ((target: HandoffArtifactTarget) => void) | undefined;
-  /** Sends the reply as the person's message. */
-  readonly onSendDecision?: ((replyText: string) => void) | undefined;
-  /** Adds the reply to the composer draft, for the person to send. */
-  readonly onReviewDecision?: ((replyText: string) => void) | undefined;
-}
-
-/**
- * What choosing an option does. Any reply settles every question on the card
- * (`handoffDecisionsResolvedAfter`), so one click sends only when the card
- * asks one question; with several, the answers collect in the composer.
- */
-export function decisionReply(
-  block: VisualHandoffBlock,
-  actions: HandoffActions | undefined,
-): ((replyText: string) => void) | undefined {
-  return block.waitingOnYou.length === 1 ? actions?.onSendDecision : actions?.onReviewDecision;
+  readonly questions?: QuestionActions | undefined;
 }
 
 export interface LatestHandoffSummary {
@@ -208,14 +189,9 @@ export function HandoffBlock({
     (item) => item.status === 'published' && isOpenableItem(item),
   ).length;
   const totalCount = block.readyToReview.length;
-  const reply = decisionReply(block, actions);
 
   return (
-    <div
-      data-handoff-card
-      data-handoff-revision={block.revision}
-      className="flex flex-col gap-4"
-    >
+    <div data-handoff-card data-handoff-revision={block.revision} className="flex flex-col gap-4">
       {/* 1. Outcome */}
       <section data-handoff-section="outcome" className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
@@ -241,10 +217,7 @@ export function HandoffBlock({
             <h4 className="m-0 text-micro font-semibold uppercase tracking-[0.04em] text-muted">
               {t('visuals.handoff.readyToReview')}
             </h4>
-            <span
-              data-handoff-filed-count
-              className="text-micro tabular-nums text-muted"
-            >
+            <span data-handoff-filed-count className="text-micro tabular-nums text-muted">
               {t('visuals.handoff.filedCount', { ready: publishedCount, total: totalCount })}
             </span>
           </div>
@@ -364,87 +337,17 @@ export function HandoffBlock({
       ) : null}
 
       {/* 4. Waiting on you — the person's decisions (visually distinct from tool approvals) */}
-      {block.waitingOnYou.length > 0 && decisionsResolved ? (
+      {block.waitingOnYou.length > 0 ? (
         <section
-          data-handoff-decisions-resolved
-          className="flex flex-col gap-1.5 border-t border-separator/70 pt-3 text-muted"
+          data-handoff-section={decisionsResolved ? undefined : 'waiting-on-you'}
+          data-handoff-decisions-resolved={decisionsResolved ? true : undefined}
+          className="border-t border-separator/70 pt-3"
         >
-          <h4 className="m-0 text-micro font-semibold uppercase tracking-[0.04em]">
-            {t('visuals.handoff.decisionsHistory')} · {t('visuals.handoff.decisionsAnswered')}
-          </h4>
-          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-caption">
-            {block.waitingOnYou.map((decision) => (
-              <li key={decision.id}>{clean(decision.question)}</li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-      {block.waitingOnYou.length > 0 && !decisionsResolved ? (
-        <section
-          data-handoff-section="waiting-on-you"
-          className="flex flex-col gap-2.5 border-t border-separator/70 pt-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="m-0 flex items-center gap-1.5 text-micro font-semibold uppercase tracking-[0.04em] text-accent">
-              <IconMessageQuestion aria-hidden className="size-3.5" stroke={1.9} />
-              <span>{t('visuals.handoff.waitingOnYou')}</span>
-            </h4>
-            <span className="text-micro text-muted">
-              {block.waitingOnYou.length === 1
-                ? t('visuals.handoff.sendHint')
-                : t('visuals.handoff.reviewThenSendHint')}
-            </span>
-          </div>
-          <div className="flex flex-col gap-2.5">
-            {block.waitingOnYou.map((decision) => (
-              <div
-                key={decision.id}
-                data-decision-card={decision.id}
-                className="flex flex-col gap-2 rounded-xl border border-accent/25 bg-accent/5 px-3.5 py-3"
-              >
-                <p className="m-0 text-footnote font-semibold text-foreground">
-                  {clean(decision.question)}
-                </p>
-                {decision.recommendation !== undefined ? (
-                  <p className="m-0 flex items-start gap-1.5 text-caption text-foreground">
-                    <IconCheck
-                      aria-hidden
-                      className="mt-0.5 size-3.5 shrink-0 text-accent"
-                      stroke={2}
-                    />
-                    <span>
-                      <strong className="font-medium">
-                        {t('visuals.handoff.recommendation')}:
-                      </strong>{' '}
-                      {clean(decision.recommendation)}
-                    </span>
-                  </p>
-                ) : null}
-                {decision.consequence !== undefined ? (
-                  <p className="m-0 text-caption text-muted">
-                    <strong className="font-medium text-foreground">
-                      {t('visuals.handoff.consequence')}:
-                    </strong>{' '}
-                    {clean(decision.consequence)}
-                  </p>
-                ) : null}
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {decision.options.map((option, idx) => (
-                    <Button
-                      key={`${decision.id}-${idx}`}
-                      size="sm"
-                      variant="secondary"
-                      data-decision-option={`${decision.id}:${idx}`}
-                      onPress={() => reply?.(option.replyText)}
-                      className="h-7 rounded-full border border-border bg-surface px-3 text-caption font-medium text-foreground hover:border-accent/50"
-                    >
-                      {clean(option.label)}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
+          <QuestionCard
+            questions={handoffQuestions(block)}
+            answered={decisionsResolved}
+            actions={actions?.questions}
+          />
         </section>
       ) : null}
     </div>

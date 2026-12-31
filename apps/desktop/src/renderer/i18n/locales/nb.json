@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Bare i arbeidsområdet",
   "visuals.handoff.stillOpen": "Fortsatt åpen",
   "visuals.handoff.waitingOnYou": "Venter på deg",
-  "visuals.handoff.reviewThenSendHint": "Velg et alternativ for å lage et utkast — se over før du sender",
   "visuals.handoff.recommendation": "Anbefaling",
   "visuals.handoff.consequence": "Konsekvens",
   "visuals.handoff.currentHandoff": "Gjeldende overlevering",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Beslutninger",
   "visuals.handoff.dismiss": "Lukk overlevering",
   "visuals.handoff.jumpToCard": "Vis i samtalen",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} ventende beslutning",
-    "other": "{count} ventende beslutninger"
-  },
   "visuals.handoff.unavailableArtifact": "«{label}» kunne ikke åpnes — den kan ha blitt fjernet eller ikke publisert.",
   "visuals.checks.status.done": "Fullført",
   "visuals.checks.status.warning": "Trenger oppmerksomhet",

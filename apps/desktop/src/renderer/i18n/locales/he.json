@@ -1997,7 +1997,6 @@
   "visuals.handoff.notAttached": "בסביבת העבודה בלבד",
   "visuals.handoff.stillOpen": "עדיין פתוח",
   "visuals.handoff.waitingOnYou": "ממתין לך",
-  "visuals.handoff.reviewThenSendHint": "בחר אפשרות לטיוטה — בדוק לפני שליחה",
   "visuals.handoff.recommendation": "המלצה",
   "visuals.handoff.consequence": "השפעה",
   "visuals.handoff.currentHandoff": "מסירה נוכחית",
@@ -2005,11 +2004,6 @@
   "visuals.handoff.decisionsHistory": "החלטות",
   "visuals.handoff.dismiss": "סגור העברה",
   "visuals.handoff.jumpToCard": "הצג בצ'אט",
-  "visuals.handoff.pendingDecisions": {
-    "one": "החלטה ממתינה ({count})",
-    "two": "החלטות ממתינות ({count})",
-    "other": "החלטות ממתינות ({count})"
-  },
   "visuals.handoff.unavailableArtifact": "לא ניתן לפתוח את „{label}” — ייתכן שהוסר או לא פורסם.",
   "visuals.checks.status.done": "הושלם",
   "visuals.checks.status.warning": "דורש טיפול",

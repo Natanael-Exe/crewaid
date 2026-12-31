@@ -196,6 +196,11 @@ The radius scale is **concentric**: an inner corner equals the outer corner minu
   tiles, and three or more fold into a stack with `See all N` that opens in place into a grid. The
   stack is the one exception to "never a stack of cards": its back edges are flat, told apart by
   tone, with no shadow. The person's files sit above their words, a bot's below its reply.
+- A question from a bot (`QuestionCard`) sits in a box tinted with `--needs-you`. One question with one
+  answer shows its options as buttons, and a click sends the answer. Any other form uses radios or
+  checkboxes and one `Send`. `Other…` and `Skip` are always there. Once the person has replied, the
+  card shrinks to a muted "Answered" list. The transcript, the handoff card and the right rail all
+  use this component.
 - When opening a conversation with unread replies, a subtle `New messages` separator
   (`UnreadDivider`, `bg-accent-soft` / `text-accent-soft-foreground`) sits above the first unread
   reply and opens the viewport there before falling back to the remembered scroll offset or bottom.

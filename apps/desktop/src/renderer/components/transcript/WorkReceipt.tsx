@@ -252,7 +252,13 @@ export function WorkReceipt({
     receipt.failed > 0 ? `${summary} · ${t('receipt.failed', { count: receipt.failed })}` : summary;
   const steps = loaded !== null ? loaded.steps : receipt.stepRows;
   const cutByCallId = loaded?.cutByCallId;
-  const stepContext: PartRenderContext = { ...context, showWork: true };
+  const stepContext: PartRenderContext = {
+    ...context,
+    showWork: true,
+    // A question is answered on its card in the chat. Drawn here as well, it
+    // would be a second copy with choices of its own.
+    handoffActions: { onOpenDeliverable: context?.handoffActions?.onOpenDeliverable },
+  };
 
   return (
     <ChatToolGroup.Root

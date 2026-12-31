@@ -133,7 +133,6 @@ describe('composer seeds apply once, to their own bot', () => {
     botId: 'bot-vera',
     text: 'I need to check the account first',
     nonce: 1,
-    mode: 'append',
   };
 
   it('lands in the composer of the bot it was made for', () => {
@@ -157,8 +156,8 @@ describe('composer seeds apply once, to their own bot', () => {
   });
 
   it('switching away and back after clearing the box leaves it clear', () => {
-    // Regression: the shell kept the seed, every remount re-applied it, and an
-    // append seed stacked one more copy on each bot switch.
+    // Regression: the shell kept the seed, and every remount
+    // put it back in the box.
     let shell: ComposerSeed | null = seed;
     let applied: number | null = null;
     let draft: ComposerState = { mode: 'idle', draft: '' };

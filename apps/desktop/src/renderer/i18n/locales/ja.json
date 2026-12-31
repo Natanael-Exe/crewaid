@@ -1945,7 +1945,6 @@
   "visuals.handoff.notAttached": "ワークスペースのみ",
   "visuals.handoff.stillOpen": "オープンのまま",
   "visuals.handoff.waitingOnYou": "対応待ち",
-  "visuals.handoff.reviewThenSendHint": "オプションを選んで下書き — 送信前に確認",
   "visuals.handoff.recommendation": "おすすめ",
   "visuals.handoff.consequence": "影響",
   "visuals.handoff.currentHandoff": "現在の引き継ぎ",
@@ -1953,9 +1952,6 @@
   "visuals.handoff.decisionsHistory": "決定事項",
   "visuals.handoff.dismiss": "引き継ぎを閉じる",
   "visuals.handoff.jumpToCard": "チャットで表示",
-  "visuals.handoff.pendingDecisions": {
-    "other": "判断待ちが{count}件"
-  },
   "visuals.handoff.unavailableArtifact": "「{label}」を開けませんでした。削除されたか、公開されていない可能性があります。",
   "visuals.checks.status.done": "完了",
   "visuals.checks.status.warning": "要対応",

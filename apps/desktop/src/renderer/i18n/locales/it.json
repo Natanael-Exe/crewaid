@@ -1997,7 +1997,6 @@
   "visuals.handoff.notAttached": "Solo workspace",
   "visuals.handoff.stillOpen": "Ancora aperto",
   "visuals.handoff.waitingOnYou": "In attesa di te",
-  "visuals.handoff.reviewThenSendHint": "Scegli un'opzione per la bozza — controlla prima di inviare",
   "visuals.handoff.recommendation": "Consiglio",
   "visuals.handoff.consequence": "Impatto",
   "visuals.handoff.currentHandoff": "Passaggio di consegne attuale",
@@ -2005,11 +2004,6 @@
   "visuals.handoff.decisionsHistory": "Decisioni",
   "visuals.handoff.dismiss": "Chiudi passaggio di consegne",
   "visuals.handoff.jumpToCard": "Vedi in chat",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} decisione in sospeso",
-    "many": "{count} decisioni in sospeso",
-    "other": "{count} decisioni in sospeso"
-  },
   "visuals.handoff.unavailableArtifact": "Impossibile aprire “{label}” — potrebbe essere stato rimosso o non pubblicato.",
   "visuals.checks.status.done": "Fatto",
   "visuals.checks.status.warning": "Richiede attenzione",

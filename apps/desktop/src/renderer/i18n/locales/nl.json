@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Alleen in de werkruimte",
   "visuals.handoff.stillOpen": "Nog open",
   "visuals.handoff.waitingOnYou": "Wacht op jou",
-  "visuals.handoff.reviewThenSendHint": "Kies een optie om een concept te maken — controleer het voordat je het verstuurt",
   "visuals.handoff.recommendation": "Aanbeveling",
   "visuals.handoff.consequence": "Impact",
   "visuals.handoff.currentHandoff": "Huidige overdracht",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Beslissingen",
   "visuals.handoff.dismiss": "Overdracht sluiten",
   "visuals.handoff.jumpToCard": "Bekijken in chat",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} openstaande beslissing",
-    "other": "{count} openstaande beslissingen"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” kon niet worden geopend — mogelijk is het verwijderd of niet gepubliceerd.",
   "visuals.checks.status.done": "Klaar",
   "visuals.checks.status.warning": "Vraagt aandacht",

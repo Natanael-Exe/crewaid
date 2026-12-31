@@ -1945,7 +1945,6 @@
   "visuals.handoff.notAttached": "僅限工作區",
   "visuals.handoff.stillOpen": "仍待處理",
   "visuals.handoff.waitingOnYou": "等你處理",
-  "visuals.handoff.reviewThenSendHint": "選一個選項來擬稿，送出前請先審閱",
   "visuals.handoff.recommendation": "建議",
   "visuals.handoff.consequence": "影響",
   "visuals.handoff.currentHandoff": "目前的交接",
@@ -1953,9 +1952,6 @@
   "visuals.handoff.decisionsHistory": "決策",
   "visuals.handoff.dismiss": "關閉交接",
   "visuals.handoff.jumpToCard": "在對話中查看",
-  "visuals.handoff.pendingDecisions": {
-    "other": "{count} 個待決事項"
-  },
   "visuals.handoff.unavailableArtifact": "「{label}」無法開啟，可能已被移除或尚未發布。",
   "visuals.checks.status.done": "完成",
   "visuals.checks.status.warning": "需要留意",

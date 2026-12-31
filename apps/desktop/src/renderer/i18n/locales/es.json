@@ -1997,7 +1997,6 @@
   "visuals.handoff.notAttached": "Solo en el espacio de trabajo",
   "visuals.handoff.stillOpen": "Sigue abierto",
   "visuals.handoff.waitingOnYou": "Pendiente de ti",
-  "visuals.handoff.reviewThenSendHint": "Elige una opción para redactar — revísala antes de enviar",
   "visuals.handoff.recommendation": "Recomendación",
   "visuals.handoff.consequence": "Consecuencia",
   "visuals.handoff.currentHandoff": "Entrega actual",
@@ -2005,11 +2004,6 @@
   "visuals.handoff.decisionsHistory": "Decisiones",
   "visuals.handoff.dismiss": "Descartar el traspaso",
   "visuals.handoff.jumpToCard": "Ver en el chat",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} decisión pendiente",
-    "many": "{count} decisiones pendientes",
-    "other": "{count} decisiones pendientes"
-  },
   "visuals.handoff.unavailableArtifact": "No se pudo abrir «{label}»: puede que se haya eliminado o no se haya publicado.",
   "visuals.checks.status.done": "Completado",
   "visuals.checks.status.warning": "Requiere atención",

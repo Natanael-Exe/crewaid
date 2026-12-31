@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "صرف ورک اسپیس",
   "visuals.handoff.stillOpen": "ابھی کھلا",
   "visuals.handoff.waitingOnYou": "آپ کا انتظار",
-  "visuals.handoff.reviewThenSendHint": "ڈرافٹ کے لیے کوئی آپشن منتخب کریں — بھیجنے سے پہلے جائزہ لیں",
   "visuals.handoff.recommendation": "سفارش",
   "visuals.handoff.consequence": "اثر",
   "visuals.handoff.currentHandoff": "موجودہ ہینڈ آف",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "فیصلے",
   "visuals.handoff.dismiss": "ہینڈ آف بند کریں",
   "visuals.handoff.jumpToCard": "چیٹ میں دیکھیں",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} زیر التوا فیصلہ",
-    "other": "{count} زیر التوا فیصلے"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” کھولا نہیں جا سکا — ممکن ہے اسے ہٹا دیا گیا ہو یا وہ شائع نہ ہوا ہو۔",
   "visuals.checks.status.done": "مکمل",
   "visuals.checks.status.warning": "توجہ درکار",

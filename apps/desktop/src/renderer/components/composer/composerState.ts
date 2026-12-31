@@ -70,23 +70,21 @@ export function botSwitched(state: ComposerState, newBotIsGenerating: boolean): 
  *
  * The shell holds the request in state, and the thread under it remounts on
  * every bot switch. A seed the composer re-read on mount was therefore applied
- * again to every bot the operator opened afterwards — appended again, in
- * `append` mode, on top of the copy the draft store had already kept. So a seed
- * names its bot, and the shell drops it once that bot's composer has it.
+ * again to every bot the operator opened afterwards. So a seed names its bot,
+ * and the shell drops it once that bot's composer has it.
  */
 export interface ComposerSeed {
   readonly botId: string;
   readonly text: string;
   readonly nonce: number;
-  readonly mode?: 'replace' | 'append' | undefined;
 }
 
 /**
  * The seed this composer should apply now, or null.
  *
  * Null for another bot's seed, and for one this composer instance already
- * applied — React re-runs a mount effect in development, and a second
- * application of an `append` seed would double it.
+ * applied: React re-runs a mount effect in development, and a second
+ * application would undo what the person typed since.
  */
 export function seedToApply(
   seed: ComposerSeed | null | undefined,
@@ -107,18 +105,11 @@ export function consumeComposerSeed(
   return current?.nonce === appliedNonce ? null : current;
 }
 
-/**
- * Apply seeded composer text (e.g., a welcome starter or an option from a
- * handoff that asks several questions). `mode: 'append'` preserves any unsent draft text
- * separated by a blank line and never sends automatically.
- */
+/** Puts seeded text, such as a welcome starter, in the box. It is never sent by itself. */
 export function applyComposerSeed(
   state: ComposerState,
-  seed: { readonly text: string; readonly mode?: 'replace' | 'append' | undefined },
+  seed: { readonly text: string },
 ): ComposerState {
   if (seed.text === '') return state;
-  if (seed.mode === 'append' && state.draft.trim() !== '') {
-    return draftChanged(state, `${state.draft.trimEnd()}\n\n${seed.text}`);
-  }
   return draftChanged(state, seed.text);
 }

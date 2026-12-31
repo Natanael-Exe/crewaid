@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Vain työtilassa",
   "visuals.handoff.stillOpen": "Vielä avoinna",
   "visuals.handoff.waitingOnYou": "Odottaa sinua",
-  "visuals.handoff.reviewThenSendHint": "Valitse vaihtoehto luonnosta varten — tarkista ennen lähettämistä",
   "visuals.handoff.recommendation": "Suositus",
   "visuals.handoff.consequence": "Vaikutus",
   "visuals.handoff.currentHandoff": "Nykyinen luovutus",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Päätökset",
   "visuals.handoff.dismiss": "Sulje luovutus",
   "visuals.handoff.jumpToCard": "Näytä keskustelussa",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} odottava päätös",
-    "other": "{count} odottavaa päätöstä"
-  },
   "visuals.handoff.unavailableArtifact": "Kohdetta “{label}” ei voitu avata — se on ehkä poistettu tai sitä ei julkaistu.",
   "visuals.checks.status.done": "Valmis",
   "visuals.checks.status.warning": "Vaatii huomiota",
