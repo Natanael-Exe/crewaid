@@ -1,7 +1,9 @@
 import { Button } from '@heroui/react';
-import { IconArrowUpRight, IconFileText, IconMessageQuestion, IconX } from '@tabler/icons-react';
+import { IconArrowUpRight, IconFileText, IconX } from '@tabler/icons-react';
+import { handoffQuestions } from '@crewaid/shared';
 import { useT } from '../../i18n/i18n';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
+import { QuestionCard } from '../questions/QuestionCard';
 import { isOpenableItem, type HandoffActions, type LatestHandoffSummary } from './HandoffBlock';
 
 /**
@@ -91,7 +93,11 @@ export function RightRailHandoffSection({
                   <IconFileText aria-hidden className="size-3.5 shrink-0 text-muted" stroke={1.8} />
                   <span className="truncate">{label}</span>
                 </span>
-                <IconArrowUpRight aria-hidden className="size-3.5 shrink-0 text-muted" stroke={1.8} />
+                <IconArrowUpRight
+                  aria-hidden
+                  className="size-3.5 shrink-0 text-muted"
+                  stroke={1.8}
+                />
               </Button>
             );
           })}
@@ -99,37 +105,13 @@ export function RightRailHandoffSection({
       ) : null}
 
       {!handoff.decisionsResolved && block.waitingOnYou.length > 0 ? (
-        <div
-          data-rail-pending-decisions
-          className="flex flex-col gap-2 border-t border-separator/70 pt-2.5"
-        >
-          <span className="flex items-center gap-1 text-micro font-medium text-accent">
-            <IconMessageQuestion aria-hidden className="size-3.5" stroke={1.9} />
-            <span>
-              {t('visuals.handoff.pendingDecisions', { count: block.waitingOnYou.length })}
-            </span>
-          </span>
-          {block.waitingOnYou.map((decision) => (
-            <div key={decision.id} className="flex flex-col gap-1.5">
-              <p className="m-0 text-caption font-medium text-foreground">
-                {clean(decision.question)}
-              </p>
-              <div className="flex flex-wrap gap-1">
-                {decision.options.map((option, idx) => (
-                  <Button
-                    key={`${decision.id}-${idx}`}
-                    size="sm"
-                    variant="secondary"
-                    data-rail-decision-option={`${decision.id}:${idx}`}
-                    onPress={() => actions.onReviewDecision?.(option.replyText)}
-                    className="h-6 min-h-0 rounded-full px-2.5 text-micro font-medium"
-                  >
-                    {clean(option.label)}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          ))}
+        <div data-rail-pending-decisions className="border-t border-separator/70 pt-2.5">
+          <QuestionCard
+            // A newer handoff asks its own questions, so choices never carry over.
+            key={`${handoff.messageId}:${handoff.revisionCount}`}
+            questions={handoffQuestions(block)}
+            actions={actions.questions}
+          />
         </div>
       ) : null}
     </section>

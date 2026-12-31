@@ -122,8 +122,11 @@ export type BackgroundPrepResult = {
   };
 };
 
-/** Tools excluded from synchronous delegated specialists to prevent nested recursion or user-chat spam. */
-const EXCLUDED_DELEGATED_TOOLS = new Set(['delegate_task', 'send_message']);
+/**
+ * Tools excluded from synchronous delegated specialists to prevent nested recursion or user-chat
+ * spam. A specialist's question goes back to its coordinator in its result.
+ */
+const EXCLUDED_DELEGATED_TOOLS = new Set(['delegate_task', 'send_message', 'ask_user']);
 
 const DEFAULT_PREP_MAX_STEPS = 12;
 const DEFAULT_PREP_TIMEOUT_MS = 180_000;

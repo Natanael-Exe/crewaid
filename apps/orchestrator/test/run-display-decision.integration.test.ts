@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModelMessage } from '@tanstack/ai';
-import { openingMessageId, RUN_DISPLAY_RULE } from '@crewaid/shared';
+import { ASK_USER_ACK, openingMessageId, RUN_DISPLAY_RULE } from '@crewaid/shared';
 import type { StructuredLogger } from '../src/logging/structured-logger.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { OwnedRunBoundary } from '../src/agent/persistence/owned-run-boundary.js';
@@ -16,7 +16,7 @@ import {
   createPrismaRunStore,
   projectRunError,
 } from '../src/agent/persistence/prisma-run-store.js';
-import { toTranscriptRow } from '../src/agent/persistence/transcript.js';
+import { toolResultMessageId, toTranscriptRow } from '../src/agent/persistence/transcript.js';
 import { closeAnsweredParentRun } from '../src/agent/persistence/owned-tanstack-persistence.js';
 import {
   decideStaleRuns,
@@ -436,5 +436,42 @@ describe.skipIf(!DATABASE_URL)('D-259 run display decision (real db)', () => {
     expect(row.failedSteps).toBe(1);
     expect(row.displayStatus).toBe('aborted');
     expect(row.displayRule).toBe(RUN_DISPLAY_RULE);
+  });
+
+  describe('the step that asked the person', () => {
+    const question = {
+      questions: [
+        { question: 'Which file?', options: [{ label: 'The old' }, { label: 'The new' }] },
+      ],
+    };
+
+    it('is stored when the run closes, and decided again for a run that has no decision', async () => {
+      const scope = await thread();
+      const asked = await run(
+        scope,
+        (runId) => [
+          {
+            id: `a1_${runId}`,
+            role: 'assistant',
+            content: 'Two files match.',
+            toolCalls: [call(`c1_${runId}`, 'ask_user', question)],
+          },
+          { role: 'tool', toolCallId: `c1_${runId}`, content: ASK_USER_ACK },
+        ],
+        'completed',
+      );
+      const row = botRow(asked.rows, 'Two files match.');
+      expect(asked.turn.askedMessageId).toBe(row);
+      expect(asked.turn.askMessageIds).toEqual([row]);
+      expect(asked.turn.replyMessageId).toBeNull();
+
+      await prisma.agentTurn.update({
+        where: { id: asked.runId },
+        data: { askedMessageId: null, displayRule: null, displayStatus: null },
+      });
+      expect(await decideStaleRuns(prisma, { userId: owner.userId, ...scope })).toBe(1);
+      const decided = await prisma.agentTurn.findUniqueOrThrow({ where: { id: asked.runId } });
+      expect(decided.askedMessageId).toBe(row);
+    });
   });
 });

@@ -37,7 +37,9 @@ export class MessagesService {
   ) {}
 
   /**
-   * Persist a USER message (the trigger for the agent turn).
+   * Persist a USER message the app writes (the trigger for the agent turn): a
+   * routine's prompt, a follow-up, a webhook, an accepted proposal. What the
+   * person types is stored by the chat route instead.
    *
    * Content is optional at the schema — an attachment-only send
    * (empty/absent content with ≥1 claimed attachment) is valid and persists

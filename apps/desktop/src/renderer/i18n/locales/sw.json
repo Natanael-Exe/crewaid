@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Eneo la kazi pekee",
   "visuals.handoff.stillOpen": "Bado wazi",
   "visuals.handoff.waitingOnYou": "Inakusubiri",
-  "visuals.handoff.reviewThenSendHint": "Chagua chaguo ili kuandaa rasimu — kagua kabla ya kutuma",
   "visuals.handoff.recommendation": "Pendekezo",
   "visuals.handoff.consequence": "Athari",
   "visuals.handoff.currentHandoff": "Makabidhiano ya sasa",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Maamuzi",
   "visuals.handoff.dismiss": "Ondoa uhamishaji",
   "visuals.handoff.jumpToCard": "Tazama kwenye mazungumzo",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} uamuzi unaosubiri",
-    "other": "{count} maamuzi yanayosubiri"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” imeshindwa kufunguliwa — huenda iliondolewa au haikuchapishwa.",
   "visuals.checks.status.done": "Imekamilika",
   "visuals.checks.status.warning": "Inahitaji uangalizi",

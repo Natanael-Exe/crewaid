@@ -556,6 +556,35 @@ describe('step text stays out of the bubbles', () => {
     expect(speech(rows)).toEqual(['Send this to Dana?']);
   });
 
+  it('the text beside a question is a bubble, live and once the run ended', () => {
+    const args = JSON.stringify({
+      questions: [{ question: 'Which?', options: [{ label: 'Old' }, { label: 'New' }] }],
+    });
+    const asked = [
+      you,
+      step('a1', 'Two files match.', [{ id: 'c1', name: 'ask_user', args }]),
+      result('t1', 'c1', 'Question shown. The answer arrives as the next message.'),
+    ];
+    expect(
+      speech(createTranscriptProjection(SELF)(asked, true, [], { streamingTrigger: 'you' })),
+    ).toEqual(['Two files match.']);
+    expect(speech(toTranscript(asked, SELF, false))).toEqual(['Two files match.']);
+  });
+
+  it('the text beside a refused question is a step', () => {
+    const rows = toTranscript(
+      [
+        you,
+        step('a1', 'Asking.', [{ id: 'c1', name: 'ask_user', args: '{"questions":[]}' }]),
+        result('t1', 'c1', 'INVALID_ARGUMENTS: questions: too small'),
+        step('a2', 'Which file do you mean?'),
+      ],
+      SELF,
+      false,
+    );
+    expect(speech(rows)).toEqual(['Which file do you mean?']);
+  });
+
   it('an output row shows its card and not its text', () => {
     const rows = toTranscript(
       [

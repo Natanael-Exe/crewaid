@@ -351,6 +351,7 @@ export function createPrismaMessageStore(
           initiativeId: true,
           chainId: true,
           hopCount: true,
+          automated: true,
           startsTopic: true,
           run: {
             select: {

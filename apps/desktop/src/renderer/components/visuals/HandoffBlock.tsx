@@ -1,12 +1,7 @@
 import { Button, Chip } from '@heroui/react';
+import { IconAlertCircle, IconArrowUpRight, IconFileText } from '@tabler/icons-react';
 import {
-  IconAlertCircle,
-  IconArrowUpRight,
-  IconCheck,
-  IconFileText,
-  IconMessageQuestion,
-} from '@tabler/icons-react';
-import {
+  handoffQuestions,
   resolveVisualForRender,
   type VisualHandoffBlock,
   type VisualHandoffItem,
@@ -15,6 +10,11 @@ import { useT } from '../../i18n/i18n';
 import { textOfPart } from '../../state/transcriptRows';
 import type { TranscriptMessage } from '../../state/viewTypes';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
+import {
+  QuestionCard,
+  type QuestionActions,
+  type QuestionsClosed,
+} from '../questions/QuestionCard';
 import { resultValue } from '../tools/toolPresentation';
 import {
   isFoldedToolPart,
@@ -31,7 +31,7 @@ export interface HandoffArtifactTarget {
 
 export interface HandoffActions {
   readonly onOpenDeliverable?: ((target: HandoffArtifactTarget) => void) | undefined;
-  readonly onReviewDecision?: ((replyText: string) => void) | undefined;
+  readonly questions?: QuestionActions | undefined;
 }
 
 export interface LatestHandoffSummary {
@@ -115,7 +115,7 @@ export function extractLatestHandoff(
   }
   return {
     ...latest,
-    decisionsResolved: handoffDecisionsResolvedAfter(messages, handoffIndex),
+    decisionsResolved: messages.slice(handoffIndex + 1).some(isHumanReply),
     hasLaterBotTurn,
   };
 }
@@ -124,37 +124,34 @@ function isTopicStart(message: TranscriptMessage): boolean {
   return message.author === 'SYSTEM' && message.startsTopic === true;
 }
 
+/** Something the person said, and not a row the app stored as theirs. */
 function isHumanReply(message: TranscriptMessage): boolean {
   return (
-    message.author === 'USER' && message.taskId === undefined && message.routineId === undefined
+    message.author === 'USER' &&
+    message.automated !== true &&
+    message.taskId === undefined &&
+    message.routineId === undefined
   );
 }
 
-export function handoffDecisionsResolvedAfter(
+/**
+ * The messages whose questions no longer wait, with what closed them: the
+ * first reply or new topic after each. The server's rule, in
+ * `open-questions.ts`, closes the same ones.
+ */
+export function closedQuestions(
   messages: readonly TranscriptMessage[],
-  messageIndex: number,
-): boolean {
-  for (const message of messages.slice(messageIndex + 1)) {
-    if (isTopicStart(message)) return false;
-    if (isHumanReply(message)) return true;
-  }
-  return false;
-}
-
-/** Index the historical handoffs' reply state once for the transcript. */
-export function answeredHandoffMessageIds(
-  messages: readonly TranscriptMessage[],
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  let replied = false;
+): ReadonlyMap<string, QuestionsClosed> {
+  const closed = new Map<string, QuestionsClosed>();
+  let by: QuestionsClosed | undefined;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message === undefined) continue;
-    if (isTopicStart(message)) replied = false;
-    else if (isHumanReply(message)) replied = true;
-    else if (message.author === 'BOT' && replied) ids.add(message.id);
+    if (isTopicStart(message)) by = 'topic';
+    else if (isHumanReply(message)) by = 'answered';
+    else if (message.author === 'BOT' && by !== undefined) closed.set(message.id, by);
   }
-  return ids;
+  return closed;
 }
 
 export function isActionableRightRailHandoff(summary: LatestHandoffSummary): boolean {
@@ -179,11 +176,12 @@ export function isOpenableItem(item: VisualHandoffItem): boolean {
 export function HandoffBlock({
   block,
   actions,
-  decisionsResolved = false,
+  closed,
 }: {
   readonly block: VisualHandoffBlock;
   readonly actions?: HandoffActions | undefined;
-  readonly decisionsResolved?: boolean | undefined;
+  /** Why its decisions no longer wait. */
+  readonly closed?: QuestionsClosed | undefined;
 }) {
   const t = useT();
   const pathLabel = t('tools.path');
@@ -195,11 +193,7 @@ export function HandoffBlock({
   const totalCount = block.readyToReview.length;
 
   return (
-    <div
-      data-handoff-card
-      data-handoff-revision={block.revision}
-      className="flex flex-col gap-4"
-    >
+    <div data-handoff-card data-handoff-revision={block.revision} className="flex flex-col gap-4">
       {/* 1. Outcome */}
       <section data-handoff-section="outcome" className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
@@ -225,10 +219,7 @@ export function HandoffBlock({
             <h4 className="m-0 text-micro font-semibold uppercase tracking-[0.04em] text-muted">
               {t('visuals.handoff.readyToReview')}
             </h4>
-            <span
-              data-handoff-filed-count
-              className="text-micro tabular-nums text-muted"
-            >
+            <span data-handoff-filed-count className="text-micro tabular-nums text-muted">
               {t('visuals.handoff.filedCount', { ready: publishedCount, total: totalCount })}
             </span>
           </div>
@@ -347,84 +338,18 @@ export function HandoffBlock({
         </section>
       ) : null}
 
-      {/* 4. Waiting on you — Review-then-send decisions (visually distinct from tool approvals) */}
-      {block.waitingOnYou.length > 0 && decisionsResolved ? (
+      {/* 4. Waiting on you — the person's decisions (visually distinct from tool approvals) */}
+      {block.waitingOnYou.length > 0 ? (
         <section
-          data-handoff-decisions-resolved
-          className="flex flex-col gap-1.5 border-t border-separator/70 pt-3 text-muted"
+          data-handoff-section={closed === undefined ? 'waiting-on-you' : undefined}
+          data-handoff-decisions-resolved={closed === undefined ? undefined : true}
+          className="border-t border-separator/70 pt-3"
         >
-          <h4 className="m-0 text-micro font-semibold uppercase tracking-[0.04em]">
-            {t('visuals.handoff.decisionsHistory')} · {t('visuals.handoff.decisionsAnswered')}
-          </h4>
-          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-caption">
-            {block.waitingOnYou.map((decision) => (
-              <li key={decision.id}>{clean(decision.question)}</li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-      {block.waitingOnYou.length > 0 && !decisionsResolved ? (
-        <section
-          data-handoff-section="waiting-on-you"
-          className="flex flex-col gap-2.5 border-t border-separator/70 pt-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="m-0 flex items-center gap-1.5 text-micro font-semibold uppercase tracking-[0.04em] text-accent">
-              <IconMessageQuestion aria-hidden className="size-3.5" stroke={1.9} />
-              <span>{t('visuals.handoff.waitingOnYou')}</span>
-            </h4>
-            <span className="text-micro text-muted">{t('visuals.handoff.reviewThenSendHint')}</span>
-          </div>
-          <div className="flex flex-col gap-2.5">
-            {block.waitingOnYou.map((decision) => (
-              <div
-                key={decision.id}
-                data-decision-card={decision.id}
-                className="flex flex-col gap-2 rounded-xl border border-accent/25 bg-accent/5 px-3.5 py-3"
-              >
-                <p className="m-0 text-footnote font-semibold text-foreground">
-                  {clean(decision.question)}
-                </p>
-                {decision.recommendation !== undefined ? (
-                  <p className="m-0 flex items-start gap-1.5 text-caption text-foreground">
-                    <IconCheck
-                      aria-hidden
-                      className="mt-0.5 size-3.5 shrink-0 text-accent"
-                      stroke={2}
-                    />
-                    <span>
-                      <strong className="font-medium">
-                        {t('visuals.handoff.recommendation')}:
-                      </strong>{' '}
-                      {clean(decision.recommendation)}
-                    </span>
-                  </p>
-                ) : null}
-                {decision.consequence !== undefined ? (
-                  <p className="m-0 text-caption text-muted">
-                    <strong className="font-medium text-foreground">
-                      {t('visuals.handoff.consequence')}:
-                    </strong>{' '}
-                    {clean(decision.consequence)}
-                  </p>
-                ) : null}
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {decision.options.map((option, idx) => (
-                    <Button
-                      key={`${decision.id}-${idx}`}
-                      size="sm"
-                      variant="secondary"
-                      data-decision-option={`${decision.id}:${idx}`}
-                      onPress={() => actions?.onReviewDecision?.(option.replyText)}
-                      className="h-7 rounded-full border border-border bg-surface px-3 text-caption font-medium text-foreground hover:border-accent/50"
-                    >
-                      {clean(option.label)}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
+          <QuestionCard
+            questions={handoffQuestions(block)}
+            closed={closed}
+            actions={actions?.questions}
+          />
         </section>
       ) : null}
     </div>

@@ -600,6 +600,9 @@ model Message {
   // Chief of Staff: links proactive trigger/reply rows to their Initiative ledger row.
   initiativeId   String?
   initiative     Initiative?   @relation(fields: [initiativeId], references: [id], onDelete: SetNull)
+  // Stored as the person's, but written by the app (a routine, a follow-up, a
+  // webhook, a wake-up). Nobody typed it, so it answers no open question.
+  automated      Boolean       @default(false)
   // D-147: a `/new` boundary. The turn's history seed reads only what comes
   // after the newest one, so an old subject stops riding along in every prompt
   // while the transcript keeps it. Deleting the row restores the context.
@@ -768,10 +771,13 @@ model AgentTurn {
   // a deleted reply leaves a dangling id, which every reader treats as none.
   replyMessageId      String?
   askMessageIds       String[]       @default([])
+  // The last row that showed the person a question to choose an answer to, also
+  // when it has no text and so is not in askMessageIds.
+  askedMessageId      String?
   outputMessageIds    String[]       @default([])
   // Tool calls of this run whose result failed, for the receipt's "· 2 failed".
   failedSteps         Int            @default(0)
-  // The RUN_DISPLAY_RULE and status the four fields above were decided for;
+  // The RUN_DISPLAY_RULE and status the five fields above were decided for;
   // a later status change or rule bump makes them stale, and they are decided
   // again on the next read. Null for runs closed before the rule existed.
   displayRule         Int?

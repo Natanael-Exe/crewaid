@@ -60,6 +60,7 @@ import {
   shouldShowModelSetupPrompt,
   type TaggedCatalogStatus,
 } from './settings/modelSetupState';
+import { answerRoute } from './state/answerRoute';
 import type { LoadStatus } from './state/chatReducer';
 import { sectionOrder, sidebarSections } from './state/sidebarSections';
 import { textOfPart } from './state/transcriptRows';
@@ -448,33 +449,62 @@ function AppShell({ session }: { session: LaunchSession }) {
     [client, handleOpenDeliverableById, nav, setBotActionFailure, t],
   );
 
-  const handleReviewDecision = useCallback(
-    (replyText: string) => {
-      if (nav.selectedId === null) return;
-      setComposerSeed({
-        botId: nav.selectedId,
-        text: replyText,
-        nonce: Date.now(),
-        mode: 'append',
-      });
-    },
-    [nav.selectedId],
-  );
-
-  const handoffActions = useMemo<HandoffActions>(
-    () => ({
-      onOpenDeliverable: handleOpenHandoffArtifact,
-      onReviewDecision: handleReviewDecision,
-    }),
-    [handleOpenHandoffArtifact, handleReviewDecision],
-  );
-
   useEffect(() => {
     setDismissedHandoffId(null);
   }, [nav.selectedId, latestHandoff?.messageId]);
 
   const shellError = nav.selectedId === null ? null : (chat.errorByBot[nav.selectedId] ?? null);
   const queue = useMessageQueue({ client, selectedId: nav.selectedId });
+
+  // One reply per question: a second click can land before the first one's
+  // message reaches the transcript and closes the options. Keyed by bot so a
+  // slow send in one thread does not block answering in another.
+  const sendingDecision = useRef(new Set<string>());
+  // Combine live SSE interrupts with WS bot status so the card locks as soon
+  // as a run pauses on an approval, before the separate WS frame arrives.
+  const awaitingApproval = selected?.status === 'AWAITING_APPROVAL' || queue.threadAwaitingApproval;
+  const handleAnswer = useCallback(
+    (text: string) => {
+      const botId = nav.selectedId;
+      if (botId === null) return;
+      const route = answerRoute({
+        awaitingApproval,
+        sending: sendingDecision.current.has(botId),
+        generating: queue.threadGenerating,
+        queued: queue.queuedFor(botId),
+        text,
+      });
+      switch (route) {
+        case 'blocked':
+        case 'ignore':
+          return;
+        case 'queue':
+          queue.queueAnswer(botId, text);
+          return;
+        case 'send':
+          sendingDecision.current.add(botId);
+          void queue.postMessage(text, []).finally(() => {
+            sendingDecision.current.delete(botId);
+          });
+      }
+    },
+    [
+      nav.selectedId,
+      awaitingApproval,
+      queue.queuedFor,
+      queue.threadGenerating,
+      queue.queueAnswer,
+      queue.postMessage,
+    ],
+  );
+
+  const handoffActions = useMemo<HandoffActions>(
+    () => ({
+      onOpenDeliverable: handleOpenHandoffArtifact,
+      questions: { onAnswer: handleAnswer, awaitingApproval },
+    }),
+    [handleOpenHandoffArtifact, handleAnswer, awaitingApproval],
+  );
 
   // Stash a starter message until the target bot's thread mounts and hands back `send`.
   const pendingStarter = useRef<{ botId: string; text: string } | null>(null);
@@ -853,6 +883,7 @@ function AppShell({ session }: { session: LaunchSession }) {
               onSendReady={(send) => deliverStarter(selected.id, send)}
               onGeneratingChange={queue.noteGenerating}
               onActiveRunChange={queue.noteActiveRun}
+              onAwaitingApprovalChange={queue.noteAwaitingApproval}
               onStale={remountThread}
               onRetryClaimedAttachments={queue.claimPending}
             >

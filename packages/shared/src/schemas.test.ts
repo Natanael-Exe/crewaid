@@ -82,6 +82,19 @@ it('D-259: a thread from an older orchestrator has no lastReadAt', () => {
     }).lastReadAt,
   ).toEqual(new Date('2026-12-10T08:00:00.000Z'));
 });
+it('an orchestrator from before questions reports none open', () => {
+  expect(shared.BotThreadSchema.parse({ id: CUID }).openQuestion).toBe(false);
+  expect(
+    shared.RunSettledPayloadSchema.parse({
+      botId: CUID,
+      threadId: CUID,
+      runId: 'run_1',
+      messageIds: ['u-1'],
+      outcome: 'completed',
+      reply: null,
+    }).openQuestion,
+  ).toBe(false);
+});
 it('rejects an invalid admitted clock in chat hydration', () => {
   expect(
     ChatHydrationSchema.safeParse({
@@ -1898,6 +1911,7 @@ const pairs: Record<string, Pair> = {
       messageIds: ['u-1', 'u-2'],
       outcome: 'completed',
       reply: 'Done.',
+      openQuestion: true,
     },
     // A settle that answered nothing is not one.
     invalid: {
@@ -3915,6 +3929,22 @@ const pairs: Record<string, Pair> = {
       items: [{ label: 'MRR', value: '$18k', delta: '+12%', trend: 'up' }],
     },
     invalid: { kind: 'chart', chartType: 'bar' },
+  },
+  AskUserInputSchema: {
+    schema: shared.AskUserInputSchema,
+    valid: {
+      questions: [
+        {
+          question: 'Where should I post it?',
+          multiple: true,
+          options: [
+            { label: 'LinkedIn', recommended: true },
+            { label: 'X', description: 'Shorter version' },
+          ],
+        },
+      ],
+    },
+    invalid: { questions: [{ question: 'Only one option', options: [{ label: 'Yes' }] }] },
   },
   PresentVisualInputSchema: {
     schema: shared.PresentVisualInputSchema,

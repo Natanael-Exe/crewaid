@@ -3,7 +3,7 @@ import { assembleTurn, type AssembledTurn, type TurnBot } from '../src/agent/tur
 import { createTurnFileTracker } from '../src/agent/turn-file-tracker.js';
 import { executeOwned } from '../src/agent/persistence/owned-tanstack-persistence.js';
 import type { ExecutionOutcome } from '../src/agent/execution/execution-backend.port.js';
-import type { ToolContext } from '../src/agent/tool-registry.js';
+import { OBSERVING_BUILTIN, type ToolContext } from '../src/agent/tool-registry.js';
 import { RunProducerService } from '../src/chat/run-producer.service.js';
 import {
   DelegateTaskService,
@@ -176,7 +176,9 @@ async function runSpecialist(usedFallback: boolean) {
   const order: string[] = [];
   let delegated: ToolContext | undefined;
   const specialist = { ...bot, id: 'specialist', name: 'Specialist' };
-  const executeTurn: DelegatedTurnExecutor = async () => {
+  let offered: string[] = [];
+  const executeTurn: DelegatedTurnExecutor = async (input) => {
+    offered = Object.keys(input.toolSet);
     if (delegated === undefined) throw new Error('Delegated tools were not resolved');
     expect(await delegated.attachmentHost('inner_call')).toBe('coordinator_result');
     expect(delegated).toMatchObject({
@@ -217,7 +219,12 @@ async function runSpecialist(usedFallback: boolean) {
     {
       resolveFor: (context: ToolContext) => {
         delegated = context;
-        return { toolSet: {} };
+        return {
+          toolSet: Object.fromEntries(
+            ['ask_user', 'send_message', 'fs_read'].map((name) => [name, { description: name }]),
+          ),
+          behaviorOf: () => OBSERVING_BUILTIN,
+        };
       },
     } as unknown as ConstructorParameters<typeof DelegateTaskService>[3],
     { toolsForBot: async () => ({}) } as unknown as ConstructorParameters<
@@ -280,8 +287,12 @@ async function runSpecialist(usedFallback: boolean) {
       { botId: specialist.id, goal: 'Draft the report', taskId: 'task', goalId: 'goal' },
       { toolCallId: 'parent_call', messages: [] },
     );
-  return { attachmentHost, order, captureImplicit, result, coordinatorTracker, specialist };
+  return { attachmentHost, order, captureImplicit, result, coordinatorTracker, specialist, offered };
 }
+
+it('gives a delegated specialist no way to ask the person directly', async () => {
+  expect((await runSpecialist(false)).offered).toEqual(['fs_read']);
+});
 
 it('does not publish files mentioned only in fallback evidence', async () => {
   const { captureImplicit, result } = await runSpecialist(true);

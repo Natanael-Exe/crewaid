@@ -614,22 +614,20 @@ test('Agentic UX acceptance — Gideon Marketing & Launches end-to-end in Electr
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: path.join(screenshotDir, 'agentic-ux-handoff-wide.png') });
 
-    // 3. Review-then-send decision preserves existing draft and never auto-sends
+    // 3. One question: an option is sent on click, and the draft stays unsent
     const composer = page.getByRole('textbox');
     await composer.fill('Note: also verify EU pricing before publishing.');
-    await handoff.locator('[data-decision-option="d4-scope:0"]').click();
-    await expect(composer).toHaveValue(
-      'Note: also verify EU pricing before publishing.\n\nApprove Option B: ship paid search ads with "It Pauses, Not Bills" and track split-test measurement separately.',
-    );
-    expect(sentMessages).toHaveLength(0);
-
-    // Screenshot 2: Preserved draft + decision option ready to edit & send
-    await page.screenshot({ path: path.join(screenshotDir, 'agentic-ux-decision-draft.png') });
-
-    await composer.press('Enter');
+    await handoff.locator('[data-question-option="0:0"]').click();
     await expect.poll(() => sentMessages.length).toBe(1);
-    expect(sentMessages[0]).toContain('Note: also verify EU pricing before publishing.');
-    expect(sentMessages[0]).toContain('Approve Option B');
+    expect(sentMessages[0]).toBe(
+      'Approve Option B: ship paid search ads with "It Pauses, Not Bills" and track split-test measurement separately.',
+    );
+    await expect(composer).toHaveValue('Note: also verify EU pricing before publishing.');
+    await expect(handoff.locator('[data-questions-closed="answered"]')).toBeVisible();
+    await expect(handoff.locator('[data-question-option]')).toHaveCount(0);
+
+    // Screenshot 2: Sent decision, answered card and untouched draft
+    await page.screenshot({ path: path.join(screenshotDir, 'agentic-ux-decision-sent.png') });
 
     // 4. Exact artifact open + superseded v1 -> Open latest -> v2 in right rail
     await handoff.locator('[data-deliverable-id="deliv_gate1_v1"] [data-handoff-open]').click();

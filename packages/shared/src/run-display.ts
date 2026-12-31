@@ -1,4 +1,5 @@
 import { PluginBridgeCallSchema, USE_PLUGIN_TOOL } from './agent.js';
+import { ASK_USER_ACK, askUserQuestions } from './questions.js';
 import { PresentVisualInputSchema } from './visuals.js';
 
 /**
@@ -80,6 +81,12 @@ export interface RunDisplay {
   readonly outputMessageIds: readonly string[];
   /** Tool calls whose `failed` is true. */
   readonly failedSteps: number;
+  /**
+   * The last step that showed the person a question to choose an answer to.
+   * Unlike `askMessageIds` it is set when no text sits beside the question, and
+   * not set by an approval alone: that has its own prompt and its own answer.
+   */
+  readonly askedMessageId: string | null;
 }
 
 export function decideRunDisplay(rows: readonly RunStep[], status: RunDisplayStatus): RunDisplay {
@@ -91,7 +98,9 @@ export function decideRunDisplay(rows: readonly RunStep[], status: RunDisplaySta
     .map((row) => row.id);
   const outputMessageIds: string[] = [];
   let failedSteps = 0;
+  let askedMessageId: string | null = null;
   for (const step of steps) {
+    if (step.toolCalls.some(showedQuestion)) askedMessageId = step.id;
     const asking = step.toolCalls.filter(asksPerson);
     const outputs = step.toolCalls.filter(
       (call) => isOutputToolCall(call.name, call.failed, call.input) || call.hasAttachment === true,
@@ -108,7 +117,7 @@ export function decideRunDisplay(rows: readonly RunStep[], status: RunDisplaySta
         outputMessageIds.push(call.resultMessageId);
     }
   }
-  return { replyMessageId, askMessageIds, outputMessageIds, failedSteps };
+  return { replyMessageId, askMessageIds, outputMessageIds, failedSteps, askedMessageId };
 }
 
 /**
@@ -130,13 +139,25 @@ function replyOf(steps: readonly RunStep[], status: RunDisplayStatus): string | 
 
 /** The text beside this call is what the person is asked to decide on. */
 function asksPerson(call: RunToolCall): boolean {
-  return (
-    call.approvalRequested ||
-    (call.name === 'present_visual' && !call.failed && visualAsksPerson(call.input))
-  );
+  return call.approvalRequested || showedQuestion(call);
 }
 
-export function messageDisplay(messageId: string, display: RunDisplay): MessageDisplay {
+function showedQuestion(call: RunToolCall): boolean {
+  // The result is what says the card was shown. An aborted or paused call has none yet.
+  if (call.failed || call.resultMessageId === null) return false;
+  return callAsksPerson(call.name, call.input);
+}
+
+/** Whether a call puts a question to the person: `ask_user`, or a handoff with open decisions. */
+export function callAsksPerson(name: string, input: unknown): boolean {
+  if (name === 'ask_user') return askUserQuestions(input) !== null;
+  return name === 'present_visual' && visualAsksPerson(input);
+}
+
+export function messageDisplay(
+  messageId: string,
+  display: Pick<RunDisplay, 'replyMessageId' | 'askMessageIds' | 'outputMessageIds'>,
+): MessageDisplay {
   if (messageId === display.replyMessageId) return 'reply';
   if (display.askMessageIds.includes(messageId)) return 'ask';
   if (display.outputMessageIds.includes(messageId)) return 'output';
@@ -206,10 +227,10 @@ function unwrapToolName(name: string, input?: unknown): string {
 export function isOutputToolCall(name: string, refused: boolean, input?: unknown): boolean {
   const resolved = unwrapToolName(name, input);
   if (resolved === 'read_template' || resolved === 'preview_email') return true;
-  // A rejected visual is a step the bot recovers from: it is told why and
-  // retries or answers in text, so only a visual that was shown is the
+  // A rejected visual or question is a step the bot recovers from: it is told
+  // why and retries or answers in text, so only one that was shown is the
   // person's.
-  if (resolved === 'present_visual') return !refused;
+  if (resolved === 'present_visual' || resolved === 'ask_user') return !refused;
   return resolved.indexOf('__') > 0 && isResourceAction(resolved);
 }
 
@@ -255,6 +276,9 @@ function isZodIssueArray(value: unknown): boolean {
 export function toolResultFailed(name: string, output: unknown, input?: unknown): boolean {
   const resolved = unwrapToolName(name, input);
   const value = typeof output === 'string' ? parseStoredValue(output) : output;
+  // The card's one success is the fixed acknowledgement. A call cut by Stop or a
+  // limit is stored with a result too, and nobody saw that question.
+  if (resolved === 'ask_user') return value !== ASK_USER_ACK;
   const object = asRecord(value);
   if (object !== undefined) {
     if (object['isError'] === true || (resolved.includes('__') && object['successful'] === false)) {

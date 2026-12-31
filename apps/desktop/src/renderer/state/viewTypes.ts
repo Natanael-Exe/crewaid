@@ -67,6 +67,8 @@ export interface TranscriptMessage {
   attachments?: MessageAttachment[];
   foldedMessageIds?: readonly string[];
   routineId?: string;
+  /** Stored as the person's, but written by the app: a follow-up, a webhook. */
+  automated?: true;
   initiativeId?: string;
   /**
    * How the reply ended, verbatim from the server. Read only through

@@ -1,5 +1,6 @@
 import { currentLocale } from '../i18n/i18n';
 import {
+  callAsksPerson,
   decideRunDisplay,
   isOpeningMessageId,
   isHiddenOperatorMessage,
@@ -8,7 +9,6 @@ import {
   messageDisplay,
   projectPublicSpeech,
   toolResultFailed,
-  visualAsksPerson,
   type MessageDisplay,
   type RequestReceipt,
   type RunDisplayStatus,
@@ -226,6 +226,7 @@ function row(
     ...(crewaid.taskId !== null ? { taskId: crewaid.taskId } : {}),
     ...(crewaid.routineId !== null ? { routineId: crewaid.routineId } : {}),
     ...(crewaid.initiativeId !== null ? { initiativeId: crewaid.initiativeId } : {}),
+    ...(crewaid.automated === true ? { automated: true as const } : {}),
     ...(related.length > 0 ? { foldedMessageIds: related.map((item) => item.id) } : {}),
     ...(crewaid.chainId !== null ? { chainId: crewaid.chainId } : {}),
     ...(crewaid.startsTopic ? { startsTopic: true as const } : {}),
@@ -411,7 +412,7 @@ function callFacts(
         : {}),
       approvalRequested,
       output: isOutputToolCall(name, failed, input),
-      asks: approvalRequested || (name === 'present_visual' && !failed && visualAsksPerson(input)),
+      asks: approvalRequested || (!failed && callAsksPerson(name, input)),
     };
   });
 }

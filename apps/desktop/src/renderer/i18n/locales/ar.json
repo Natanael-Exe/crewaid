@@ -2075,7 +2075,6 @@
   "visuals.handoff.notAttached": "مساحة العمل فقط",
   "visuals.handoff.stillOpen": "لا يزال مفتوحًا",
   "visuals.handoff.waitingOnYou": "بانتظارك",
-  "visuals.handoff.reviewThenSendHint": "اختر خيارًا لصياغة المسودة — راجعها قبل الإرسال",
   "visuals.handoff.recommendation": "توصية",
   "visuals.handoff.consequence": "الأثر",
   "visuals.handoff.currentHandoff": "التسليم الحالي",
@@ -2083,14 +2082,6 @@
   "visuals.handoff.decisionsHistory": "القرارات",
   "visuals.handoff.dismiss": "تجاهل التسليم",
   "visuals.handoff.jumpToCard": "عرض في المحادثة",
-  "visuals.handoff.pendingDecisions": {
-    "zero": "لا توجد قرارات معلّقة ({count})",
-    "one": "{count} قرار معلّق",
-    "two": "قراران معلّقان ({count})",
-    "few": "{count} قرارات معلّقة",
-    "many": "{count} قرارًا معلّقًا",
-    "other": "{count} قرار معلّق"
-  },
   "visuals.handoff.unavailableArtifact": "تعذّر فتح «{label}» — ربما أُزيل أو لم يُنشر.",
   "visuals.checks.status.done": "تم",
   "visuals.checks.status.warning": "يحتاج إلى انتباه",

@@ -17,6 +17,7 @@ import {
 } from '../common/redis-bus.protocol.js';
 import { RedisBusService } from '../common/redis-bus.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { openQuestionBots } from './persistence/open-questions.js';
 import { findRequestReply } from './persistence/request-reply.js';
 import { PolicyProposalSchema } from './policy/proposal-store.js';
 import { TurnEventBus, type FrameAudience } from './turn-event.bus.js';
@@ -284,6 +285,7 @@ export class TurnEventBridgeService implements OnModuleInit, OnModuleDestroy {
         messageIds,
         outcome,
         reply: reply ? projectPublicSpeech(reply.content) || null : null,
+        openQuestion: (await openQuestionBots(this.prisma, userId, botId)).has(botId),
       },
     };
   }

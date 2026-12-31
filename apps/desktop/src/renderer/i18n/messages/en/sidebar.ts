@@ -19,7 +19,8 @@ export const sidebar = {
   'sidebar.unread': '{count} unread',
   'sidebar.unassigned': 'Unassigned',
   'sidebar.needsYou': 'Needs you',
-  'sidebar.needsYouLabel': 'Open pending approvals ({count})',
-  'sidebar.needsYouPopover': 'Pending approvals',
+  'sidebar.needsYouLabel': 'Open chats waiting on you ({count})',
+  'sidebar.needsYouPopover': 'Waiting on you',
   'sidebar.needsYouWaiting': 'Waiting for approval',
+  'sidebar.needsYouQuestion': 'Asked you a question',
 } as const;

@@ -55,6 +55,7 @@ function storedRow(id: string, author: 'USER' | 'BOT', content: string, fromBotI
     taskId: null,
     routineId: null,
     initiativeId: null,
+    automated: false,
     startsTopic: false,
     createdAt: new Date(),
     attachments: [],

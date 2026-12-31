@@ -11,12 +11,12 @@ import type {
 } from '@crewaid/shared';
 import {
   HandoffBlock,
+  closedQuestions,
   extractLatestHandoff,
   isActionableRightRailHandoff,
 } from '../src/renderer/components/visuals/HandoffBlock';
 import { VisualCard } from '../src/renderer/components/visuals/VisualCard';
 import { RightRailHandoffSection } from '../src/renderer/components/visuals/RightRailHandoffSection';
-import { applyComposerSeed } from '../src/renderer/components/composer/composerState';
 import { ScreenCard } from '../src/renderer/screen/ScreenCard';
 import { sidebarSections } from '../src/renderer/state/sidebarSections';
 import type { BotRowView, TranscriptMessage } from '../src/renderer/state/viewTypes';
@@ -111,8 +111,8 @@ function makeBot(overrides?: Partial<BotWithSandbox>): BotWithSandbox {
   };
 }
 
-describe('Phase 3 — Handoff card, composer draft preservation, snapshots & right rail', () => {
-  it('renders HandoffBlock in strict section order with filed counts, status pills, and Review then send decisions', () => {
+describe('Phase 3 — Handoff card, snapshots & right rail', () => {
+  it('renders HandoffBlock in strict section order with filed counts, status pills, and the questions as a card', () => {
     const html = renderToStaticMarkup(<HandoffBlock block={sampleHandoff()} />);
 
     const outcomeIdx = html.indexOf('data-handoff-section="outcome"');
@@ -133,8 +133,21 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
     expect(html).toContain('Workspace only');
     // Internal sandbox path is masked
     expect(html).not.toContain('/home/bot/groups/cmww0x');
-    expect(html).toContain('Select an option to draft — review before sending');
+    expect(html).toContain('data-question-option="0:0"');
     expect(html).toContain('Approve Option B');
+  });
+
+  it('collects the answers to several questions on the card, behind one Send', () => {
+    const [question] = sampleHandoff().waitingOnYou;
+    const several = sampleHandoff({
+      waitingOnYou: [question!, { ...question!, id: 'd5-budget', question: 'Which budget?' }],
+    });
+    // Any reply settles every question on the card, so one click must not
+    // answer for the others.
+    expect(renderToStaticMarkup(<HandoffBlock block={several} />)).toContain('data-question-send');
+    expect(renderToStaticMarkup(<HandoffBlock block={sampleHandoff()} />)).not.toContain(
+      'data-question-send',
+    );
   });
 
   it('extracts the latest handoff revision from transcript messages while preserving revision count', () => {
@@ -208,35 +221,17 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
       <RightRailHandoffSection
         handoff={latest!}
         onJumpToHandoff={vi.fn()}
-        actions={{ onOpenDeliverable: vi.fn(), onReviewDecision: vi.fn() }}
+        actions={{
+          onOpenDeliverable: vi.fn(),
+          questions: { onAnswer: vi.fn(), awaitingApproval: false },
+        }}
       />,
     );
     expect(railHtml).toContain('data-rail-handoff');
     expect(railHtml).toContain('Current handoff');
     expect(railHtml).toContain('data-rail-pending-decisions');
+    expect(railHtml).toContain('data-question-option="0:0"');
     expect(railHtml).toContain('Approve Option B');
-  });
-
-  it('preserves existing composer draft text when applying append-mode decision seeds', () => {
-    const existing = { mode: 'idle' as const, draft: 'Also ask Diana about pricing.' };
-    const appended = applyComposerSeed(existing, {
-      text: 'Approve Option B: ship ads now.',
-      mode: 'append',
-    });
-    expect(appended.draft).toBe('Also ask Diana about pricing.\n\nApprove Option B: ship ads now.');
-    expect(appended.mode).toBe('idle');
-
-    const replaced = applyComposerSeed(existing, {
-      text: 'Fresh prompt',
-      mode: 'replace',
-    });
-    expect(replaced.draft).toBe('Fresh prompt');
-
-    const onEmpty = applyComposerSeed(
-      { mode: 'idle', draft: '   ' },
-      { text: 'Approve Option B', mode: 'append' },
-    );
-    expect(onEmpty.draft).toBe('Approve Option B');
   });
 
   it('renders compact Sleeping computer card when sandbox is STOPPED', () => {
@@ -320,7 +315,7 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
     expect(html).toMatch(/data-deliverable-source[^>]*>launch-packet\.md</);
   });
 
-  it('populates approvalBots separately from unread counts in sidebarSections', () => {
+  it('lists waiting bots separately from unread counts in sidebarSections', () => {
     const group: BotGroup = {
       id: 'grp_marketing',
       name: 'Marketing & Launches',
@@ -346,8 +341,7 @@ describe('Phase 3 — Handoff card, composer draft preservation, snapshots & rig
 
     expect(sections).not.toBeNull();
     expect(sections![0]!.unread).toBe(7);
-    expect(sections![0]!.needsApproval).toBe(true);
-    expect(sections![0]!.approvalBots.map((r) => r.bot.name)).toEqual(['Diana', 'Kira']);
+    expect(sections![0]!.waiting.map(({ row: r }) => r.bot.name)).toEqual(['Diana', 'Kira']);
   });
 
   it('renders a standalone checks visual block as a compact bubble-like checklist card', () => {
@@ -434,7 +428,7 @@ describe('handoff lifecycle', () => {
     ).toBeNull();
   });
 
-  it.each([{ routineId: 'routine' }, { taskId: 'task' }])(
+  it.each([{ routineId: 'routine' }, { taskId: 'task' }, { automated: true as const }])(
     'keeps human decisions pending after an automated trigger',
     (extra) => {
       const trigger = row('trigger', 'USER', extra);
@@ -449,6 +443,29 @@ describe('handoff lifecycle', () => {
       expect(isActionableRightRailHandoff(noDecision)).toBe(false);
     },
   );
+
+  it('closes each earlier question with whatever came first after it', () => {
+    const rows = [
+      row('answered', 'BOT'),
+      row('reply', 'USER'),
+      row('left', 'BOT'),
+      row('followup', 'USER', { automated: true }),
+      row('topic', 'SYSTEM', { startsTopic: true }),
+      row('fresh', 'BOT'),
+    ];
+    expect([...closedQuestions(rows)].sort()).toEqual([
+      ['answered', 'answered'],
+      ['left', 'topic'],
+    ]);
+    expect([...closedQuestions([...rows, row('later', 'USER')])]).toContainEqual(['left', 'topic']);
+  });
+
+  it('says a question left behind by a new topic is closed, not answered', () => {
+    const inline = renderToStaticMarkup(<HandoffBlock block={compact} closed="topic" />);
+    expect(inline).toContain('Decisions · Closed');
+    expect(inline).not.toContain('Answered');
+    expect(inline).not.toContain('data-question-option');
+  });
 
   it('resolves decisions after a human reply and keeps openable files available', () => {
     const human = row('answer', 'USER');
@@ -468,9 +485,9 @@ describe('handoff lifecycle', () => {
     );
     expect(rail).toContain('data-rail-dismiss-handoff');
     expect(rail).not.toContain('data-rail-pending-decisions');
-    const inline = renderToStaticMarkup(<HandoffBlock block={compact} decisionsResolved />);
+    const inline = renderToStaticMarkup(<HandoffBlock block={compact} closed="answered" />);
     expect(inline).toContain('data-handoff-decisions-resolved');
     expect(inline).toContain('Decisions · Answered');
-    expect(inline).not.toContain('data-decision-option');
+    expect(inline).not.toContain('data-question-option');
   });
 });

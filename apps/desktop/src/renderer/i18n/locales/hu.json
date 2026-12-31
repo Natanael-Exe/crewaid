@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Csak munkaterületen",
   "visuals.handoff.stillOpen": "Még nyitva",
   "visuals.handoff.waitingOnYou": "Rád vár",
-  "visuals.handoff.reviewThenSendHint": "Válassz egy lehetőséget a vázlathoz — küldés előtt nézd át",
   "visuals.handoff.recommendation": "Javaslat",
   "visuals.handoff.consequence": "Hatás",
   "visuals.handoff.currentHandoff": "Jelenlegi átadás",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Döntések",
   "visuals.handoff.dismiss": "Átadás elvetése",
   "visuals.handoff.jumpToCard": "Megtekintés a beszélgetésben",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} függő döntés",
-    "other": "{count} függő döntés"
-  },
   "visuals.handoff.unavailableArtifact": "„{label}” nem nyitható meg — lehet, hogy eltávolították, vagy nem lett közzétéve.",
   "visuals.checks.status.done": "Kész",
   "visuals.checks.status.warning": "Figyelmet igényel",

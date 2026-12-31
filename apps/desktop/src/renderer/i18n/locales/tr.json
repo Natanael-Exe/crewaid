@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Yalnızca çalışma alanında",
   "visuals.handoff.stillOpen": "Hâlâ açık",
   "visuals.handoff.waitingOnYou": "Seni bekliyor",
-  "visuals.handoff.reviewThenSendHint": "Taslak oluşturmak için bir seçenek seç — göndermeden önce gözden geçir",
   "visuals.handoff.recommendation": "Öneri",
   "visuals.handoff.consequence": "Etki",
   "visuals.handoff.currentHandoff": "Mevcut devir",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Kararlar",
   "visuals.handoff.dismiss": "Devri kapat",
   "visuals.handoff.jumpToCard": "Sohbette gör",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} bekleyen karar",
-    "other": "{count} bekleyen karar"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” açılamadı — kaldırılmış veya yayımlanmamış olabilir.",
   "visuals.checks.status.done": "Tamamlandı",
   "visuals.checks.status.warning": "Dikkat gerekiyor",

@@ -37,6 +37,7 @@ export * from './telegram.js';
 
 export * from './templates.js';
 export * from './visuals.js';
+export * from './questions.js';
 export * from './web-search.js';
 export * from './welcome.js';
 export * from './workspace-paths.js';

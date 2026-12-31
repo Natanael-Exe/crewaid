@@ -234,6 +234,67 @@ describe('sidebar preview', () => {
   });
 });
 
+describe('a question left open', () => {
+  const RUN = 'run-1';
+  const settled = (openQuestion: boolean) =>
+    frame('run.settled', {
+      botId: BOT,
+      threadId: CONV,
+      runId: RUN,
+      messageIds: [MSG_1],
+      outcome: 'completed',
+      reply: null,
+      openQuestion,
+    });
+  const said = (overrides: Record<string, unknown> = {}) =>
+    frame(
+      'message.created',
+      messageRow(MSG_2, { author: 'USER', fromBotId: null, content: 'Draft 2', ...overrides }),
+    );
+  const roster = (openQuestion: boolean): ChatState => ({
+    ...initialChatState,
+    bots: [
+      { id: BOT, status: 'IDLE', thread: { id: CONV, preview: null, openQuestion } } as never,
+      { id: OTHER, status: 'IDLE', thread: { id: 'c2', openQuestion: true } } as never,
+      { id: 'unstarted', status: 'IDLE', thread: null } as never,
+    ],
+  });
+  const open = (state: ChatState) => state.bots.map((bot) => bot.thread?.openQuestion);
+
+  it('follows what each settled run says', () => {
+    const asked = apply(roster(false), settled(true));
+    expect(open(asked)).toEqual([true, true, undefined]);
+    expect(open(apply(asked, settled(false)))).toEqual([false, true, undefined]);
+  });
+
+  it('keeps the roster as it was when a run changes nothing', () => {
+    const before = roster(false);
+    expect(apply(before, settled(false)).bots).toBe(before.bots);
+  });
+
+  it('closes on the reply of the person, wherever they sent it, and on a new topic', () => {
+    expect(open(apply(roster(true), said()))).toEqual([false, true, undefined]);
+    const topic = frame('message.created', messageRow(MSG_2, { startsTopic: true }));
+    expect(open(apply(roster(true), topic))).toEqual([false, true, undefined]);
+  });
+
+  it('stays open for rows nobody typed', () => {
+    const routine = said({ routineId: 'clxrrrrrrrrrrrrrrrrrrrr1' });
+    const work = said({ taskId: 'clxtttttttttttttttttttt1' });
+    const followup = said({ automated: true });
+    const teammate = frame('message.created', messageRow(MSG_1, { fromBotId: OTHER }));
+    for (const row of [routine, work, followup, teammate])
+      expect(open(apply(roster(true), row))).toEqual([true, true, undefined]);
+  });
+
+  it('goes with a cleared conversation, and not with one deleted message', () => {
+    const deleted = (cleared: boolean) =>
+      frame('message.deleted', { botId: BOT, messageIds: [MSG_1], cleared });
+    expect(open(apply(roster(true), deleted(true)))).toEqual([false, true, undefined]);
+    expect(open(apply(roster(true), deleted(false)))).toEqual([true, true, undefined]);
+  });
+});
+
 describe('other frames', () => {
   it('updates a bot status in place', () => {
     const seeded: ChatState = {

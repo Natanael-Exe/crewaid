@@ -1945,7 +1945,6 @@
   "visuals.handoff.notAttached": "仅在工作区",
   "visuals.handoff.stillOpen": "仍待处理",
   "visuals.handoff.waitingOnYou": "等你处理",
-  "visuals.handoff.reviewThenSendHint": "选择选项以生成草稿——发送前请先审阅",
   "visuals.handoff.recommendation": "建议",
   "visuals.handoff.consequence": "影响",
   "visuals.handoff.currentHandoff": "当前交接",
@@ -1953,9 +1952,6 @@
   "visuals.handoff.decisionsHistory": "决策",
   "visuals.handoff.dismiss": "关闭移交",
   "visuals.handoff.jumpToCard": "在对话中查看",
-  "visuals.handoff.pendingDecisions": {
-    "other": "{count} 个待定决策"
-  },
   "visuals.handoff.unavailableArtifact": "无法打开“{label}”——它可能已被移除或未发布。",
   "visuals.checks.status.done": "完成",
   "visuals.checks.status.warning": "需要关注",

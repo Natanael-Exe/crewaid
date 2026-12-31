@@ -2023,7 +2023,6 @@
   "visuals.handoff.notAttached": "Tylko w obszarze roboczym",
   "visuals.handoff.stillOpen": "Nadal otwarte",
   "visuals.handoff.waitingOnYou": "Czeka na Ciebie",
-  "visuals.handoff.reviewThenSendHint": "Wybierz opcję, aby utworzyć szkic — przejrzyj go przed wysłaniem",
   "visuals.handoff.recommendation": "Rekomendacja",
   "visuals.handoff.consequence": "Wpływ",
   "visuals.handoff.currentHandoff": "Bieżące przekazanie",
@@ -2031,12 +2030,6 @@
   "visuals.handoff.decisionsHistory": "Decyzje",
   "visuals.handoff.dismiss": "Zamknij przekazanie",
   "visuals.handoff.jumpToCard": "Pokaż na czacie",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} decyzja do podjęcia",
-    "few": "{count} decyzje do podjęcia",
-    "many": "{count} decyzji do podjęcia",
-    "other": "{count} decyzji do podjęcia"
-  },
   "visuals.handoff.unavailableArtifact": "Nie udało się otworzyć „{label}” — element mógł zostać usunięty lub nie został opublikowany.",
   "visuals.checks.status.done": "Gotowe",
   "visuals.checks.status.warning": "Wymaga uwagi",

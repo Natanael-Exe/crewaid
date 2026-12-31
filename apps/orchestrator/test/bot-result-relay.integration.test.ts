@@ -15,6 +15,7 @@ import { BotMessageProcessor } from '../src/interbot/bot-message.processor.js';
 import type { BotMessageJobData } from '../src/interbot/bot-message.queue.js';
 import { ChainBudgetService } from '../src/interbot/chain-budget.service.js';
 import { ChainNoticeService } from '../src/interbot/chain-notice.service.js';
+import { owedRequests } from '../src/interbot/owed-requests.js';
 import { PrismaPeerDirectory } from '../src/interbot/peer-directory.js';
 import { sendMessageTool } from '../src/interbot/send-message.tool.js';
 import { StructuredLogger } from '../src/logging/structured-logger.js';
@@ -170,6 +171,33 @@ describe.skipIf(DATABASE_URL === undefined || DATABASE_URL === '')(
       });
       return sent.map((job) => ({ to: job.toBotId, content: job.content }));
     }
+
+    it('knows who still waits on a bot: the teammate asked, never the coordinator reading a result', async () => {
+      const [root, lead, peer] = await team('root', 'lead', 'peer');
+      const owes = async (bot: { id: string }, trigger: { id: string }) =>
+        (
+          await owedRequests(
+            prisma,
+            { userId: USER_ID, chainId, botId: bot.id },
+            new Set([trigger.id]),
+          )
+        ).map((request) => request.fromBotId);
+
+      const toLead = await say(root, lead, 'request');
+      expect(await owes(lead, toLead)).toEqual([root.id]);
+
+      await run(lead, toLead, 'completed', 'asked peer');
+      const toPeer = await say(lead, peer, 'request');
+      expect(await owes(peer, toPeer)).toEqual([lead.id]);
+
+      // The lead reads the peer's result, and the root still waits on the lead.
+      const fromPeer = await say(peer, lead, `result:${toPeer.id}`, 'done');
+      expect(await owes(lead, fromPeer)).toEqual([root.id]);
+
+      // The root reads the lead's result, and only the person waits on the root.
+      const fromLead = await say(lead, root, `result:${toLead.id}`, 'all done');
+      expect(await owes(root, fromLead)).toEqual([]);
+    });
 
     it('sends a result for a silent finish too, so a requester told by message is woken', async () => {
       const [root, lead, peer] = await team('root', 'lead', 'peer');

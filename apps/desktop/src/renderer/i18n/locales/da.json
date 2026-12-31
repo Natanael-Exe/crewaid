@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Kun i arbejdsområdet",
   "visuals.handoff.stillOpen": "Stadig åben",
   "visuals.handoff.waitingOnYou": "Venter på dig",
-  "visuals.handoff.reviewThenSendHint": "Vælg en mulighed for at lave et udkast — gennemgå det, før du sender",
   "visuals.handoff.recommendation": "Anbefaling",
   "visuals.handoff.consequence": "Konsekvens",
   "visuals.handoff.currentHandoff": "Aktuel overdragelse",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Beslutninger",
   "visuals.handoff.dismiss": "Afvis overdragelse",
   "visuals.handoff.jumpToCard": "Se i chatten",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} afventende beslutning",
-    "other": "{count} afventende beslutninger"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” kunne ikke åbnes — den er måske blevet fjernet eller blev ikke publiceret.",
   "visuals.checks.status.done": "Fuldført",
   "visuals.checks.status.warning": "Kræver opmærksomhed",

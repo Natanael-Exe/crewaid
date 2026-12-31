@@ -1945,7 +1945,6 @@
   "visuals.handoff.notAttached": "Chỉ trong workspace",
   "visuals.handoff.stillOpen": "Vẫn mở",
   "visuals.handoff.waitingOnYou": "Đang chờ bạn",
-  "visuals.handoff.reviewThenSendHint": "Chọn một tùy chọn để soạn nháp — xem lại trước khi gửi",
   "visuals.handoff.recommendation": "Đề xuất",
   "visuals.handoff.consequence": "Tác động",
   "visuals.handoff.currentHandoff": "Bàn giao hiện tại",
@@ -1953,9 +1952,6 @@
   "visuals.handoff.decisionsHistory": "Quyết định",
   "visuals.handoff.dismiss": "Bỏ qua bàn giao",
   "visuals.handoff.jumpToCard": "Xem trong cuộc trò chuyện",
-  "visuals.handoff.pendingDecisions": {
-    "other": "{count} quyết định đang chờ"
-  },
   "visuals.handoff.unavailableArtifact": "Không thể mở “{label}” — có thể mục này đã bị xóa hoặc chưa được xuất bản.",
   "visuals.checks.status.done": "Xong",
   "visuals.checks.status.warning": "Cần chú ý",

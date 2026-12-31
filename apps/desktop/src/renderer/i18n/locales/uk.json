@@ -2023,7 +2023,6 @@
   "visuals.handoff.notAttached": "Лише в робочому просторі",
   "visuals.handoff.stillOpen": "Ще відкрито",
   "visuals.handoff.waitingOnYou": "Чекає на тебе",
-  "visuals.handoff.reviewThenSendHint": "Вибери варіант для чернетки — переглянь перед надсиланням",
   "visuals.handoff.recommendation": "Рекомендація",
   "visuals.handoff.consequence": "Вплив",
   "visuals.handoff.currentHandoff": "Поточна передача",
@@ -2031,12 +2030,6 @@
   "visuals.handoff.decisionsHistory": "Рішення",
   "visuals.handoff.dismiss": "Закрити передачу",
   "visuals.handoff.jumpToCard": "Переглянути в чаті",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} рішення очікує на розгляд",
-    "few": "{count} рішення очікують на розгляд",
-    "many": "{count} рішень очікують на розгляд",
-    "other": "{count} рішення очікують на розгляд"
-  },
   "visuals.handoff.unavailableArtifact": "Не вдалося відкрити «{label}» — можливо, його видалено або не опубліковано.",
   "visuals.checks.status.done": "Готово",
   "visuals.checks.status.warning": "Потребує уваги",

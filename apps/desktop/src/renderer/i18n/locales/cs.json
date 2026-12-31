@@ -2023,7 +2023,6 @@
   "visuals.handoff.notAttached": "Jen v pracovním prostoru",
   "visuals.handoff.stillOpen": "Stále otevřeno",
   "visuals.handoff.waitingOnYou": "Čeká na vás",
-  "visuals.handoff.reviewThenSendHint": "Vyberte možnost a nechte návrh připravit – před odesláním zkontrolujte",
   "visuals.handoff.recommendation": "Doporučení",
   "visuals.handoff.consequence": "Dopad",
   "visuals.handoff.currentHandoff": "Aktuální předání",
@@ -2031,12 +2030,6 @@
   "visuals.handoff.decisionsHistory": "Rozhodnutí",
   "visuals.handoff.dismiss": "Zavřít předání",
   "visuals.handoff.jumpToCard": "Zobrazit v chatu",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} čekající rozhodnutí",
-    "few": "{count} čekající rozhodnutí",
-    "many": "{count} čekajícího rozhodnutí",
-    "other": "{count} čekajících rozhodnutí"
-  },
   "visuals.handoff.unavailableArtifact": "„{label}“ se nepodařilo otevřít – mohl být odebrán nebo nebyl zveřejněn.",
   "visuals.checks.status.done": "Hotovo",
   "visuals.checks.status.warning": "Vyžaduje pozornost",

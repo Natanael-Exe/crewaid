@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MessageGroup } from '../src/renderer/components/transcript/MessageGroup';
 import { ToolActivityPart, ToolCallPart } from '../src/renderer/components/tools/ToolCallPart';
 import { describeToolAsk } from '../src/renderer/components/tools/toolPhrase';
 import { liveWorkPhase } from '../src/renderer/components/WorkingIndicator';
 import { renderPart, resolvePartRenderer } from '../src/renderer/components/PartRenderer';
 import { foldToolParts, groupToolActivity } from '../src/renderer/components/tools/toolParts';
-import type { AnyPart } from '../src/renderer/components/PartRenderer';
+import type { AnyPart, PartRenderContext } from '../src/renderer/components/PartRenderer';
 
 /**
  * M5-FE-01 — the row a tool call renders as, and D-215 — which rows the
@@ -239,6 +240,113 @@ describe('ToolCallPart', () => {
   it('does not break on a part with nothing in it', () => {
     expect(() => render({ type: 'tool-call' })).not.toThrow();
     expect(render({ type: 'tool-call' })).toContain('tool');
+  });
+});
+
+describe('a question the bot asked', () => {
+  const input = {
+    questions: [
+      { question: 'Which draft?', options: [{ label: 'Draft 1' }, { label: 'Draft 2' }] },
+    ],
+  };
+  const asked = (output: string): AnyPart[] => [
+    { type: 'tool-call', toolCallId: 'tc-ask', toolName: 'ask_user', input },
+    { type: 'tool-result', toolCallId: 'tc-ask', toolName: 'ask_user', output },
+  ];
+  const draw = (part: AnyPart, context: Partial<PartRenderContext> = {}) =>
+    renderToStaticMarkup(
+      <ToolCallPart
+        part={part}
+        context={{
+          streaming: false,
+          handoffActions: { questions: { onAnswer: () => {}, awaitingApproval: false } },
+          ...context,
+        }}
+      />,
+    );
+
+  it('renders the card once it was shown, and closes it once answered', () => {
+    const shown = folded(asked('Question shown. The answer arrives as the next message.'));
+    expect(draw(shown)).toContain('data-question-option="0:1"');
+    expect(draw(shown)).not.toContain('data-tool-line');
+    const answered = draw(shown, { questionsClosed: 'answered' });
+    expect(answered).toContain('Answered');
+    expect(answered).not.toContain('data-question-option');
+    const left = draw(shown, { questionsClosed: 'topic' });
+    expect(left).toContain('Closed');
+    expect(left).not.toContain('data-question-option');
+  });
+
+  it.each([
+    'INVALID_ARGUMENTS: questions.0.options: too small',
+    'RUN_CANCELLED: the run was stopped and this call was not repeated.',
+  ])('renders a question nobody saw as an ordinary line: %s', (result) => {
+    const html = draw(folded(asked(result)));
+    expect(html).toContain('data-tool-line');
+    expect(html).toContain('Asked you a question');
+    expect(html).not.toContain('data-question-option');
+  });
+
+  // An approval in the same step runs first, so the question has no result yet.
+  it('renders the card, locked, while an approval beside it is pending', () => {
+    const waiting = folded(asked('').slice(0, 1));
+    const html = draw(waiting, {
+      pendingToolCalls: new Set(['tc-other']),
+      handoffActions: { questions: { onAnswer: () => {}, awaitingApproval: true } },
+    });
+    expect(html).toContain('data-question-option="0:0"');
+    expect(html).toContain('Approve or decline the pending action first');
+    expect(draw(waiting)).not.toContain('data-question-option');
+  });
+
+  it('does not revive an earlier incomplete question when a different message awaits approval', () => {
+    const context: PartRenderContext = {
+      pendingToolCalls: new Set(['tc-later-approval']),
+      handoffActions: { questions: { onAnswer: () => {}, awaitingApproval: true } },
+    };
+    const sameStepHtml = renderToStaticMarkup(
+      <MessageGroup
+        msg={{
+          id: 'm-same',
+          author: 'BOT',
+          createdAt: 0,
+          timeLabel: '',
+          parts: groupToolActivity(
+            foldToolParts([
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-later-approval',
+                toolName: 'shell',
+                input: { command: 'rm -rf tmp' },
+              },
+              {
+                type: 'tool-approval-request',
+                approvalId: 'a1',
+                toolCall: { toolCallId: 'tc-later-approval' },
+              },
+              asked('')[0]!,
+            ]),
+          ),
+        }}
+        renderContext={context}
+      />,
+    );
+    expect(sameStepHtml).toContain('data-question-option="0:0"');
+
+    const olderAbortedHtml = renderToStaticMarkup(
+      <MessageGroup
+        msg={{
+          id: 'm-old',
+          author: 'BOT',
+          createdAt: 0,
+          timeLabel: '',
+          parts: groupToolActivity(foldToolParts(asked('').slice(0, 1))),
+        }}
+        renderContext={context}
+      />,
+    );
+    expect(olderAbortedHtml).not.toContain('data-question-option');
+    expect(olderAbortedHtml).toContain('Asked you a question');
   });
 });
 

@@ -529,3 +529,33 @@ describe('visuals shared contract', () => {
     expect(unknownNull.success).toBe(false);
   });
 });
+
+it('lists a handoff question with its options in the text summary', () => {
+  const payload = resolveVisualForRender(
+    {
+      blocks: [
+        {
+          kind: 'handoff',
+          outcome: 'Packet ready.',
+          waitingOnYou: [
+            {
+              id: 'd1',
+              question: 'Confirm route',
+              recommendation: 'Route B',
+              options: [
+                { label: 'Route A', replyText: 'Go with Route A.' },
+                { label: 'Route B', replyText: 'Go with Route B.' },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    VISUAL_INLINE_ACK,
+  );
+  expect(payload).not.toBeNull();
+  if (payload === null) return;
+  expect(formatVisualSummary(payload)).toContain(
+    '• Confirm route\n  Recommendation: Route B\n  - Route A\n  - Route B',
+  );
+});

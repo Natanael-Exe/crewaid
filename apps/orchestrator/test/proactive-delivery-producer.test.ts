@@ -71,7 +71,10 @@ function createLogger(): StructuredLogger {
 }
 
 describe('RunProducerService proactive delivery lifecycle', () => {
-  function setup(triggerOverride?: Partial<ProducedTrigger>) {
+  function setup(
+    triggerOverride?: Partial<ProducedTrigger>,
+    owed: ReadonlyArray<{ id: string; fromBotId: string }> = [],
+  ) {
     vi.mocked(executeOwned).mockClear();
     const order: string[] = [];
     const tracker = createTurnFileTracker();
@@ -88,6 +91,7 @@ describe('RunProducerService proactive delivery lifecycle', () => {
           shell: { description: 'shell' },
           browser_open: { description: 'browser' },
           delegate_task: { description: 'delegate' },
+          ask_user: { description: 'ask' },
           web_search: { description: 'web search' },
           web_fetch: { description: 'web fetch' },
           present_visual: { description: 'visual' },
@@ -107,7 +111,9 @@ describe('RunProducerService proactive delivery lifecycle', () => {
     const prisma = {
       message: {
         // No unanswered tool calls: the run starts from its trigger.
-        findMany: vi.fn(async () => []),
+        findMany: vi.fn(async (args: { where: { expectReply?: boolean } }) =>
+          args.where.expectReply === true ? owed : [],
+        ),
         findFirst: vi.fn(async () => ({
           id: 'reply-main-1',
           content: 'Here is what Nova found.',
@@ -218,6 +224,7 @@ describe('RunProducerService proactive delivery lifecycle', () => {
     expect(passedTools).not.toHaveProperty('shell');
     expect(passedTools).not.toHaveProperty('browser_open');
     expect(passedTools).not.toHaveProperty('delegate_task');
+    expect(passedTools).not.toHaveProperty('ask_user');
     expect(passedTools).not.toHaveProperty('web_search');
     expect(passedTools).not.toHaveProperty('web_fetch');
     expect(agentInstructions(passedRequest?.instructions)).not.toContain(WEB_SEARCH_INSTRUCTIONS);
@@ -266,6 +273,28 @@ describe('RunProducerService proactive delivery lifecycle', () => {
     const normalRequest = vi.mocked(executeOwned).mock.calls[0]?.[0].request;
     expect(normalRequest?.instructions.hasWebSearch).toBe(true);
     expect(agentInstructions(normalRequest?.instructions)).toContain(WEB_SEARCH_INSTRUCTIONS);
+  });
+
+  it.each([
+    ['a chat with the person', null, [], true],
+    ['a coordinator that owes nobody', 'chain-1', [], true],
+    ['a bot a teammate waits on', 'chain-1', [{ id: 'trig-1', fromBotId: 'bot-lead' }], false],
+  ] as const)('offers ask_user to %s: %s, %j → %s', async (_name, chainId, owed, offered) => {
+    vi.mocked(executeOwned).mockResolvedValue({
+      runId: lease.runId,
+      status: 'completed',
+      finishReason: 'stop',
+      workingMs: 5,
+      usage,
+    });
+    const fixture = setup(
+      { proactiveDelivery: false, initiativeId: undefined, stagedPrep: undefined, chainId },
+      owed,
+    );
+    await fixture.execute();
+    const tools = vi.mocked(executeOwned).mock.calls[0]?.[0].request.tools;
+    expect(Object.keys(tools ?? {}).includes('ask_user')).toBe(offered);
+    expect(tools).toHaveProperty('shell');
   });
 
   it('discards staged prep attachments when execution does not complete cleanly', async () => {

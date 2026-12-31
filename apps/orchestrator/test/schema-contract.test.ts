@@ -239,6 +239,8 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     // D-250: the goal propagated across inter-bot delegations for deliverable filing.
     'goalId',
     'initiativeId',
+    // D-265: written by the app as the person, so it answers no open question.
+    'automated',
     // D-147: a `/new` boundary; the history seed starts after the newest one.
     'startsTopic',
     // D-248: live soft-steering inbox target run and consumption timestamp.
@@ -315,6 +317,7 @@ const EXPECTED_FIELDS: Record<string, readonly string[]> = {
     // D-259: which of the run's rows the chat shows, decided when it closes.
     'replyMessageId',
     'askMessageIds',
+    'askedMessageId',
     'outputMessageIds',
     'failedSteps',
     'displayRule',
@@ -1391,6 +1394,7 @@ describe('M0-03 — Prisma schema matches PRD §3 verbatim', () => {
       const turn = blockOf('model', 'AgentTurn');
       expect(turn).toMatch(/replyMessageId\s+String\?/);
       expect(turn).toMatch(/askMessageIds\s+String\[\]\s+@default\(\[\]\)/);
+      expect(turn).toMatch(/askedMessageId\s+String\?/);
       expect(turn).toMatch(/outputMessageIds\s+String\[\]\s+@default\(\[\]\)/);
       expect(turn).toMatch(/failedSteps\s+Int\s+@default\(0\)/);
       expect(turn).toMatch(/displayRule\s+Int\?/);

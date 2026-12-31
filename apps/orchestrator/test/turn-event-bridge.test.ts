@@ -6,7 +6,12 @@ import { Test } from '@nestjs/testing';
 import type { PrismaClient } from '@prisma/client';
 import { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ServerFrameSchema, WIRE_VERSION, type ApprovalBinding } from '@crewaid/shared';
+import {
+  ASK_USER_ACK,
+  ServerFrameSchema,
+  WIRE_VERSION,
+  type ApprovalBinding,
+} from '@crewaid/shared';
 import { TurnEventBridgeService } from '../src/agent/turn-event-bridge.service.js';
 import { TurnEventBus } from '../src/agent/turn-event.bus.js';
 import { TurnEventsModule } from '../src/agent/turn-events.module.js';
@@ -699,6 +704,36 @@ describe.skipIf(!REDIS_URL || !DATABASE_URL)(
           endedAt: new Date(),
         },
       });
+      // The run also showed a question, which the API side reads from the rows.
+      const question = {
+        questions: [{ question: 'Which?', options: [{ label: 'Old' }, { label: 'New' }] }],
+      };
+      for (const row of [
+        {
+          author: 'BOT' as const,
+          content: '',
+          parts: {
+            role: 'assistant',
+            content: '',
+            toolCalls: [
+              {
+                id: 'ask_1',
+                type: 'function',
+                function: { name: 'ask_user', arguments: JSON.stringify(question) },
+              },
+            ],
+          },
+        },
+        {
+          author: 'TOOL' as const,
+          content: ASK_USER_ACK,
+          parts: { role: 'tool', toolCallId: 'ask_1', content: ASK_USER_ACK },
+        },
+      ]) {
+        await prisma.message.create({
+          data: { conversationId: ownerThreadId, fromBotId: ownerBotId, runId: run.id, ...row },
+        });
+      }
       const replyMsg = await prisma.message.create({
         data: {
           conversationId: ownerThreadId,
@@ -774,6 +809,7 @@ describe.skipIf(!REDIS_URL || !DATABASE_URL)(
         messageIds: [triggerMsg.id],
         outcome: 'completed',
         reply: SECRET_REPLY,
+        openQuestion: true,
         userId: ownerId,
       });
 
@@ -856,6 +892,7 @@ describe.skipIf(!REDIS_URL || !DATABASE_URL)(
           messageIds: [triggerMsg.id],
           outcome: 'completed',
           reply: SECRET_REPLY,
+          openQuestion: true,
         },
       });
       expect(strangerSocket.frames).toHaveLength(0);

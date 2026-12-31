@@ -10832,3 +10832,19 @@ What this does not cover: somebody whose browser was first signed in to the atta
 **Deleting a bot deletes its skills.** `Skill.botId` was set to null, and a skill with no bot is offered to every account's bots. The migration archives skills that already have no bot, because their owner cannot be known and archiving can be undone.
 
 **Work that outside input can inflate has a limit.** Output read from a sandbox, plugin argument checks, auth request bodies, PDF rendering, PNG crops, CSV datasets and screen-stream buffers each stop at a fixed size, time or memory limit and report an ordinary error.
+
+## D-265 — A bot asks with a card, and asking ends its turn (2026-12-31)
+
+**Status:** accepted · **Amends:** D-259
+
+A bot that needed a choice wrote the options as prose, and the person typed one back. The `ask_user` tool now shows one to four questions on a card. Each has two to six options and takes one answer or several. The card adds "Other" and "Skip" itself, so the model cannot leave them out. The open decisions of a handoff use the same card, and choosing one sends it instead of filling the composer.
+
+**The turn ends, it does not pause.** The answer is an ordinary message that starts the next turn. We considered a paused run, as an approval has. A paused run refuses new messages until it is resolved, so an unanswered question would block the chat, and a typed reply, a voice note or a second device would each need a way to resolve it. An ordinary message already works from all of them and is stored in the transcript like any other. The cost is that the next turn reads the conversation again. The run stops before the step limit is checked, so a question on the last allowed step is not followed by an automatic continuation.
+
+**An answer never approves a tool.** A sent message declines a pending approval, so while one waits the card and the Telegram buttons send nothing and ask for that decision first. An answer chosen while the bot works waits in the message queue, and stays there if the run pauses on a tool. A message the person typed is not held: typing is how they steer past an approval (D-248).
+
+**The tool is withheld when nobody can answer it:** from a run that still owes a teammate a reply, from delegated work, and from the delivery of a proactive suggestion. A routine may ask, and its question waits in the chat.
+
+**An open question is found by message id.** Message parts are sealed at rest, so SQL cannot look for a question in them. A run stores the id of the message that asked (`askedMessageId`) when it closes. A run stopped before the card was shown has not asked. The question is open until the person writes or a new topic starts. The app also writes messages as the person: a routine's prompt, a Work brief, a follow-up the bot set, a webhook, an accepted proposal, a wake-up. `Message.automated` marks them when they are stored, and they close nothing. The "Needs you" badge, Telegram and the spoken reply all read this one answer.
+
+Telegram shows buttons for a message with one question. The selection of a multiple choice travels in the buttons, so nothing is stored between taps. Several questions in one message are answered by typing. MCP elicitation, free-form forms and answering a card by voice are not covered.

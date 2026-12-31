@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  callAsksPerson,
   decideRunDisplay,
   isOutputToolCall,
   messageDisplay,
@@ -241,6 +242,7 @@ describe('D-259 — which bot text is the reply', () => {
     ).toEqual({
       replyMessageId: 's2',
       askMessageIds: [],
+      askedMessageId: null,
       outputMessageIds: ['s1', 'r1'],
       failedSteps: 0,
     });
@@ -314,6 +316,81 @@ describe('D-259 — which bot text is the reply', () => {
     );
     expect(d.failedSteps).toBe(1);
     expect(d.outputMessageIds).toEqual(['b', 'r-present_visual']);
+  });
+});
+
+describe('which step asked the person a question', () => {
+  const input = { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] };
+  const handoff = {
+    title: 'Ready',
+    blocks: [
+      {
+        kind: 'handoff',
+        outcome: 'Draft ready',
+        waitingOnYou: [
+          { id: 'send', question: 'Send it?', options: [{ label: 'Yes', replyText: 'Send it.' }] },
+        ],
+      },
+    ],
+  };
+  const ask = (over: Partial<RunToolCall> = {}) => call('ask_user', { input, ...over });
+
+  it('names the step that asked, with or without text', () => {
+    expect(decideRunDisplay([step('s1', true, ask())], 'completed')).toMatchObject({
+      askedMessageId: 's1',
+      askMessageIds: ['s1'],
+    });
+    expect(decideRunDisplay([step('s1', false, ask())], 'completed')).toMatchObject({
+      askedMessageId: 's1',
+      askMessageIds: [],
+      outputMessageIds: ['s1', 'r-ask_user'],
+    });
+  });
+
+  it('names a handoff with an open decision', () => {
+    const shown = call('present_visual', { input: handoff });
+    expect(decideRunDisplay([step('s1', true, shown)], 'completed').askedMessageId).toBe('s1');
+  });
+
+  it('names the last of several', () => {
+    const steps = [step('s1', true, ask()), step('s2', true, ask()), step('s3', true)];
+    expect(decideRunDisplay(steps, 'completed').askedMessageId).toBe('s2');
+  });
+
+  it('does not count a refused question or an approval as asking', () => {
+    const refused = decideRunDisplay([step('s1', true, ask({ failed: true }))], 'completed');
+    expect(refused).toMatchObject({
+      askedMessageId: null,
+      askMessageIds: [],
+      outputMessageIds: [],
+    });
+    const approval = decideRunDisplay(
+      [step('s1', true, call('shell', { approvalRequested: true, resultMessageId: null }))],
+      'interrupted',
+    );
+    expect(approval).toMatchObject({ askedMessageId: null, askMessageIds: ['s1'] });
+  });
+
+  it('does not count a question that was never shown', () => {
+    const cut = decideRunDisplay([step('s1', true, ask({ resultMessageId: null }))], 'aborted');
+    expect(cut).toMatchObject({ askedMessageId: null, askMessageIds: [] });
+    const cutHandoff = decideRunDisplay(
+      [step('s1', true, call('present_visual', { input: handoff, resultMessageId: null }))],
+      'aborted',
+    );
+    expect(cutHandoff).toMatchObject({ askedMessageId: null, askMessageIds: [] });
+  });
+
+  it('callAsksPerson reads both cards that ask', () => {
+    expect(callAsksPerson('ask_user', input)).toBe(true);
+    expect(callAsksPerson('ask_user', { questions: [] })).toBe(false);
+    expect(callAsksPerson('present_visual', handoff)).toBe(true);
+    expect(callAsksPerson('shell', input)).toBe(false);
+  });
+
+  it('a question that was shown is the person’s, a refused one is not', () => {
+    expect(isOutputToolCall('ask_user', false)).toBe(true);
+    expect(isOutputToolCall('ask_user', true)).toBe(false);
   });
 });
 

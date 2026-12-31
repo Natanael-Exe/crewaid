@@ -1945,7 +1945,6 @@
   "visuals.handoff.notAttached": "Hanya di workspace",
   "visuals.handoff.stillOpen": "Masih terbuka",
   "visuals.handoff.waitingOnYou": "Menunggu Anda",
-  "visuals.handoff.reviewThenSendHint": "Pilih opsi untuk menyusun draf — tinjau sebelum mengirim",
   "visuals.handoff.recommendation": "Rekomendasi",
   "visuals.handoff.consequence": "Dampak",
   "visuals.handoff.currentHandoff": "Handoff saat ini",
@@ -1953,9 +1952,6 @@
   "visuals.handoff.decisionsHistory": "Keputusan",
   "visuals.handoff.dismiss": "Tutup serah terima",
   "visuals.handoff.jumpToCard": "Lihat di chat",
-  "visuals.handoff.pendingDecisions": {
-    "other": "{count} keputusan tertunda"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” tidak dapat dibuka — mungkin sudah dihapus atau belum dipublikasikan.",
   "visuals.checks.status.done": "Selesai",
   "visuals.checks.status.warning": "Perlu perhatian",

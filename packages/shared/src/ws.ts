@@ -134,6 +134,8 @@ export const RunSettledPayloadSchema = z.object({
   messageIds: z.array(z.string().min(1).max(128)).min(1).max(50),
   outcome: RunSettledOutcomeSchema,
   reply: z.string().nullable(),
+  /** The thread waits on the person's choice. Defaulted for an older orchestrator. */
+  openQuestion: z.boolean().default(false),
 });
 export type RunSettledPayload = z.infer<typeof RunSettledPayloadSchema>;
 

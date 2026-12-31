@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RUN_DISPLAY_RULE, VISUAL_INLINE_ACK } from '@crewaid/shared';
+import { ASK_USER_ACK, RUN_DISPLAY_RULE, VISUAL_INLINE_ACK } from '@crewaid/shared';
 import { TelegramMessagingService } from '../src/telegram/telegram-messaging.service.js';
 
 function harness(options: {
@@ -15,12 +15,14 @@ function harness(options: {
       displayStatus?: string | null;
       replyMessageId?: string | null;
       askMessageIds?: string[];
+      askedMessageId?: string | null;
       outputMessageIds?: string[];
     } | null;
   }>;
   toolRows?: Array<{ parts: unknown }>;
 }) {
   const sent: string[] = [];
+  const buttons: Array<string[][] | undefined> = [];
   const cursorUpdates: number[] = [];
   const messageFindMany = vi.fn(async (args: { where?: { author?: string } }) => {
     if (args.where?.author === 'TOOL') return options.toolRows ?? [];
@@ -64,8 +66,9 @@ function harness(options: {
   };
   const bots = {
     clientForConnection: vi.fn(() => ({
-      text: vi.fn(async (_chatId: string, body: string) => {
+      text: vi.fn(async (_chatId: string, body: string, rows?: Array<Array<{ text: string }>>) => {
         sent.push(body);
+        buttons.push(rows?.map((row) => row.map((button) => button.text)));
       }),
     })),
   };
@@ -90,7 +93,7 @@ function harness(options: {
     conversation: { id: 'conv-1' },
   });
 
-  return { service, sent, cursorUpdates, messageFindMany };
+  return { service, sent, buttons, cursorUpdates, messageFindMany };
 }
 
 describe('Telegram visual summary delivery', () => {
@@ -411,6 +414,140 @@ describe('Telegram visual summary delivery', () => {
       await deletedReplyService.deliver('user-1', 'conn-1');
       expect(deletedReplySent).toEqual([]);
       expect(cursorUpdates).toEqual([2]);
+    });
+  });
+
+  describe('questions', () => {
+    const questions = [{ question: 'Which file?', options: [{ label: 'Old' }, { label: 'New' }] }];
+    const call = (id: string, name: string, input: unknown) => ({
+      id,
+      type: 'function',
+      function: { name, arguments: JSON.stringify(input) },
+    });
+    const ask = call('tc-ask', 'ask_user', { questions });
+    const handoff = (id: string, decisions: number) =>
+      call(id, 'present_visual', {
+        blocks: [
+          {
+            kind: 'handoff',
+            outcome: 'The launch copy is ready.',
+            waitingOnYou: Array.from({ length: decisions }, (_, at) => ({
+              id: `d${at}`,
+              question: `Ship part ${at}?`,
+              options: [{ label: 'Ship it', replyText: 'Yes, ship it.' }],
+            })),
+          },
+        ],
+      });
+    const shown = (toolCallId: string, content: string) => ({
+      parts: { role: 'tool', toolCallId, content },
+    });
+    const asking = (toolCalls: unknown[], content = '', run: Record<string, unknown> = {}) => ({
+      id: 'asked',
+      sequence: 7,
+      runId: 'run-7',
+      run: {
+        status: 'completed',
+        displayRule: RUN_DISPLAY_RULE,
+        displayStatus: 'completed',
+        askMessageIds: content === '' ? [] : ['asked'],
+        outputMessageIds: content === '' ? ['asked'] : [],
+        ...run,
+      },
+      content,
+      parts: { role: 'assistant', content, toolCalls },
+    });
+
+    it('lists the choices under the text, with a button for each', async () => {
+      const { service, sent, buttons } = harness({
+        botMessages: [asking([ask], 'Two files match.')],
+        toolRows: [shown('tc-ask', ASK_USER_ACK)],
+      });
+      await service.deliver('user-1', 'conn-1');
+      expect(sent).toEqual(['[Analyst]\n\nTwo files match.\n\nWhich file?\n• Old\n• New']);
+      expect(buttons).toEqual([[['Old'], ['New'], ['Skip']]]);
+    });
+
+    it('sends a question that has no text beside it', async () => {
+      const { service, sent, buttons } = harness({
+        botMessages: [asking([ask])],
+        toolRows: [shown('tc-ask', ASK_USER_ACK)],
+      });
+      await service.deliver('user-1', 'conn-1');
+      expect(sent).toEqual(['[Analyst]\n\nWhich file?\n• Old\n• New']);
+      expect(buttons).toEqual([[['Old'], ['New'], ['Skip']]]);
+    });
+
+    it('gives a handoff with one question buttons too', async () => {
+      const { service, sent, buttons } = harness({
+        botMessages: [asking([handoff('tc-h', 1)], 'Done.')],
+        toolRows: [shown('tc-h', VISUAL_INLINE_ACK)],
+      });
+      await service.deliver('user-1', 'conn-1');
+      expect(sent[0]).toContain('Ship part 0?');
+      expect(buttons).toEqual([[['Ship it'], ['Skip']]]);
+    });
+
+    it('leaves several questions in one message to a typed answer', async () => {
+      const twoCalls = harness({
+        botMessages: [asking([handoff('tc-h', 1), ask])],
+        toolRows: [shown('tc-h', VISUAL_INLINE_ACK), shown('tc-ask', ASK_USER_ACK)],
+      });
+      await twoCalls.service.deliver('user-1', 'conn-1');
+      expect(twoCalls.sent[0]).toContain('Ship part 0?');
+      expect(twoCalls.sent[0]).toContain('Which file?');
+      const oneHandoff = harness({
+        botMessages: [asking([handoff('tc-h', 2)])],
+        toolRows: [shown('tc-h', VISUAL_INLINE_ACK)],
+      });
+      await oneHandoff.service.deliver('user-1', 'conn-1');
+      expect([...twoCalls.buttons, ...oneHandoff.buttons]).toEqual([undefined, undefined]);
+    });
+
+    it('does not show a question that was refused, or cut before it was asked', async () => {
+      const refusedCall = harness({
+        botMessages: [asking([ask], 'Two files match.')],
+        toolRows: [shown('tc-ask', 'INVALID_ARGUMENTS: questions')],
+      });
+      await refusedCall.service.deliver('user-1', 'conn-1');
+      const stopped = harness({
+        botMessages: [asking([ask], 'Two files match.')],
+        toolRows: [shown('tc-ask', 'RUN_CANCELLED: the run was stopped.')],
+      });
+      await stopped.service.deliver('user-1', 'conn-1');
+      const cut = harness({ botMessages: [asking([ask], 'Two files match.')] });
+      await cut.service.deliver('user-1', 'conn-1');
+      expect([...refusedCall.sent, ...stopped.sent, ...cut.sent]).toEqual([
+        '[Analyst]\n\nTwo files match.',
+        '[Analyst]\n\nTwo files match.',
+        '[Analyst]\n\nTwo files match.',
+      ]);
+      expect([...refusedCall.buttons, ...stopped.buttons, ...cut.buttons]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    });
+
+    // An approval in the same step pauses the run before the question is asked.
+    it('shows a question that waits beside an approval, before and after the decision', async () => {
+      const paused = harness({
+        botMessages: [
+          asking([ask], 'May I, and which one?', {
+            status: 'interrupted',
+            displayStatus: 'interrupted',
+          }),
+        ],
+      });
+      const decided = harness({
+        botMessages: [asking([ask], 'May I, and which one?')],
+        toolRows: [shown('tc-ask', ASK_USER_ACK)],
+      });
+      for (const { service, sent, buttons } of [paused, decided]) {
+        await service.deliver('user-1', 'conn-1');
+        expect(sent).toEqual(['[Analyst]\n\nMay I, and which one?\n\nWhich file?\n• Old\n• New']);
+        expect(buttons).toEqual([[['Old'], ['New'], ['Skip']]]);
+      }
     });
   });
 });

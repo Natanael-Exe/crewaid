@@ -1945,7 +1945,6 @@
   "visuals.handoff.notAttached": "เฉพาะในเวิร์กสเปซ",
   "visuals.handoff.stillOpen": "ยังเปิดอยู่",
   "visuals.handoff.waitingOnYou": "รอคุณอยู่",
-  "visuals.handoff.reviewThenSendHint": "เลือกตัวเลือกเพื่อร่างข้อความ แล้วตรวจสอบก่อนส่ง",
   "visuals.handoff.recommendation": "คำแนะนำ",
   "visuals.handoff.consequence": "ผลกระทบ",
   "visuals.handoff.currentHandoff": "การส่งต่อปัจจุบัน",
@@ -1953,9 +1952,6 @@
   "visuals.handoff.decisionsHistory": "การตัดสินใจ",
   "visuals.handoff.dismiss": "ปิดการส่งต่อ",
   "visuals.handoff.jumpToCard": "ดูในแชท",
-  "visuals.handoff.pendingDecisions": {
-    "other": "{count} การตัดสินใจที่รออยู่"
-  },
   "visuals.handoff.unavailableArtifact": "เปิด “{label}” ไม่ได้ อาจถูกลบไปแล้วหรือยังไม่ได้เผยแพร่",
   "visuals.checks.status.done": "เสร็จสิ้น",
   "visuals.checks.status.warning": "ต้องตรวจสอบ",

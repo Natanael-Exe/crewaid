@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
-import { EventType } from '@tanstack/ai';
+import { EventType, type StreamChunk } from '@tanstack/ai';
 import { openingMessageId } from '@crewaid/shared';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { ModelResolutionService } from '../src/models/model-resolution.service.js';
@@ -546,6 +546,92 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-16 chat send route (real app, real db)', 
       expect(chat.getSnapshot().messages.some((message) => message.role === 'tool')).toBe(true);
     } finally {
       chat.dispose();
+    }
+  });
+
+  it('asks a question beside an approval once the approval is settled', async () => {
+    const f = await thread();
+    const payload = body(f.threadId, { id: `u-${randomUUID()}`, content: 'gated question' });
+    const question = {
+      question: 'Which file?',
+      multiple: false,
+      options: [{ label: 'Old' }, { label: 'New' }],
+    };
+    const stream = vi.spyOn(adapter, 'chatStream').mockImplementationOnce((options) => {
+      const messageId = `asst-${randomUUID()}`;
+      const calls = [
+        { name: 'send_email', args: { to: 'ops@example.test' } },
+        { name: 'ask_user', args: { questions: [question] } },
+      ];
+      return (async function* () {
+        const base = { runId: options.runId, threadId: options.threadId, timestamp: Date.now() };
+        yield { type: EventType.RUN_STARTED, ...base } as StreamChunk;
+        for (const [index, call] of calls.entries()) {
+          const toolCallId = `call-${randomUUID()}`;
+          yield {
+            type: EventType.TOOL_CALL_START,
+            toolCallId,
+            toolCallName: call.name,
+            parentMessageId: messageId,
+            index,
+            timestamp: Date.now(),
+          } as StreamChunk;
+          yield {
+            type: EventType.TOOL_CALL_ARGS,
+            toolCallId,
+            delta: JSON.stringify(call.args),
+            timestamp: Date.now(),
+          } as StreamChunk;
+          yield { type: EventType.TOOL_CALL_END, toolCallId, timestamp: Date.now() } as StreamChunk;
+        }
+        yield {
+          type: EventType.RUN_FINISHED,
+          ...base,
+          finishReason: 'tool_calls',
+          usage: { promptTokens: 11, completionTokens: 4, totalTokens: 15 },
+        } as StreamChunk;
+      })();
+    });
+    const chat = crewaidChat({
+      threadId: f.threadId,
+      endpoint: { url: `${base}/bots/${f.bot.id}/chat`, headers: owner.headers },
+      runs: createRunAnnouncements(),
+    });
+    try {
+      await (await send(f.bot.id, payload)).text();
+      const calls = stream.mock.calls.length;
+      chat.start();
+      await vi.waitFor(() => expect(chat.getSnapshot().interrupts).toHaveLength(1));
+      const paused = await prisma.agentTurn.findFirstOrThrow({
+        where: { conversationId: f.threadId },
+      });
+      expect(paused).toMatchObject({ status: 'interrupted', askedMessageId: null });
+
+      chat.getSnapshot().interrupts[0]!.resolveInterrupt({ approved: true });
+      await vi.waitFor(() =>
+        expect(settledFor(f.threadId)).toEqual([
+          expect.objectContaining({ outcome: 'completed', openQuestion: true }),
+        ]),
+      );
+      // Asking ends the turn, so the model is not called again.
+      expect(stream.mock.calls.length).toBe(calls);
+      const step = await prisma.message.findFirstOrThrow({
+        where: { conversationId: f.threadId, author: 'BOT' },
+      });
+      const [asked, carried] = await prisma.agentTurn.findMany({
+        where: { conversationId: f.threadId },
+        orderBy: { sequence: 'asc' },
+      });
+      expect(asked).toMatchObject({ id: paused.id, askedMessageId: step.id });
+      expect(carried).toMatchObject({ resumesRunId: paused.id, askedMessageId: null });
+      // The paused run reserved the row, so the result is filed under it.
+      const results = await prisma.message.findMany({
+        where: { conversationId: f.threadId, author: 'TOOL' },
+      });
+      expect(results.map((row) => row.runId)).toEqual([paused.id, paused.id]);
+    } finally {
+      chat.dispose();
+      stream.mockRestore();
     }
   });
 

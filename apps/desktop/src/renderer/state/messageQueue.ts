@@ -31,6 +31,11 @@ export interface QueuedMessage {
   readonly messageId?: string;
   /** Active run id observed when this message was queued, for target-scoped "Stop and send". */
   readonly targetRunId?: string | null;
+  /**
+   * Chosen on a question card. It waits while a tool waits for approval,
+   * because any message sent then declines the tool.
+   */
+  readonly answer?: true;
   /** Inline feedback when an interruption target changed or could not complete. */
   readonly notice?: string;
 }
@@ -157,6 +162,7 @@ export function readPersistedQueues(storage: StorageLike | null, key: string): M
           ...(typeof row['targetRunId'] === 'string' || row['targetRunId'] === null
             ? { targetRunId: row['targetRunId'] }
             : {}),
+          ...(row['answer'] === true ? { answer: true as const } : {}),
         });
       }
       if (items.length > 0) out[botId] = items;

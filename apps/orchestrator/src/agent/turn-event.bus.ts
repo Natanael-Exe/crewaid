@@ -384,6 +384,8 @@ export class TurnEventBus {
     messageIds: readonly string[];
     outcome: RunSettledOutcome;
     reply: string | null;
+    /** The thread now waits on the person's choice. */
+    openQuestion: boolean;
     /** For in-process listeners; kept off the socket frame. */
     userId?: string;
   }): void {

@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Wurin aiki kawai",
   "visuals.handoff.stillOpen": "Har yanzu a buɗe",
   "visuals.handoff.waitingOnYou": "Ana jiran ku",
-  "visuals.handoff.reviewThenSendHint": "Zaɓi zaɓi don rubuta daftari — duba kafin aikawa",
   "visuals.handoff.recommendation": "Shawara",
   "visuals.handoff.consequence": "Tasiri",
   "visuals.handoff.currentHandoff": "Miƙa na yanzu",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Shawarwari",
   "visuals.handoff.dismiss": "Rufe miƙa aiki",
   "visuals.handoff.jumpToCard": "Duba a hira",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} shawara da ke jira",
-    "other": "{count} shawarwari da ke jira"
-  },
   "visuals.handoff.unavailableArtifact": "Ba a iya buɗe “{label}” ba — wataƙila an cire shi ko ba a wallafa shi ba.",
   "visuals.checks.status.done": "An gama",
   "visuals.checks.status.warning": "Yana buƙatar kulawa",

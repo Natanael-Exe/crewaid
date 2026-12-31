@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { hasToolMarkup, stripToolMarkup } from './tool-markup.js';
 
 const NATIVE =
-  'fs_write|fs_read|fs_edit|fs_grep|fs_glob|process_[a-z_]+|code_task|local_code_task|list_local_connectors|send_message|attach_file|copy_file_to_computer|recall_tool_output|__lazy__tool__discovery__|shell|board_read|board_add|board_update|present_visual|use_plugin_tool|find_plugin_tools|browser_[a-z_]+|task_[a-z_]+|goal_[a-z_]+|deliverable_[a-z_]+|memory_[a-z_]+';
+  'fs_write|fs_read|fs_edit|fs_grep|fs_glob|process_[a-z_]+|code_task|local_code_task|list_local_connectors|send_message|attach_file|copy_file_to_computer|recall_tool_output|__lazy__tool__discovery__|shell|board_read|board_add|board_update|present_visual|ask_user|use_plugin_tool|find_plugin_tools|browser_[a-z_]+|task_[a-z_]+|goal_[a-z_]+|deliverable_[a-z_]+|memory_[a-z_]+';
 
 /**
  * What counts as tool markup, written as one regular expression.

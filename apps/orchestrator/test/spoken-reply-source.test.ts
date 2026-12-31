@@ -98,10 +98,10 @@ describe.skipIf(!DATABASE_URL)('D-259 readers of the stored reply (real db)', ()
   }
 
   describe('the settled event', () => {
-    async function settledReply(
+    async function settled(
       t: { botId: string; threadId: string },
       seeded: { triggerId: string; runs: Array<{ runId: string }> },
-    ): Promise<string | null | undefined> {
+    ): Promise<{ reply: string | null; openQuestion: boolean }> {
       const emitRunSettled = vi.fn();
       const service = new RunSettlementService(
         prisma,
@@ -137,21 +137,37 @@ describe.skipIf(!DATABASE_URL)('D-259 readers of the stored reply (real db)', ()
         logger,
       );
       expect(emitRunSettled).toHaveBeenCalledTimes(1);
-      return (emitRunSettled.mock.calls[0]![0] as { reply: string | null }).reply;
+      return emitRunSettled.mock.calls[0]![0] as { reply: string | null; openQuestion: boolean };
     }
 
     it('the settled event carries the stored reply, not the last step', async () => {
       const t = await chat();
       // Cut by its ceiling: every row is a step and nothing answered the request.
       const cut = await request(t, [{ steps: ['Opening the form.', 'Clicking apply.'] }]);
-      expect(await settledReply(t, cut)).toBeNull();
+      expect(await settled(t, cut)).toMatchObject({ reply: null, openQuestion: false });
 
       // Answered, then a later run of the same request wrote only steps.
       const answered = await request(t, [
         { steps: ['Opening the form.'], reply: '28 of 100 submitted.' },
         { steps: ['Clicking apply on the next job.'] },
       ]);
-      expect(await settledReply(t, answered)).toBe('28 of 100 submitted.');
+      expect((await settled(t, answered)).reply).toBe('28 of 100 submitted.');
+    });
+
+    it('the settled event says when the request ended on a question', async () => {
+      const t = await chat();
+      const asked = await request(t, [{ steps: ['Shall I go on?'] }]);
+      const row = await prisma.message.findFirstOrThrow({
+        where: { runId: asked.runs[0]!.runId },
+      });
+      await prisma.agentTurn.update({
+        where: { id: asked.runs[0]!.runId },
+        data: { askedMessageId: row.id, askMessageIds: [row.id] },
+      });
+      expect(await settled(t, asked)).toMatchObject({
+        reply: 'Shall I go on?',
+        openQuestion: true,
+      });
     });
   });
 

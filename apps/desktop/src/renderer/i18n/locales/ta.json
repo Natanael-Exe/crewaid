@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "பணியிடத்தில் மட்டும்",
   "visuals.handoff.stillOpen": "இன்னும் திறந்துள்ளது",
   "visuals.handoff.waitingOnYou": "உங்களுக்காகக் காத்திருக்கிறது",
-  "visuals.handoff.reviewThenSendHint": "வரைவு எழுத ஒரு விருப்பத்தைத் தேர்ந்தெடுங்கள் — அனுப்பும் முன் மதிப்பாய்வு செய்யுங்கள்",
   "visuals.handoff.recommendation": "பரிந்துரை",
   "visuals.handoff.consequence": "தாக்கம்",
   "visuals.handoff.currentHandoff": "தற்போதைய ஒப்படைப்பு",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "முடிவுகள்",
   "visuals.handoff.dismiss": "ஒப்படைப்பை விலக்கு",
   "visuals.handoff.jumpToCard": "அரட்டையில் காண்க",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} நிலுவை முடிவு",
-    "other": "{count} நிலுவை முடிவுகள்"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” திறக்க முடியவில்லை — அது நீக்கப்பட்டிருக்கலாம் அல்லது வெளியிடப்படவில்லை.",
   "visuals.checks.status.done": "முடிந்தது",
   "visuals.checks.status.warning": "கவனம் தேவை",

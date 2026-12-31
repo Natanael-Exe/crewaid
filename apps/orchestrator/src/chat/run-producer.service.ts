@@ -56,6 +56,7 @@ import { RunLeaseService, type RunLease } from '../agent/persistence/run-lease.j
 import { fromTranscriptRow, toolResultMessageId } from '../agent/persistence/transcript.js';
 import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
 import { WebSearchService } from '../web-search/web-search.service.js';
+import { owedRequests } from '../interbot/owed-requests.js';
 import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import type { ProducedTrigger, StatusWriter, SystemMessagePoster } from './chat-run.types.js';
 
@@ -87,6 +88,10 @@ export class RunProducerService {
       filtered[name] = definition;
     }
     return filtered;
+  }
+
+  static withoutAskUser(toolSet: ToolSet): ToolSet {
+    return Object.fromEntries(Object.entries(toolSet).filter(([name]) => name !== 'ask_user'));
   }
 
   private readonly memoryBudgetChars = readMemoryBudgetChars(
@@ -242,7 +247,9 @@ export class RunProducerService {
     const toolSet =
       trigger.proactiveDelivery === true
         ? RunProducerService.filterProactiveDeliveryTools(assembled.resolvedTools.toolSet)
-        : assembled.resolvedTools.toolSet;
+        : (await this.answersTeammate(lease, trigger))
+          ? RunProducerService.withoutAskUser(assembled.resolvedTools.toolSet)
+          : assembled.resolvedTools.toolSet;
     const instructions =
       memory?.standing == null
         ? assembled.instructions
@@ -537,6 +544,21 @@ export class RunProducerService {
       messageId: () => Promise.resolve(reply.id),
       filing: { triggerMessageId: trigger.triggerMessageId, taskId },
     });
+  }
+
+  /**
+   * Whether this turn's final words go to a teammate. A question to the person
+   * would then leave the teammate without an answer, so the bot has to put it
+   * in its reply instead.
+   */
+  private async answersTeammate(lease: RunLease, trigger: ProducedTrigger): Promise<boolean> {
+    if (trigger.chainId === null) return false;
+    const owed = await owedRequests(
+      this.prisma,
+      { userId: lease.userId, chainId: trigger.chainId, botId: lease.botId },
+      new Set([trigger.triggerMessageId]),
+    );
+    return owed.length > 0;
   }
 
   /** Reports unreachable plugins once in the transcript without failing the run. */

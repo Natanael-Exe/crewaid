@@ -128,6 +128,7 @@ describe('M5-BE-04 the four tools reach a real turn', () => {
       'preview_email',
       'present_visual',
       'update_plan',
+      'ask_user',
       'browser_navigate',
       'browser_read',
       'browser_click',

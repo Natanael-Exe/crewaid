@@ -223,6 +223,17 @@
     "valid": { "action": "list" },
     "invalid": { "action": "open" }
   },
+  "ask_user": {
+    "valid": {
+      "questions": [
+        {
+          "question": "Which draft goes first?",
+          "options": [{ "label": "Draft 1", "recommended": true }, { "label": "Draft 2" }]
+        }
+      ]
+    },
+    "invalid": { "questions": [{ "question": "Which draft?", "options": [] }] }
+  },
   "update_plan": {
     "valid": {
       "steps": [

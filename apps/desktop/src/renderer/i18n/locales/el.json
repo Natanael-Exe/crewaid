@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Μόνο στον χώρο εργασίας",
   "visuals.handoff.stillOpen": "Ακόμη ανοιχτό",
   "visuals.handoff.waitingOnYou": "Περιμένει εσένα",
-  "visuals.handoff.reviewThenSendHint": "Διάλεξε μια επιλογή για προσχέδιο — έλεγξέ το πριν το στείλεις",
   "visuals.handoff.recommendation": "Πρόταση",
   "visuals.handoff.consequence": "Επίπτωση",
   "visuals.handoff.currentHandoff": "Τρέχουσα παράδοση",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Αποφάσεις",
   "visuals.handoff.dismiss": "Απόρριψη μεταβίβασης",
   "visuals.handoff.jumpToCard": "Προβολή στη συνομιλία",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} εκκρεμής απόφαση",
-    "other": "{count} εκκρεμείς αποφάσεις"
-  },
   "visuals.handoff.unavailableArtifact": "Δεν ήταν δυνατό το άνοιγμα του «{label}» — ίσως αφαιρέθηκε ή δεν δημοσιεύτηκε.",
   "visuals.checks.status.done": "Ολοκληρώθηκε",
   "visuals.checks.status.warning": "Χρειάζεται προσοχή",

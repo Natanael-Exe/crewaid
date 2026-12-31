@@ -107,6 +107,7 @@ export async function recordRunDisplay(
     data: {
       replyMessageId: display.replyMessageId,
       askMessageIds: [...display.askMessageIds],
+      askedMessageId: display.askedMessageId,
       outputMessageIds: [...display.outputMessageIds],
       failedSteps: display.failedSteps,
       displayRule: RUN_DISPLAY_RULE,
@@ -232,6 +233,7 @@ export async function decideStaleRuns(
           data: {
             replyMessageId: display.replyMessageId,
             askMessageIds: [...display.askMessageIds],
+            askedMessageId: display.askedMessageId,
             outputMessageIds: [...display.outputMessageIds],
             failedSteps: display.failedSteps,
             displayRule: RUN_DISPLAY_RULE,

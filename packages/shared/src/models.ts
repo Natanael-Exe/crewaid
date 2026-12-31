@@ -243,6 +243,11 @@ export const MessageSchema = z.object({
   /** Proactive Chief of Staff initiative that triggered this message. */
   initiativeId: CuidSchema.nullable().default(null),
   /**
+   * Stored as the person's, but written by the app: a follow-up the bot set, a
+   * webhook, an accepted proposal. It starts a turn and answers nothing.
+   */
+  automated: z.boolean().default(false),
+  /**
    * A `/new` boundary. A turn's history starts after the newest one;
    * the transcript still shows everything before it.
    */

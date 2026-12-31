@@ -129,6 +129,7 @@ describe.skipIf(!DATABASE_URL)('MOD-AI-17 serving every turn on a TanStack threa
       // Nothing said on either yet; D-192's preview is covered by its own suite.
       preview: null,
       lastReadAt: null,
+      openQuestion: false,
     });
   });
 

@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Endast i arbetsytan",
   "visuals.handoff.stillOpen": "Fortfarande öppen",
   "visuals.handoff.waitingOnYou": "Väntar på dig",
-  "visuals.handoff.reviewThenSendHint": "Välj ett alternativ för att skapa ett utkast – granska innan du skickar",
   "visuals.handoff.recommendation": "Rekommendation",
   "visuals.handoff.consequence": "Påverkan",
   "visuals.handoff.currentHandoff": "Aktuell överlämning",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Beslut",
   "visuals.handoff.dismiss": "Stäng överlämningen",
   "visuals.handoff.jumpToCard": "Visa i chatten",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} väntande beslut",
-    "other": "{count} väntande beslut"
-  },
   "visuals.handoff.unavailableArtifact": "”{label}” kunde inte öppnas – den kan ha tagits bort eller inte publicerats.",
   "visuals.checks.status.done": "Klart",
   "visuals.checks.status.warning": "Kräver åtgärd",

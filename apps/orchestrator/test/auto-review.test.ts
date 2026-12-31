@@ -9,6 +9,7 @@ import {
 
 import { decideAutoReview, type AutoReviewOutcome } from '../src/agent/auto-review.js';
 import { ToolRegistry, type ToolBehavior } from '../src/agent/tool-registry.js';
+import { askUserTools } from '../src/agent/ask-user-tool.js';
 import { browserTools } from '../src/agent/browser-tools.js';
 import { computerTools } from '../src/agent/computer-tools.js';
 import { identityTools } from '../src/agent/identity-tools.js';
@@ -518,6 +519,7 @@ describe('approval modes (D-144)', () => {
     ...identityTools(),
     ...boardTools(),
     ...memoryTools(NO_MEMORY_SERVICE),
+    ...askUserTools(),
   ]) {
     registry.register(registered);
   }
@@ -565,6 +567,9 @@ describe('approval modes (D-144)', () => {
       'board_read',
       'memory_read',
       'memory_search',
+      // Asking is not an act: an approval prompt in front of a question would
+      // make the person answer twice.
+      'ask_user',
     ]) {
       expect({ tool, decision: under('ASK', tool) }).toEqual({ tool, decision: 'allow' });
     }

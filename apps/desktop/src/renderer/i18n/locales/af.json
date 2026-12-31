@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "Slegs werkspasie",
   "visuals.handoff.stillOpen": "Nog oop",
   "visuals.handoff.waitingOnYou": "Wag op jou",
-  "visuals.handoff.reviewThenSendHint": "Kies 'n opsie om 'n konsep te maak — hersien voordat jy stuur",
   "visuals.handoff.recommendation": "Aanbeveling",
   "visuals.handoff.consequence": "Impak",
   "visuals.handoff.currentHandoff": "Huidige oorhandiging",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "Besluite",
   "visuals.handoff.dismiss": "Maak oordrag toe",
   "visuals.handoff.jumpToCard": "Sien in gesprek",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} hangende besluit",
-    "other": "{count} hangende besluite"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” kon nie oopgemaak word nie — dit is dalk verwyder of is nie gepubliseer nie.",
   "visuals.checks.status.done": "Voltooi",
   "visuals.checks.status.warning": "Vereis aandag",

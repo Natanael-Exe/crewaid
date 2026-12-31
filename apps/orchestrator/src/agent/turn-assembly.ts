@@ -54,6 +54,7 @@ export const EAGER_CORE_TOOLS: ReadonlySet<string> = new Set([
   'task_list',
   'task_read',
   'update_plan',
+  'ask_user',
   'delegate_task',
   'send_message',
   'memory_search',

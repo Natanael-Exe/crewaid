@@ -5,7 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import request from 'supertest';
 import { z } from 'zod';
-import { openingMessageId } from '@crewaid/shared';
+import { ASK_USER_ACK, openingMessageId, RUN_DISPLAY_RULE } from '@crewaid/shared';
 import { toTranscriptRow } from '../src/agent/persistence/transcript.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { TelegramAccountsService } from '../src/telegram/telegram-accounts.service.js';
@@ -70,6 +70,9 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       setWebhook: vi.fn<TelegramApi['setWebhook']>().mockResolvedValue(undefined),
       deleteWebhook: vi.fn<TelegramApi['deleteWebhook']>().mockResolvedValue(undefined),
       setCommands: vi.fn<TelegramApi['setCommands']>().mockResolvedValue(undefined),
+      editMessageReplyMarkup: vi
+        .fn<NonNullable<TelegramApi['editMessageReplyMarkup']>>()
+        .mockResolvedValue(undefined),
     } satisfies TelegramApi;
     const manager = {
       ...api,
@@ -711,6 +714,243 @@ describe.skipIf(!process.env['DATABASE_URL'])(
       await idle(crew.id);
       await handle(callback(approve.callback_data));
       expect(effect).toHaveBeenCalledTimes(1);
+    });
+    describe('answering a question', () => {
+      const CLOSED = 'This question was already answered or closed.';
+      const which = {
+        question: 'Which draft?',
+        options: [{ label: 'Draft 1' }, { label: 'Draft 2' }],
+      };
+      const where = {
+        question: 'Where?',
+        multiple: true,
+        options: [{ label: 'LinkedIn' }, { label: 'X' }, { label: 'Reddit' }],
+      };
+      type Crew = Awaited<ReturnType<typeof crewMember>>;
+
+      async function store(
+        crew: Crew,
+        runId: string,
+        message: Parameters<typeof toTranscriptRow>[0],
+      ) {
+        const row = toTranscriptRow(message, { threadBotId: crew.id, runId });
+        if (!row.ok) throw new Error('fixture');
+        return prisma.message.create({
+          data: { conversationId: crew.conversation!.id, ...row.value },
+        });
+      }
+      const run = (crew: Crew, data: Partial<Prisma.AgentTurnUncheckedCreateInput> = {}) =>
+        prisma.agentTurn.create({
+          data: {
+            botId: crew.id,
+            conversationId: crew.conversation!.id,
+            triggerMessageId: randomUUID(),
+            status: 'completed',
+            ...data,
+          },
+        });
+      /** A finished run that ended on a question, with no text beside it. */
+      async function asks(crew: Crew, question: object = which) {
+        const { id: runId } = await run(crew);
+        const asked = await store(crew, runId, {
+          id: `ask_${runId}`,
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: 'c1',
+              type: 'function',
+              function: { name: 'ask_user', arguments: JSON.stringify({ questions: [question] }) },
+            },
+          ],
+        });
+        await store(crew, runId, {
+          id: `ack_${runId}`,
+          role: 'tool',
+          toolCallId: 'c1',
+          content: ASK_USER_ACK,
+        });
+        return asked;
+      }
+      const answers = (crew: Crew) =>
+        prisma.message
+          .findMany({
+            where: { conversationId: crew.conversation!.id, author: 'USER' },
+            orderBy: { sequence: 'asc' },
+            select: { content: true },
+          })
+          .then((rows) => rows.map((row) => row.content));
+      const lastAnswer = () => api.answer.mock.calls.at(-1)?.[1];
+      async function chosen() {
+        const connection = await connect();
+        await cancelLeftoverApprovals();
+        const crew = await crewMember();
+        await handle(callback(`b:${crew.id}`));
+        api.text.mockClear();
+        return { connection, crew };
+      }
+
+      it('arrives with buttons and no “finished”, and one tap answers it once', async () => {
+        const { connection, crew } = await chosen();
+        await asks(crew);
+        await messaging.deliver(owner.userId, connection.id);
+        const mine = api.text.mock.calls.filter(([, text]) => text.startsWith(`[${crew.name}]`));
+        expect(mine.map(([, text]) => text)).toEqual([
+          `[${crew.name}]\n\nWhich draft?\n• Draft 1\n• Draft 2`,
+        ]);
+        const second = mine[0]![2]!.flat().find((button) => button.text === 'Draft 2')!;
+
+        const tap = callback(second.callback_data);
+        const job = await handle(tap);
+        expect(lastAnswer()).toBe('Sent');
+        expect(api.editMessageReplyMarkup).toHaveBeenLastCalledWith(
+          String(telegramId),
+          tap.callback_query!.message!.message_id,
+          [],
+        );
+        await idle(crew.id);
+        expect(await answers(crew)).toEqual(['Draft 2']);
+
+        // The queue may deliver the same tap again, and the person may tap twice.
+        await messaging.handle(job!);
+        expect(lastAnswer()).toBe('Sent');
+        await handle(callback(second.callback_data));
+        expect(lastAnswer()).toBe(CLOSED);
+        expect(await answers(crew)).toEqual(['Draft 2']);
+      });
+
+      it('is closed by a typed reply', async () => {
+        const { crew } = await chosen();
+        const { sequence: asked } = await asks(crew);
+        await handle(update('Neither, start over'));
+        await idle(crew.id);
+        api.editMessageReplyMarkup.mockClear();
+        await handle(callback(`qo:${asked}:0`));
+        expect(lastAnswer()).toBe(CLOSED);
+        // The buttons go, so nobody taps them again.
+        expect(api.editMessageReplyMarkup.mock.calls.at(-1)?.[2]).toEqual([]);
+        expect(await answers(crew)).toEqual(['Neither, start over']);
+      });
+
+      it('collects several choices on the buttons and sends them together', async () => {
+        const { crew } = await chosen();
+        const { sequence: asked } = await asks(crew, where);
+        await handle(callback(`qt:${asked}:1`));
+        await handle(callback(`qt:${asked}:3`));
+        const redrawn = api.editMessageReplyMarkup.mock.calls.at(-1)![2]!;
+        expect(redrawn.map((row) => row.map((button) => button.text))).toEqual([
+          ['✓ LinkedIn'],
+          ['✓ X'],
+          ['Reddit'],
+          ['Send', 'Skip'],
+        ]);
+        expect(await answers(crew)).toEqual([]);
+        await handle(callback(`qs:${asked}:3`));
+        await idle(crew.id);
+        expect(await answers(crew)).toEqual(['LinkedIn, X']);
+      });
+
+      it('says when the answer waits for the crew member', async () => {
+        const { crew } = await chosen();
+        const { sequence: asked } = await asks(crew);
+        const admission = vi.spyOn(app.get(ChatSendService), 'admit');
+        try {
+          for (const admitted of [
+            { kind: 'deferred' as const },
+            { kind: 'steered' as const, messageId: 'm', targetRunId: 'r' },
+          ]) {
+            admission.mockResolvedValueOnce(admitted);
+            await handle(callback(`qk:${asked}`));
+            expect(lastAnswer()).toBe('Queued');
+          }
+        } finally {
+          admission.mockRestore();
+        }
+      });
+
+      it('waits for a pending approval instead of declining it', async () => {
+        const { crew } = await chosen();
+        await handle(update('gated please'));
+        await idle(crew.id);
+        const { sequence: asked } = await asks(crew);
+        api.editMessageReplyMarkup.mockClear();
+        await handle(callback(`qo:${asked}:0`));
+        expect(lastAnswer()).toBe('Decide the pending approval first. Use /approvals.');
+        expect(api.editMessageReplyMarkup).not.toHaveBeenCalled();
+        expect(await answers(crew)).toEqual(['gated please']);
+        expect(
+          await prisma.runInterrupt.count({
+            where: { conversationId: crew.conversation!.id, status: 'pending' },
+          }),
+        ).toBe(1);
+        await cancelLeftoverApprovals();
+      });
+
+      it('keeps the question of another crew member reachable, and its switch button', async () => {
+        const { connection } = await chosen();
+        const other = await crewMember();
+        const { sequence: asked } = await asks(other, where);
+        await messaging.deliver(owner.userId, connection.id);
+        const switchRow = [
+          { text: `Reply to ${other.name}`.slice(0, 60), callback_data: `b:${other.id}` },
+        ];
+        const sent = api.text.mock.calls.find(([, text]) => text.startsWith(`[${other.name}]`));
+        expect(sent?.[2]?.at(-1)).toEqual(switchRow);
+        await handle(callback(`qt:${asked}:2`));
+        expect(api.editMessageReplyMarkup.mock.calls.at(-1)?.[2]?.at(-1)).toEqual(switchRow);
+        await handle(callback(`qs:${asked}:2`));
+        await idle(other.id);
+        expect(await answers(other)).toEqual(['X']);
+        expect(api.editMessageReplyMarkup.mock.calls.at(-1)?.[2]).toEqual([switchRow]);
+      });
+
+      it('closes buttons when a paused question never ran after the approval was declined', async () => {
+        const { crew } = await chosen();
+        const { id: runId } = await run(crew, { status: 'completed' });
+        const asked = await store(crew, runId, {
+          id: `ask_declined_${runId}`,
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: 'c1',
+              type: 'function',
+              function: { name: 'ask_user', arguments: JSON.stringify({ questions: [which] }) },
+            },
+          ],
+        });
+        api.editMessageReplyMarkup.mockClear();
+        await handle(callback(`qo:${asked.sequence}:0`));
+        expect(lastAnswer()).toBe(CLOSED);
+        expect(api.editMessageReplyMarkup.mock.calls.at(-1)?.[2]).toEqual([]);
+        expect(await answers(crew)).toEqual([]);
+      });
+
+      it('never answers in another account', async () => {
+        await chosen();
+        const foreign = await crewMember(stranger);
+        const { sequence: asked } = await asks(foreign);
+        await handle(callback(`qo:${asked}:0`));
+        expect(lastAnswer()).toBe(CLOSED);
+        expect(await answers(foreign)).toEqual([]);
+      });
+
+      it('does not say “finished” for the run that carried the question past an approval', async () => {
+        const { connection, crew } = await chosen();
+        const asked = await asks(crew);
+        const decided = {
+          displayRule: RUN_DISPLAY_RULE,
+          displayStatus: 'completed' as const,
+          status: 'completed' as const,
+        };
+        await prisma.agentTurn.update({
+          where: { id: asked.runId! },
+          data: { ...decided, askedMessageId: asked.id, outputMessageIds: [asked.id] },
+        });
+        await run(crew, { ...decided, resumesRunId: asked.runId! });
+        await messaging.deliver(owner.userId, connection.id);
+        expect(api.text.mock.calls.filter(([, text]) => text.includes('finished'))).toEqual([]);
+      });
     });
     it('imports a Telegram file through owned attachment storage', async () => {
       await connect();

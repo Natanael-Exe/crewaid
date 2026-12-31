@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "শুধু ওয়ার্কস্পেসে",
   "visuals.handoff.stillOpen": "এখনও খোলা",
   "visuals.handoff.waitingOnYou": "আপনার অপেক্ষায়",
-  "visuals.handoff.reviewThenSendHint": "খসড়া করতে একটি বিকল্প বেছে নিন — পাঠানোর আগে দেখে নিন",
   "visuals.handoff.recommendation": "সুপারিশ",
   "visuals.handoff.consequence": "প্রভাব",
   "visuals.handoff.currentHandoff": "বর্তমান হ্যান্ডঅফ",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "সিদ্ধান্ত",
   "visuals.handoff.dismiss": "হ্যান্ডঅফ খারিজ করুন",
   "visuals.handoff.jumpToCard": "চ্যাটে দেখুন",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count}টি মুলতুবি সিদ্ধান্ত",
-    "other": "{count}টি মুলতুবি সিদ্ধান্ত"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” খোলা যায়নি — এটি সরানো হয়ে থাকতে পারে বা প্রকাশ করা হয়নি।",
   "visuals.checks.status.done": "সম্পন্ন",
   "visuals.checks.status.warning": "মনোযোগ প্রয়োজন",

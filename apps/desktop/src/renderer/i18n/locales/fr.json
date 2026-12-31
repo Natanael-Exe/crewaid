@@ -1997,7 +1997,6 @@
   "visuals.handoff.notAttached": "Espace de travail uniquement",
   "visuals.handoff.stillOpen": "Toujours ouvert",
   "visuals.handoff.waitingOnYou": "Vous attend",
-  "visuals.handoff.reviewThenSendHint": "Sélectionnez une option pour rédiger — relisez avant d'envoyer",
   "visuals.handoff.recommendation": "Recommandation",
   "visuals.handoff.consequence": "Impact",
   "visuals.handoff.currentHandoff": "Transfert en cours",
@@ -2005,11 +2004,6 @@
   "visuals.handoff.decisionsHistory": "Décisions",
   "visuals.handoff.dismiss": "Ignorer la passation",
   "visuals.handoff.jumpToCard": "Voir dans la conversation",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} décision en attente",
-    "many": "{count} décisions en attente",
-    "other": "{count} décisions en attente"
-  },
   "visuals.handoff.unavailableArtifact": "« {label} » n'a pas pu être ouvert — il a peut-être été supprimé ou n'a pas été publié.",
   "visuals.checks.status.done": "Terminé",
   "visuals.checks.status.warning": "Attention requise",

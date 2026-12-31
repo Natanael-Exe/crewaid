@@ -13,7 +13,8 @@ import { TaskBriefCard } from '../../work/TaskBriefCard';
 import { AttachmentGroup } from '../attachments/AttachmentGroup';
 import { VoiceNoteBubble } from '../attachments/VoiceNoteBubble';
 import { formatPreviewInternalPaths } from '../markdown/internalPaths';
-import { partField, renderPart, type PartRenderContext } from '../PartRenderer';
+import { partField, renderPart, type AnyPart, type PartRenderContext } from '../PartRenderer';
+import type { QuestionsClosed } from '../questions/QuestionCard';
 // Part renderers self-register at import time; load them beside the sole caller.
 import '../ReasoningPart';
 import '../tools/ToolCallPart';
@@ -57,6 +58,32 @@ export function SystemEvent({ text }: { text: string }) {
 
 const PEER_COLLAPSE_CHARS = 220;
 const PEER_COLLAPSE_LINES = 3;
+
+function pendingCallsForParts(
+  parts: readonly AnyPart[],
+  pending: ReadonlySet<string> | undefined,
+): ReadonlySet<string> | undefined {
+  if (pending === undefined || pending.size === 0) return pending;
+  if (parts.some((part) => part.type === 'work-receipt')) return pending;
+  const scoped = new Set<string>();
+  const addId = (part: AnyPart) => {
+    const id = partField(part, 'toolCallId');
+    if (typeof id === 'string' && pending.has(id)) scoped.add(id);
+  };
+  for (const part of parts) {
+    if (part.type === 'tool-activity') {
+      const calls = partField(part, 'calls');
+      if (Array.isArray(calls)) {
+        for (const call of calls) {
+          if (typeof call === 'object' && call !== null) addId(call as AnyPart);
+        }
+      }
+      continue;
+    }
+    addId(part);
+  }
+  return scoped;
+}
 
 function isLongPeerMessage(text: string): boolean {
   const trimmed = text.trim();
@@ -159,7 +186,7 @@ export function MessageGroup({
   showWork = true,
   autoplayVoice = false,
   focused = false,
-  handoffDecisionsResolved = false,
+  questionsClosed,
   onOpenPeerExchange,
   proactive,
 }: {
@@ -175,7 +202,7 @@ export function MessageGroup({
   autoplayVoice?: boolean;
   /** True when the operator explicitly jumped to this message. */
   focused?: boolean;
-  handoffDecisionsResolved?: boolean;
+  questionsClosed?: QuestionsClosed | undefined;
   /** Opens the originating peer's thread at this exact exchange. */
   onOpenPeerExchange?: ((peerBotId: string, msg: TranscriptMessage) => void) | undefined;
   proactive?: TranscriptProactiveProps | undefined;
@@ -233,9 +260,13 @@ export function MessageGroup({
   const visibleRows = voiceNotes.length > 0 ? rows.filter((row) => row.kind !== 'bubble') : rows;
   const hoverTime =
     msg.dateLabel === undefined ? msg.timeLabel : `${msg.dateLabel} ${msg.timeLabel}`;
+  // Scope pending approvals to this message's tool calls so a later turn's
+  // pending approval cannot resurrect an earlier incomplete `ask_user` as a card.
+  const pendingToolCalls = pendingCallsForParts(msg.parts, renderContext?.pendingToolCalls);
   const partContext: PartRenderContext = {
     ...renderContext,
-    handoffDecisionsResolved,
+    ...(pendingToolCalls === undefined ? {} : { pendingToolCalls }),
+    questionsClosed,
     streaming: !settled,
     showWork,
     onViewComputer: peer === undefined ? renderContext?.onViewComputer : undefined,
@@ -420,7 +451,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   showWork,
   autoplayVoice,
   focused = false,
-  handoffDecisionsResolved = false,
+  questionsClosed,
   onOpenPeerExchange,
   proactive,
 }: {
@@ -435,7 +466,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   showWork: boolean;
   autoplayVoice: boolean;
   focused?: boolean;
-  handoffDecisionsResolved?: boolean;
+  questionsClosed?: QuestionsClosed | undefined;
   onOpenPeerExchange?: ((peerBotId: string, msg: TranscriptMessage) => void) | undefined;
   proactive?: TranscriptProactiveProps | undefined;
 }) {
@@ -458,7 +489,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           showWork={showWork}
           autoplayVoice={autoplayVoice}
           focused={focused}
-          handoffDecisionsResolved={handoffDecisionsResolved}
+          questionsClosed={questionsClosed}
           onOpenPeerExchange={onOpenPeerExchange}
           proactive={proactive}
         />

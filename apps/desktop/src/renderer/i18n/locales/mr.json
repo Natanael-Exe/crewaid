@@ -1971,7 +1971,6 @@
   "visuals.handoff.notAttached": "फक्त वर्कस्पेसमध्ये",
   "visuals.handoff.stillOpen": "अजून उघडे",
   "visuals.handoff.waitingOnYou": "तुमच्या प्रतीक्षेत",
-  "visuals.handoff.reviewThenSendHint": "मसुदा तयार करण्यासाठी एक पर्याय निवडा — पाठवण्यापूर्वी तपासा",
   "visuals.handoff.recommendation": "शिफारस",
   "visuals.handoff.consequence": "परिणाम",
   "visuals.handoff.currentHandoff": "सध्याचे हँडऑफ",
@@ -1979,10 +1978,6 @@
   "visuals.handoff.decisionsHistory": "निर्णय",
   "visuals.handoff.dismiss": "हँडऑफ बंद करा",
   "visuals.handoff.jumpToCard": "चॅटमध्ये पहा",
-  "visuals.handoff.pendingDecisions": {
-    "one": "{count} प्रलंबित निर्णय",
-    "other": "{count} प्रलंबित निर्णय"
-  },
   "visuals.handoff.unavailableArtifact": "“{label}” उघडता आले नाही — ते काढून टाकले असावे किंवा प्रकाशित केले नसेल.",
   "visuals.checks.status.done": "पूर्ण",
   "visuals.checks.status.warning": "लक्ष देणे आवश्यक",
