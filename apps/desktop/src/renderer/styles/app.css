@@ -239,9 +239,10 @@ body:has(
   text-align: left;
 }
 
-/* The message box draws Markdown while it is typed. The markers stay in the
-   text and step back in colour; nothing changes size, so formatting a word
-   never moves the box. */
+/* The message box draws Markdown while it is typed (composer/editor). Its
+   markers are in the text and not shown; `mark` styles the ones that are, such
+   as the fence the caret is on. Every line keeps the height of a plain one, so
+   formatting a word never moves the box. */
 .crewaid-md-strong,
 .crewaid-md-heading {
   font-weight: 600;
@@ -249,6 +250,14 @@ body:has(
 
 .crewaid-md-untitled .crewaid-md-heading {
   font-weight: inherit;
+}
+
+.crewaid-md-h1 {
+  font-size: 18px;
+}
+
+.crewaid-md-h2 {
+  font-size: 16px;
 }
 
 .crewaid-md-em {
@@ -260,14 +269,19 @@ body:has(
 }
 
 .crewaid-md-link {
-  color: var(--link);
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--accent) 40%, transparent);
+  text-underline-offset: 2px;
 }
 
 .crewaid-md-quote {
   color: var(--crewaid-muted-foreground);
+  font-style: italic;
 }
 
 .crewaid-md-code {
+  padding: 1px 3px;
   border-radius: 4px;
   background: color-mix(in oklab, var(--foreground) 6%, transparent);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
@@ -283,6 +297,52 @@ body:has(
   text-decoration: none;
 }
 
+/* The parser has a name for these and the sent message does not. */
+.crewaid-md-plain * {
+  color: inherit;
+  font-style: inherit;
+  text-decoration: none;
+}
+
+/* A bullet, number or checkbox hangs in the space its line leaves before the
+   words, which is why wrapped lines start under the words. */
+.crewaid-md-marker {
+  display: inline-flex;
+  width: 20px;
+  margin-inline-start: -20px;
+  padding-inline-end: 6px;
+  justify-content: flex-end;
+  color: var(--field-foreground);
+  font-style: normal;
+  font-weight: 400;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.crewaid-md-marker input {
+  width: 13px;
+  height: 13px;
+  position: relative;
+  /* Centred on the words, which the line's own baseline does not do. */
+  top: 2px;
+  align-self: center;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.crewaid-md-quote-line {
+  position: relative;
+}
+
+.crewaid-md-quote-line::before {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(4px + var(--bar, 0px));
+  width: 3px;
+  background: color-mix(in oklab, var(--crewaid-muted-foreground) 30%, transparent);
+  content: '';
+}
+
 /* A code block is one surface, not a chip on each line, so only the lines at
    its ends are rounded. */
 .crewaid-md-code-line {
@@ -291,8 +351,21 @@ body:has(
   font-size: var(--text-footnote);
 }
 
+/* The editor sets its own padding on every line. */
+.crewaid-composer-editor .cm-line.crewaid-md-code-line {
+  padding-inline: 10px;
+}
+
 .crewaid-md-code-line .crewaid-md-code {
+  padding: 0;
   background: none;
+}
+
+/* The fences are the block's edges: the language above, and the caret can go
+   there to change it. */
+.crewaid-md-fence {
+  font-size: 11px;
+  line-height: 16px;
 }
 
 .crewaid-md-code-line:first-child,

@@ -1,11 +1,11 @@
-import { history, historyKeymap, standardKeymap } from '@codemirror/commands';
-import { Compartment, EditorState, Prec, Transaction, type Extension } from '@codemirror/state';
-import { EditorView, keymap, type ViewUpdate } from '@codemirror/view';
+import { history } from '@codemirror/commands';
+import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
+import { EditorView, type ViewUpdate } from '@codemirror/view';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { flushSync } from 'react-dom';
 import { hasDraggedFiles } from '../../attachments/AttachmentDropZone';
-import { newLine, toggleBold, toggleCode, toggleItalic } from './format';
-import { indentItem, outdentItem } from './listIndent';
+import { finished } from './blocks';
+import { composerKeys } from './keys';
 import { composerMarkdown } from './markdown';
 
 /**
@@ -18,6 +18,8 @@ import { composerMarkdown } from './markdown';
  */
 export interface ComposerEditorHandle {
   readonly text: string;
+  /** What to send: the text, without a list item at its end that has no words yet. */
+  readonly message: string;
   readonly selection: { readonly from: number; readonly to: number };
   focus(): void;
   /** One edit the person can undo, such as a picked mention. */
@@ -58,21 +60,6 @@ const geometry = EditorView.theme({
   '.cm-content': { padding: '7px 0', caretColor: 'var(--field-foreground)' },
   '.cm-line': { padding: '0 4px' },
 });
-
-/**
- * Not the library's default keymap: its Cmd+I and Cmd+Enter select and insert
- * lines. Tab is bound only for lists and declines everywhere else, so the
- * keyboard can still leave the box.
- */
-const keys: Extension = keymap.of([
-  { key: 'Mod-b', run: toggleBold },
-  { key: 'Mod-i', run: toggleItalic },
-  { key: 'Mod-e', run: toggleCode },
-  { key: 'Shift-Enter', run: newLine },
-  { key: 'Tab', run: indentItem, shift: outdentItem },
-  ...historyKeymap,
-  ...standardKeymap,
-]);
 
 const COMPLETE = 'input.complete';
 
@@ -121,7 +108,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
               drop: (event) => hasDraggedFiles(event.dataTransfer),
             }),
           ),
-          keys,
+          composerKeys,
           parts.undo.of(history()),
           parts.attributes.of([]),
           composerMarkdown(),
@@ -174,6 +161,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
     (): ComposerEditorHandle => ({
       get text() {
         return text.current;
+      },
+      get message() {
+        return view.current === null ? text.current : finished(view.current.state);
       },
       get selection() {
         const { from, to } = view.current?.state.selection.main ?? { from: 0, to: 0 };

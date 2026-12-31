@@ -104,7 +104,9 @@ describe('lines in the message box', () => {
   it('marks code block lines and reads them left to right, empty ones too', () => {
     expect(drawnLines('so:\n```\na\n\nb\n```\nok')).toEqual([
       'auto',
-      ...Array.from({ length: 5 }, () => 'crewaid-md-code-line ltr'),
+      'crewaid-md-code-line crewaid-md-fence ltr',
+      ...Array.from({ length: 3 }, () => 'crewaid-md-code-line ltr'),
+      'crewaid-md-code-line crewaid-md-fence ltr',
       'auto',
     ]);
   });

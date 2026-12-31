@@ -1,6 +1,6 @@
 # Markdown in the message box
 
-**Status:** approved on 2026-12-31 with approach A, the markers stay and are dimmed. Plan: `docs/superpowers/plans/2026-12-31-composer-markdown.md`.
+**Status:** approved on 2026-12-31, then changed the same day: the person sent a picture of a box without markers, so they are hidden (approach C). Plan, for the first version: `docs/superpowers/plans/2026-12-31-composer-markdown.md`.
 
 ## Intent and why
 
@@ -8,8 +8,9 @@ A sent message already shows as formatted Markdown. The box it is written in is 
 
 ## What the person gets
 
-- **Formatting as they type:** bold, italic, strikethrough, inline code, code blocks, links, quotes, lists and headings. The markers stay in place, dimmed. Headings are bold and no larger, so the box does not jump.
-- **Lists:** Shift+Enter starts the next bullet or number. On an empty item it ends the list. Tab indents an item and Shift+Tab moves it back.
+- **Formatting as they type:** bold, italic, strikethrough, inline code, code blocks, links, quotes, lists and headings, shown without their markers: real bullets, numbers and checkboxes, a bar beside a quote. A marker shows until the formatting is complete, so `**` alone is still two stars. Every line keeps its height, so the box does not jump.
+- **Keys go by what is shown:** the arrow keys, Backspace, Delete and typing act on the characters on screen. Backspace at the start of an item takes its bullet off.
+- **Lists:** Shift+Enter starts the next bullet or number. On an empty item it ends the list, and an empty last item is not sent. Tab indents an item and Shift+Tab moves it back.
 - **Sending:** Enter sends, everywhere, including inside a code block.
 - **Shortcuts:** Cmd/Ctrl+B bold, Cmd/Ctrl+I italic, Cmd/Ctrl+E code. Pasting a URL over selected text makes a link, because Cmd/Ctrl+K is already search.
 - **Queued messages:** editing one keeps its line breaks.
@@ -22,7 +23,7 @@ A sent message already shows as formatted Markdown. The box it is written in is 
 
 ## Anti-goals
 
-- The text that is sent differs from the text that was typed.
+- The text that is sent means something else than the box showed.
 - Something that works in the box today stops working: the `/` and `@` menus, dictation, voice messages, pasting files and long text, dropping files, drafts kept per bot, welcome examples, input methods for Chinese, Japanese and Korean, right-to-left text, spellcheck, and the switch between one and two rows.
 - The box formats something the sent message shows as plain text, or the reverse.
 
@@ -30,8 +31,9 @@ A sent message already shows as formatted Markdown. The box it is written in is 
 
 |                                      | Trade-off                                                                                                                        |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| **A. Markers stay, dimmed (chosen)** | The draft is a plain string, so what is sent is exactly what was typed. It looks busier.                                         |
-| B. Markers disappear                 | Looks cleaner. The box has to turn formatted text back into Markdown on send, which can alter text such as `*.ts` or `__init__`. |
+| A. Markers stay, dimmed              | The draft is a plain string, so what is sent is exactly what was typed. It looks busier. Built first.                            |
+| B. A rich text editor                | Looks cleaner. The box has to turn formatted text back into Markdown on send, which can alter text such as `*.ts` or `__init__`. |
+| **C. Markers hidden (chosen)**       | Looks like B and the draft is still a plain string, as in A. The keys have to know about markers the person cannot see.          |
 
 ## How it gets made
 

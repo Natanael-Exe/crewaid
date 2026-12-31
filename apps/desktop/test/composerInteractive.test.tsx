@@ -120,6 +120,20 @@ describe('sending from the message box', () => {
     expect(onSend.mock.calls).toEqual([['- milk\n- eggs', []]]);
   });
 
+  it('leaves out a list item that was started and never written', async () => {
+    const { onSend } = await mount();
+    await type('- milk');
+    await press('Enter', { shiftKey: true });
+    await press('Enter');
+    expect(onSend.mock.calls).toEqual([['- milk', []]]);
+  });
+
+  it('does not make a title of the line above such an item', async () => {
+    const { onSend } = await mount({ initialDraft: 'Groceries\n- ' });
+    await press('Enter');
+    expect(onSend.mock.calls).toEqual([['Groceries', []]]);
+  });
+
   it('sends from inside a code block too', async () => {
     const { onSend } = await mount({ initialDraft: '```\nls' });
     await press('Enter');

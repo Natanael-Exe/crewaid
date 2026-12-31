@@ -417,7 +417,7 @@ export function Composer({
 
   const submit = () => {
     if (uploadsPending) return;
-    const text = state.draft.trim();
+    const text = (editorRef.current?.message ?? state.draft).trim();
     // Before the queue: `/new` typed during a turn is an instruction to the
     // app, not a message to hold until the bot is free.
     const command = readyIds.length === 0 ? commandOfDraft(commands, text) : null;

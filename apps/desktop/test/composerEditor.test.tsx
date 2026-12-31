@@ -210,6 +210,15 @@ describe('pasting and dropping into the message box', () => {
     expect(handle.text).toBe('see [docs](https://x.y)');
   });
 
+  it('gives a link the pasted address, instead of hiding the old one behind it', async () => {
+    const { view, box } = await mount({ initialText: 'see [docs](https://old.example) now' });
+    view.dispatch({ selection: { anchor: 5, head: 9 } });
+    await act(async () => {
+      box.dispatchEvent(transfer('paste', { 'text/plain': 'https://new.example' }));
+    });
+    expect(view.state.doc.toString()).toBe('see [docs](https://new.example) now');
+  });
+
   it('gives the composer the paste first', async () => {
     const { handle, box } = await mount({ onPaste: () => true });
     await act(async () => {

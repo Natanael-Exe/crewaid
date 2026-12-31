@@ -1,5 +1,3 @@
-import { insertNewlineKeepIndent } from '@codemirror/commands';
-import { insertNewlineContinueMarkupCommand } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import {
   EditorSelection,
@@ -8,45 +6,27 @@ import {
   type StateCommand,
   type TransactionSpec,
 } from '@codemirror/state';
-import type { MarkdownNode } from './markdown';
+import { pairsAround, shownText } from './drawing';
+import {
+  BOLD,
+  closedAt,
+  CODE,
+  formatsOf,
+  ITALIC,
+  openedAt,
+  pendingFormats,
+  setPending,
+  type Format,
+} from './pending';
+import { inCodeBlock, nodeAround, type MarkdownNode } from './tree';
 
 /**
  * The message box's formatting keys. They add and remove the Markdown markers
  * a person would have typed, so the draft is still plain text afterwards.
  */
 
-type Format = { readonly node: string; readonly marker: string };
-const BOLD: Format = { node: 'StrongEmphasis', marker: '**' };
-const ITALIC: Format = { node: 'Emphasis', marker: '*' };
-const CODE: Format = { node: 'InlineCode', marker: '`' };
-
 /** What starts a line before its words: quotes, a list marker, a checkbox, a heading. */
 const LINE_MARKUP = /^[\s>]*(?:(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)?(?:#{1,6}\s+)?/;
-
-function isCodeBlock(node: MarkdownNode): boolean {
-  return node.name === 'FencedCode' || node.name === 'CodeBlock';
-}
-
-/** The innermost node around `from`–`to` that `matches`, or null. */
-export function nodeAround(
-  state: EditorState,
-  from: number,
-  to: number,
-  side: -1 | 1,
-  matches: (node: MarkdownNode) => boolean,
-): MarkdownNode | null {
-  for (
-    let node: MarkdownNode | null = syntaxTree(state).resolveInner(from, side);
-    node !== null;
-    node = node.parent
-  )
-    if (node.from <= from && node.to >= to && matches(node)) return node;
-  return null;
-}
-
-export function inCodeBlock(state: EditorState, position: number): boolean {
-  return nodeAround(state, position, position, -1, isCodeBlock) !== null;
-}
 
 /** Deletes the markers at both ends of a formatted node. */
 function unwrap(node: MarkdownNode): ChangeSpec[] {
@@ -55,55 +35,50 @@ function unwrap(node: MarkdownNode): ChangeSpec[] {
   );
 }
 
-function repeated(text: string, character: string): number {
-  let count = 0;
-  while (text[count] === character) count += 1;
-  return count;
-}
-
-function toggleAtCaret(
-  state: EditorState,
-  caret: number,
-  { node: name, marker }: Format,
-): TransactionSpec {
+/**
+ * With nothing selected the key switches formatting on or off for the words
+ * typed next. Inside formatted words, away from their end, it clears them.
+ */
+function toggleAtCaret(state: EditorState, caret: number, format: Format): TransactionSpec {
   if (inCodeBlock(state, caret)) return {};
-  const line = state.doc.lineAt(caret);
-  const before = line.text.slice(0, caret - line.from);
-  const after = line.text.slice(caret - line.from);
-  const size = marker.length;
-  const character = marker.charAt(0);
-
-  // Between a pair with nothing in it yet: `**|**`. Bold and italic share a
-  // character, so an odd run holds an italic pair and two or more a bold one.
-  const run = Math.min(
-    repeated([...before].reverse().join(''), character),
-    repeated(after, character),
-  );
-  if (marker === ITALIC.marker ? run % 2 === 1 : run >= size)
-    return { changes: { from: caret - size, to: caret + size } };
-
-  const node = nodeAround(state, caret, caret, -1, (candidate) => candidate.name === name);
-  const closing = node?.lastChild ?? null;
-  if (node !== null && closing !== null && node.from < caret && caret < node.to)
-    // Pressed again at the end of the formatted words, it means "enough".
-    return caret === closing.from
-      ? { selection: EditorSelection.cursor(closing.to) }
-      : { changes: unwrap(node) };
-
-  // The same press after a trailing space. Markdown does not close a pair on a
-  // space, so the marker is still loose text; the space moves out past it.
-  const space = /\s+$/.exec(before)?.[0] ?? '';
-  const loose = !syntaxTree(state).resolveInner(caret, 1).name.endsWith('Mark');
-  if (space !== '' && loose && after.startsWith(marker) && before.includes(marker))
+  const on = pendingFormats(state);
+  if (on.length > 0)
     return {
-      changes: { from: caret - space.length, to: caret + size, insert: marker + space },
-      selection: EditorSelection.cursor(caret + size),
+      effects: setPending.of(
+        on.includes(format) ? on.filter((other) => other !== format) : [...on, format],
+      ),
     };
-
-  return {
-    changes: { from: caret, insert: marker + marker },
-    selection: EditorSelection.cursor(caret + size),
-  };
+  const around = pairsAround(state, caret);
+  const code = around.find(({ name }) => name === CODE.node);
+  // Inside code a marker is a character.
+  if (code !== undefined && format !== CODE) {
+    if (shownText(state, caret, code.end) !== '') return {};
+    const change = toggleAtCaret(state, code.to, format);
+    return change.changes === undefined
+      ? { selection: EditorSelection.cursor(code.to), ...change }
+      : change;
+  }
+  const inside = around.find(({ name }) => name === format.node);
+  if (inside !== undefined) {
+    if (shownText(state, caret, inside.end) !== '')
+      return {
+        changes: [
+          { from: inside.from, to: inside.start },
+          { from: inside.end, to: inside.to },
+        ],
+      };
+    // Stepping out of it also leaves what is inside it, which stays on.
+    const left = around.slice(0, around.indexOf(inside));
+    return {
+      selection: EditorSelection.cursor(inside.to),
+      effects: setPending.of(formatsOf(left)),
+    };
+  }
+  const closed = closedAt(state, caret).find(({ name }) => name === format.node);
+  if (closed !== undefined) return { selection: EditorSelection.cursor(closed.end) };
+  const opened = openedAt(state, caret, format);
+  if (opened !== null) return { selection: EditorSelection.cursor(opened.start) };
+  return { effects: setPending.of([format]) };
 }
 
 type Piece = { from: number; to: number };
@@ -186,7 +161,12 @@ function toggle(format: Format): StateCommand {
     const change = main.empty
       ? toggleAtCaret(state, main.head, format)
       : toggleSelection(state, format);
-    dispatch(state.update(change, { scrollIntoView: true, userEvent: 'input.format' }));
+    const next = state.update(change, { scrollIntoView: true, userEvent: 'input.format' });
+    // Markdown cannot make every selection bold: not `!` in the middle of a
+    // word. The key then does nothing, instead of leaving stars on screen.
+    const same =
+      shownText(next.state, 0, next.newDoc.length) === shownText(state, 0, state.doc.length);
+    if (same) dispatch(next);
     return true;
   };
 }
@@ -194,10 +174,3 @@ function toggle(format: Format): StateCommand {
 export const toggleBold = toggle(BOLD);
 export const toggleItalic = toggle(ITALIC);
 export const toggleCode = toggle(CODE);
-
-// An empty second item ends the list at once; the default first spreads it out.
-const continueMarkup = insertNewlineContinueMarkupCommand({ nonTightLists: false });
-
-/** A new line: the next item in a list or quote, an ordinary line elsewhere. */
-export const newLine: StateCommand = (target) =>
-  continueMarkup(target) || insertNewlineKeepIndent(target);

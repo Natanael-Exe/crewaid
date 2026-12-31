@@ -1,7 +1,6 @@
 import { syntaxTree } from '@codemirror/language';
 import type { ChangeSpec, EditorState, Line, StateCommand } from '@codemirror/state';
-import { inCodeBlock, nodeAround } from './format';
-import type { MarkdownNode } from './markdown';
+import { inCodeBlock, markerOf, nodeAround, wordsColumn, type MarkdownNode } from './tree';
 
 /**
  * Tab and Shift+Tab in a list.
@@ -45,20 +44,6 @@ function siblingBefore(item: MarkdownNode): MarkdownNode | null {
   let node = item.prevSibling;
   while (node !== null && !isItem(node)) node = node.prevSibling;
   return node;
-}
-
-/** Where an item's marker is. The item itself starts before its indentation. */
-function markerOf(state: EditorState, item: MarkdownNode): { line: Line; column: number } {
-  const position = item.getChild('ListMark')?.from ?? item.from;
-  const line = state.doc.lineAt(position);
-  return { line, column: position - line.from };
-}
-
-/** The column where an item's words start, given the text from its marker on. */
-function wordsColumn(column: number, fromMarker: string): number {
-  const [, marker = '', space = ''] = /^(\S+)( *)/.exec(fromMarker) ?? [];
-  const written = fromMarker.length > marker.length + space.length;
-  return column + marker.length + (written && space.length <= 4 ? space.length : 1);
 }
 
 /** Every line of the outermost list that starts an item. */

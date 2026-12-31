@@ -43,10 +43,19 @@ const bot = {
   thread: { id: THREAD, preview: null, openQuestion: false },
 };
 
-/** The draft as text, line by line. */
-const draftOf = (box: Locator) =>
+/** What the person sees, line by line. */
+const seenIn = (box: Locator) =>
   box.evaluate((element) =>
     [...element.querySelectorAll('.cm-line')].map((line) => line.textContent).join('\n'),
+  );
+/** The draft itself. Its markers are not on the page, so it is asked of the editor. */
+const draftOf = (box: Locator) =>
+  box.evaluate((element) =>
+    (
+      element as unknown as {
+        cmTile: { root: { view: { state: { doc: { toString(): string } } } } };
+      }
+    ).cmTile.root.view.state.doc.toString(),
   );
 const heightOf = (box: Locator) =>
   box.evaluate((element) => element.closest('.cm-editor')!.getBoundingClientRect().height);
@@ -128,6 +137,63 @@ test('the message box draws Markdown as it is typed, and sends what was typed', 
       await expect(box.getByText('today', { exact: true })).toHaveCSS('font-style', 'italic');
       expect(await heightOf(box)).toBe(36);
       expect(await draftOf(box)).toBe('Check **the budget** and `ls -a` *today* ~~now~~');
+      expect(await seenIn(box)).toBe('Check the budget and ls -a today now');
+      await clear();
+      await box.pressSequentially('- one item');
+      expect(await seenIn(box)).toBe('•one item');
+      expect(await heightOf(box)).toBe(36);
+      await clear();
+    });
+
+    await test.step('a title and a list, without a marker in sight', async () => {
+      await box.press('ControlOrMeta+b');
+      await box.pressSequentially('big plan');
+      await box.press('Shift+Enter');
+      await box.pressSequentially('- ');
+      expect(await seenIn(box)).toBe('big plan\n•');
+      await box.pressSequentially('option 1');
+      await box.press('Shift+Enter');
+      await box.pressSequentially('option 2');
+      await box.press('Shift+Enter');
+      expect(await seenIn(box)).toBe('big plan\n•option 1\n•option 2\n•');
+      expect(await draftOf(box)).toBe('**big plan**\n- option 1\n- option 2\n- ');
+      await page.screenshot({ path: path.join(screenshotDir, 'title-and-list.png') });
+      await box.press('Shift+Enter');
+      await box.pressSequentially('after');
+      expect(await draftOf(box)).toBe('**big plan**\n- option 1\n- option 2\n\nafter');
+      await clear();
+    });
+
+    await test.step('the caret goes by what is on screen', async () => {
+      await box.pressSequentially('a **big** b');
+      for (let i = 0; i < 2; i += 1) await box.press('ArrowLeft');
+      await box.press('Backspace');
+      await box.pressSequentially('n');
+      expect(await draftOf(box)).toBe('a **bin** b');
+      for (let i = 0; i < 3; i += 1) await box.press('ArrowLeft');
+      await box.pressSequentially('x');
+      expect(await draftOf(box)).toBe('a **xbin** b');
+      // Right after the last bold letter, where the browser has two places for it.
+      await clear();
+      await box.pressSequentially('**big**');
+      await box.pressSequentially('ger');
+      expect(await draftOf(box)).toBe('**big**ger');
+      expect(await weightOf(box, 'big')).toBe(600);
+      await clear();
+      await box.pressSequentially('**big** word');
+      await box.getByText('big', { exact: true }).dblclick();
+      await box.pressSequentially('small');
+      expect(await draftOf(box)).toBe('**small** word');
+      await clear();
+    });
+
+    await test.step('a checkbox is checked with a click', async () => {
+      await box.pressSequentially('- [ ] milk');
+      await box.getByRole('checkbox').click();
+      expect(await draftOf(box)).toBe('- [x] milk');
+      await expect(box.getByRole('checkbox')).toBeChecked();
+      await box.getByRole('checkbox').click();
+      expect(await draftOf(box)).toBe('- [ ] milk');
       await clear();
     });
 
@@ -149,7 +215,7 @@ test('the message box draws Markdown as it is typed, and sends what was typed', 
       await box.press('Shift+Enter');
       await box.press('Shift+Tab');
       await box.press('Shift+Enter');
-      expect(await draftOf(box)).toBe('Groceries\n- milk\n  - eggs\n');
+      expect(await draftOf(box)).toBe('Groceries\n- milk\n  - eggs\n\n');
       await clear();
     });
 
@@ -178,6 +244,19 @@ test('the message box draws Markdown as it is typed, and sends what was typed', 
       await box.pressSequentially('**');
       expect(await draftOf(box)).toBe('**日本**');
       expect(await weightOf(box, '日本')).toBe(600);
+      await clear();
+      // The same with the shortcut, which waits for the characters to be chosen.
+      await box.press('ControlOrMeta+b');
+      for (const text of ['に', 'にほ', 'にほん'])
+        await session.send('Input.imeSetComposition', {
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        });
+      await session.send('Input.insertText', { text: '日本' });
+      await expect.poll(() => draftOf(box)).toBe('**日本**');
+      await box.pressSequentially('語');
+      expect(await draftOf(box)).toBe('**日本語**');
       expect(sent).toEqual([]);
       await clear();
     });
@@ -212,7 +291,9 @@ test('the message box draws Markdown as it is typed, and sends what was typed', 
       const line = 'one **two** three four '.repeat(6);
       await box.pressSequentially(line);
       expect(await changes()).toEqual([true]);
-      for (let i = 0; i < line.length; i += 1) await box.press('Backspace');
+      const shown = (await seenIn(box)).length;
+      for (let i = 0; i < shown; i += 1) await box.press('Backspace');
+      expect(await draftOf(box)).toBe('');
       expect(await changes()).toEqual([true, false]);
     });
 

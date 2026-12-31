@@ -1,7 +1,7 @@
 import { EditorSelection, EditorState, type StateCommand } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
+import { newLine } from '../src/renderer/components/composer/editor/blocks';
 import {
-  newLine,
   toggleBold,
   toggleCode,
   toggleItalic,
@@ -78,20 +78,15 @@ describe('bold, italic and code', () => {
     expect(after('**a ‹b** c›', toggleBold)).toBe('**a ‹b c›**');
   });
 
-  it('opens an empty pair at the caret, and closes it the second time', () => {
-    expect(after('a |', toggleBold)).toBe('a **|**');
-    expect(after('a |', toggleBold, toggleBold)).toBe('a |');
-    expect(after('a |', toggleItalic, toggleItalic)).toBe('a |');
-    expect(after('a |', toggleCode, toggleCode)).toBe('a |');
-    expect(after('a |', toggleBold, toggleItalic)).toBe('a ***|***');
-    expect(after('a |', toggleBold, toggleItalic, toggleItalic)).toBe('a **|**');
+  it('adds nothing at the caret until a word is typed', () => {
+    expect(after('a |', toggleBold)).toBe('a |');
+    expect(after('a |', toggleBold, toggleItalic)).toBe('a |');
   });
 
-  it('steps out when pressed after the last formatted word', () => {
+  it('steps out after the last formatted word, and back in', () => {
     expect(after('the **budget|**', toggleBold)).toBe('the **budget**|');
+    expect(after('the **budget|**', toggleBold, toggleBold)).toBe('the **budget|**');
     expect(after('run `ls|`', toggleCode)).toBe('run `ls`|');
-    // A space typed before stepping out would stop the pair from closing.
-    expect(after('the **budget |**', toggleBold)).toBe('the **budget** |');
   });
 
   it('clears the formatting around a caret inside it', () => {
@@ -133,17 +128,43 @@ describe('Shift+Enter', () => {
     expect(after('1. a|\n2. b', newLine)).toBe('1. a\n2. |\n3. b');
   });
 
-  it('ends the list on an empty item', () => {
-    expect(after('- a\n- |', newLine)).toBe('- a\n|');
-    expect(after('1. a\n2. |', newLine)).toBe('1. a\n|');
-    expect(after('- a\n- b\n- |', newLine)).toBe('- a\n- b\n|');
+  it('ends the list on an empty item, with the blank line that ends it in Markdown', () => {
+    expect(after('- a\n- |', newLine)).toBe('- a\n\n|');
+    expect(after('1. a\n2. |', newLine)).toBe('1. a\n\n|');
+    expect(after('- a\n- |\n- c', newLine)).toBe('- a\n\n|\n\n- c');
+    expect(after('> - a\n> - |', newLine)).toBe('> - a\n>\n> |');
+    expect(after('- |', newLine)).toBe('|');
+    // Not a list yet, so there is none to end.
+    expect(after('title\n- |', newLine)).toBe('title\n|');
+    expect(after('title\n* |', newLine)).toBe('title\n|');
+  });
+
+  it('moves an empty nested item back a level first', () => {
+    expect(after('- a\n  - |', newLine)).toBe('- a\n- |');
+    expect(after('1. a\n   1. b\n   2. |', newLine)).toBe('1. a\n   1. b\n2. |');
+  });
+
+  it('ends a quote on an empty line', () => {
+    expect(after('> a\n> |', newLine)).toBe('> a\n\n|');
+    expect(after('> > a\n> > |', newLine)).toBe('> > a\n>\n> |');
+  });
+
+  it('ends formatting with the line, and carries on what is after the caret', () => {
+    expect(after('**title|**', newLine)).toBe('**title**\n|');
+    expect(after('- **a|**', newLine)).toBe('- **a**\n- |');
+    expect(after('- **a |b**', newLine)).toBe('- **a**\n- **|b**');
+    expect(after('**a *b|* c**', newLine)).toBe('**a *b***\n**|c**');
+    expect(after('` |c`', newLine)).toBe('\n|` c`');
+    expect(after('see [the |docs](u)', newLine)).toBe('see [the](u)\n[|docs](u)');
+    expect(after('a **b‹c** d›e', newLine)).toBe('a **b**\n|e');
   });
 
   it('is an ordinary line break anywhere else', () => {
     expect(after('plain|', newLine)).toBe('plain\n|');
     expect(after('**b**|', newLine)).toBe('**b**\n|');
     expect(after('a‹b›c', newLine)).toBe('a\n|c');
-    expect(after('|- a', newLine)).toBe('\n|- a');
+    expect(after('- |a', newLine)).toBe('- \n- |a');
+    expect(after('- [x] **|a**', newLine)).toBe('- [ ] \n- [x] |**a**');
   });
 
   it('keeps the indentation inside a code block', () => {
