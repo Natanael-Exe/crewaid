@@ -60,6 +60,16 @@ export function admissionFailure(
 ): ChatError {
   switch (status) {
     case undefined:
+      // The server is not to blame for a computer with no network.
+      if (navigator.onLine === false) {
+        return {
+          code: 'NETWORK',
+          message:
+            sending === 'message'
+              ? t('chat.chatFailure.messageOffline')
+              : t('chat.chatFailure.answerOffline'),
+        };
+      }
       return {
         code: 'NETWORK',
         message:

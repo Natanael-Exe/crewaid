@@ -8,7 +8,6 @@ import type {
 import { Button, ScrollShadow } from '@heroui/react';
 import { IconArrowLeft } from '@tabler/icons-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ConnectionStatusBadge } from '../connection/ConnectionStatusBadge';
 import type { WsConnectionState } from '../connection/wsClient';
 import { useT } from '../i18n/i18n';
 import type { PendingApproval, TurnActivity } from '../state/chatReducer';
@@ -450,7 +449,6 @@ export function Transcript({
             {activity === undefined || workingInView ? null : (
               <span className="crewaid-working-pill">{livePhase ?? t('transcript.working')}</span>
             )}
-            <ConnectionStatusBadge state={connection} />
           </div>
         </div>
       </header>

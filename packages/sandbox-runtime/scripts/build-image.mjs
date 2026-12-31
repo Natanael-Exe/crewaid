@@ -14,11 +14,9 @@
  * the image's apt step makes several hundred, so that build fails there.
  *
  * With `--from`, Runtime imports the image the release workflow already built
- * and smoke-tested on GHCR, which is the same Dockerfile at that tag. Runtime
- * pulls it with credentials stored once by
- * `runtime images registry set ghcr.io --username <user>` (a token that can
- * read packages, given on standard input). No RUN step runs, so the builder's
- * limit does not apply. GHCR tags drop the release's `v`.
+ * and smoke-tested on GHCR, which is the same Dockerfile at that tag. That
+ * package is public, so Runtime pulls it without a login. No RUN step runs, so
+ * the builder's limit does not apply. GHCR tags drop the release's `v`.
  *
  * Either way each run is the next version of `crewaid-sandbox` on Runtime and
  * takes the given tag. `--latest` also moves `crewaid-sandbox:latest` to it,
@@ -45,13 +43,21 @@ const IMAGE_NAME = 'crewaid-sandbox';
 const BRIDGE_PORT = 7070;
 const REQUEST_TIMEOUT_MS = 15 * 60_000;
 const RELEASE_LABEL = 'crewaid-release';
+const LATEST = `${IMAGE_NAME}:latest`;
 const IN_PROGRESS_STATES = new Set(['queued', 'building', 'making']);
 // The provider's RUNTIME_START_COMMAND; its tests read this file to keep the two equal.
 export const START_COMMAND = '/usr/local/bin/crewaid-runtime-start';
 const USAGE =
-  'usage: build-image.mjs <tag> [--from <registry image> [--v2]] [--latest]\n' +
+  'usage: build-image.mjs <tag> [--from <registry image>] [--latest]\n' +
   '   e.g. build-image.mjs v0.0.9\n' +
   '        build-image.mjs v0.0.9 --from ghcr.io/natanael-exe/crewaid-sandbox:0.0.9 --latest';
+
+const START = {
+  argv: [START_COMMAND],
+  cwd: '/home/bot',
+  readyPort: BRIDGE_PORT,
+  readyTimeoutSeconds: 180,
+};
 
 /** Returns true when Runtime rejects `images.create.tags` as not implemented (HTTP 501). */
 export function isCreateTagsUnsupported(error) {
@@ -71,6 +77,65 @@ function isTagEndpointUnsupported(error) {
     (status === 501 && code === 'not_implemented') ||
     (status === 404 && (code === 'route_not_found' || code === 'not_found' || code === undefined))
   );
+}
+
+async function untilReady(images, created, { requestOptions, pollMs }) {
+  let image = created;
+  while (IN_PROGRESS_STATES.has(image.state)) {
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, pollMs));
+    image = await images.get(image.id, requestOptions);
+  }
+  if (image.state !== 'ready') {
+    throw new Error(`Image ${image.id} ${image.state}: ${image.error ?? 'no error given'}`);
+  }
+  return image;
+}
+
+/**
+ * Import a release's registry image through Runtime's v2 routes, and point
+ * `crewaid-sandbox:latest` at it when it is the newest release.
+ *
+ * v2 takes a tag only as part of the name, so one create sets one tag. Its docs
+ * do not say whether a tagged import also moves `latest`, so this looks, and
+ * imports a second time only when it did not. For an older release the same
+ * look catches `latest` being pulled back.
+ */
+export async function importReleaseImage(
+  images,
+  { tag, from, latest, build, log = console.log, timeoutMs = REQUEST_TIMEOUT_MS, pollMs = 1000 },
+) {
+  const requestOptions = { timeoutMs };
+  const idOf = async (ref) => {
+    try {
+      return (await images.get(ref, requestOptions)).id;
+    } catch (error) {
+      if (error?.status === 404) return null;
+      throw error;
+    }
+  };
+  const importAs = async (ref) => {
+    const created = await images.create(
+      { name: ref, labels: { [RELEASE_LABEL]: tag }, image: from, build, start: START },
+      requestOptions,
+    );
+    const image = await untilReady(images, created, { requestOptions, pollMs });
+    const named = await idOf(ref);
+    if (named !== image.id) throw new Error(`${ref} points to ${named} instead of ${image.id}.`);
+    log(`Verified Runtime image ${ref} (${image.id}).`);
+    return image;
+  };
+
+  const before = await idOf(LATEST);
+  const image = await importAs(`${IMAGE_NAME}:${tag}`);
+  const after = await idOf(LATEST);
+  if (latest) return after === image.id ? image : importAs(LATEST);
+  if (after !== before) {
+    throw new Error(
+      `Importing ${tag}, which is not the newest release, moved ${LATEST} from ${before} to ${after}. ` +
+        'Import the newest release again.',
+    );
+  }
+  return image;
 }
 
 /**
@@ -97,12 +162,7 @@ export async function publishRuntimeImage(
     labels: { [RELEASE_LABEL]: tag },
     ...source,
     build,
-    start: {
-      argv: [START_COMMAND],
-      cwd: '/home/bot',
-      readyPort: BRIDGE_PORT,
-      readyTimeoutSeconds: 180,
-    },
+    start: START,
   };
 
   let createdWithoutTags = false;
@@ -132,13 +192,7 @@ export async function publishRuntimeImage(
   if (onLog && typeof images.followLogs === 'function') {
     image = await images.followLogs(image.id, onLog, { ...requestOptions, pollMs });
   }
-  while (IN_PROGRESS_STATES.has(image.state)) {
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, pollMs));
-    image = await images.get(image.id, requestOptions);
-  }
-  if (image.state !== 'ready') {
-    throw new Error(`Image ${image.id} ${image.state}: ${image.error ?? 'no error given'}`);
-  }
+  image = await untilReady(images, image, { requestOptions, pollMs });
 
   let versionTagApplied = !createdWithoutTags;
   if (createdWithoutTags && typeof images.tag === 'function') {
@@ -160,6 +214,11 @@ export async function publishRuntimeImage(
   return { image, versionTagApplied };
 }
 
+/**
+ * Runtime's v2 image routes, which the pinned SDK does not wrap. Nothing here
+ * goes through the SDK's own image calls: those answer with the same image's ID
+ * in an older form, and the two never compare equal.
+ */
 export function registryImagesV2(runtime) {
   const get = (ref, options) =>
     runtime.transport.json({
@@ -184,9 +243,6 @@ export function registryImagesV2(runtime) {
       });
     },
     get,
-    resolve: get,
-    // Runtime's compatibility endpoint streams build progress for the same image ID.
-    followLogs: runtime.images.followLogs,
   };
 }
 
@@ -204,15 +260,13 @@ async function main(args) {
   const fromAt = args.indexOf('--from');
   const from = fromAt === -1 ? null : (args[fromAt + 1] ?? '');
   const latest = args.includes('--latest');
-  const v2 = args.includes('--v2');
   const extra = args.filter(
-    (arg, i) => i !== 0 && i !== fromAt && i !== fromAt + 1 && arg !== '--latest' && arg !== '--v2',
+    (arg, i) => i !== 0 && i !== fromAt && i !== fromAt + 1 && arg !== '--latest',
   );
   if (
     !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(tag) ||
     tag === 'latest' ||
     from === '' ||
-    (v2 && from === null) ||
     extra.length > 0
   ) {
     console.error(USAGE);
@@ -221,42 +275,28 @@ async function main(args) {
 
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
   const runtime = new Runtime();
-  const images = v2 ? registryImagesV2(runtime) : runtime.images;
   const started = Date.now();
+  // Runtime's default builder is 2 vCPU / 4 GiB, the most an account
+  // without credit may use. A funded account can ask for a faster one with
+  // RUNTIME_BUILD_VCPU / RUNTIME_BUILD_MEMORY_MIB; the hour covers the slow one.
+  const build = { ...builderSize(), timeoutSeconds: 3600 };
 
-  const source =
+  const { image, versionTagApplied } =
     from === null
-      ? {
-          dockerfile: readFileSync(join(root, 'infra/sandbox-image/Dockerfile'), 'utf8'),
-          contextDir: root,
-        }
-      : { image: from };
-
-  const { image, versionTagApplied } = await publishRuntimeImage(images, {
-    tag,
-    source,
-    latest,
-    // Runtime's default builder is 2 vCPU / 4 GiB, the most an account
-    // without credit may use. A funded account can ask for a faster one with
-    // RUNTIME_BUILD_VCPU / RUNTIME_BUILD_MEMORY_MIB; the hour covers the slow one.
-    build: {
-      ...builderSize(),
-      timeoutSeconds: 3600,
-    },
-    onLog: (line) => process.stdout.write(`${line.text}\n`),
-  });
-
-  if (v2) {
-    const tags = [...(versionTagApplied ? [tag] : []), ...(latest ? ['latest'] : [])];
-    for (const tag of tags) {
-      const ref = `${IMAGE_NAME}:${tag}`;
-      const current = await images.resolve(ref, { timeoutMs: REQUEST_TIMEOUT_MS });
-      if (current.id !== image.id) {
-        throw new Error(`${ref} points to ${current.id} instead of ${image.id}.`);
-      }
-      console.log(`Verified Runtime image ${ref} (${current.id}).`);
-    }
-  }
+      ? await publishRuntimeImage(runtime.images, {
+          tag,
+          source: {
+            dockerfile: readFileSync(join(root, 'infra/sandbox-image/Dockerfile'), 'utf8'),
+            contextDir: root,
+          },
+          latest,
+          build,
+          onLog: (line) => process.stdout.write(`${line.text}\n`),
+        })
+      : {
+          image: await importReleaseImage(registryImagesV2(runtime), { tag, from, latest, build }),
+          versionTagApplied: true,
+        };
 
   const minutes = ((Date.now() - started) / 60_000).toFixed(1);
   const how = from === null ? 'built from the Dockerfile' : `imported from ${from}`;

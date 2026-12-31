@@ -1825,8 +1825,14 @@ const pairs: Record<string, Pair> = {
         type: 'proactive.updated',
         payload: { reason: 'settings' },
       },
+      { ...wsEnvelope, type: 'connection.pong', payload: {} },
     ],
     invalid: { ...wsEnvelope, type: 'message.unknown', payload: {} },
+  },
+  ConnectionCheckPayloadSchema: {
+    schema: shared.ConnectionCheckPayloadSchema,
+    valid: {},
+    invalid: null,
   },
   ProactiveUpdatedPayloadSchema: {
     schema: shared.ProactiveUpdatedPayloadSchema,
@@ -1838,6 +1844,7 @@ const pairs: Record<string, Pair> = {
   ClientFrameSchema: {
     schema: ClientFrameSchema,
     valid: { ...wsEnvelope, type: 'bot.cancel', payload: { botId: CUID } },
+    validEach: [{ ...wsEnvelope, type: 'connection.ping', payload: {} }],
     invalid: { ...wsEnvelope, type: 'bot.destroy', payload: { botId: CUID } },
   },
   MessageCreatedPayloadSchema: {
@@ -4653,6 +4660,7 @@ describe('contract invariants', () => {
         'approval.resolved',
         'bot.status',
         'bots.changed',
+        'connection.pong',
         'connector.status',
         'deliverable.changed',
         'error',
@@ -4682,6 +4690,7 @@ describe('contract invariants', () => {
       [
         'approval.respond',
         'bot.cancel',
+        'connection.ping',
         'screen.control',
         'screen.subscribe',
         'screen.unsubscribe',

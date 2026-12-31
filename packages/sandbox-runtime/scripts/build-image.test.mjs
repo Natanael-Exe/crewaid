@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   START_COMMAND,
+  importReleaseImage,
   isCreateTagsUnsupported,
   publishRuntimeImage,
   registryImagesV2,
@@ -22,47 +23,6 @@ describe('build-image.mjs Runtime image publishing', () => {
     pollMs: 1,
     onLog: () => {},
   };
-
-  it('imports and resolves release tags through the native v2 image routes', async () => {
-    const ready = { id: 'img-v2', state: 'ready' };
-    const json = vi.fn(async () => ready);
-    const api = registryImagesV2({
-      transport: { json },
-      images: { followLogs: vi.fn(async () => ready) },
-    });
-
-    await expect(
-      publishRuntimeImage(api, {
-        ...baseParams,
-        build: { memoryMiB: 4096, timeoutSeconds: 3600 },
-        latest: true,
-      }),
-    ).resolves.toEqual({ image: ready, versionTagApplied: true });
-    expect(json).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: 'POST',
-        path: '/v2/images',
-        body: {
-          name: 'crewaid-sandbox',
-          labels: { 'crewaid-release': 'v0.1.16' },
-          image: baseParams.source.image,
-          tags: ['v0.1.16', 'latest'],
-          start: {
-            cmd: [START_COMMAND],
-            cwd: '/home/bot',
-            readyPort: 7070,
-            readyTimeoutSeconds: 180,
-          },
-          build: { memoryGB: 4, timeoutSeconds: 3600 },
-        },
-      }),
-    );
-    await expect(api.resolve('crewaid-sandbox:latest')).resolves.toEqual(ready);
-    expect(json).toHaveBeenLastCalledWith({
-      method: 'GET',
-      path: '/v2/images/crewaid-sandbox%3Alatest',
-    });
-  });
 
   it('passes tags and crewaid-release label directly when Runtime supports images.create.tags', async () => {
     const createCalls = [];
@@ -232,5 +192,100 @@ describe('build-image.mjs Runtime image publishing', () => {
       code: 'invalid_request',
     });
     expect(isCreateTagsUnsupported(badRequest)).toBe(false);
+  });
+});
+
+/**
+ * Runtime's v2 image routes: one name with an optional tag per create, IDs in
+ * one form, and unknown fields refused.
+ */
+function fakeV2({ latest = null, tagMovesLatest = false, failWith } = {}) {
+  const refs = new Map(latest === null ? [] : [['crewaid-sandbox:latest', latest]]);
+  const states = new Map();
+  const creates = [];
+  const json = vi.fn(async ({ method, path, body }) => {
+    if (method === 'POST') {
+      if ('tags' in body) throw Object.assign(new Error('unknown field tags'), { status: 400 });
+      creates.push(body);
+      const id = `img_${creates.length}`;
+      refs.set(body.name, id);
+      if (tagMovesLatest) refs.set('crewaid-sandbox:latest', id);
+      states.set(id, 'making');
+      return { id, state: 'making' };
+    }
+    const ref = decodeURIComponent(path.replace('/v2/images/', ''));
+    const id = refs.get(ref) ?? ref;
+    if (!states.has(id) && id !== latest) {
+      throw Object.assign(new Error('No such image.'), { status: 404 });
+    }
+    if (failWith !== undefined) return { id, state: 'failed', error: failWith };
+    states.set(id, 'ready');
+    return { id, state: 'ready' };
+  });
+  return { api: registryImagesV2({ transport: { json } }), creates, refs };
+}
+
+describe('build-image.mjs release import', () => {
+  const release = {
+    tag: 'v0.1.35',
+    from: 'ghcr.io/natanael-exe/crewaid-sandbox:0.1.35',
+    build: { memoryMiB: 4096, timeoutSeconds: 3600 },
+    pollMs: 1,
+    log: () => {},
+  };
+
+  it('names the release tag in the image name, the only place v2 takes one', async () => {
+    const { api, creates } = fakeV2({ tagMovesLatest: true });
+    await importReleaseImage(api, { ...release, latest: true });
+    expect(creates).toEqual([
+      {
+        name: 'crewaid-sandbox:v0.1.35',
+        labels: { 'crewaid-release': 'v0.1.35' },
+        image: release.from,
+        start: {
+          cmd: [START_COMMAND],
+          cwd: '/home/bot',
+          readyPort: 7070,
+          readyTimeoutSeconds: 180,
+        },
+        build: { memoryGB: 4, timeoutSeconds: 3600 },
+      },
+    ]);
+  });
+
+  it('imports latest as well when the release tag did not move it', async () => {
+    const { api, creates, refs } = fakeV2({ latest: 'img_old' });
+    await importReleaseImage(api, { ...release, latest: true });
+    expect(creates.map(({ name }) => name)).toEqual([
+      'crewaid-sandbox:v0.1.35',
+      'crewaid-sandbox:latest',
+    ]);
+    expect(refs.get('crewaid-sandbox:latest')).toBe('img_2');
+  });
+
+  it('publishes the first latest on an account that has none', async () => {
+    const { api, refs } = fakeV2();
+    await importReleaseImage(api, { ...release, latest: true });
+    expect(refs.get('crewaid-sandbox:latest')).toBe('img_2');
+  });
+
+  it('leaves latest alone for an older release, and says so if Runtime moved it', async () => {
+    const kept = fakeV2({ latest: 'img_old' });
+    await importReleaseImage(kept.api, { ...release, latest: false });
+    expect(kept.refs.get('crewaid-sandbox:latest')).toBe('img_old');
+    expect(kept.creates).toHaveLength(1);
+
+    const moved = fakeV2({ latest: 'img_old', tagMovesLatest: true });
+    await expect(importReleaseImage(moved.api, { ...release, latest: false })).rejects.toThrow(
+      /moved crewaid-sandbox:latest from img_old to img_1/,
+    );
+  });
+
+  it("stops with Runtime's reason when the import fails", async () => {
+    const { api, creates } = fakeV2({ failWith: 'pull denied' });
+    await expect(importReleaseImage(api, { ...release, latest: true })).rejects.toThrow(
+      /img_1 failed: pull denied/,
+    );
+    expect(creates).toHaveLength(1);
   });
 });

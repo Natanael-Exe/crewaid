@@ -306,6 +306,14 @@ export const BotCancelPayloadSchema = z.object({
   botId: CuidSchema,
 });
 
+/**
+ * `connection.ping` and the `connection.pong` that answers it under the same
+ * frame id. A browser cannot send WebSocket's own ping and is never told about
+ * the server's, so a link that dies without closing looks idle to the desktop
+ * for minutes. Asking is the only way it can tell the two apart.
+ */
+export const ConnectionCheckPayloadSchema = z.object({});
+
 export const ProactiveUpdatedPayloadSchema = z.object({
   initiativeId: CuidSchema.optional(),
   reason: z.enum(['created', 'resolved', 'settings']),
@@ -346,6 +354,7 @@ export const ServerEventSchemas = {
   'deliverable.changed': DeliverableChangedPayloadSchema,
   'proactive.updated': ProactiveUpdatedPayloadSchema,
   'usage.notice': UsageNoticePayloadSchema,
+  'connection.pong': ConnectionCheckPayloadSchema,
   error: ErrorPayloadSchema,
 } as const;
 
@@ -356,6 +365,7 @@ export const ClientEventSchemas = {
   'screen.unsubscribe': ScreenUnsubscribePayloadSchema,
   'approval.respond': ApprovalRespondPayloadSchema,
   'bot.cancel': BotCancelPayloadSchema,
+  'connection.ping': ConnectionCheckPayloadSchema,
 } as const;
 
 export type ServerEventType = keyof typeof ServerEventSchemas;
@@ -534,6 +544,13 @@ export const ServerFrameSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     id: z.uuid(),
+    type: z.literal('connection.pong'),
+    botId: CuidSchema.optional(),
+    ts: EpochMsSchema,
+    payload: ConnectionCheckPayloadSchema,
+  }),
+  z.object({
+    id: z.uuid(),
     type: z.literal('error'),
     botId: CuidSchema.optional(),
     ts: EpochMsSchema,
@@ -578,6 +595,13 @@ export const ClientFrameSchema = z.discriminatedUnion('type', [
     botId: CuidSchema.optional(),
     ts: EpochMsSchema,
     payload: BotCancelPayloadSchema,
+  }),
+  z.object({
+    id: z.uuid(),
+    type: z.literal('connection.ping'),
+    botId: CuidSchema.optional(),
+    ts: EpochMsSchema,
+    payload: ConnectionCheckPayloadSchema,
   }),
 ]);
 export type ClientFrame = z.infer<typeof ClientFrameSchema>;

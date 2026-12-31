@@ -325,6 +325,23 @@ export class WsGateway implements OnGatewayConnection, OnModuleInit, OnModuleDes
       return;
     }
 
+    if (valid.type === 'connection.ping') {
+      // Says only that the link works, so it reads no session: the revocation
+      // sweep ends this socket if its session is gone.
+      sendBounded(
+        client,
+        JSON.stringify(
+          stampWireVersion({
+            id: valid.id,
+            type: 'connection.pong',
+            ts: Date.now(),
+            payload: {},
+          }),
+        ),
+      );
+      return;
+    }
+
     if (valid.type === 'bot.cancel') {
       // The producer checks the run's owner and only aborts this bot's run —
       // so passing the WRONG principal here does not cancel somebody else's

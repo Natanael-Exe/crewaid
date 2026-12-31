@@ -83,6 +83,7 @@ export const composer = {
   'composer.send': 'Send message',
   'composer.send.hint': 'Send — Enter',
   'composer.queue.badge': 'Queued',
+  'composer.queue.notSent': 'Not sent',
   'composer.queue.one': 'Queued — sends when this turn ends',
   'composer.queue.many': '{count} queued',
   'composer.queue.attachmentOne': '1 attachment',

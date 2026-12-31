@@ -44,11 +44,14 @@ export function QueuedMessageList({
 
   return (
     <div data-message-queue className="mb-1.5 flex flex-col gap-1 px-1">
-      <div className="px-1 text-micro tabular-nums text-muted">
-        {items.length === 1
-          ? t('composer.queue.one')
-          : t('composer.queue.many', { count: items.length })}
-      </div>
+      {/* A message that failed waits for the person, not for the turn to end. */}
+      {items.length === 1 && items[0]?.unsent === true ? null : (
+        <div className="px-1 text-micro tabular-nums text-muted">
+          {items.length === 1
+            ? t('composer.queue.one')
+            : t('composer.queue.many', { count: items.length })}
+        </div>
+      )}
       {items.map((item, index) => (
         <QueuedRow
           key={item.localId}
@@ -121,6 +124,7 @@ function QueuedRow({
     reportRef.current?.(item.localId, true);
     return () => reportRef.current?.(item.localId, false);
   }, [open, item.localId]);
+  const unsent = item.unsent === true && !sending;
   const count = item.attachmentIds.length;
   const description =
     item.text.trim() ||
@@ -174,9 +178,12 @@ function QueuedRow({
         />
         <span
           data-queued-badge
-          className="shrink-0 rounded-full bg-default px-2 py-0.5 text-micro font-medium text-muted"
+          data-unsent={unsent}
+          className={`shrink-0 rounded-full px-2 py-0.5 text-micro font-medium ${
+            unsent ? 'bg-danger-soft text-danger-soft-foreground' : 'bg-default text-muted'
+          }`}
         >
-          {t('composer.queue.badge')}
+          {unsent ? t('composer.queue.notSent') : t('composer.queue.badge')}
         </span>
         {!open ? (
           <span className="min-w-0 flex-1 truncate" title={description}>

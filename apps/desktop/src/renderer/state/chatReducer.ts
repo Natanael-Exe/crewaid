@@ -1196,6 +1196,10 @@ function applyFrame(state: ChatState, frame: ServerFrame): ChatState {
         : withActivityCleared(withStatus, frame.payload.botId);
     }
 
+    // The socket's own business, answered before a frame gets this far.
+    case 'connection.pong':
+      return state;
+
     case 'error': {
       // `detail` is for logs. Only the neutral message reaches state.
       const error: ChatError = { code: frame.payload.code, message: frame.payload.message };

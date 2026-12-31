@@ -18,7 +18,9 @@ export async function bootstrapWorker(
   const app = await NestFactory.createApplicationContext(rootModule, { bufferLogs: true });
   app.useLogger(app.get(StructuredLogger));
   const health = app.get(WorkerHealthService);
-  const shutdown = installWorkerShutdown(app, policy, () => health.markDraining());
+  const shutdown = installWorkerShutdown(app, policy, {
+    stopAdmission: () => health.markDraining(),
+  });
   try {
     await startConsumers(app, policy);
     await health.start();

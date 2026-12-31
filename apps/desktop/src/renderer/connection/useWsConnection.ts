@@ -18,6 +18,9 @@ export type UseWsConnectionOptions = {
   readonly webSocketFactory?: WebSocketFactory;
 };
 
+/** The computer just said its network is gone, so the server gets less time than usual. */
+const OFFLINE_CHECK_MS = 3_000;
+
 const disconnected: WsConnectionState = {
   status: 'disconnected',
   attempt: 0,
@@ -73,7 +76,7 @@ export function useWsConnection(options: UseWsConnectionOptions = {}): {
    * Reopen now, with whatever credentials the store holds at this instant.
    *
    * The socket already re-reads the credential bag on every attempt, so a save
-   * eventually takes hold on its own — but "eventually" is up to the 30s
+   * eventually takes hold on its own — but "eventually" is up to the 10s
    * ceiling of the reconnect backoff, which reads as a save that did nothing.
    * `stop` clears the pending timer and resets the attempt counter, so the
    * following `start` opens immediately rather than serving the old delay.
@@ -84,6 +87,26 @@ export function useWsConnection(options: UseWsConnectionOptions = {}): {
     client.stop();
     client.start();
   }, []);
+
+  /**
+   * The computer's own word on its network, which comes long before a dead
+   * socket would show it.
+   *
+   * Going offline only asks the socket, because a server on this computer or
+   * this network is still there. Coming back always reopens: frames sent
+   * during the gap may be lost even where the old socket survived it, and a
+   * new connection is what makes the shell read again what it missed.
+   */
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const onOffline = () => clientRef.current?.check(OFFLINE_CHECK_MS);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', reconnect);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', reconnect);
+    };
+  }, [enabled, reconnect]);
 
   const send = useCallback(
     (frame: ClientFrame): boolean => clientRef.current?.send(frame) ?? false,

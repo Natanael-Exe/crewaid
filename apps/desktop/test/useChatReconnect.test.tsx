@@ -100,6 +100,14 @@ describe('useChat after a dropped socket', () => {
     expect(chat.state.bots[0]?.status).toBe('IDLE');
   });
 
+  it('counts each return, and not the first connection', async () => {
+    expect(chat.reconnects).toBe(0);
+    await connection('reconnecting');
+    expect(chat.reconnects).toBe(0);
+    await connection('connected');
+    expect(chat.reconnects).toBe(1);
+  });
+
   it('refreshes what the lost connector and initiative frames would have', async () => {
     const before = chat.state;
     await connection('reconnecting');

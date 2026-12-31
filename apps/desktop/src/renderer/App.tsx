@@ -17,7 +17,7 @@ import {
 } from './api';
 import { writeFailureMessage } from './bots/botProfileForm';
 import { FirstBotWelcome } from './bots/FirstBotWelcome';
-import { ChatThread, type ChatThreadView } from './chat/ChatThread';
+import { ChatThread } from './chat/ChatThread';
 import { ThreadStore } from './chat/threadStore';
 import { useChatEndpoint } from './chat/useChatEndpoint';
 import { AppModals } from './components/AppModals';
@@ -51,8 +51,12 @@ import {
 } from './experience/Welcome';
 import { useMessageQueue } from './hooks/useMessageQueue';
 import { currentLocale, useT } from './i18n/i18n';
+import { ConnectionNotice } from './connection/ConnectionNotice';
+import { useConnectionHealth } from './connection/useConnectionHealth';
 import { LaunchGate, type LaunchSession } from './launch/LaunchGate';
+import { LaunchScreen } from './launch/LaunchScreen';
 import { PlanGate } from './launch/PlanGate';
+import { useShellLaunch } from './launch/useShellLaunch';
 import { accountLabel } from './launch/launchState';
 import { useSyncAccountSettings } from './settings/accountSettings';
 import {
@@ -89,15 +93,17 @@ import { liveScope } from './work/workState';
 export default function App() {
   useAppTheme();
   return (
-    <LaunchGate>
-      {(session) => (
-        <PlanGate session={session}>
-          <ExperienceGate>
-            <AppShell session={session} />
-          </ExperienceGate>
-        </PlanGate>
-      )}
-    </LaunchGate>
+    <LaunchScreen>
+      <LaunchGate>
+        {(session) => (
+          <PlanGate session={session}>
+            <ExperienceGate>
+              <AppShell session={session} />
+            </ExperienceGate>
+          </PlanGate>
+        )}
+      </LaunchGate>
+    </LaunchScreen>
   );
 }
 
@@ -126,6 +132,7 @@ function AppShell({ session }: { session: LaunchSession }) {
 
   const chatController = useChat(nav.selectedId);
   const { state: chat, connection, rows, onBotFrames } = chatController;
+  const connectionHealth = useConnectionHealth(connection);
 
   const [composerSeed, setComposerSeed] = useState<ComposerSeed | null>(null);
   const onComposerSeedApplied = useCallback((nonce: number) => {
@@ -354,9 +361,16 @@ function AppShell({ session }: { session: LaunchSession }) {
 
   const thread = selected?.thread ?? null;
   const endpoint = useChatEndpoint(nav.selectedId ?? '', undefined, credentialRevision);
+  const { onConversationShown } = useShellLaunch({
+    botsStatus: chat.botsStatus,
+    botCount: chat.bots.length,
+    chatVisible: nav.workView === null,
+    hasThread: selected === null ? null : thread !== null,
+    endpointStatus: endpoint.status,
+  });
   const threadStore = useMemo(() => new ThreadStore(), []);
   useEffect(() => {
-    if (connection.status !== 'connected') threadStore.clear();
+    if (connection.status !== 'connected') threadStore.dropHistory();
   }, [connection.status, threadStore]);
   useEffect(() => () => threadStore.clear(), [session.user.id, threadStore]);
   const botThreadPairs = chat.bots
@@ -483,7 +497,7 @@ function AppShell({ session }: { session: LaunchSession }) {
           return;
         case 'send':
           sendingDecision.current.add(botId);
-          void queue.postMessage(text, []).finally(() => {
+          void queue.postMessage(text, [], { answer: true }).finally(() => {
             sendingDecision.current.delete(botId);
           });
       }
@@ -508,17 +522,19 @@ function AppShell({ session }: { session: LaunchSession }) {
 
   // Stash a starter message until the target bot's thread mounts and hands back `send`.
   const pendingStarter = useRef<{ botId: string; text: string } | null>(null);
-  const deliverStarter = useCallback((botId: string, send: ChatThreadView['send']) => {
-    const starter = pendingStarter.current;
-    if (starter?.botId !== botId) return;
-    pendingStarter.current = null;
-    void send(starter.text, []);
-  }, []);
+  const deliverStarter = useCallback(
+    (botId: string) => {
+      const starter = pendingStarter.current;
+      if (starter?.botId !== botId) return;
+      pendingStarter.current = null;
+      void queue.postMessage(starter.text, []);
+    },
+    [queue.postMessage],
+  );
   const sendAs = useCallback(
     (botId: string, text: string) => {
       pendingStarter.current = { botId, text };
-      const send = queue.threadSend.current;
-      if (nav.selectedId === botId && send !== null) deliverStarter(botId, send);
+      if (nav.selectedId === botId && queue.threadSend.current !== null) deliverStarter(botId);
       else nav.selectBot(botId);
     },
     [nav.selectedId, nav.selectBot, deliverStarter, queue.threadSend],
@@ -724,6 +740,7 @@ function AppShell({ session }: { session: LaunchSession }) {
         onPlugins={() => modals.setPluginsOpen(true)}
         onSettings={modals.openSettings}
       />
+      <ConnectionNotice health={connectionHealth} onRetry={chatController.reconnect} />
       <div ref={shellRef} data-pane-shell className="crewaid-room-panels">
         <div
           data-pane="sidebar"
@@ -867,6 +884,7 @@ function AppShell({ session }: { session: LaunchSession }) {
                 selected.status === 'ACTING' ||
                 chat.activityByBot[selected.id] !== undefined
               }
+              reconnects={chatController.reconnects}
               onFrames={onBotFrames}
               onCancel={() => chatController.cancel(selected.id)}
               focusMessageId={
@@ -880,7 +898,8 @@ function AppShell({ session }: { session: LaunchSession }) {
               onFocusUnreachable={nav.clearFocus}
               sendRef={queue.threadSend}
               sendQueuedRef={queue.threadSendQueued}
-              onSendReady={(send) => deliverStarter(selected.id, send)}
+              onSendReady={() => deliverStarter(selected.id)}
+              onOpened={onConversationShown}
               onGeneratingChange={queue.noteGenerating}
               onActiveRunChange={queue.noteActiveRun}
               onAwaitingApprovalChange={queue.noteAwaitingApproval}
@@ -1252,8 +1271,8 @@ function EmptyTranscript({
     <div className="flex h-full flex-col items-center justify-center gap-3 px-8 text-center">
       <p className="text-footnote text-muted">
         {status === 'error'
-          ? (message ?? t('app.shell.couldNotReachTheOrchestrator'))
-          : t('app.shell.connectingToTheOrchestrator')}
+          ? (message ?? t('api.apiError.couldNotReachTheServer'))
+          : t('launch.launchGate.connecting')}
       </p>
       {status === 'error' && onRetry !== undefined ? (
         <Button

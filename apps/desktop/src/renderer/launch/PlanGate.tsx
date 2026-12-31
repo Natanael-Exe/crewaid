@@ -1,4 +1,4 @@
-import { Alert, Button, Spinner } from '@heroui/react';
+import { Alert, Button } from '@heroui/react';
 import type { BillingResponse, Edition, PurchasablePlan } from '@crewaid/shared';
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -11,7 +11,9 @@ import { billingProblem, planActions, planOffers, planSummary } from '../setting
 import { PlanOfferCard } from '../settings/PlanOfferCard';
 import { AccountActionButton } from '../settings/AccountActionButton';
 import { useAppEdition } from '../state/useAppEdition';
+import { ConnectionProblem } from './ConnectionProblem';
 import { GateFrame } from './GateFrame';
+import { LaunchBackdrop, useLaunchHold } from './LaunchScreen';
 import type { LaunchSession } from './LaunchGate';
 import { useT } from '../i18n/i18n';
 
@@ -37,6 +39,8 @@ export type PlanGateState =
   | { readonly kind: 'checking' }
   | { readonly kind: 'open' }
   | { readonly kind: 'choose'; readonly billing: BillingResponse }
+  /** No usable answer, which another try may get. */
+  | { readonly kind: 'unreachable' }
   | { readonly kind: 'problem'; readonly message: string };
 
 /** What one read of `GET /billing` means for the gate. Pure, so every outcome is testable. */
@@ -48,7 +52,9 @@ export function planGateState(
       ? { kind: 'choose', billing: outcome.billing }
       : { kind: 'open' };
   }
-  if (outcome.failure.code === 'NOT_FOUND') return { kind: 'open' };
+  const { code } = outcome.failure;
+  if (code === 'NOT_FOUND') return { kind: 'open' };
+  if (code === 'NETWORK' || code === 'UNKNOWN') return { kind: 'unreachable' };
   return { kind: 'problem', message: billingProblem(outcome.failure) };
 }
 
@@ -62,13 +68,13 @@ export type PlanGateProps = {
 };
 
 export function PlanGate({ session, children, edition: editionProp, initialState }: PlanGateProps) {
-  const t = useT();
   const detected = useAppEdition();
   const edition = editionProp === undefined ? detected : editionProp;
+  useLaunchHold(edition === null);
   if (edition === 'selfhosted') return <>{children}</>;
   // Not the shell while the edition is unknown: mounting it and then taking it
   // away would open the socket and fetch for an account that may not get in.
-  if (edition === null) return <Reading label={t('launch.launchGate.connecting')} />;
+  if (edition === null) return <LaunchBackdrop />;
   return (
     <HostedPlanGate session={session} initialState={initialState}>
       {children}
@@ -92,6 +98,7 @@ function HostedPlanGate({
   const [sentToStripe, setSentToStripe] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const gated = state.kind !== 'open';
+  useLaunchHold(state.kind === 'checking');
 
   const load = useCallback(async () => {
     let next: PlanGateState;
@@ -137,7 +144,15 @@ function HostedPlanGate({
     case 'open':
       return <>{children}</>;
     case 'checking':
-      return <Reading label={t('launch.planGate.readingYourPlan')} />;
+      return <LaunchBackdrop />;
+    case 'unreachable':
+      return (
+        <ConnectionProblem
+          cause={navigator.onLine ? 'server-error' : 'offline'}
+          edition="cloud"
+          onRetry={load}
+        />
+      );
     case 'problem':
       return (
         <GateFrame>
@@ -307,16 +322,5 @@ function SignedInAs({
         />
       </div>
     </div>
-  );
-}
-
-function Reading({ label }: { readonly label: string }) {
-  return (
-    <GateFrame>
-      <div className="flex items-center justify-center gap-2.5" role="status" aria-live="polite">
-        <Spinner size="sm" aria-hidden />
-        <span className="text-footnote font-medium">{label}</span>
-      </div>
-    </GateFrame>
   );
 }

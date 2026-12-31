@@ -588,7 +588,8 @@ export function Composer({
             hidden={recordingMessage}
             label={t('composer.message', { bot: botName })}
             placeholder={
-              queueing
+              // Behind a message that was not sent, no turn ending sends this.
+              queueing && queued?.[0]?.unsent !== true
                 ? t('composer.queueing')
                 : (placeholder ?? t('composer.message', { bot: botName }))
             }
