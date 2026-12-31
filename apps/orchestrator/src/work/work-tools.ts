@@ -106,7 +106,7 @@ export function workTools(
     contained('task_update', (context) =>
       tool({
         description:
-          'Note status changes. Files only for final deliverables. repeat: null stops it.',
+          'Note status changes. Files only if the task asks for one. repeat: null stops it.',
         inputSchema: NativeToolInputs.task_update,
         execute: (input: TaskUpdateInput, options) =>
           answer(async () => {

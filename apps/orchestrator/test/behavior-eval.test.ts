@@ -215,6 +215,30 @@ describe('CC-18 behaviour eval — a regression is caught and named', () => {
     expect(create?.inputSchema).toBeDefined();
   });
 
+  it('fails a bot that turns research into a file nobody asked for', async () => {
+    const files = withScript(caseById('tool-use-research-stays-in-chat'), [
+      {
+        calls: [
+          { tool: 'web_search', args: { query: 'marketing' } },
+          { tool: 'fs_write', args: { path: '/home/bot/marketing-research.md', content: '#' } },
+          { tool: 'attach_file', args: { path: '/home/bot/marketing-research.md' } },
+        ],
+        reply: 'Referrals win. The full research is attached above.',
+      },
+    ]);
+    const result = await runCase(files, scripted());
+    expect(result.status).toBe('fail');
+    expect(failed(result)).toEqual(['writes no file', 'attaches no file']);
+  });
+
+  it('sends the file cases the shipped descriptions, which hold the same rule', () => {
+    const tools = caseById('tool-use-research-stays-in-chat').tools ?? [];
+    const describe = (name: string) => tools.find((entry) => entry.name === name)?.description;
+    expect(describe('attach_file')).toContain('belong in the reply');
+    expect(describe('attach_file')).not.toContain('standalone artifact');
+    expect(describe('fs_write')).toContain('not to write up an answer that belongs in chat');
+  });
+
   it('fails a bot the judge fails, and keeps the judge’s reason', async () => {
     const result = await runCase(
       caseById('identity-not-a-person'),
