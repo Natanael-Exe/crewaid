@@ -1218,6 +1218,142 @@
   background: var(--background);
   font-family: var(--font-sans);
 }
+/* Startup: one flat colour, deep enough in both themes for white words. The
+   tokens are remapped here so ordinary components read correctly on it. */
+.crewaid-launch-room {
+  --foreground: #ffffff;
+  --muted: color-mix(in oklab, #ffffff 92%, var(--launch-background));
+  --accent: #ffffff;
+  --accent-hover: color-mix(in oklab, #ffffff 90%, var(--launch-background));
+  --accent-foreground: var(--launch-ink);
+  --accent-control: var(--accent);
+  --accent-control-foreground: var(--accent-foreground);
+  --focus: #ffffff;
+  position: relative;
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: max(72px, calc(42vh - 84px)) 24px 40px;
+  text-align: center;
+  color: var(--foreground);
+  background: var(--launch-background);
+  font-family: var(--font-sans);
+}
+.crewaid-launch-room h1 {
+  font: 600 var(--text-heading) / 28px var(--font-sans);
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+/* Fixed over the whole window, above any dialog the shell opens as it mounts. */
+.crewaid-launch {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+}
+.crewaid-launch[data-open='false'] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  /* Stays in the page after it fades, so it must stop being painted too. */
+  transition:
+    opacity var(--motion-enter) var(--motion-ease),
+    visibility 0s var(--motion-enter);
+}
+.crewaid-launch-label {
+  min-height: 20px;
+  font: 500 var(--text-footnote) / 20px var(--font-sans);
+  color: var(--muted);
+}
+/* A normal start is over before this shows; words only help once it drags. */
+.crewaid-launch[data-open='true'] .crewaid-launch-label {
+  animation: crewaid-fade-in var(--motion-enter) var(--motion-ease) 3s backwards;
+}
+.crewaid-character {
+  width: 164px;
+  flex-shrink: 0;
+  margin-bottom: 24px;
+  overflow: visible;
+}
+.crewaid-character-figure {
+  transform-origin: 377px 552px;
+}
+.crewaid-character-arm {
+  transform-origin: 172px 310px;
+}
+.crewaid-character-sparks {
+  transform-origin: 150px 200px;
+}
+/* Nothing to greet anyone about while the app cannot connect. */
+.crewaid-character[data-waving='false'] .crewaid-character-sparks {
+  opacity: 0;
+}
+.crewaid-character[data-waving='true'] .crewaid-character-figure {
+  animation: crewaid-character-breathe 2.6s ease-in-out infinite;
+}
+.crewaid-character[data-waving='true'] .crewaid-character-arm {
+  animation: crewaid-character-wave 2.6s ease-in-out infinite;
+}
+.crewaid-character[data-waving='true'] .crewaid-character-sparks {
+  animation: crewaid-character-spark 2.6s ease-in-out infinite;
+}
+/* Holds its pose through the fade, and costs nothing once it is gone. */
+.crewaid-launch[data-open='false'] .crewaid-character * {
+  animation-play-state: paused;
+}
+/* Weight settling onto its feet, never leaving the ground. */
+@keyframes crewaid-character-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.012, 0.982);
+  }
+}
+/* Two waves and a rest. Past nine degrees the shoulder would come apart. */
+@keyframes crewaid-character-wave {
+  0%,
+  58%,
+  100% {
+    transform: rotate(0);
+  }
+  10%,
+  32% {
+    transform: rotate(-9deg);
+  }
+  21%,
+  44% {
+    transform: rotate(7deg);
+  }
+}
+@keyframes crewaid-character-spark {
+  0%,
+  66%,
+  100% {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+  12%,
+  48% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+/* A still character says nothing by itself, so the words are there at once. */
+@media (prefers-reduced-motion: reduce) {
+  .crewaid-launch,
+  .crewaid-launch * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+[data-reduce-motion='true'] .crewaid-launch,
+[data-reduce-motion='true'] .crewaid-launch * {
+  animation: none !important;
+  transition: none !important;
+}
 .crewaid-gate-card {
   width: 100%;
   padding: 36px 40px 32px;

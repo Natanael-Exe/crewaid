@@ -52,7 +52,9 @@ import {
 import { useMessageQueue } from './hooks/useMessageQueue';
 import { currentLocale, useT } from './i18n/i18n';
 import { LaunchGate, type LaunchSession } from './launch/LaunchGate';
+import { LaunchScreen } from './launch/LaunchScreen';
 import { PlanGate } from './launch/PlanGate';
+import { useShellLaunch } from './launch/useShellLaunch';
 import { accountLabel } from './launch/launchState';
 import { useSyncAccountSettings } from './settings/accountSettings';
 import {
@@ -89,15 +91,17 @@ import { liveScope } from './work/workState';
 export default function App() {
   useAppTheme();
   return (
-    <LaunchGate>
-      {(session) => (
-        <PlanGate session={session}>
-          <ExperienceGate>
-            <AppShell session={session} />
-          </ExperienceGate>
-        </PlanGate>
-      )}
-    </LaunchGate>
+    <LaunchScreen>
+      <LaunchGate>
+        {(session) => (
+          <PlanGate session={session}>
+            <ExperienceGate>
+              <AppShell session={session} />
+            </ExperienceGate>
+          </PlanGate>
+        )}
+      </LaunchGate>
+    </LaunchScreen>
   );
 }
 
@@ -354,6 +358,13 @@ function AppShell({ session }: { session: LaunchSession }) {
 
   const thread = selected?.thread ?? null;
   const endpoint = useChatEndpoint(nav.selectedId ?? '', undefined, credentialRevision);
+  const { onConversationShown } = useShellLaunch({
+    botsStatus: chat.botsStatus,
+    botCount: chat.bots.length,
+    chatVisible: nav.workView === null,
+    hasThread: selected === null ? null : thread !== null,
+    endpointStatus: endpoint.status,
+  });
   const threadStore = useMemo(() => new ThreadStore(), []);
   useEffect(() => {
     if (connection.status !== 'connected') threadStore.clear();
@@ -881,6 +892,7 @@ function AppShell({ session }: { session: LaunchSession }) {
               sendRef={queue.threadSend}
               sendQueuedRef={queue.threadSendQueued}
               onSendReady={(send) => deliverStarter(selected.id, send)}
+              onOpened={onConversationShown}
               onGeneratingChange={queue.noteGenerating}
               onActiveRunChange={queue.noteActiveRun}
               onAwaitingApprovalChange={queue.noteAwaitingApproval}
@@ -1252,8 +1264,8 @@ function EmptyTranscript({
     <div className="flex h-full flex-col items-center justify-center gap-3 px-8 text-center">
       <p className="text-footnote text-muted">
         {status === 'error'
-          ? (message ?? t('app.shell.couldNotReachTheOrchestrator'))
-          : t('app.shell.connectingToTheOrchestrator')}
+          ? (message ?? t('api.apiError.couldNotReachTheServer'))
+          : t('launch.launchGate.connecting')}
       </p>
       {status === 'error' && onRetry !== undefined ? (
         <Button

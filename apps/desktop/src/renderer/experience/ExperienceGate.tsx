@@ -11,6 +11,7 @@ import type { OnboardingBootstrap, UpdateOnboardingBody } from '@crewaid/shared'
 import { useApiClient } from '../api';
 import { bootstrapExperience, updateOnboarding } from '../api/experience';
 import { currentLocale } from '../i18n/i18n';
+import { LaunchBackdrop, useLaunchHold } from '../launch/LaunchScreen';
 import type { SetupPrefill } from './templateView';
 
 /** Where the Templates library opens: browsing, one template, or that template's setup. */
@@ -50,6 +51,7 @@ export function ExperienceGate({ children }: { children: ReactNode }) {
   const [assistant, setAssistant] = useState<OnboardingBootstrap | null>(null);
   const [settled, setSettled] = useState(false);
   const [templates, setTemplates] = useState<TemplatesTarget | null>(null);
+  useLaunchHold(!settled);
   useEffect(() => {
     let live = true;
     // A slow answer is treated like none: the shell opens, and the assistant
@@ -85,6 +87,6 @@ export function ExperienceGate({ children }: { children: ReactNode }) {
   );
   // A short wait keeps a new account from flashing an empty room before its
   // assistant arrives; after that the shell renders either way.
-  if (!settled) return <div className="crewaid-gate h-full" aria-busy />;
+  if (!settled) return <LaunchBackdrop />;
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

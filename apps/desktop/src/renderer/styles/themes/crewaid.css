@@ -22,6 +22,9 @@
        sky reads as dusty morning light rather than a bright screen. */
     --wallpaper-veil: oklch(30% 0.04 268 / 0.14);
     --wallpaper-filter: saturate(0.85);
+    /* The blue of the wallpaper's hills, deepened until white text on it reads. */
+    --launch-background: oklch(52% 0.118 254);
+    --launch-ink: oklch(35.1% 0.084 260);
     --foreground: oklch(19.5% 0.006 285);
     --room-foreground: oklch(21.5% 0.044 290);
     --muted: oklch(53% 0.016 285);
@@ -228,6 +231,8 @@
 
     /* Base canvas & inks */
     --background: oklch(17.5% 0.072 271);
+    --launch-background: oklch(26.4% 0.092 270);
+    --launch-ink: oklch(26.4% 0.092 270);
     --foreground: oklch(96.3% 0.016 289);
     --room-foreground: oklch(96.3% 0.016 289);
     --muted: oklch(75% 0.045 278);

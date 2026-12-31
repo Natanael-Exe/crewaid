@@ -7,7 +7,6 @@ export const app = {
   'app.shell.notConfigured': 'Not configured',
   'app.shell.resizeDetailsRail': 'Resize details rail',
   'app.shell.templates': 'Templates',
-  'app.shell.connectingToTheOrchestrator': 'Connecting to the orchestrator…',
   'app.shell.details': 'Details',
   'app.shell.expandPanel': 'Expand panel',
   'app.shell.botSettings': 'Bot settings',
@@ -22,5 +21,4 @@ export const app = {
     'This bot has no conversation row. Create the bot again, or re-seed the database.',
   'app.shell.tellCrewaidWhatYouD': 'Tell Crewaid what you’d like to get done…',
   'app.shell.describeTheTask': 'Describe the task…',
-  'app.shell.couldNotReachTheOrchestrator': 'Could not reach the orchestrator.',
 } as const;

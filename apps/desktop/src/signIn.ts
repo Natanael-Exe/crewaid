@@ -79,7 +79,12 @@ export type AuthStatus =
   | { readonly status: 'unconfigured' }
   | {
       readonly status: 'error';
-      readonly code: 'NETWORK' | 'REFUSED' | 'STORAGE' | 'IPC_ERROR' | 'UNAUTHORIZED';
+      /**
+       * `OFFLINE`: this computer has no way out. `NETWORK`: nothing answered.
+       * `SERVER`: something answered for the server, but not with an answer.
+       */
+      readonly code:
+        'OFFLINE' | 'NETWORK' | 'SERVER' | 'REFUSED' | 'STORAGE' | 'IPC_ERROR' | 'UNAUTHORIZED';
     };
 
 export type SignInResult =
@@ -197,6 +202,8 @@ export type SignInControllerOptions = {
   readonly fetch?: typeof globalThis.fetch;
   /** Injected so a test need not wait for the real limit. */
   readonly requestTimeoutMs?: number;
+  /** Electron's `net.isOnline`: false only when no network is connected at all. */
+  readonly isOnline?: () => boolean;
   /** Called after the stored credentials change, so the shell can reconnect. */
   readonly onChanged?: (status: AuthStatus) => void;
 };
@@ -226,6 +233,25 @@ function storedToken(store: SignInStore): string | null {
   return token === undefined || token === '' ? null : token;
 }
 
+/** How a request fails on a computer that is joined to a network with no way out. */
+const NO_ROUTE_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'EHOSTUNREACH',
+]);
+
+function causeCode(error: unknown): unknown {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
+}
+
+function isThisComputer(baseUrl: string): boolean {
+  const host = URL.canParse(baseUrl) ? new URL(baseUrl).hostname : '';
+  return host === 'localhost' || host === '[::1]' || host.startsWith('127.');
+}
+
 export function createSignInController(options: SignInControllerOptions): SignInController {
   const doFetch: typeof globalThis.fetch = (input, init) =>
     (options.fetch ?? globalThis.fetch)(input, {
@@ -236,6 +262,22 @@ export function createSignInController(options: SignInControllerOptions): SignIn
   function announce(status: AuthStatus): AuthStatus {
     options.onChanged?.(status);
     return status;
+  }
+
+  /**
+   * Whose side a request that got no answer failed on.
+   *
+   * A hosted build's address is known good, so not finding it means this
+   * computer cannot look anything up. A self-hosted address was typed by a
+   * person, where the same failure is as likely a typo, so only having no
+   * network counts, and not even that for a server on this computer.
+   */
+  function unanswered(baseUrl: string, error: unknown): AuthStatus {
+    const offline =
+      !isThisComputer(baseUrl) &&
+      (options.isOnline?.() === false ||
+        (options.edition === 'cloud' && NO_ROUTE_CODES.has(String(causeCode(error)))));
+    return { status: 'error', code: offline ? 'OFFLINE' : 'NETWORK' };
   }
 
   /**
@@ -368,17 +410,17 @@ export function createSignInController(options: SignInControllerOptions): SignIn
         response = await doFetch(`${baseUrl}${AUTH_BASE_PATH}/get-session`, {
           headers: { authorization: `Bearer ${token}` },
         });
-      } catch {
-        return { status: 'error', code: 'NETWORK' };
+      } catch (error) {
+        return unanswered(baseUrl, error);
       }
       if (response.status === 401 || response.status === 403) return { status: 'signed-out' };
-      if (!response.ok) return { status: 'error', code: 'NETWORK' };
+      if (!response.ok) return { status: 'error', code: 'SERVER' };
 
       let body: unknown;
       try {
         body = await response.json();
       } catch {
-        return { status: 'error', code: 'NETWORK' };
+        return { status: 'error', code: 'SERVER' };
       }
       const user = readUser(body);
       // Better Auth answers 200 with a null body for a token it does not

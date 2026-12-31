@@ -142,6 +142,8 @@ export type ChatThreadProps = {
   readonly sendQueuedRef?: MutableRefObject<ChatThreadView['sendQueued'] | null>;
   /** Called once the thread can send — how the shell delivers a message it queued for this bot. */
   readonly onSendReady?: (send: ChatThreadView['send']) => void;
+  /** Told once there is something to read: the history, or why it did not load. */
+  readonly onOpened?: () => void;
   /** Told when the thread starts and stops producing, for that same drain. */
   readonly onGeneratingChange?: (generating: boolean) => void;
   /** Told whenever the thread's active run id changes, for target-run-scoped interrupts. */
@@ -673,6 +675,12 @@ export function ChatThread(props: ChatThreadProps): ReactNode {
       sendQueuedRef.current = null;
     };
   }, [sendQueuedRef, sendQueued, hydrated]);
+
+  const { onOpened } = props;
+  const openedThread = hydrated || hasCachedMessages || chat.error !== undefined;
+  useEffect(() => {
+    if (openedThread) onOpened?.();
+  }, [openedThread, onOpened]);
 
   const generating = chat.sessionGenerating || chat.isLoading;
   useEffect(() => {

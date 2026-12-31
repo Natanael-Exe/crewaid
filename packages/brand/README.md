@@ -9,6 +9,7 @@ Shared identity artwork for Crewaid. Consumers import files from this package ra
 | `assets/logos/` | Lockups, app-icon preview, and the desktop sign-in mark. |
 | `assets/mascots/static/` | Complete clay characters as optimized WebP files. |
 | `assets/mascots/` | Body, face, eyes, and nose layers used by animated `ClayMascot` avatars. |
+| `assets/mascots/crewaid-*.webp` | The app icon's own character without its box, in body, arm and spark layers of one 680×580 frame. Cut from `apps/desktop/resources/icon.png`. |
 | `assets/portraits/` | Approved transparent portrait exports. |
 | `assets/plugins/` | Third-party app marks used by the plugin directory. Each filename is its plugin slug. |
 

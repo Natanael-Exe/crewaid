@@ -23,13 +23,24 @@ import { t } from '../i18n/i18n';
  * that says "something went wrong" and leaves the operator to guess which of
  * an address, a network, a session or a keychain is at fault.
  */
+export type UnreachableCause =
+  /** This computer has no connection, so nothing can be said about the server. */
+  | 'offline'
+  /** Nothing answered at the address. */
+  | 'no-answer'
+  /** Something answered, but not the orchestrator: usually one being replaced or starting. */
+  | 'server-error';
+
+/** Where a person using the hosted service can write to. */
+const SUPPORT_EMAIL = 'team@crewaid.io';
+
 export type LaunchState =
   /** Reading the store and asking the orchestrator who we are. */
   | { readonly kind: 'checking' }
   /** First run: no orchestrator address has been set, so there is nothing to ask. */
   | { readonly kind: 'needs-address' }
-  /** An address is set and nothing answered. The address or the server is wrong. */
-  | { readonly kind: 'unreachable' }
+  /** An address is set and no usable answer came back from it. */
+  | { readonly kind: 'unreachable'; readonly cause: UnreachableCause }
   /** The orchestrator answered and does not know this client. Sign in. */
   | { readonly kind: 'signed-out' }
   /** Something on THIS machine is broken — the keychain, the bridge. */
@@ -54,8 +65,12 @@ export function resolveLaunchState(status: AuthStatus): LaunchState {
       return { kind: 'needs-address' };
     case 'error':
       switch (status.code) {
+        case 'OFFLINE':
+          return { kind: 'unreachable', cause: 'offline' };
         case 'NETWORK':
-          return { kind: 'unreachable' };
+          return { kind: 'unreachable', cause: 'no-answer' };
+        case 'SERVER':
+          return { kind: 'unreachable', cause: 'server-error' };
         case 'STORAGE':
           return { kind: 'blocked', reason: 'storage' };
         case 'IPC_ERROR':
@@ -96,13 +111,27 @@ export function launchCopy(state: LaunchState, edition: Edition | null = null): 
         action: 'set-address',
       };
     case 'unreachable':
+      if (state.cause === 'offline') {
+        return {
+          title: t('launch.connection.offlineTitle'),
+          body: t('launch.connection.offlineBody'),
+          action: 'retry',
+        };
+      }
       // A hosted build's address is compiled in: the person never typed
       // it, so "the address may be wrong" would send them looking for a
       // setting that does not exist.
       if (edition === 'cloud') {
         return {
-          title: t('launch.launchState.crewaidIsNotAnswering'),
-          body: t('launch.launchState.unavailableNothingOnThisMachineFull'),
+          title: t('launch.connection.troubleTitle'),
+          body: t('launch.connection.troubleBody', { email: SUPPORT_EMAIL }),
+          action: 'retry',
+        };
+      }
+      if (state.cause === 'server-error') {
+        return {
+          title: t('launch.connection.troubleTitle'),
+          body: t('launch.launchState.theOrchestratorAnsweredWithAn'),
           action: 'retry',
         };
       }

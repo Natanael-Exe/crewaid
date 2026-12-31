@@ -1,10 +1,12 @@
-import { Alert, Button, Input, Skeleton, Spinner } from '@heroui/react';
+import { Alert, Button, Input } from '@heroui/react';
 import { IconArrowRight } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Edition } from '@crewaid/shared';
 import markUrl from '@crewaid/brand/assets/logos/app-mark.png';
+import { ConnectionProblem } from './ConnectionProblem';
 import { GateFrame } from './GateFrame';
+import { LaunchBackdrop, useLaunchHold } from './LaunchScreen';
 import type { AuthStatus, SignInUser } from '../../preload';
 import { authBridge, tokenStore, type AuthPort } from '../bridge';
 import { readPastedCode, signInProblem } from '../settings/accountState';
@@ -148,6 +150,11 @@ export function LaunchGate({
     apply(await accountRef.current.status());
   }, [apply]);
 
+  /** Ask again behind the message, which stays up until there is a new answer. */
+  const retry = useCallback(async () => apply(await accountRef.current.status()), [apply]);
+
+  useLaunchHold(state.kind === 'checking');
+
   const signIn = useCallback(async () => {
     setProblem(null);
     setBusy(true);
@@ -208,6 +215,32 @@ export function LaunchGate({
     return <>{children({ user: state.user, signOut: (options) => void signOut(options) })}</>;
   }
 
+  if (state.kind === 'checking') return <LaunchBackdrop />;
+
+  /* Self-hosted only: a hosted build has one orchestrator, compiled in, and
+     the main process refuses any other. */
+  const changeAddress =
+    edition !== 'selfhosted' ? null : (
+      <button
+        type="button"
+        onClick={() => {
+          setEditingAddress(true);
+          setProblem(null);
+        }}
+        className="mt-3 text-caption text-muted underline-offset-2 hover:underline"
+      >
+        {t('launch.launchGate.changeOrchestratorAddress')}
+      </button>
+    );
+
+  if (state.kind === 'unreachable' && !editingAddress) {
+    return (
+      <ConnectionProblem cause={state.cause} edition={edition} onRetry={retry}>
+        {changeAddress}
+      </ConnectionProblem>
+    );
+  }
+
   const copy = launchCopy(state, edition);
   const askingForAddress = editingAddress || state.kind === 'needs-address';
   const pasted = readPastedCode(code);
@@ -219,159 +252,119 @@ export function LaunchGate({
           back out through GATE_INPUT_CLASS — a centred caret in a URL field
           looks like a bug, and a half-typed address jumps as it grows. */}
       <div className="text-center">
-        <Mark />
+        <GateMark />
+        <h1 className="mt-7">
+          {askingForAddress ? t('launch.launchGate.pointThisAppAtAn') : copy.title}
+        </h1>
+        <p className="mt-2.5 text-callout leading-[21px] text-muted">
+          {askingForAddress ? t('launch.launchGate.crewaidRunsItsAgentsOn') : copy.body}
+        </p>
 
-        {state.kind === 'checking' ? (
-          <Checking />
+        {askingForAddress ? (
+          <AddressForm
+            value={address}
+            problem={addressProblem}
+            busy={savingAddress}
+            onChange={(next) => {
+              setAddress(next);
+              setAddressProblem(null);
+            }}
+            onSubmit={() => void submitAddress()}
+            {...(state.kind === 'needs-address'
+              ? {}
+              : { onCancel: () => setEditingAddress(false) })}
+          />
         ) : (
-          <>
-            <h1 className="mt-7">
-              {askingForAddress ? t('launch.launchGate.pointThisAppAtAn') : copy.title}
-            </h1>
-            <p className="mt-2.5 text-callout leading-[21px] text-muted">
-              {askingForAddress ? t('launch.launchGate.crewaidRunsItsAgentsOn') : copy.body}
-            </p>
+          <div className="mt-6 flex flex-col">
+            <Button
+              variant="primary"
+              isDisabled={busy}
+              onPress={() => void (copy.action === 'sign-in' ? signIn() : recheck())}
+              className="h-11 w-full text-callout font-medium"
+            >
+              {busy
+                ? t('launch.launchGate.waitingForTheBrowser')
+                : copy.action === 'sign-in'
+                  ? t('launch.launchGate.signInWithBrowser')
+                  : t('launch.planGate.tryAgain')}
+            </Button>
 
-            {askingForAddress ? (
-              <AddressForm
-                value={address}
-                problem={addressProblem}
-                busy={savingAddress}
-                onChange={(next) => {
-                  setAddress(next);
-                  setAddressProblem(null);
-                }}
-                onSubmit={() => void submitAddress()}
-                {...(state.kind === 'needs-address'
-                  ? {}
-                  : { onCancel: () => setEditingAddress(false) })}
-              />
-            ) : (
-              <div className="mt-6 flex flex-col gap-3">
-                <Button
-                  variant="primary"
-                  isDisabled={busy}
-                  onPress={() => void (copy.action === 'sign-in' ? signIn() : recheck())}
-                  className="h-11 w-full text-callout font-medium"
-                >
-                  {busy
-                    ? t('launch.launchGate.waitingForTheBrowser')
-                    : copy.action === 'sign-in'
-                      ? t('launch.launchGate.signInWithBrowser')
-                      : t('launch.planGate.tryAgain')}
-                </Button>
+            {changeAddress}
+          </div>
+        )}
 
-                {/* Self-hosted only: a hosted build has one orchestrator,
-                      compiled in, and the main process refuses any other. */}
-                {edition !== 'selfhosted' ? null : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingAddress(true);
-                      setProblem(null);
-                    }}
-                    className="text-caption text-muted underline-offset-2 hover:underline"
-                  >
-                    {t('launch.launchGate.changeOrchestratorAddress')}
-                  </button>
-                )}
-              </div>
-            )}
+        {problem === null ? null : <GateAlert>{problem}</GateAlert>}
 
-            {problem === null ? null : <GateAlert>{problem}</GateAlert>}
-
-            {!askingForAddress && copy.action === 'sign-in' ? (
-              <div className="mt-8 border-t border-separator pt-5">
-                <button
-                  type="button"
-                  onClick={() => setShowPaste((open) => !open)}
-                  className="text-caption text-muted underline-offset-2 hover:underline"
-                >
-                  {/* Not "the browser could not return to this app": that is a
+        {!askingForAddress && copy.action === 'sign-in' ? (
+          <div className="mt-8 border-t border-separator pt-5">
+            <button
+              type="button"
+              onClick={() => setShowPaste((open) => !open)}
+              className="text-caption text-muted underline-offset-2 hover:underline"
+            >
+              {/* Not "the browser could not return to this app": that is a
                         claim about something which has not happened yet, and it
                         reads as a failure notice on a screen where nothing has
                         failed. The explanation belongs inside, once opened. */}
-                  {showPaste
-                    ? t('launch.launchGate.hideCodeEntry')
-                    : t('launch.launchGate.pasteACodeInstead')}
-                </button>
-                {showPaste ? (
-                  <div className="mt-3">
-                    <p className="mb-2 text-caption leading-[17px] text-muted">
-                      {t('launch.launchGate.theSignInPageShows')}
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <Input
-                        id="launch-auth-code"
-                        variant="secondary"
-                        type="text"
-                        aria-label={t('launch.launchGate.pasteTheCodeFromThe')}
-                        autoComplete="off"
-                        spellCheck={false}
-                        placeholder={t('launch.launchGate.pasteTheCodeFromThe')}
-                        value={code}
-                        onChange={(event) => setCode(event.target.value)}
-                        className="flex-1 text-start"
-                      />
-                      <Button
-                        variant="tertiary"
-                        size="sm"
-                        isDisabled={pasted === null || busy}
-                        onPress={() => {
-                          if (pasted === null) return;
-                          setCode('');
-                          void useCode(pasted);
-                        }}
-                        className="h-9 shrink-0 rounded-[10px] px-3.5 text-caption font-medium"
-                      >
-                        {t('launch.launchGate.useCode')}
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
+              {showPaste
+                ? t('launch.launchGate.hideCodeEntry')
+                : t('launch.launchGate.pasteACodeInstead')}
+            </button>
+            {showPaste ? (
+              <div className="mt-3">
+                <p className="mb-2 text-caption leading-[17px] text-muted">
+                  {t('launch.launchGate.theSignInPageShows')}
+                </p>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="launch-auth-code"
+                    variant="secondary"
+                    type="text"
+                    aria-label={t('launch.launchGate.pasteTheCodeFromThe')}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={t('launch.launchGate.pasteTheCodeFromThe')}
+                    value={code}
+                    onChange={(event) => setCode(event.target.value)}
+                    className="flex-1 text-start"
+                  />
+                  <Button
+                    variant="tertiary"
+                    size="sm"
+                    isDisabled={pasted === null || busy}
+                    onPress={() => {
+                      if (pasted === null) return;
+                      setCode('');
+                      void useCode(pasted);
+                    }}
+                    className="h-9 shrink-0 rounded-[10px] px-3.5 text-caption font-medium"
+                  >
+                    {t('launch.launchGate.useCode')}
+                  </Button>
+                </div>
               </div>
             ) : null}
-          </>
-        )}
+          </div>
+        ) : null}
       </div>
     </GateFrame>
   );
 }
 
-function Mark() {
+function GateMark() {
   const t = useT();
   return (
     <div className="flex flex-col items-center">
+      {/* The file's black backing shows past its glass rim on a light card, so
+          the radius here follows the rim. */}
       <img
         src={markUrl}
         alt=""
         aria-hidden
-        width={64}
-        height={64}
         draggable={false}
-        className="size-16 select-none drop-shadow-md"
+        className="size-16 rounded-[23%] select-none drop-shadow-md"
       />
       <span className="crewaid-gate-wordmark mt-3">{t('launch.launchGate.crewaid')}</span>
-    </div>
-  );
-}
-
-/**
- * The loading state, which is a real state and not a blank frame.
- */
-function Checking() {
-  const t = useT();
-  return (
-    <div className="mt-7" role="status" aria-live="polite">
-      <div className="flex items-center justify-center gap-2.5">
-        <Spinner size="sm" aria-hidden />
-        <span className="text-footnote font-medium">{t('launch.launchGate.connecting')}</span>
-      </div>
-      <div className="mt-6 flex flex-col items-center gap-2.5" aria-hidden>
-        <Skeleton className="h-2.5 w-full rounded-full" />
-        <Skeleton className="h-2.5 w-4/5 rounded-full" />
-        <Skeleton className="h-2.5 w-2/3 rounded-full" />
-      </div>
     </div>
   );
 }

@@ -96,9 +96,16 @@ describe('D-156 — what one read of the plan means for the gate', () => {
   });
 
   it('says what went wrong rather than guessing, for any other failure', () => {
-    const state = planGateState({ failure: { code: 'NETWORK', message: 'offline' } });
+    const state = planGateState({ failure: { code: 'UNAUTHORIZED', message: 'ended' } });
     expect(state.kind).toBe('problem');
   });
+
+  it.each(['NETWORK', 'UNKNOWN'] as const)(
+    'treats %s as the connection’s, which the launch screen words and retries',
+    (code) => {
+      expect(planGateState({ failure: { code, message: 'x' } })).toEqual({ kind: 'unreachable' });
+    },
+  );
 });
 
 describe('D-156 — the gate, as it renders', () => {
@@ -110,6 +117,7 @@ describe('D-156 — the gate, as it renders', () => {
     const closed: PlanGateState[] = [
       { kind: 'checking' },
       { kind: 'choose', billing: NEVER },
+      { kind: 'unreachable' },
       { kind: 'problem', message: 'Could not reach the server to read your plan.' },
     ];
     for (const state of closed) {

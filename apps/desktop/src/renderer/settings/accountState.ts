@@ -48,10 +48,12 @@ export function accountSummary(status: AuthStatus): AccountSummary {
 }
 
 function accountErrorLine(
-  code: 'NETWORK' | 'REFUSED' | 'STORAGE' | 'IPC_ERROR' | 'UNAUTHORIZED',
+  code: Extract<AuthStatus, { status: 'error' }>['code'],
 ): string {
   switch (code) {
+    case 'OFFLINE':
     case 'NETWORK':
+    case 'SERVER':
       return t('settings.account.error.network');
     case 'REFUSED':
       // The code is one-shot and expires in five minutes, and the verifier is

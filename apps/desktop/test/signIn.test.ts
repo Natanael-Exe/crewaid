@@ -310,6 +310,52 @@ describe('V1-11 — the sign-in controller', () => {
     expect(writes.at(-1)).toEqual({ orchestratorBaseUrl: 'https://server.example' });
   }, 2_000);
 
+  /** What Node's fetch throws: a bare TypeError, with the reason on its cause. */
+  const fetchFailure = (code: string) =>
+    Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error(code), { code }),
+    });
+
+  it.each([
+    // No network interface at all, whatever the request itself reported.
+    ['cloud', 'https://server.example', false, fetchFailure('ECONNREFUSED'), 'OFFLINE'],
+    ['selfhosted', 'http://192.168.1.20:3000', false, fetchFailure('ENETUNREACH'), 'OFFLINE'],
+    // Joined to a network that leads nowhere: the hosted name cannot be looked up.
+    ['cloud', 'https://server.example', true, fetchFailure('ENOTFOUND'), 'OFFLINE'],
+    ['cloud', 'https://server.example', true, fetchFailure('ECONNREFUSED'), 'NETWORK'],
+    // A person typed this address, so a name that does not resolve may be a typo.
+    ['selfhosted', 'http://my-server.lan:3000', true, fetchFailure('ENOTFOUND'), 'NETWORK'],
+    // An orchestrator on this machine needs no network to answer.
+    ['selfhosted', 'http://localhost:3000', false, fetchFailure('ECONNREFUSED'), 'NETWORK'],
+  ] as const)(
+    'tells a %s app at %s (online: %s) which side the failure is on',
+    async (edition, baseUrl, online, failure, code) => {
+      const controller = createSignInController({
+        edition,
+        store: storeWith({ baseUrl, token: 'tok' }).store,
+        exchange: exchangeThat(),
+        fetch: vi.fn(() => Promise.reject(failure)) as unknown as typeof fetch,
+        isOnline: () => online,
+      });
+      await expect(controller.status()).resolves.toEqual({ status: 'error', code });
+    },
+  );
+
+  it.each([502, 404])(
+    'reports a %i as the server’s, since something answered on its behalf',
+    async (status) => {
+      // What a proxy says while the server behind it is being replaced.
+      const controller = createSignInController({
+        edition: 'cloud',
+        store: storeWith({ baseUrl: 'https://server.example', token: 'tok' }).store,
+        exchange: exchangeThat(),
+        fetch: vi.fn(async () => new Response('', { status })) as unknown as typeof fetch,
+        isOnline: () => true,
+      });
+      await expect(controller.status()).resolves.toEqual({ status: 'error', code: 'SERVER' });
+    },
+  );
+
   it('skips the server sign-out request when localOnly is set', async () => {
     const { store, writes } = storeWith({ baseUrl: BASE, token: 'sess_old' });
     const fetched: string[] = [];
