@@ -173,10 +173,10 @@ export function interpretDecisionAnswers(
       ? reasoningAnswer.value
       : null;
 
-  const isHeavyReasoning = reasoningEffort === 'medium' || reasoningEffort === 'high';
+  // Wait time is independent of reasoning effort. Research can split the
+  // vote between medium and high while still clearly needing an opening.
   const respondFirstAnswer = asBoolean(answers['respond_first']);
   const respondFirst =
-    isHeavyReasoning &&
     respondFirstAnswer !== undefined &&
     respondFirstAnswer.probability >= DECISION_THRESHOLDS.respondFirst;
 
