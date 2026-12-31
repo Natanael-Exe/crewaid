@@ -4,16 +4,19 @@ import type { InitiativeKind, TelegramConnection } from '@prisma/client';
 import {
   PresentVisualInputSchema,
   RUN_DISPLAY_RULE,
+  formatQuestions,
   formatVisualSummary,
   isOpeningMessageId,
   resolveVisualForRender,
   toolResultFailed,
   type ProactiveRespondAction,
+  type Question,
 } from '@crewaid/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ChatSendService } from '../chat/chat-send.service.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { TurnControlService } from '../agent/turn-control.service.js';
+import { isQuestionOpen, questionsIn } from '../agent/persistence/open-questions.js';
 import { decideStaleRuns } from '../agent/persistence/run-display-decision.js';
 import { TranscriptBodySchema } from '../agent/persistence/transcript.js';
 import { AttachmentsService } from '../attachments/attachments.service.js';
@@ -31,6 +34,12 @@ import {
   telegramMenu,
   type CrewCommand,
 } from './telegram-commands.js';
+import {
+  parseQuestionTap,
+  questionButtons,
+  tapText,
+  type QuestionTap,
+} from './telegram-questions.js';
 import {
   TELEGRAM_MANAGER,
   commandArguments,
@@ -53,6 +62,8 @@ import {
 
 const AWAITING_DECISION =
   'This conversation is waiting for a decision. Use /approvals, then send your message again.';
+const QUESTION_CLOSED = 'This question was already answered or closed.';
+const APPROVAL_FIRST = 'Decide the pending approval first. Use /approvals.';
 const CONTROLS = CONTROL_COMMANDS.map((entry) => `/${entry.command} — ${entry.description}`).join(
   '\n',
 );
@@ -151,6 +162,21 @@ export class TelegramMessagingService {
       // been applied by then, so the refusal must not fail the job: a retry
       // would apply it again and still have nobody to answer.
       const answer = (text: string) => this.send(() => api.answer(callback.id, text));
+      // Outside the `try`: a server error here must retry the job, as it does
+      // for a typed message, and the message id keeps a retry from sending twice.
+      const tap = parseQuestionTap(callback.data ?? '');
+      if (tap !== null) {
+        const id = chatMessageId(connection, job);
+        const redraw = async (buttons: TelegramButton[][]) => {
+          const shown = callback.message?.message_id;
+          if (shown !== undefined)
+            await api
+              .editMessageReplyMarkup?.(connection.chatId, shown, buttons)
+              .catch(() => undefined);
+        };
+        await answer(await this.answerQuestion(connection, id, tap, redraw));
+        return;
+      }
       try {
         if (callback.data?.startsWith('b:')) {
           const selected = await this.select(connection, callback.data.slice(2));
@@ -269,7 +295,7 @@ export class TelegramMessagingService {
     }
     // `/new` starts a topic, as the app's does; `/new plan the launch` also
     // opens it with that message.
-    const id = `tg_${telegramDigest(`${connection.id}:${job.update.update_id}`).slice(0, 40)}`;
+    const id = chatMessageId(connection, job);
     if (command === 'new') {
       body = commandArguments(message.text);
       if (!body) {
@@ -310,24 +336,13 @@ export class TelegramMessagingService {
       if (!(await this.accounts.owned(connection.userId, connection.id))) return;
       // After the duplicate check, so a retried job opens no second topic.
       if (command === 'new') await this.messages.startTopic(connection.userId, bot.id, `${id}_new`);
-      const parsed = await this.chat.parse({
-        threadId: bot.conversation.id,
-        runId: `run_${id}`,
-        messages: [{ id, role: 'user', content: incoming.text }],
-        tools: [],
-        context: [],
-        state: {},
-        forwardedProps: { attachmentIds: incoming.attachmentIds },
-      });
-      const admitted = await this.chat.admit(connection.userId, bot.id, parsed);
-      if (admitted.kind === 'started') {
-        trackWorkerTask(connection.id, this.sendTyping(connection));
-      } else if (admitted.kind === 'deferred')
+      const outcome = await this.admit(connection, bot.id, bot.conversation.id, id, incoming);
+      if (outcome === 'deferred')
         await this.text(
           connection,
           `${bot.name} is working. Your message is queued for the next reply.`,
         );
-      else if (admitted.kind === 'steered')
+      else if (outcome === 'steered')
         await this.text(
           connection,
           `${bot.name} is working — your note will be picked up on the next step.`,
@@ -351,6 +366,90 @@ export class TelegramMessagingService {
       }
       throw error;
     }
+  }
+
+  /** Hands one message of the person to a bot, the way the app's own composer does. */
+  private async admit(
+    connection: TelegramConnection,
+    botId: string,
+    conversationId: string,
+    id: string,
+    incoming: TelegramIncoming,
+  ) {
+    const parsed = await this.chat.parse({
+      threadId: conversationId,
+      runId: `run_${id}`,
+      messages: [{ id, role: 'user', content: incoming.text }],
+      tools: [],
+      context: [],
+      state: {},
+      forwardedProps: { attachmentIds: incoming.attachmentIds },
+    });
+    const admitted = await this.chat.admit(connection.userId, botId, parsed);
+    if (admitted.kind === 'started') trackWorkerTask(connection.id, this.sendTyping(connection));
+    return admitted.kind;
+  }
+
+  /**
+   * A tap on a question's button; returns what Telegram tells the person. The
+   * answer goes to the bot that asked, whoever is selected now.
+   */
+  private async answerQuestion(
+    connection: TelegramConnection,
+    id: string,
+    tap: QuestionTap,
+    redraw: (buttons: TelegramButton[][]) => Promise<void>,
+  ): Promise<string> {
+    const { userId } = connection;
+    const asked = await this.prisma.message.findFirst({
+      where: { sequence: tap.sequence, author: 'BOT', conversation: { bot: { userId } } },
+      select: {
+        parts: true,
+        conversation: { select: { id: true, bot: { select: { id: true, name: true } } } },
+      },
+    });
+    if (asked === null) return QUESTION_CLOSED;
+    const { id: conversationId, bot } = asked.conversation;
+    const questions = questionsIn(asked.parts).flatMap((call) => call.questions);
+    const switchButtons = switchTo(connection, bot) ?? [];
+    // Looked for before the question's state, because the stored answer is what
+    // closed it: a retried tap was accepted, not late.
+    const stored = await this.prisma.message.findFirst({
+      where: { id, conversation: { bot: { userId } } },
+      select: { id: true },
+    });
+    if (stored !== null) {
+      await redraw(switchButtons);
+      return 'Sent';
+    }
+    if (!(await isQuestionOpen(this.prisma, { userId, conversationId, sequence: tap.sequence }))) {
+      await redraw(switchButtons);
+      return QUESTION_CLOSED;
+    }
+    if (tap.kind === 'toggle') {
+      const buttons = questionButtons(tap.sequence, questions, tap.mask) ?? [];
+      await redraw([...buttons, ...switchButtons]);
+      return '';
+    }
+    const text = tapText(tap, questions);
+    if (text === null) return QUESTION_CLOSED;
+    // A message sent now would decline the approval.
+    if (await this.chat.awaitingApproval(userId, bot.id, conversationId)) return APPROVAL_FIRST;
+    if (!(await this.accounts.owned(userId, connection.id))) return QUESTION_CLOSED;
+    let outcome: Awaited<ReturnType<TelegramMessagingService['admit']>>;
+    try {
+      outcome = await this.admit(connection, bot.id, conversationId, id, {
+        text,
+        attachmentIds: [],
+      });
+    } catch (error) {
+      if (!(error instanceof HttpException) || error.getStatus() >= 500) throw error;
+      return error.getStatus() === 409
+        ? conflictCopy(error, bot.name)
+        : 'The answer could not be accepted. Open Crewaid to answer.';
+    }
+    await redraw(switchButtons);
+    return outcome === 'deferred' || outcome === 'steered' ? 'Queued' : 'Sent';
   }
 
   /**
@@ -726,12 +825,7 @@ export class TelegramMessagingService {
           callback_data: `r:${prompt.first.id}:${prompt.digest}`,
         },
       ];
-      const rows: TelegramButton[][] = [
-        actionButtons,
-        ...(connection.selectedBotId !== bot.id
-          ? [[{ text: `Reply to ${bot.name}`.slice(0, 60), callback_data: `b:${bot.id}` }]]
-          : []),
-      ];
+      const rows: TelegramButton[][] = [actionButtons, ...(switchTo(connection, bot) ?? [])];
       await this.send(() =>
         this.client(connection).text(connection.chatId, `[${bot.name}]\n\n${prompt.text}`, rows),
       );
@@ -816,9 +910,7 @@ export class TelegramMessagingService {
       // not at sequence 0, which would send its whole history.
       const since = deliverySince(cursor, fallbackSince);
       const isSelected = connection.selectedBotId === bot.id;
-      const switchButtons: TelegramButton[][] | undefined = isSelected
-        ? undefined
-        : [[{ text: `Reply to ${bot.name}`.slice(0, 60), callback_data: `b:${bot.id}` }]];
+      const switchButtons = switchTo(connection, bot);
 
       // D-259: step text is passed, not sent, so a long run's reply can sit many
       // batches behind its steps. Keep reading while a batch sent nothing.
@@ -861,6 +953,7 @@ export class TelegramMessagingService {
                 displayStatus: true,
                 replyMessageId: true,
                 askMessageIds: true,
+                askedMessageId: true,
                 outputMessageIds: true,
               },
             },
@@ -894,11 +987,11 @@ export class TelegramMessagingService {
             break;
           }
           const shown = openingNow ? 'whole' : telegramShows(message);
-          const visuals =
+          const cards =
             shown === 'none'
-              ? []
-              : await this.visualSummariesForMessage(userId, bot.conversation.id, message);
-          const body = [shown === 'whole' ? message.content.trim() : '', ...visuals]
+              ? NO_CARDS
+              : await this.cardsForMessage(userId, bot.conversation.id, message);
+          const body = [shown === 'whole' ? message.content.trim() : '', ...cards.texts]
             .filter(Boolean)
             .join('\n\n');
           if (body) {
@@ -909,9 +1002,12 @@ export class TelegramMessagingService {
               openInitiatives,
               switchButtons,
             );
+            const choices = questionButtons(message.sequence, cards.questions);
+            const buttons =
+              choices === undefined ? replyButtons : [...choices, ...(replyButtons ?? [])];
             if (
               !(await this.send(() =>
-                api.text(connection.chatId, `[${bot.name}]\n\n${body}`, replyButtons),
+                api.text(connection.chatId, `[${bot.name}]\n\n${body}`, buttons),
               ))
             ) {
               await this.text(
@@ -1025,6 +1121,8 @@ export class TelegramMessagingService {
         select: {
           sequence: true,
           status: true,
+          askedMessageId: true,
+          resumes: { select: { askedMessageId: true } },
           messages: {
             where: { author: 'BOT', content: { not: '' } },
             take: 1,
@@ -1034,7 +1132,10 @@ export class TelegramMessagingService {
       });
       for (const run of runs) {
         if (run.status === 'running') break;
-        if (run.status === 'completed' && run.messages.length === 0)
+        // A run that ended on a question was not silent. When an approval paused
+        // it, the question belongs to the paused run and this one only showed it.
+        const asked = (run.askedMessageId ?? run.resumes?.askedMessageId ?? null) !== null;
+        if (run.status === 'completed' && run.messages.length === 0 && !asked)
           await this.send(() =>
             api.text(connection.chatId, `[${bot.name}] finished.`, switchButtons),
           );
@@ -1061,37 +1162,68 @@ export class TelegramMessagingService {
   }
 
   /**
-   * Extract clean plain-text summaries for any `present_visual` tool calls on a
-   * delivered BOT message. Every call, inline included, must have a successful
-   * TOOL row in the same run, matched strictly by `toolCallId`: the arguments
-   * alone would also be present for a call that was cancelled before it ran or
-   * that failed, which Desktop shows as an error and Telegram must not show as
-   * a visual. Matching by id also stops arbitrary tool stdout spoofing one.
+   * The cards of a delivered BOT message as plain text, and the questions they
+   * ask. A visual or a question must have a successful TOOL row in the same
+   * run, matched strictly by `toolCallId`: the arguments alone would also be
+   * present for a call that was cancelled before it ran or that failed, which
+   * Desktop shows as an error and Telegram must not show as a card. Matching by
+   * id also stops arbitrary tool stdout spoofing one.
+   *
+   * A question beside an approval is the exception: the run paused before
+   * running it, and the run that carries on stores its result. It is shown
+   * while the run is paused, as in the app, and after that when the run says
+   * this message asked.
    */
-  private async visualSummariesForMessage(
+  private async cardsForMessage(
     userId: string,
     conversationId: string,
-    message: { readonly parts: unknown; readonly runId: string | null },
-  ): Promise<string[]> {
-    const parsedBody = TranscriptBodySchema.safeParse(message.parts);
-    if (!parsedBody.success || parsedBody.data.role !== 'assistant') return [];
-    const visualCalls: Array<{
+    message: {
       readonly id: string;
-      readonly input: ReturnType<typeof PresentVisualInputSchema.parse>;
-    }> = [];
+      readonly parts: unknown;
+      readonly runId: string | null;
+      readonly run: { readonly status: string; readonly askedMessageId?: string | null } | null;
+    },
+  ): Promise<MessageCards> {
+    const parsedBody = TranscriptBodySchema.safeParse(message.parts);
+    if (!parsedBody.success || parsedBody.data.role !== 'assistant') return NO_CARDS;
+    const asked = questionsIn(message.parts);
+    const cards: Array<{ readonly id: string; readonly text: (output?: string) => string | null }> =
+      [];
     for (const call of parsedBody.data.toolCalls ?? []) {
-      if (call.function.name !== 'present_visual') continue;
+      const { id, function: fn } = call;
+      if (fn.name === 'ask_user') {
+        const questions = asked.find((entry) => entry.toolCallId === id)?.questions;
+        if (questions === undefined) continue;
+        const carriedOn =
+          message.run?.status === 'interrupted' || message.run?.askedMessageId === message.id;
+        cards.push({
+          id,
+          text: (output) => {
+            const shown = output === undefined ? carriedOn : !toolResultFailed(fn.name, output);
+            return shown ? formatQuestions(questions) : null;
+          },
+        });
+        continue;
+      }
+      if (fn.name !== 'present_visual') continue;
       let rawArgs: unknown;
       try {
-        rawArgs = JSON.parse(call.function.arguments) as unknown;
+        rawArgs = JSON.parse(fn.arguments) as unknown;
       } catch {
         continue;
       }
-      const parsedArgs = PresentVisualInputSchema.safeParse(rawArgs);
-      if (!parsedArgs.success) continue;
-      visualCalls.push({ id: call.id, input: parsedArgs.data });
+      const input = PresentVisualInputSchema.safeParse(rawArgs);
+      if (!input.success) continue;
+      cards.push({
+        id,
+        text: (output) => {
+          if (output === undefined || toolResultFailed(fn.name, output)) return null;
+          const payload = resolveVisualForRender(input.data, output);
+          return payload === null ? null : formatVisualSummary(payload).trim();
+        },
+      });
     }
-    if (visualCalls.length === 0 || message.runId === null) return [];
+    if (cards.length === 0 || message.runId === null) return NO_CARDS;
 
     const outputs = new Map<string, string>();
     const toolRows = await this.prisma.message.findMany({
@@ -1110,17 +1242,44 @@ export class TelegramMessagingService {
       }
     }
 
-    const summaries: string[] = [];
-    for (const entry of visualCalls) {
-      const output = outputs.get(entry.id);
-      if (output === undefined || isVisualRefusal(output)) continue;
-      const payload = resolveVisualForRender(entry.input, output);
-      if (payload === null) continue;
-      const text = formatVisualSummary(payload).trim();
-      if (text !== '') summaries.push(text);
+    const texts: string[] = [];
+    const shown = new Set<string>();
+    for (const card of cards) {
+      const text = card.text(outputs.get(card.id));
+      if (text === null || text === '') continue;
+      texts.push(text);
+      shown.add(card.id);
     }
-    return summaries;
+    return {
+      texts,
+      // All or none: a tap reads every question of the stored message, so
+      // buttons for only some of them would answer the wrong one.
+      questions: asked.every((entry) => shown.has(entry.toolCallId))
+        ? asked.flatMap((entry) => entry.questions)
+        : [],
+    };
   }
+}
+
+interface MessageCards {
+  readonly texts: readonly string[];
+  readonly questions: readonly Question[];
+}
+
+const NO_CARDS: MessageCards = { texts: [], questions: [] };
+
+/** The id a Telegram update's message is stored under, so a retried job finds it. */
+function chatMessageId(connection: TelegramConnection, job: TelegramJob): string {
+  return `tg_${telegramDigest(`${connection.id}:${job.update.update_id}`).slice(0, 40)}`;
+}
+
+/** The button that selects a bot the chat is not with now. */
+function switchTo(
+  connection: TelegramConnection,
+  bot: { readonly id: string; readonly name: string },
+): TelegramButton[][] | undefined {
+  if (connection.selectedBotId === bot.id) return undefined;
+  return [[{ text: `Reply to ${bot.name}`.slice(0, 60), callback_data: `b:${bot.id}` }]];
 }
 
 /**
@@ -1160,11 +1319,6 @@ export function telegramShows(message: {
   if (message.id === run.replyMessageId || run.askMessageIds.includes(message.id)) return 'whole';
   if (run.outputMessageIds.includes(message.id)) return 'visuals';
   return 'none';
-}
-
-/** `present_visual` reports failure as text or (historically) a raw Zod issue array. */
-function isVisualRefusal(output: string): boolean {
-  return toolResultFailed('present_visual', output);
 }
 
 /** Distinguishes 409 conflict codes cleanly instead of blaming approvals for every 409 (D-250). */
