@@ -44,6 +44,6 @@ These are the builder's calls, not decisions the person made.
 
 ## Done when
 
-- The behavior above works in the real desktop app in the Light, Night and Paper themes, and in a right-to-left language.
+- The behavior above works in the real desktop app in the Day and Night themes, and in a right-to-left language.
 - The existing desktop unit and end-to-end suites pass. Only assertions that read the box as a `<textarea>` change.
 - `DESIGN.md` and `docs/DECISIONS.md` describe the new box.
