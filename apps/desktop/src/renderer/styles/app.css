@@ -227,8 +227,7 @@ body:has(
    the app's language — an Arabic reply in an English app, or the reverse —
    one paragraph at a time. Code reads left to right everywhere. */
 [data-markdown-renderer] :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th),
-.crewaid-user-prose,
-textarea[data-composer-slot='text'] {
+.crewaid-user-prose {
   unicode-bidi: plaintext;
   text-align: start;
 }
@@ -284,13 +283,28 @@ textarea[data-composer-slot='text'] {
   text-decoration: none;
 }
 
-/* A code block is one surface, not a chip on each line. */
+/* A code block is one surface, not a chip on each line, so only the lines at
+   its ends are rounded. */
 .crewaid-md-code-line {
   background: color-mix(in oklab, var(--foreground) 4%, transparent);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--text-footnote);
 }
 
 .crewaid-md-code-line .crewaid-md-code {
   background: none;
+}
+
+.crewaid-md-code-line:first-child,
+:not(.crewaid-md-code-line) + .crewaid-md-code-line {
+  border-start-start-radius: 8px;
+  border-start-end-radius: 8px;
+}
+
+.crewaid-md-code-line:last-child,
+.crewaid-md-code-line:has(+ :not(.crewaid-md-code-line)) {
+  border-end-start-radius: 8px;
+  border-end-end-radius: 8px;
 }
 
 /* Shared resizable pane sash: keyboard-operable separator alongside pointer
@@ -336,7 +350,7 @@ textarea[data-composer-slot='text'] {
 }
 
 /* Single-row composer pill morphing into stacked two-row layout without
-   unmounting the textarea (which would lose focus/caret mid-sentence). */
+   unmounting the message box (which would lose focus/caret mid-sentence). */
 .crewaid-composer-pill {
   display: grid;
   align-items: end;

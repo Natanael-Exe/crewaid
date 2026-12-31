@@ -64,6 +64,7 @@ describe('formatting in the message box', () => {
     const block = '```ts\nconst a = "**x**";\n```';
     expect(has(block, 'strong')).toBe(false);
     expect(has(block, 'code')).toBe(true);
+    expect(formatted(block).slice(0, 2)).toEqual(['``` → mark', 'ts → mark']);
   });
 
   it('shows HTML as the text it is, like the transcript', () => {

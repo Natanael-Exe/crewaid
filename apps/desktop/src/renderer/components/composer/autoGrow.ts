@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /**
- * Auto-grow behavior for the composer textarea.
+ * Auto-grow behavior for a chat textarea, such as a queued message being edited.
  *
  * HeroUI v3's TextArea has NO auto-grow (verified against the installed tree: the props are
  * rows/cols/value/defaultValue/onChange/placeholder/disabled/readOnly), so the
- * composer hand-rolls it. This hook is the hand-roll, extracted so it can be
+ * app hand-rolls it. This hook is the hand-roll, extracted so it can be
  * unit-tested without rendering.
  *
  * Mechanics: on every value change, reset height to auto (collapses to one

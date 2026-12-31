@@ -1,7 +1,8 @@
 import { history, historyKeymap, standardKeymap } from '@codemirror/commands';
-import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { Compartment, EditorState, Prec, Transaction, type Extension } from '@codemirror/state';
+import { EditorView, keymap, type ViewUpdate } from '@codemirror/view';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
+import { flushSync } from 'react-dom';
 import { hasDraggedFiles } from '../../attachments/AttachmentDropZone';
 import { newLine, toggleBold, toggleCode, toggleItalic } from './format';
 import { indentItem, outdentItem } from './listIndent';
@@ -73,6 +74,16 @@ const keys: Extension = keymap.of([
   ...standardKeymap,
 ]);
 
+const COMPLETE = 'input.complete';
+
+/** Whether the person made this change, rather than the composer through its handle. */
+function madeByHand(update: ViewUpdate): boolean {
+  return update.transactions.some((transaction) => {
+    const event = transaction.annotation(Transaction.userEvent);
+    return event !== undefined && event !== COMPLETE;
+  });
+}
+
 function px(value: string): number {
   const parsed = Number.parseFloat(value);
   return Number.isFinite(parsed) ? parsed : 0;
@@ -118,11 +129,18 @@ export function ComposerEditor(props: ComposerEditorProps) {
           geometry,
           EditorView.updateListener.of((update) => {
             const caret = update.state.selection.main.from;
-            if (update.docChanged) {
-              text.current = update.state.doc.toString();
-              setEmpty(text.current === '');
-              latest.current.onChange(text.current, caret);
-            } else if (update.selectionSet) latest.current.onCaret(caret);
+            const report = () => {
+              if (update.docChanged) {
+                text.current = update.state.doc.toString();
+                setEmpty(text.current === '');
+                latest.current.onChange(text.current, caret);
+              } else if (update.selectionSet) latest.current.onCaret(caret);
+            };
+            // React does not know these come from typing, and would render them
+            // after an Enter that follows at once: the message would lose its
+            // last letters, or the palette would not have opened yet.
+            if (madeByHand(update)) flushSync(report);
+            else report();
           }),
         ],
       }),
@@ -167,7 +185,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
           changes: { from: 0, to: view.current.state.doc.length, insert: draft },
           selection: { anchor: caret },
           scrollIntoView: true,
-          userEvent: 'input.complete',
+          userEvent: COMPLETE,
         }),
       reset: (next) => {
         const editor = view.current;

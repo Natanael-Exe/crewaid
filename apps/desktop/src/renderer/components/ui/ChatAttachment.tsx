@@ -12,7 +12,7 @@ import {
   IconVideo,
   type Icon,
 } from '@tabler/icons-react';
-import { createContext, useContext, type ClipboardEvent, type ComponentPropsWithRef } from 'react';
+import { createContext, useContext, type ComponentPropsWithRef } from 'react';
 import { composeTwRenderProps, cx } from './compose';
 
 /**
@@ -174,8 +174,11 @@ export const ChatAttachment = Object.assign(ChatAttachmentRoot, {
  * Clipboard file items take priority over their alternate text representation.
  * Screenshots often arrive unnamed, so give them a filename for upload.
  */
-export function clipboardFiles(event: ClipboardEvent): File[] {
+export function clipboardFiles(event: {
+  readonly clipboardData: Pick<DataTransfer, 'items' | 'files'> | null;
+}): File[] {
   const data = event.clipboardData;
+  if (data === null) return [];
   const files: File[] = [];
   for (const item of Array.from(data.items ?? [])) {
     if (item.kind !== 'file') continue;

@@ -4,7 +4,7 @@ import { useT } from '../../i18n/i18n';
 
 /**
  * Shared floating listbox shell for the composer's `@` bot and `/` tool
- * palettes. Focus stays in the textarea while Arrow/Enter/Tab/Escape drive the
+ * palettes. Focus stays in the message box while Arrow/Enter/Tab/Escape drive the
  * active option via `aria-controls` and `aria-activedescendant`.
  */
 export function ComposerPaletteShell({

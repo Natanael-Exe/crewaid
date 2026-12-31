@@ -11,11 +11,16 @@ import {
 
 /** The box itself: who owns the text, and which keys, pastes and drops reach whom. */
 
+const swallow = (event: Event) => event.stopImmediatePropagation();
+
 let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  // Browsers report a moved selection later; this DOM does it in the middle of
+  // the edit that moved it, which no editor expects.
+  document.addEventListener('selectionchange', swallow, true);
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -24,6 +29,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  document.removeEventListener('selectionchange', swallow, true);
 });
 
 type Props = ComponentProps<typeof ComposerEditor>;

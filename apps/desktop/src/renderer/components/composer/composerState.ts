@@ -104,12 +104,3 @@ export function consumeComposerSeed(
 ): ComposerSeed | null {
   return current?.nonce === appliedNonce ? null : current;
 }
-
-/** Puts seeded text, such as a welcome starter, in the box. It is never sent by itself. */
-export function applyComposerSeed(
-  state: ComposerState,
-  seed: { readonly text: string },
-): ComposerState {
-  if (seed.text === '') return state;
-  return draftChanged(state, seed.text);
-}

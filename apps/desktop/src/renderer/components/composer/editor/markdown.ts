@@ -51,7 +51,7 @@ export const markdownClasses = tagHighlighter([
   { tag: tags.url, class: 'crewaid-md-url' },
   { tag: tags.quote, class: 'crewaid-md-quote' },
   { tag: tags.monospace, class: 'crewaid-md-code' },
-  { tag: tags.processingInstruction, class: 'crewaid-md-mark' },
+  { tag: [tags.processingInstruction, tags.labelName], class: 'crewaid-md-mark' },
 ]);
 
 const PROSE = Decoration.line({ attributes: { dir: 'auto' } });
