@@ -277,8 +277,8 @@ export function wrapUpDue(stepsDone: number, maxSteps: number): boolean {
 export function wrapUpCopy(stepsDone: number, maxSteps: number): string {
   return (
     `[SYSTEM NOTICE] You have used ${fmtCount(stepsDone)} of this turn's ${fmtCount(maxSteps)} ` +
-    'steps. Wrap up now: stop starting new lines of work, and produce the final answer or ' +
-    'deliverable from the state you already have. Do not stop solely because of this notice — ' +
+    'steps. Wrap up now: stop starting new lines of work, and ' +
+    'produce the final answer from the state you already have. Do not stop solely because of this notice — ' +
     'finish the task with the steps that remain.'
   );
 }

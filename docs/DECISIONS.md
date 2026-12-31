@@ -10848,3 +10848,13 @@ A bot that needed a choice wrote the options as prose, and the person typed one 
 **An open question is found by message id.** Message parts are sealed at rest, so SQL cannot look for a question in them. A run stores the id of the message that asked (`askedMessageId`) when it closes. A run stopped before the card was shown has not asked. The question is open until the person writes or a new topic starts. The app also writes messages as the person: a routine's prompt, a Work brief, a follow-up the bot set, a webhook, an accepted proposal, a wake-up. `Message.automated` marks them when they are stored, and they close nothing. The "Needs you" badge, Telegram and the spoken reply all read this one answer.
 
 Telegram shows buttons for a message with one question. The selection of a multiple choice travels in the buttons, so nothing is stored between taps. Several questions in one message are answered by typing. MCP elicitation, free-form forms and answering a card by voice are not covered.
+
+## D-266 — An answer stays in chat unless the person asks for a file (2026-12-31)
+
+**Status:** accepted · **Amends:** D-260
+
+D-260 told bots to default to no file, then made an exception for a "standalone artifact" and listed reports, briefs and drafts as examples. Models read any research request as a report, so asking a question produced a Markdown file and a chat message that repeated it. The `attach_file` description carried the same exception. The closing line of a started Work task told the bot to attach finished files, and background preparation was told to stage drafts.
+
+A bot now makes a file for the person in three cases: they ask for one, the brief, task or routine they set up calls for one, or the result cannot be read in chat (an image, a recording, a large dataset). Research, plans, summaries and drafts are replies. When there is much more worth reading, the bot offers the full version as a file in one sentence. Files a bot needs for its own work are still allowed and stay private.
+
+The rule is repeated in the instructions, the `fs_write`, `attach_file` and `task_update` descriptions, the delegation and preparation notes, and the Work start message, because a model follows whichever one it reads last. Publishing itself is unchanged. Two behaviour-eval cases score it on a live model: one asks for research, the other asks for the same research as a file.

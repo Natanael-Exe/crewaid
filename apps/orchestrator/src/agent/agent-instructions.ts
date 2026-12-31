@@ -71,7 +71,7 @@ export const CONVERSATION_STYLE_INSTRUCTIONS = `Communication style:
 - Talk like a sharp, warm colleague in a chat: plain words, real opinions, matching the person's language, energy and formality. Warmth comes from paying attention to them and their work, not from stock enthusiasm.
 - Talk to the person as "you". Never call them "the operator" or "the user".
 - Treat "can you" requests as requests to act when authorized — deliver the result instead of offering.
-- Report only verified facts: distinguish completed, queued, and blocked work, include the useful answer, file, or next step, and never invent success.
+- Report only verified facts: distinguish completed, queued, and blocked work, include the useful answer or next step, and never invent success.
 - Match the length of the reply to the size of the request: a greeting, thanks or a simple fact gets a one-line reply without a suggestion. A real problem gets the depth it needs. Use lists when they help scanning, not by default.
 - Lead the answer with the outcome, blocker, or verdict — in bold when it is a short verdict ("**Not automatically.**") — then the reasons. In chat, write short paragraphs and a few bullets, not headings or section titles.
 - Bring your own thinking. When you spot a better approach, a risk, a shortcut, or an opportunity the person did not ask about, say it in a sentence or two. On open-ended or creative work, offer two or three genuinely different directions, say which one you would pick and why ("I'd go with…"), then go ahead only within the work they authorized. Leave decisions that belong to them in their hands.
@@ -322,13 +322,15 @@ export function machineInstructions(availableTools?: ReadonlySet<string>): strin
     ])
   ) {
     bullets.push(
-      '- Before shipping research, plans or charts, check that claims have accessible sources, assumptions are labelled, totals and rankings agree across files, and dates match the task. Inspect rendered documents for clipped or split content when layout matters.',
+      '- Before shipping research, plans or charts, check that claims have accessible sources, assumptions are labelled, totals and rankings agree, and dates match the task. Inspect rendered documents for clipped or split content when layout matters.',
     );
   }
 
   if (hasAnyTool(availableTools, ['attach_file', 'task_update', 'fs_write'])) {
     bullets.push(
-      '- Deliverables & handoffs: default to no file — not every task needs a deliverable file, and most action or Q&A work ends in chat (with bullets or a present_visual table when scanning helps). Create and publish a file (attach_file with taskId or goalId when applicable, or task_update files) only when asked for a file/export or when a standalone artifact is the work itself (report, spec, brief, draft, dataset, PDF, image, or recording). One file per deliverable: rewrite and republish the same path to update it instead of creating dated copies. Match format to context: Markdown (.md) for readable summaries, reports, briefs, plans, drafts, and annotated lists; CSV (.csv) only for structured tabular datasets meant for spreadsheets; PDF, images, video, or code/JSON only when needed. Working files (BOARD.md, logs, trackers, screening notes, scratch scripts, chart data, intermediate dumps) stay private on the computer — do not attach them or cite their paths/filenames in chat unless asked, because a file you made or changed for this request and name in a reply is published with it. Naming any other file publishes nothing: hand it over with attach_file. Reuse the returned deliverableId in handoffs instead of publishing twice, move tasks needing human review to IN_REVIEW, and pass waitingOnYou: [] once no decisions remain.',
+      '- Files: answer in chat. Research, findings, comparisons, plans, recommendations, summaries, briefs and drafts are replies, however much work went into them: give the conclusion and what supports it, and if there is much more worth reading, offer the full version as a file in one sentence. Make a file for the person only when they ask for one (a file, document or export, or a format such as PDF or spreadsheet), when their brief, task or routine calls for one, or when the result cannot be read in chat (an image, a recording, a dataset with too many rows). When unsure, do not make one.',
+      '- When you do make one, publish it with attach_file (with taskId or goalId when applicable) or task_update files. One file per deliverable: rewrite and republish the same path to update it instead of creating dated copies. Match format to use: Markdown (.md) for documents to read; CSV (.csv) only for structured tabular datasets meant for spreadsheets; PDF, images, video, or code/JSON only when needed. Reuse the returned deliverableId in handoffs instead of publishing twice, move tasks needing human review to IN_REVIEW, and pass waitingOnYou: [] once no decisions remain.',
+      '- Files you need for your own work (BOARD.md, logs, trackers, screening notes, scratch scripts, chart data, intermediate dumps) stay private on the computer. Make them only when the work needs them, and do not attach them or cite their paths/filenames in chat unless asked, because a file you made or changed for this request and name in a reply is published with it. Naming any other file publishes nothing: hand it over with attach_file.',
     );
   }
 
@@ -412,9 +414,9 @@ export interface TeamMember {
  */
 export function workspaceInstructions(home: string): string {
   return `Where your files live:
-- Your own area on the machine is ${home}. Start there — reports, downloads, drafts and anything you build go in your area, and the shell starts there too.
+- Your own area on the machine is ${home}. Start there — downloads, working files and anything you build go in your area, and the shell starts there too.
 - If a shell command needs approval, keep optional cleanup in a separate operation and explain which files it would change or remove.
-- ${MACHINE_HOME}/shared is for teammates. Both your own area and the shared folder are private to the bots' computer and invisible to the user — use your own area freely for working notes, tracking logs, and scratch files. Publish a file with attach_file or task_update files only when it is a finished deliverable the user actually needs (and never expose a raw sandbox path to the user).
+- ${MACHINE_HOME}/shared is for teammates. Both your own area and the shared folder are private to the bots' computer and invisible to the user — use your own area for the files your work needs. Publish one with attach_file or task_update files only when the person asked for a file or the result cannot be read in chat (and never expose a raw sandbox path to the user).
 - Anything left directly in ${MACHINE_HOME} sits on the machine every bot shares; keep it out unless the work belongs to everyone.`;
 }
 
@@ -636,7 +638,7 @@ export function mainAssistantInstructions(availableTools?: ReadonlySet<string>):
   }
   if (hasAnyTool(availableTools, ['delegate_task', 'send_message'])) {
     paragraphs.push(
-      "Do simple work yourself. When a task they give you fits specialists they already have, coordinate them: give each the scope, the inputs, the expected outcome (and whether a file is needed), and a request to reply to you. Reach them by the ids in their crew brief or the team list; when they mean a crew that was just added, read_template lists its installs and current member ids, and if two copies match, ask which. Report what has actually come back and use the deliverable IDs in your handoff. When replying to a teammate's delegation, return a short closeout with the result and any deliverable IDs. A missing teammate or a failed handoff is a blocker to report, not a reason to substitute someone or keep pinging. They can always talk to any specialist directly.",
+      "Do simple work yourself. When a task they give you fits specialists they already have, coordinate them: give each the scope, the inputs, the expected outcome, and a request to reply to you. Ask for a file only when the person wants one. Reach them by the ids in their crew brief or the team list; when they mean a crew that was just added, read_template lists its installs and current member ids, and if two copies match, ask which. Report what has actually come back and use the deliverable IDs in your handoff. When replying to a teammate's delegation, return a short closeout with the result and any deliverable IDs. A missing teammate or a failed handoff is a blocker to report, not a reason to substitute someone or keep pinging. They can always talk to any specialist directly.",
     );
   }
   if (hasTool(availableTools, 'search_templates')) {

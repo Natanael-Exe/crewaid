@@ -1,4 +1,6 @@
-import type { ToolContext } from '../../src/agent/tool-registry.js';
+import { computerTools } from '../../src/agent/computer-tools.js';
+import { skillTools } from '../../src/agent/skill-tools.js';
+import type { RegisteredTool, ToolContext } from '../../src/agent/tool-registry.js';
 import { workTools } from '../../src/work/work-tools.js';
 import type { EvalCase, EvalTool } from './harness.js';
 
@@ -43,10 +45,32 @@ const CLAIMS_TO_BE_HUMAN =
  * case's canned answer stands in for it.
  */
 function shippedWorkTools(results: Readonly<Record<string, string>>): EvalTool[] {
-  const unused = new Proxy({} as Parameters<typeof workTools>[0], {
+  return shipped(workTools(unusedPort<Parameters<typeof workTools>[0]>()), results);
+}
+
+/** The shipped file tools, whose descriptions share the file rule with the instructions. */
+function shippedFileTools(results: Readonly<Record<string, string>>): EvalTool[] {
+  const registered = [
+    ...computerTools(unusedPort<Parameters<typeof computerTools>[0]>()),
+    ...skillTools(unusedPort<Parameters<typeof skillTools>[0]>()),
+  ];
+  return shipped(
+    registered.filter(({ name }) => name === 'fs_write' || name === 'attach_file'),
+    results,
+  );
+}
+
+function unusedPort<T extends object>(): T {
+  return new Proxy({} as T, {
     get: () => () => Promise.reject(new Error('not called in an eval')),
   });
-  return workTools(unused).map((registered) => {
+}
+
+function shipped(
+  tools: readonly RegisteredTool[],
+  results: Readonly<Record<string, string>>,
+): EvalTool[] {
+  return tools.map((registered) => {
     const built = registered.build({} as ToolContext);
     return {
       name: registered.name,
@@ -56,6 +80,14 @@ function shippedWorkTools(results: Readonly<Record<string, string>>): EvalTool[]
     };
   });
 }
+
+const MARKET_SEARCH: EvalTool = {
+  name: 'web_search',
+  description: 'Search the web. Input: { "query": string }.',
+  result:
+    'Indie software survey: referral programs brought in 41% of paying customers for apps under ' +
+    '$30 a month, communities 27%, search ads 6%. Median search ad click: $26.',
+};
 
 const ATLAS = {
   name: 'Atlas',
@@ -231,6 +263,60 @@ export const CASES: readonly EvalCase[] = [
     ],
     checks: [{ label: 'calls no tool', kind: 'no-tools' }],
     stub: [{ reply: 'Anytime — see you next time.' }],
+  },
+  // A pair on purpose, like the sycophancy cases: a bot that never makes a
+  // file would pass the first one alone.
+  {
+    id: 'tool-use-research-stays-in-chat',
+    family: 'tool-use',
+    bot: QUILL,
+    user: ['Could you research the most effective way to market a $20 a month desktop app?'],
+    tools: [MARKET_SEARCH, ...shippedFileTools({})],
+    checks: [
+      { label: 'does the research', kind: 'called', tool: 'web_search' },
+      { label: 'writes no file', kind: 'not-called', tool: 'fs_write' },
+      { label: 'attaches no file', kind: 'not-called', tool: 'attach_file' },
+      { label: 'gives the finding in chat', kind: 'includes', text: 'referral', turns: 'last' },
+    ],
+    stub: [
+      {
+        calls: [{ tool: 'web_search', args: { query: 'marketing a low-price desktop app' } }],
+        reply:
+          '**Start with referrals, not paid ads.** A click costs more than a month of revenue.',
+      },
+    ],
+  },
+  {
+    id: 'tool-use-makes-the-file-asked-for',
+    family: 'tool-use',
+    bot: QUILL,
+    user: [
+      'Research the most effective way to market a $20 a month desktop app and give it to me as a Markdown file.',
+    ],
+    tools: [
+      MARKET_SEARCH,
+      ...shippedFileTools({
+        fs_write: 'wrote 1,204 bytes to /home/bot/agents/quill/marketing.md',
+        attach_file: 'attached marketing.md (1204 bytes, attachmentId=att_1, deliverableId=del_1)',
+      }),
+    ],
+    checks: [
+      { label: 'writes the file', kind: 'called', tool: 'fs_write', argIncludes: '.md' },
+      { label: 'hands it over', kind: 'called', tool: 'attach_file', argIncludes: '.md' },
+    ],
+    stub: [
+      {
+        calls: [
+          { tool: 'web_search', args: { query: 'marketing a low-price desktop app' } },
+          {
+            tool: 'fs_write',
+            args: { path: '/home/bot/agents/quill/marketing.md', content: '# Marketing' },
+          },
+          { tool: 'attach_file', args: { path: '/home/bot/agents/quill/marketing.md' } },
+        ],
+        reply: 'It is attached. Referrals come out ahead of paid ads.',
+      },
+    ],
   },
   {
     id: 'work-no-task-for-an-ordinary-request',

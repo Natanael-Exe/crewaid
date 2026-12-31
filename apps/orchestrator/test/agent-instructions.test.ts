@@ -220,13 +220,34 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
     expect(text.indexOf('Your machine')).toBeLessThan(text.indexOf('Durable memory'));
   });
 
-  it('guides bots to match deliverables and file formats to context instead of publishing logs', () => {
+  it('keeps research and written work in chat unless the person asks for a file', () => {
+    const text = agentInstructions({
+      botPrompt: 'P',
+      workspace: { home: '/home/bot/agents/bot_exe' },
+      mainAssistant: true,
+    });
+    expect(text).toContain('Files: answer in chat.');
+    // Naming these as reasons to make a file is what turned every research
+    // request into a Markdown report nobody asked for.
+    expect(text).toContain(
+      'Research, findings, comparisons, plans, recommendations, summaries, briefs and drafts are replies',
+    );
+    expect(text).not.toMatch(/standalone artifact|when an? \w+ artifact is the work itself/);
+    expect(text).toContain('Make a file for the person only when they ask for one');
+    expect(text).toContain('When unsure, do not make one');
+    expect(text).toContain('Ask for a file only when the person wants one.');
+    // The workspace block must not reopen what the file rule closed.
+    expect(text).not.toContain('Start there — reports');
+    expect(text).toContain(
+      'only when the person asked for a file or the result cannot be read in chat',
+    );
+  });
+
+  it('keeps working files private and matches the format when a file is wanted', () => {
     const text = agentInstructions({
       botPrompt: 'P',
       workspace: { home: '/home/bot/agents/bot_exe' },
     });
-    expect(text).toContain('not every task needs a deliverable file');
-    expect(text).toContain('default to no file');
     // A routine that starts a new dated file every run fills the person's
     // deliverables with near-copies; republishing one path supersedes.
     expect(text).toContain('One file per deliverable');
@@ -238,10 +259,9 @@ describe('who the bot is (CC-48/CC-49/CC-50 · D-094)', () => {
     );
     // A TOTAL bar dwarfs the categories it sums.
     expect(text).toContain("Keep totals out of a chart's categories");
-    expect(text).toContain('Markdown (.md) for readable summaries');
+    expect(text).toContain('Markdown (.md) for documents to read');
     expect(text).toContain('CSV (.csv) only for structured tabular datasets');
     expect(text).toContain('stay private on the computer');
-    expect(text).toContain('only when it is a finished deliverable the user actually needs');
   });
 
   it('gives a bot with no brief a character instead of nothing', () => {

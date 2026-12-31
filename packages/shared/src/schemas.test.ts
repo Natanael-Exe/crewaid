@@ -4903,6 +4903,8 @@ describe('deliverable tool inputs', () => {
 
   it('asks the bot to attach outputs and send review-needed work to Review', () => {
     expect(shared.startBriefClosing(CUID)).toContain('attach_file');
+    // Starting a task is not a request for a file.
+    expect(shared.startBriefClosing(CUID)).toContain('Make a file only if the task asks for one');
     expect(shared.startBriefClosing(CUID)).toContain('Review');
   });
 });

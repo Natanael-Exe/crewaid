@@ -133,7 +133,8 @@ const DEFAULT_PREP_TIMEOUT_MS = 180_000;
 
 const BACKGROUND_PREP_NOTE =
   'You are executing bounded, read/draft-only Chief of Staff background preparation before briefing the user. ' +
-  'Research using read-only tools and stage draft files in your workspace with fs_write/attach_file when helpful. ' +
+  'Research using read-only tools and put what you found or drafted in your summary. ' +
+  'Stage a file with fs_write/attach_file only when the objective asks for one. ' +
   'NEVER attempt external side effects (sending messages/emails, posting, clicking/submitting forms, or mutating Work/Memory). ' +
   'Return a concise, factual summary of findings and any staged filenames/attachmentIds.';
 
@@ -160,8 +161,8 @@ const DELEGATED_SPECIALIST_NOTE =
   'You are executing an isolated delegated task for a coordinator teammate. ' +
   'Complete the objective using your own expertise and allowed tools, and reply with a concise, ' +
   'factual handoff summary containing concrete results and any blocked actions. ' +
-  'Publish a file with attach_file only when the objective asks for a file or produces a standalone user-facing artifact ' +
-  '(prefer .md for readable reports/summaries and .csv only for tabular datasets; skip files for action-only tasks or short results that fit in the summary, and keep working logs/scratch notes in the workspace). ' +
+  'Put the result in the summary, research and drafts included. Publish a file with attach_file only when the objective asks for one or the result cannot be read as text ' +
+  '(an image, a recording, a large dataset). Use .md for documents and .csv only for tabular datasets, and keep working logs/scratch notes in the workspace. ' +
   'Files you neither publish nor name stay private, and every file your summary names is published, so name only the finished files the coordinator should open, never working files. ' +
   'Include the resulting deliverableIds in your handoff for any published files. Address the coordinator and report only verified results.';
 

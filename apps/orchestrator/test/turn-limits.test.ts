@@ -629,7 +629,7 @@ describe('the wrap-up notice', () => {
     const copy = wrapUpCopy(20, 25);
     expect(copy).toContain('20');
     expect(copy).toContain('25');
-    expect(copy).toContain('produce the final answer or deliverable');
+    expect(copy).toContain('produce the final answer from the state you already have');
     expect(copy).toContain('Do not stop solely because of this notice');
   });
 });
