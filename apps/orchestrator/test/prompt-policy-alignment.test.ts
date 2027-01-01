@@ -39,6 +39,7 @@ import {
 import { vocabularyFor } from '../src/agent/tool-vocabulary.js';
 import { visualTools } from '../src/agent/visual-tools.js';
 import { webSearchTools } from '../src/agent/web-search-tools.js';
+import { voiceTools } from '../src/agent/voice-tools.js';
 import { localConnectorTools } from '../src/connectors/local-coding-tools.js';
 import { templateTools } from '../src/experience/template-tools.js';
 import { DelegateTaskService } from '../src/interbot/delegate-task.service.js';
@@ -89,6 +90,9 @@ function collectRegisteredBuiltins(): readonly RegisteredTool[] {
     ...identityTools(),
     ...webSearchTools({
       webSearch: { search: noop, fetch: noop } as unknown as WebSearchService,
+    }),
+    ...voiceTools({
+      voiceNotes: { configured: async () => true, sendVoiceNote: noop },
     }),
     ...machineTools({
       machines: { seatFor: noop } as never,

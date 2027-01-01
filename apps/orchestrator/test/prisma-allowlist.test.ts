@@ -6509,6 +6509,16 @@ const SCOPED_ALLOWLIST: ScopedAllowlistEntry[] = [
     ownershipToken: 'run.userId',
   },
   {
+    file: 'apps/orchestrator/src/voice/spoken-reply.service.ts',
+    scope: 'SpokenReplyService.speakReply',
+    receiver: 'prisma',
+    model: 'attachment',
+    operation: 'count',
+    occurrence: 2,
+    policy: 'scoped',
+    ownershipToken: 'run.userId',
+  },
+  {
     file: 'apps/orchestrator/src/voice/voice.service.ts',
     scope: 'VoiceService.ownConnectionId',
     receiver: 'prisma',

@@ -1,4 +1,4 @@
-import { Spinner } from '@heroui/react';
+import { Button, Spinner } from '@heroui/react';
 import {
   IconArrowUp,
   IconMicrophone,
@@ -153,13 +153,26 @@ export function VoiceMessageStrip({ capture }: { capture: VoiceCapture }) {
   );
 }
 
-/** A voice failure, under the pill, until the next recording or a dismiss. */
+/** A voice failure, under the pill, until the next recording, retry, or a dismiss. */
 export function VoiceError({ capture }: { capture: VoiceCapture }) {
   const t = useT();
   if (capture.error === null) return null;
   return (
-    <div role="alert" className="mt-1.5 flex items-center gap-1.5 px-4 text-caption text-danger">
+    <div role="alert" className="mt-1.5 flex items-center gap-2 px-4 text-caption text-danger">
       <span className="min-w-0 flex-1">{capture.error}</span>
+      {capture.canRetry ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          data-voice-retry="true"
+          isDisabled={capture.stage !== 'idle'}
+          onPress={capture.retry}
+          aria-label={t('composer.voice.retryLabel')}
+          className="h-6 min-h-0 shrink-0 rounded-full px-2.5 text-caption"
+        >
+          {t('composer.voice.retry')}
+        </Button>
+      ) : null}
       <IconButtonTooltip
         label={t('composer.dismiss')}
         placement="top"

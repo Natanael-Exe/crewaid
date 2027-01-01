@@ -207,13 +207,19 @@ export class VoiceService {
   }
 
   /** One mp3 of `text`, for a spoken reply. Throws as the routes do. */
-  async speak(userId: string, text: string, voiceId: string | null): Promise<Uint8Array> {
+  async speak(
+    userId: string,
+    text: string,
+    voiceId: string | null,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
     const access = await this.access(userId);
     return access.meter('speak', estimatedSpokenSeconds(text), async () => {
       let value: Uint8Array;
       try {
-        value = await access.engine.speak(text, voiceId ?? this.provider.houseVoiceId);
+        value = await access.engine.speak(text, voiceId ?? this.provider.houseVoiceId, signal);
       } catch (error) {
+        if (signal?.aborted) throw error;
         throw this.unreachable('voice.speak.failed', error);
       }
       return { value, seconds: spokenDurationMs(value.length) / 1000 };
@@ -231,10 +237,11 @@ export class VoiceService {
     text: string,
     voiceId: string | null,
     onChunk?: (chunk: SpokenAudioChunk) => void | Promise<void>,
+    signal?: AbortSignal,
   ): Promise<Uint8Array> {
     const chunks = splitSpeechSentences(text);
     if (chunks.length <= 1) {
-      const audio = await this.speak(userId, chunks[0] ?? text, voiceId);
+      const audio = await this.speak(userId, chunks[0] ?? text, voiceId, signal);
       if (onChunk !== undefined && chunks[0] !== undefined) {
         await onChunk({ index: 0, total: 1, text: chunks[0], audio });
       }
@@ -245,10 +252,12 @@ export class VoiceService {
     return access.meter('speak', estimatedSpokenSeconds(text), async () => {
       const parts: Buffer[] = [];
       for (const [index, chunkText] of chunks.entries()) {
+        signal?.throwIfAborted();
         let audio: Uint8Array;
         try {
-          audio = await access.engine.speak(chunkText, resolvedVoice);
+          audio = await access.engine.speak(chunkText, resolvedVoice, signal);
         } catch (error) {
+          if (signal?.aborted) throw error;
           throw this.unreachable('voice.speak.failed', error);
         }
         parts.push(Buffer.from(audio));

@@ -875,9 +875,12 @@ describe('PR 2.3 — Event-driven multi-bot Telegram & Voice fixes', () => {
     const spokenService = new SpokenReplyService(
       {
         attachment: {
-          count: vi.fn(async (args: { where: unknown }) => {
-            attachmentWhere = args.where;
-            return 1;
+          count: vi.fn(async (args: { where: { message?: { author?: unknown } } }) => {
+            if (args.where.message?.author === 'USER') {
+              attachmentWhere = args.where;
+              return 1;
+            }
+            return 0;
           }),
         },
         // No run of the thread waits on a decision.

@@ -22,6 +22,7 @@ export const transcript = {
   'working.thinking': 'Thinking',
   'working.reviewingFiles': 'Reviewing files',
   'working.preparingFiles': 'Preparing files',
+  'working.recordingVoice': 'Recording a voice note',
   'working.checkingBoard': 'Checking shared status',
   'working.updatingBoard': 'Updating shared status',
   'working.runningCommand': 'Running a command',

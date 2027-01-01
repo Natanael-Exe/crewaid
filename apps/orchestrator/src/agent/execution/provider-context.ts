@@ -112,8 +112,11 @@ function userContent(
 
 /** What the model is told about a message that was spoken. */
 export const SPOKEN_NOTE =
-  '(The user said this in a voice message. Your reply will be read aloud to them, so answer ' +
-  'conversationally and keep code, tables and links to what they asked for.)';
+  '(The user said this in a voice message. When send_voice_note is available, reply by calling ' +
+  'send_voice_note with natural spoken prose instead of writing out the spoken script as text ' +
+  'first; if it fails, briefly tell the user why and ask whether they want the written reply ' +
+  'instead. If send_voice_note is not available, answer conversationally and keep code, tables ' +
+  'and links to what they asked for.)';
 
 /** `[2, 5, 6, 7, 9]` → `2, 5–7, 9`. */
 export function formatPageList(pages: readonly number[]): string {

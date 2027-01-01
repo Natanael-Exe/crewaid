@@ -41,6 +41,12 @@ export type SettlementOutcome = {
   readonly stoppedBy?: TurnLimitStop;
   readonly stall?: StallDetail;
   readonly error?: { readonly code: ModelErrorCode; readonly message: string };
+  /**
+   * True when `send_voice_note` was offered on this turn, so the bot handled
+   * voice delivery directly (or reported a failure and asked before sending text)
+   * instead of relying on detached post-settlement `replyAloud`.
+   */
+  readonly voiceNoteOffered?: boolean;
 };
 
 /**
@@ -123,7 +129,7 @@ export class RunSettlementService {
         const carriesOn = outcome.stoppedBy !== undefined && outcome.stall === undefined;
         if (!carriesOn) {
           const settledIds = await this.announceSettled(lease, trigger, 'completed', logger);
-          triggerSpoken(settledIds);
+          if (outcome.voiceNoteOffered !== true) triggerSpoken(settledIds);
           if (trigger.chainId === null && trigger.proactiveDelivery !== true) {
             void this.memoryJobs
               ?.scheduleDebouncedCapture(lease.userId, lease.botId)

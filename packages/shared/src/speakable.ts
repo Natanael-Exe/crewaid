@@ -39,6 +39,8 @@ const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
 
 /** A clip much longer than this is a lecture; the rest stays on screen. */
 export const SPOKEN_REPLY_MAX_CHARS = 2500;
+/** Explicit voice notes sent via `send_voice_note` may run longer than automatic read-aloud replies. */
+export const VOICE_NOTE_MAX_CHARS = 5000;
 export const SPOKEN_REMAINDER = 'The rest is in the chat.';
 
 function codeBlock(info: string): string {
@@ -62,7 +64,7 @@ function speakLine(line: string): string {
   return /[.!?:;,]$/.test(stripped) ? stripped : `${stripped}.`;
 }
 
-export function speakable(markdown: string): string {
+export function speakable(markdown: string, maxChars = SPOKEN_REPLY_MAX_CHARS): string {
   let text = markdown.replace(/\r\n?/g, '\n');
 
   // Fenced code first, so nothing inside it is read as prose.
@@ -93,13 +95,13 @@ export function speakable(markdown: string): string {
     .replace(/\s{2,}/g, ' ')
     .trim();
 
-  return capped(spoken);
+  return capped(spoken, maxChars);
 }
 
 /** Cut at the last sentence that fits, and say where the rest is. */
-function capped(text: string): string {
-  if (text.length <= SPOKEN_REPLY_MAX_CHARS) return text;
-  const room = SPOKEN_REPLY_MAX_CHARS - SPOKEN_REMAINDER.length - 1;
+function capped(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const room = maxChars - SPOKEN_REMAINDER.length - 1;
   const head = text.slice(0, room);
   const end = Math.max(head.lastIndexOf('. '), head.lastIndexOf('! '), head.lastIndexOf('? '));
   const kept = end > room / 2 ? head.slice(0, end + 1) : `${head.slice(0, head.lastIndexOf(' '))}…`;

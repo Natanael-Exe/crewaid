@@ -1,6 +1,6 @@
 import { trackWorkerTask } from '../common/worker-context.js';
-import { Inject, Injectable } from '@nestjs/common';
-import { speakable } from '@crewaid/shared';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { speakable, VOICE_NOTE_MAX_CHARS } from '@crewaid/shared';
 import { AttachmentsService } from '../attachments/attachments.service.js';
 import { TurnEventBus } from '../agent/turn-event.bus.js';
 import { StructuredLogger } from '../logging/structured-logger.js';
@@ -10,6 +10,9 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { botVoiceId } from './bot-voices.js';
 import { VOICE_CONFIG, type VoiceConfig } from './voice.config.js';
 import { VoiceService, type SpokenAudioChunk } from './voice.service.js';
+
+/** How old a freshly stored voice note reservation may be when cleaned up after a claim failure. */
+const RESERVATION_CLEANUP_MS = 60 * 60 * 1000;
 
 /** The run a spoken reply answers, as the producer that settled it knows it. */
 export type SpokenRun = {
@@ -27,8 +30,23 @@ export type SpokenRun = {
   readonly onChunk?: ((chunk: SpokenAudioChunk) => void | Promise<void>) | undefined;
 };
 
+/** Input for an explicit `send_voice_note` tool call during a turn. */
+export type SendVoiceNoteInput = {
+  readonly userId: string;
+  readonly botId: string;
+  readonly messageId: string;
+  readonly toolCallId?: string | undefined;
+  readonly text: string;
+  readonly signal?: AbortSignal | undefined;
+};
+
+export type SentVoiceNote = {
+  readonly attachmentId: string;
+  readonly durationMs: number;
+};
+
 /**
- * A voice message is answered aloud.
+ * A voice message is answered aloud, and bots can also send explicit voice notes.
  *
  * When a run that a person's voice message started completes, the request's
  * stored reply is rewritten for the ear (`speakable`), read in the bot's
@@ -49,6 +67,69 @@ export class SpokenReplyService {
     @Inject(StructuredLogger) private readonly logger: StructuredLogger,
     @Inject(VOICE_CONFIG) private readonly voiceConfig: VoiceConfig,
   ) {}
+
+  /** Whether TTS is configured for this account (hosted speech key or BYOK speech connection). */
+  async configured(userId: string): Promise<boolean> {
+    return this.voice.configured(userId);
+  }
+
+  /**
+   * Synthesizes `input.text` in the bot's configured voice, attaches it to
+   * `input.messageId` as a `VOICE_NOTE`, and announces it live in the thread.
+   */
+  async sendVoiceNote(input: SendVoiceNoteInput): Promise<SentVoiceNote> {
+    const text = speakable(input.text, VOICE_NOTE_MAX_CHARS);
+    if (text === '') {
+      throw new BadRequestException('Voice note text contains no speakable words.');
+    }
+
+    const voiceId = await botVoiceId(this.prisma, input.userId, input.botId, this.voiceConfig.speech);
+    const audio =
+      typeof this.voice.speakStreamed === 'function'
+        ? await this.voice.speakStreamed(input.userId, text, voiceId, undefined, input.signal)
+        : await this.voice.speak(input.userId, text, voiceId, input.signal);
+
+    const durationMs = spokenDurationMs(audio.length);
+    const stored = await this.attachments.store(
+      { userId: input.userId },
+      {
+        originalname: 'voice-note.mp3',
+        mimetype: 'audio/mpeg',
+        size: audio.length,
+        buffer: Buffer.from(audio),
+      },
+      { kind: 'VOICE_NOTE', durationMs },
+    );
+
+    try {
+      await this.attachments.claimForMessage(input.userId, stored.id, input.messageId);
+    } catch (error) {
+      await this.attachments
+        .removeUnclaimed(input.userId, stored.id, RESERVATION_CLEANUP_MS)
+        .catch(() => undefined);
+      throw error;
+    }
+
+    this.events.emitMessageAttachments(
+      input.botId,
+      input.messageId,
+      [
+        {
+          id: stored.id,
+          messageId: input.messageId,
+          filename: stored.filename,
+          mimeType: stored.mimeType,
+          sizeBytes: stored.sizeBytes,
+          storageKey: stored.storageKey,
+          kind: stored.kind,
+          durationMs: stored.durationMs,
+        },
+      ],
+      input.toolCallId,
+    );
+
+    return { attachmentId: stored.id, durationMs };
+  }
 
   /** Start the clip and return at once. */
   replyAloud(run: SpokenRun): void {
@@ -80,6 +161,21 @@ export class SpokenReplyService {
       },
     });
     if (spoken === 0) return null;
+
+    // If the bot already sent a voice note explicitly during this request (e.g.
+    // via `send_voice_note`), avoid synthesizing a duplicate automatic reply.
+    const alreadySpoken = await this.prisma.attachment.count({
+      where: {
+        kind: 'VOICE_NOTE',
+        message: {
+          conversationId: run.threadId,
+          author: { in: ['BOT', 'TOOL'] },
+          run: { triggerMessageId: run.triggerMessageId },
+          conversation: { botId: run.botId, bot: { userId: run.userId } },
+        },
+      },
+    });
+    if (alreadySpoken > 0) return null;
 
     // D-250: look across all runs answering this trigger (continuations, tool-only
     // final runs, and stall/limit closing runs) so multi-run replies are never dropped.

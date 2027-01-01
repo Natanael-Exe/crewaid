@@ -64,6 +64,7 @@ const TITLES: Readonly<Record<string, PlainKey>> = {
   fs_grep: 'tools.title.fsGrep',
   fs_glob: 'tools.title.fsGlob',
   attach_file: 'tools.title.attachFile',
+  send_voice_note: 'tools.title.sendVoiceNote',
   copy_file_to_computer: 'tools.title.copyFileToComputer',
   present_visual: 'tools.title.presentVisual',
   ask_user: 'tools.title.askUser',

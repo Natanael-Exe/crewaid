@@ -2,10 +2,12 @@ import { Controller, Get, Inject, Optional } from '@nestjs/common';
 import { ListToolsResponseSchema, type Principal, type ToolInfo } from '@crewaid/shared';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
+import { VoiceService } from '../voice/voice.service.js';
 import { WebSearchService } from '../web-search/web-search.service.js';
 import type { ToolContext } from './tool-registry.js';
 import { ToolRegistry, toolReach } from './tool-registry.js';
 import { vocabularyFor } from './tool-vocabulary.js';
+import { VOICE_NOTE_BEHAVIOR, VOICE_NOTE_TOOL_DESCRIPTION } from './voice-tools.js';
 import { WEB_SEARCH_BEHAVIOR, WEB_SEARCH_TOOL_DESCRIPTIONS } from './web-search-tools.js';
 
 /**
@@ -40,6 +42,7 @@ export class ToolsController {
   constructor(
     @Inject(ToolRegistry) private readonly tools: ToolRegistry,
     @Optional() @Inject(WebSearchService) private readonly webSearch?: WebSearchService,
+    @Optional() @Inject(VoiceService) private readonly voice?: VoiceService,
   ) {}
 
   @Get()
@@ -61,10 +64,14 @@ export class ToolsController {
         origin: behavior.origin.kind,
       });
     }
-    const hasWebSearch =
+    const [hasWebSearch, hasVoiceNote] = await Promise.all([
       this.webSearch === undefined
-        ? false
-        : await this.webSearch.isAvailable(principal.userId).catch(() => false);
+        ? Promise.resolve(false)
+        : this.webSearch.isAvailable(principal.userId).catch(() => false),
+      this.voice === undefined
+        ? Promise.resolve(false)
+        : this.voice.configured(principal.userId).catch(() => false),
+    ]);
     if (hasWebSearch) {
       for (const name of ['web_search', 'web_fetch'] as const) {
         if (seen.has(name)) continue;
@@ -80,6 +87,18 @@ export class ToolsController {
           origin: WEB_SEARCH_BEHAVIOR.origin.kind,
         });
       }
+    }
+    if (hasVoiceNote && !seen.has('send_voice_note')) {
+      const vocabulary = vocabularyFor('send_voice_note', VOICE_NOTE_TOOL_DESCRIPTION);
+      infos.push({
+        name: 'send_voice_note',
+        alias: vocabulary.alias,
+        label: vocabulary.label,
+        summary: vocabulary.summary,
+        description: VOICE_NOTE_TOOL_DESCRIPTION,
+        reach: toolReach(VOICE_NOTE_BEHAVIOR),
+        origin: VOICE_NOTE_BEHAVIOR.origin.kind,
+      });
     }
     return ListToolsResponseSchema.parse(infos);
   }
