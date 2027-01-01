@@ -308,5 +308,11 @@
       "fresh": false
     },
     "invalid": { "urls": [], "maxCharacters": 100 }
+  },
+  "send_voice_note": {
+    "valid": {
+      "text": "Quick summary: the launch checklist is green and ready to go."
+    },
+    "invalid": { "text": "   " }
   }
 }

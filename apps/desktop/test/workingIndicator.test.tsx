@@ -5,6 +5,7 @@ import { chatReducer, initialChatState, type ChatState } from '../src/renderer/s
 import {
   formatElapsed,
   liveStepLine,
+  statusLabelForTool,
   WorkingIndicator,
 } from '../src/renderer/components/WorkingIndicator';
 import type { TranscriptMessage } from '../src/renderer/state/viewTypes';
@@ -376,5 +377,11 @@ describe('WorkingIndicator', () => {
     const part = receipt?.parts[0] as { workingMs: number; runIds: string[] };
     expect(part.runIds).toEqual(['run-1', 'run-2']);
     expect(part.workingMs).toBe(20_000);
+  });
+});
+
+describe('send_voice_note working label', () => {
+  it('shows a human-readable voice recording label while send_voice_note runs', () => {
+    expect(statusLabelForTool('send_voice_note')).toBe('Recording a voice note');
   });
 });

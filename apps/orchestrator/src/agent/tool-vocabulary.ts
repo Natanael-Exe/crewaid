@@ -57,6 +57,11 @@ const VOCABULARY: Readonly<Record<string, ToolVocabularyEntry>> = {
     label: 'Ask you a question',
     summary: 'Shows a question in chat that you answer by choosing an option.',
   },
+  send_voice_note: {
+    alias: 'voice-note',
+    label: 'Send a voice note',
+    summary: 'Speaks a message aloud in the bot’s voice and sends it as a voice note in chat.',
+  },
   update_plan: {
     alias: 'plan',
     label: 'Update plan',

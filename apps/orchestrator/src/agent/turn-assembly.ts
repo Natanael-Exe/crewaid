@@ -42,6 +42,7 @@ import { MACHINE_HOME } from './workspace-paths.js';
 import type { TurnPlanStep } from './plan-tool.js';
 import type { AgentInstructionsInput } from './agent-instructions.js';
 import { webSearchTools } from './web-search-tools.js';
+import { voiceTools, type VoiceNoteSender } from './voice-tools.js';
 import {
   languageName,
   USER_PREFERENCES_SELECT,
@@ -68,6 +69,7 @@ export const EAGER_CORE_TOOLS: ReadonlySet<string> = new Set([
   'fs_read',
   'fs_grep',
   'attach_file',
+  'send_voice_note',
   'copy_file_to_computer',
   'list_skills',
 ]);
@@ -116,6 +118,7 @@ export type TurnAssemblyServices = {
   readonly plugins: TurnPlugins;
   readonly connectors?: TurnConnectors | undefined;
   readonly webSearch?: WebSearchService | undefined;
+  readonly voiceNotes?: VoiceNoteSender | undefined;
   readonly computers: SandboxReadinessService;
   readonly browsers: AgentBrowserService;
   readonly sessions: AgentSessionService;
@@ -197,7 +200,7 @@ export async function assembleTurn(
   const prisma = services.prisma;
   // Run independent pre-flight reads concurrently (teammates, plugins, connectors, web search)
   // so turn startup pays the max latency instead of their sum (D-247).
-  const [teammateRows, pluginTools, connectorTools, hasWebSearch] = await Promise.all([
+  const [teammateRows, pluginTools, connectorTools, hasWebSearch, hasVoiceNote] = await Promise.all([
     prisma.bot.findMany({
       where: { userId, id: { not: bot.id } },
       select: { id: true, name: true, role: true, sandboxId: true, groupId: true },
@@ -231,6 +234,14 @@ export async function assembleTurn(
       ? Promise.resolve(false)
       : services.webSearch.isAvailable(userId).catch((error: unknown): boolean => {
           logger.warn('turn.web_search.unavailable', {
+            detail: error instanceof Error ? error.message : 'unknown',
+          });
+          return false;
+        }),
+    services.voiceNotes === undefined
+      ? Promise.resolve(false)
+      : services.voiceNotes.configured(userId).catch((error: unknown): boolean => {
+          logger.warn('turn.voice.unavailable', {
             detail: error instanceof Error ? error.message : 'unknown',
           });
           return false;
@@ -341,6 +352,9 @@ export async function assembleTurn(
     ...(hasWebSearch && services.webSearch !== undefined
       ? webSearchTools({ webSearch: services.webSearch, recordWebSources })
       : []),
+    ...(hasVoiceNote && services.voiceNotes !== undefined
+      ? voiceTools({ voiceNotes: services.voiceNotes })
+      : []),
     ...pluginTools.tools,
     ...connectorTools.tools,
   ]);
@@ -414,6 +428,7 @@ export async function assembleTurn(
         plugins: pluginTools.servers,
       }),
       ...(hasWebSearch && { hasWebSearch: true }),
+      ...(hasVoiceNote && { hasVoiceNote: true }),
       ...(connectorTools.hasConnectors && { hasLocalConnectors: true }),
       workspace: { home: `${MACHINE_HOME}/agents/${bot.id}` },
       person: {

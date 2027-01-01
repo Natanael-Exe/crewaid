@@ -85,6 +85,33 @@ function pendingCallsForParts(
   return scoped;
 }
 
+/** Extracts spoken prose from non-failed `send_voice_note` tool calls for the transcript popover. */
+function voiceNoteToolTranscript(parts: readonly AnyPart[]): string {
+  const spoken: string[] = [];
+  const collect = (part: AnyPart) => {
+    if (part.type !== 'tool-call' || partField(part, 'toolName') !== 'send_voice_note') return;
+    const status = partField(part, 'status');
+    if (status === 'error' || status === 'denied') return;
+    const input = partField(part, 'input');
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) return;
+    const text = (input as { text?: unknown }).text;
+    if (typeof text === 'string' && text.trim() !== '') spoken.push(text.trim());
+  };
+  for (const part of parts) {
+    if (part.type === 'tool-activity') {
+      const calls = partField(part, 'calls');
+      if (Array.isArray(calls)) {
+        for (const call of calls) {
+          if (typeof call === 'object' && call !== null) collect(call as AnyPart);
+        }
+      }
+      continue;
+    }
+    collect(part);
+  }
+  return spoken.join('\n\n');
+}
+
 function isLongPeerMessage(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length > PEER_COLLAPSE_CHARS) return true;
@@ -256,8 +283,16 @@ export function MessageGroup({
     .filter((row) => row.kind === 'bubble')
     .map((row) => textOfPart(row.part))
     .join('\n\n');
-  // Audio replaces speech bubbles only once audio exists; thinking/tool rows stay visible.
-  const visibleRows = voiceNotes.length > 0 ? rows.filter((row) => row.kind !== 'bubble') : rows;
+  const toolVoiceTranscript = voiceNoteToolTranscript(msg.parts);
+  const voiceTranscript =
+    voiceNotes.length > 0 && toolVoiceTranscript !== '' ? toolVoiceTranscript : transcript;
+  // Automatic spoken replies replace their source text bubble once audio arrives;
+  // explicit `send_voice_note` clips carry their spoken prose inside the tool call,
+  // so any companion text bubble (e.g. a link or code snippet) stays visible.
+  const visibleRows =
+    voiceNotes.length > 0 && toolVoiceTranscript === ''
+      ? rows.filter((row) => row.kind !== 'bubble')
+      : rows;
   const hoverTime =
     msg.dateLabel === undefined ? msg.timeLabel : `${msg.dateLabel} ${msg.timeLabel}`;
   // Scope pending approvals to this message's tool calls so a later turn's
@@ -408,7 +443,7 @@ export function MessageGroup({
                 />
                 <BubbleFooter
                   timeLabel={msg.timeLabel}
-                  text={transcript}
+                  text={voiceTranscript}
                   isUser={author === 'USER'}
                   onAction={onAction}
                   showTranscript

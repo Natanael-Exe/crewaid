@@ -58,6 +58,7 @@ import { MemoryService } from '../memory/memory.service.js';
 import { AiTelemetryModule } from '../telemetry/ai-telemetry.module.js';
 import { AiTelemetryService } from '../telemetry/ai-telemetry.js';
 import { VoiceConfigModule } from '../voice/voice-config.module.js';
+import { VoiceModule } from '../voice/voice.module.js';
 import { WebSearchModule } from '../web-search/web-search.module.js';
 
 /**
@@ -86,6 +87,7 @@ import { WebSearchModule } from '../web-search/web-search.module.js';
     ModelsModule,
     AiTelemetryModule,
     VoiceConfigModule,
+    VoiceModule,
     WebSearchModule,
   ],
   controllers: [

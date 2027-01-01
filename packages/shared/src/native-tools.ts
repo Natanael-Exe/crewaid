@@ -843,5 +843,17 @@ export const NativeToolInputs = {
       .optional()
       .describe('When true, force a fresh live crawl instead of cached page contents.'),
   }),
+  send_voice_note: z
+    .object({
+      text: z
+        .string()
+        .trim()
+        .min(1)
+        .max(5_000)
+        .describe(
+          'Spoken message to synthesize into a playable voice note in the bot’s configured voice. Write naturally for the ear — plain prose without markdown, code blocks, or URLs.',
+        ),
+    })
+    .strict(),
 } as const;
 export type NativeToolName = keyof typeof NativeToolInputs;

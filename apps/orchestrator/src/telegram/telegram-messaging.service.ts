@@ -1048,7 +1048,7 @@ export class TelegramMessagingService {
           message: {
             conversationId: bot.conversation.id,
             conversation: { bot: { userId } },
-            author: 'BOT',
+            author: { in: ['BOT', 'TOOL'] },
             fromBotId: bot.id,
             OR: [{ runId: null }, { run: { status: { not: 'running' } } }],
           },

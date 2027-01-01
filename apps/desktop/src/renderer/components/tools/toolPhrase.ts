@@ -191,6 +191,8 @@ export function describeToolAsk(toolName: string, args: unknown): ToolAsk {
       const path = argOf(args, 'path');
       return plain(t('tools.ask.attachFile'), path === undefined ? null : basename(path));
     }
+    case 'send_voice_note':
+      return plain(t('tools.ask.sendVoiceNote'));
     case 'browser_navigate': {
       const url = argOf(args, 'url');
       return plain(

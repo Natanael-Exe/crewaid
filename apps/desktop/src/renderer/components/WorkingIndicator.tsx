@@ -131,6 +131,8 @@ export function statusLabelForTool(toolName: string, tools?: readonly ToolInfo[]
       return t('working.messagingTeam');
     case 'present_visual':
       return t('working.preparingSummary');
+    case 'send_voice_note':
+      return t('working.recordingVoice');
     case 'update_plan':
       return t('working.updatingPlan');
     default: {

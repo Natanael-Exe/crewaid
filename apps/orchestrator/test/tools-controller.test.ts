@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ToolRegistry, CONTAINED_BUILTIN, SENSITIVE_BUILTIN } from '../src/agent/tool-registry.js';
 import { ToolsController } from '../src/agent/tools.controller.js';
 import type { WebSearchService } from '../src/web-search/web-search.service.js';
+import type { VoiceService } from '../src/voice/voice.service.js';
 
 /**
  * `GET /tools` — the directory the composer's palette reads.
@@ -129,5 +130,31 @@ describe('ToolsController', () => {
       userId: 'user-no-service',
     });
     expect(listNoService.map((tool) => tool.name)).toEqual(['sample_safe', 'sample_asked']);
+  });
+  it('appends send_voice_note when VoiceService.configured returns true and omits it when false', async () => {
+    const configured = {
+      configured: vi.fn().mockResolvedValue(true),
+    } as unknown as VoiceService;
+    const listWithVoice = await new ToolsController(registryWith(), undefined, configured).list({
+      userId: 'user-with-voice',
+    });
+    expect(configured.configured).toHaveBeenCalledWith('user-with-voice');
+    expect(listWithVoice.find((tool) => tool.name === 'send_voice_note')).toMatchObject({
+      name: 'send_voice_note',
+      alias: 'voice-note',
+      label: 'Send a voice note',
+      reach: 'contained',
+      origin: 'builtin',
+    });
+
+    const unconfigured = {
+      configured: vi.fn().mockResolvedValue(false),
+    } as unknown as VoiceService;
+    const listWithoutVoice = await new ToolsController(
+      registryWith(),
+      undefined,
+      unconfigured,
+    ).list({ userId: 'user-no-voice' });
+    expect(listWithoutVoice.find((tool) => tool.name === 'send_voice_note')).toBeUndefined();
   });
 });

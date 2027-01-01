@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { SPOKEN_REMAINDER, SPOKEN_REPLY_MAX_CHARS, speakable } from './speakable.js';
+import {
+  SPOKEN_REMAINDER,
+  SPOKEN_REPLY_MAX_CHARS,
+  VOICE_NOTE_MAX_CHARS,
+  speakable,
+} from './speakable.js';
 
 describe('D-221 — a reply rewritten to be heard', () => {
   it('names a fenced code block instead of reading it', () => {
@@ -55,5 +60,13 @@ describe('D-221 — a reply rewritten to be heard', () => {
     const spoken = speakable(sentence.repeat(200));
     expect(spoken.length).toBeLessThanOrEqual(SPOKEN_REPLY_MAX_CHARS);
     expect(spoken.endsWith(`characters. ${SPOKEN_REMAINDER}`)).toBe(true);
+  });
+
+  it('supports a higher character cap for explicit voice notes', () => {
+    const sentence = 'This sentence is about forty characters. ';
+    const medium = sentence.repeat(80); // ~3280 chars
+    const spoken = speakable(medium, VOICE_NOTE_MAX_CHARS);
+    expect(spoken.length).toBeGreaterThan(SPOKEN_REPLY_MAX_CHARS);
+    expect(spoken.endsWith(SPOKEN_REMAINDER)).toBe(false);
   });
 });

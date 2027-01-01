@@ -378,6 +378,13 @@ export const WEB_SEARCH_INSTRUCTIONS = `Web search and page reading:
 - Reserve browser_* tools and screenshot for interactive, sign-in, or visual pages, or as a fallback when web search/fetch cannot read a page.
 - Cite factual claims inline using Markdown links in the form [Source Title](url) with exact URLs returned by tools. Never invent or guess URLs, and include dates when reporting news or recent changes.`;
 
+export const VOICE_NOTE_INSTRUCTIONS = `Voice notes:
+- Call send_voice_note whenever the user sends a voice message or asks for a voice note, spoken reply, or audio message (for example when they cannot read the screen).
+- Write natural spoken prose without markdown, code blocks, or raw URLs inside send_voice_note. Do not write out the spoken script as chat text before or after calling send_voice_note — wait for the tool so the voice note appears once the audio is ready instead of flashing text first.
+- Once send_voice_note succeeds, stop with no extra text unless there is something visual (like a link, file path, or code snippet) that could not be spoken.
+- If send_voice_note fails, do not dump the full spoken text unprompted — briefly tell the user that you could not generate the voice note (including the reason) and ask whether they want you to reply with the text instead.
+- Never synthesize audio or wrap audio into a video file with shell or attach_file as a substitute for a voice note.`;
+
 /** One teammate, as the roster block needs it. */
 export interface TeamMember {
   readonly id?: string;
@@ -765,6 +772,12 @@ export function agentInstructionBlocks(input?: AgentInstructionsInput): {
     parts.push(WEB_SEARCH_INSTRUCTIONS);
   }
   if (
+    input?.hasVoiceNote &&
+    (availableTools === undefined || availableTools.has('send_voice_note'))
+  ) {
+    parts.push(VOICE_NOTE_INSTRUCTIONS);
+  }
+  if (
     input?.hasLocalConnectors &&
     (availableTools === undefined ||
       availableTools.has('local_code_task') ||
@@ -835,6 +848,8 @@ export type AgentInstructionsInput = {
   readonly plugins?: readonly ActivePlugin[];
   /** True when `web_search` and `web_fetch` are available on this turn. */
   readonly hasWebSearch?: boolean;
+  /** True when `send_voice_note` is available on this turn. */
+  readonly hasVoiceNote?: boolean;
   /** True when the account has at least one active paired local connector. */
   readonly hasLocalConnectors?: boolean;
   readonly botPrompt?: string;

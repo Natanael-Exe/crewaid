@@ -56,6 +56,7 @@ import { RunLeaseService, type RunLease } from '../agent/persistence/run-lease.j
 import { fromTranscriptRow, toolResultMessageId } from '../agent/persistence/transcript.js';
 import { AI_TELEMETRY, type AiTelemetrySink } from '../telemetry/ai-telemetry.js';
 import { WebSearchService } from '../web-search/web-search.service.js';
+import { SpokenReplyService } from '../voice/spoken-reply.service.js';
 import { owedRequests } from '../interbot/owed-requests.js';
 import { RunEventWakeupsService } from './run-event-wakeups.service.js';
 import type { ProducedTrigger, StatusWriter, SystemMessagePoster } from './chat-run.types.js';
@@ -64,6 +65,11 @@ export type ProducerHooks = {
   readonly writeStatus: StatusWriter;
   readonly postSystemMessage: SystemMessagePoster;
   readonly runOpened?: (botId: string, messageId: string) => void;
+};
+
+export type ProducerOutcome = ExecutionOutcome & {
+  /** True when `send_voice_note` was offered on this turn so voice delivery was handled in-turn. */
+  readonly voiceNoteOffered?: boolean;
 };
 
 // Delivery renders already prepared results. New integrations must never become
@@ -92,6 +98,12 @@ export class RunProducerService {
 
   static withoutAskUser(toolSet: ToolSet): ToolSet {
     return Object.fromEntries(Object.entries(toolSet).filter(([name]) => name !== 'ask_user'));
+  }
+
+  static withoutHumanOnlyTools(toolSet: ToolSet): ToolSet {
+    return Object.fromEntries(
+      Object.entries(toolSet).filter(([name]) => name !== 'ask_user' && name !== 'send_voice_note'),
+    );
   }
 
   private readonly memoryBudgetChars = readMemoryBudgetChars(
@@ -126,6 +138,7 @@ export class RunProducerService {
     @Optional() @Inject(WebSearchService) private readonly webSearch?: WebSearchService,
     @Optional() @Inject(TurnDecisionService) private readonly turnDecision?: TurnDecisionService,
     @Optional() @Inject(MemoryJobService) private readonly memoryJobs?: MemoryJobService,
+    @Optional() @Inject(SpokenReplyService) private readonly spokenReplies?: SpokenReplyService,
   ) {
     this.leases = new RunLeaseService(prisma);
   }
@@ -137,7 +150,7 @@ export class RunProducerService {
     controller: AbortController,
     logger: StructuredLogger,
     hooks: ProducerHooks,
-  ): Promise<ExecutionOutcome> {
+  ): Promise<ProducerOutcome> {
     const assemblyStart = performance.now();
     const deferTools =
       readDeferredToolsEnabled(process.env['AGENT_DEFERRED_TOOLS']) &&
@@ -183,6 +196,7 @@ export class RunProducerService {
             plugins: this.plugins,
             connectors: this.connectors,
             webSearch: this.webSearch,
+            voiceNotes: this.spokenReplies,
             computers: this.computers,
             browsers: this.browsers,
             sessions: this.sessions,
@@ -248,7 +262,7 @@ export class RunProducerService {
       trigger.proactiveDelivery === true
         ? RunProducerService.filterProactiveDeliveryTools(assembled.resolvedTools.toolSet)
         : (await this.answersTeammate(lease, trigger))
-          ? RunProducerService.withoutAskUser(assembled.resolvedTools.toolSet)
+          ? RunProducerService.withoutHumanOnlyTools(assembled.resolvedTools.toolSet)
           : assembled.resolvedTools.toolSet;
     const instructions =
       memory?.standing == null
@@ -264,7 +278,7 @@ export class RunProducerService {
       ...(trigger.initiativeId === undefined ? {} : { initiativeId: trigger.initiativeId }),
       instructions:
         trigger.proactiveDelivery || trigger.closing
-          ? { ...instructions, plugins: [], hasWebSearch: false, hasLocalConnectors: false }
+          ? { ...instructions, plugins: [], hasWebSearch: false, hasLocalConnectors: false, hasVoiceNote: false }
           : instructions,
       tools: toolSet,
       observationTools: Object.keys(toolSet).filter(
@@ -384,8 +398,12 @@ export class RunProducerService {
           ?.scheduleDebouncedCapture(lease.userId, bot.id, 0, { immediate: true })
           .catch(() => undefined);
       }
+      const voiceNoteOffered =
+        trigger.proactiveDelivery !== true &&
+        trigger.closing !== true &&
+        Object.prototype.hasOwnProperty.call(toolSet, 'send_voice_note');
       logger.info('turn.complete', { stopReason: outcome.finishReason ?? outcome.status });
-      return outcome;
+      return voiceNoteOffered ? { ...outcome, voiceNoteOffered: true } : outcome;
     } finally {
       if (
         !stagedCommitted &&

@@ -512,7 +512,11 @@ export function Transcript({
                     work={work}
                     settled={msg.live !== true}
                     showWork={showBotWork}
-                    autoplayVoice={msg.id === spokenReplyId}
+                    autoplayVoice={
+                      spokenReplyId !== null &&
+                      (msg.id === spokenReplyId ||
+                        (msg.foldedMessageIds?.includes(spokenReplyId) ?? false))
+                    }
                     focused={visibleFocusId === msg.id}
                     questionsClosed={closed.get(msg.id)}
                     onOpenPeerExchange={onOpenPeerExchange}
