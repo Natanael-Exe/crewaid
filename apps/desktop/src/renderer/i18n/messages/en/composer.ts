@@ -69,6 +69,8 @@ export const composer = {
   'composer.voice.discard': 'Discard voice message',
   'composer.voice.sendingShort': 'Sending…',
   'composer.voice.recording': 'Recording a voice message',
+  'composer.voice.retry': 'Try again',
+  'composer.voice.retryLabel': 'Resend recording for dictation',
   'composer.dismiss': 'Dismiss',
   'composer.tool.asksApproval': 'Asks for approval.',
   'composer.tool.runsDirectly': 'Runs directly.',

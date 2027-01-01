@@ -11,11 +11,13 @@ import {
   type RecorderDeps,
 } from '../src/renderer/voice/recorder';
 import {
+  isRetryableDictationFailure,
   voiceErrorCopy,
   type VoiceCapture,
 } from '../src/renderer/components/composer/useVoiceCapture';
 import {
   DictationButton,
+  VoiceError,
   VoiceMessageButton,
   VoiceMessageStrip,
 } from '../src/renderer/components/composer/VoiceControls';
@@ -183,6 +185,32 @@ describe('D-221 — what a voice failure tells the person', () => {
     expect(voiceErrorCopy(new RecorderError('PERMISSION_DENIED'))).toContain('privacy settings');
     expect(voiceErrorCopy(new Error('boom'))).toBe('The recording couldn’t be sent. Try again.');
   });
+
+  it('marks transient and credential dictation failures retryable, but not silent or oversized clips', () => {
+    expect(isRetryableDictationFailure(new Error('network'))).toBe(true);
+    expect(isRetryableDictationFailure(api('CONFLICT'))).toBe(true);
+    expect(isRetryableDictationFailure(api('PLAN_REQUIRED'))).toBe(true);
+    expect(isRetryableDictationFailure(api('INVALID_REQUEST'))).toBe(false);
+    expect(isRetryableDictationFailure(api('TOO_LARGE'))).toBe(false);
+    expect(isRetryableDictationFailure(new RecorderError('PERMISSION_DENIED'))).toBe(false);
+  });
+
+  it('renders a Try again button in VoiceError only when a failed dictation clip is retained', () => {
+    const withRetry = render(
+      <VoiceError
+        capture={capture({ error: 'The recording couldn’t be sent. Try again.', canRetry: true })}
+      />,
+    );
+    expect(withRetry).toContain('data-voice-retry="true"');
+    expect(withRetry).toContain('Try again');
+
+    const withoutRetry = render(
+      <VoiceError
+        capture={capture({ error: 'Nothing was heard in that recording.', canRetry: false })}
+      />,
+    );
+    expect(withoutRetry).not.toContain('data-voice-retry="true"');
+  });
 });
 
 function capture(overrides: Partial<VoiceCapture> = {}): VoiceCapture {
@@ -191,9 +219,11 @@ function capture(overrides: Partial<VoiceCapture> = {}): VoiceCapture {
     stage: 'idle',
     elapsedMs: 0,
     error: null,
+    canRetry: false,
     start: () => undefined,
     finish: () => undefined,
     cancel: () => undefined,
+    retry: () => undefined,
     dismissError: () => undefined,
     ...overrides,
   };

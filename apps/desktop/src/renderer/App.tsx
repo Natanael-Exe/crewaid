@@ -570,7 +570,7 @@ function AppShell({ session }: { session: LaunchSession }) {
   const composerVoice = useMemo<ComposerVoice>(
     () => ({
       configured: voiceConfigured,
-      transcribe: async (clip) => (await transcribe(client, clip)).text,
+      transcribe: async (clip, signal) => (await transcribe(client, clip, signal)).text,
       sendVoiceNote: async (clip, durationMs) => {
         if (thread === null) throw new Error('The conversation is not open.');
         await voiceOutbox.send(thread.id, clip, durationMs, queue.threadSend.current);
