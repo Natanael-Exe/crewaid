@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b",
-    "lint": "eslint src",
+    "typecheck": "tsc -b && tsc -p tsconfig.evals.json --noEmit",
+    "lint": "eslint src evals",
     "test": "vitest run --passWithNoTests --no-file-parallelism",
     "start": "node dist/main.js",
     "dev": "tsc -b && node dist/main.js",
@@ -21,7 +21,12 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
-    "eval:behavior": "tsx test/behavior-eval/cli.ts"
+    "eval": "tsx evals/cli.ts",
+    "eval:behavior": "tsx test/behavior-eval/cli.ts",
+    "eval:context": "tsx evals/cli.ts context",
+    "eval:memory": "tsx evals/cli.ts memory",
+    "eval:proactive": "tsx evals/cli.ts proactive",
+    "eval:tool-choice": "tsx evals/cli.ts tool-choice"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

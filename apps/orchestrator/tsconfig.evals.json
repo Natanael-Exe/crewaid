@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "composite": false,
+    "incremental": false,
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["evals/**/*.ts"],
+  "exclude": ["node_modules", "dist"],
+  "references": [
+    { "path": "../../packages/shared/tsconfig.build.json" },
+    { "path": "../../packages/acp-core/tsconfig.build.json" },
+    { "path": "../../packages/emails/tsconfig.build.json" },
+    { "path": "../../packages/sandbox-core/tsconfig.build.json" },
+    { "path": "../../packages/sandbox-cloudflare/tsconfig.build.json" },
+    { "path": "../../packages/sandbox-digitalocean/tsconfig.build.json" },
+    { "path": "../../packages/sandbox-docker/tsconfig.build.json" },
+    { "path": "../../packages/sandbox-instabox/tsconfig.build.json" },
+    { "path": "../../packages/sandbox-runtime/tsconfig.build.json" },
+    { "path": "../../packages/screen-stream/tsconfig.build.json" }
+  ]
+}
